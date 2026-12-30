@@ -85,6 +85,8 @@ pub struct Inputs {
     /// How many there were of each kind. Empty before the first.
     counts: Vec<u32>,
     object: Option<Obj>,
+    /// The counts as a map, once a script has asked for all of them.
+    map: Option<Obj>,
     /// How often a person did something, and the number of the last time.
     times: u64,
     last: u64,
@@ -101,6 +103,7 @@ pub struct Inputs {
     /// Whether there was an entry for the very first one.
     first: bool,
     kept: Vec<Obj>,
+    dropped: usize,
 }
 impl Part for Inputs {
     fn per_window() -> bool {
@@ -116,6 +119,7 @@ impl Part for Inputs {
         self.kept
             .iter()
             .chain(&self.object)
+            .chain(&self.map)
             .for_each(|&o| m.object(o));
     }
     fn nodes(&self) -> Vec<NodeId> {
@@ -156,6 +160,16 @@ impl Inputs {
         }
     }
 }
+/// Another document is in the window, with another clock.
+pub fn renew(vm: &mut Vm) {
+    if page(vm).part_ref::<Inputs>().is_some() {
+        let i = inputs(vm);
+        i.over.clear();
+        i.down.clear();
+        i.kept.clear();
+        i.dropped = 0;
+    }
+}
 fn inputs(vm: &mut Vm) -> &mut Inputs {
     page(vm).part()
 }
@@ -167,16 +181,24 @@ pub fn begins(vm: &mut Vm, e: Obj) -> Option<Seen> {
     if !ev.trusted {
         return None;
     }
+    if ev.is(&crate::kinds::UI_EVENT) {
+        let at = ev.time();
+        super::frames::input(page(vm), at);
+    }
+    let ev = event::data(vm, e);
     let (atom, cancelable, start) = (ev.kind, ev.cancelable, ev.time());
     let name = vm.heap.atoms.text(atom);
     let kind = COUNTED.iter().find(|&&k| *k == *name)?;
     let r = vm.realm_of(e);
     vm.in_realm(r, |vm| {
-        let began = page(vm).time();
+        if matches!(*kind, "click" | "keydown" | "mousedown" | "pointerdown") {
+            super::shown::input(vm, false);
+        }
+        let began = super::now(page(vm));
         let of = belongs(vm, e, kind);
         Some(Seen {
             kind,
-            start: start.min(began),
+            start: super::own(page(vm), start).min(began),
             began,
             ended: began,
             took: 0.0,
@@ -239,9 +261,16 @@ fn belongs(vm: &mut Vm, e: Obj, kind: &str) -> u64 {
             of
         }
         "click" | "auxclick" => match id(vm) {
-            // It is the click of a key, or one that a label hands on.
+            // It is the click of a key.
             ..=-1 => inputs(vm).key,
-            id => inputs(vm).of_pointer(id),
+            id => {
+                let i = inputs(vm);
+                let of = i.of_pointer(id);
+                // A press has one click. That which a label hands on to its
+                // control is nothing that the person did.
+                i.pointers.retain(|p| p.0 != id);
+                of
+            }
         },
         _ => 0,
     }
@@ -255,7 +284,7 @@ fn number(vm: &mut Vm, e: Obj, name: &str) -> Option<f64> {
 pub fn ends(vm: &mut Vm, e: Obj, mut s: Seen, target: Value) {
     let r = vm.realm_of(e);
     vm.in_realm(r, |vm| {
-        s.ended = page(vm).time().max(s.began);
+        s.ended = super::now(page(vm)).max(s.began);
         s.target = crate::conv::as_node(vm, target);
         let id = match s.kind {
             "pointerdown" => number(vm, e, "pointerId").map(|n| n as i32),
@@ -265,7 +294,13 @@ pub fn ends(vm: &mut Vm, e: Obj, mut s: Seen, target: Value) {
         if let Some(k) = COUNTED.iter().position(|&k| k == s.kind) {
             i.counts.resize(COUNTED.len(), 0);
             i.counts[k] = i.counts[k].saturating_add(1);
+            let (n, map) = (i.counts[k], i.map);
+            if let Some(map) = map {
+                let name = vm.new_str(COUNTED[k]);
+                _ = sets::map_set(vm, map, name, Value::from_u32(n));
+            }
         }
+        let i = inputs(vm);
         match i.down.iter_mut().find(|d| Some(d.0) == id) {
             Some(d) => {
                 s.took = took(&s, s.ended);
@@ -289,7 +324,7 @@ fn took(s: &Seen, now: f64) -> f64 {
 }
 /// The page has had its turn since, and what these events changed can be seen.
 fn tell(vm: &mut Vm, _: Value) -> Res<()> {
-    let now = page(vm).time();
+    let now = super::now(page(vm));
     let i = inputs(vm);
     i.soon = false;
     let waits = i.down.iter().any(|d| d.1.is_some());
@@ -316,10 +351,14 @@ fn tell(vm: &mut Vm, _: Value) -> Res<()> {
 /// Tells the observers that want to hear of so slow an event.
 fn slow(vm: &mut Vm, s: &Seen) -> Res<()> {
     let mut made = None;
-    if s.took >= USUAL && inputs(vm).kept.len() < KEPT {
-        let o = make(vm, s, "event");
-        inputs(vm).kept.push(o);
-        made = Some(o);
+    if s.took >= USUAL {
+        if inputs(vm).kept.len() < KEPT {
+            let o = make(vm, s, "event");
+            inputs(vm).kept.push(o);
+            made = Some(o);
+        } else {
+            inputs(vm).dropped += 1;
+        }
     }
     for w in part(vm).observers.clone() {
         let wants = {
@@ -340,27 +379,21 @@ fn slow(vm: &mut Vm, s: &Seen) -> Res<()> {
 }
 fn make(vm: &mut Vm, s: &Seen, kind: &'static str) -> Obj {
     let target = wrap_or_null(vm, s.target);
-    let e = Entry {
-        kind,
-        name: Text::from(s.kind),
-        start: s.start,
-        duration: s.took,
-        detail: target,
-        trip: None,
-        timed: Some(Box::new(Timed {
-            began: s.began,
-            ended: s.ended,
-            cancelable: s.cancelable,
-            of: s.of,
-            selector: s.target.map(|n| selector(vm, n)).unwrap_or_default(),
-        })),
-    };
+    let mut e = Entry::plain(kind, Text::from(s.kind), s.start, s.took);
+    e.detail = target;
+    e.timed = Some(Box::new(Timed {
+        began: s.began,
+        ended: s.ended,
+        cancelable: s.cancelable,
+        of: s.of,
+        selector: s.target.map(|n| selector(vm, n)).unwrap_or_default(),
+    }));
     let o = crate::idl::new_object(vm, &PERFORMANCE_EVENT_TIMING, e);
     vm.root(o.into());
     o
 }
 /// A short selector for an element, for whoever reads of it elsewhere.
-fn selector(vm: &mut Vm, n: NodeId) -> String {
+pub(super) fn selector(vm: &mut Vm, n: NodeId) -> String {
     let dom = &page(vm).dom;
     let Some(e) = dom.element(n) else {
         return String::new();
@@ -381,6 +414,9 @@ fn selector(vm: &mut Vm, n: NodeId) -> String {
 pub fn kept(vm: &mut Vm) -> Vec<Obj> {
     inputs(vm).kept.clone()
 }
+pub fn dropped(vm: &mut Vm) -> usize {
+    inputs(vm).dropped
+}
 /// From how many milliseconds on an observer hears of an event.
 pub fn least(asked: Option<f64>) -> f64 {
     asked.unwrap_or(USUAL).max(LEAST)
@@ -400,7 +436,7 @@ pub static PERFORMANCE_EVENT_TIMING: Interface = Interface {
     methods: &[op("toJSON", 0, |vm, c| {
         timed(vm, c)?;
         let own = PERFORMANCE_EVENT_TIMING.attrs.iter().map(|a| a.name);
-        let mut names = vec!["name", "entryType", "startTime", "duration"];
+        let mut names = vec!["name", "entryType", "startTime", "duration", "navigationId"];
         names.extend(own.filter(|&n| n != "target"));
         json(vm, c.this, &names)
     })],
@@ -466,12 +502,17 @@ fn count(vm: &mut Vm, c: &Call) -> Res<Option<u32>> {
 }
 fn map(vm: &mut Vm, c: &Call) -> Res<Obj> {
     this_single(vm, c, &EVENT_COUNTS)?;
+    // Who walks through them is to see what happens meanwhile.
+    if let Some(all) = inputs(vm).map {
+        return Ok(all);
+    }
     let all = sets::new_map(vm);
     vm.root(all.into());
     for (k, name) in COUNTED.iter().enumerate() {
         let (name, n) = (vm.new_str(name), inputs(vm).count(k));
         sets::map_set(vm, all, name, Value::from_u32(n))?;
     }
+    inputs(vm).map = Some(all);
     Ok(all)
 }
 fn walk(vm: &mut Vm, c: &Call, kind: IterKind) -> Res<Value> {

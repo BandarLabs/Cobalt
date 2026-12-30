@@ -45,6 +45,15 @@ fn over(did: Did) -> String {
 }
 
 #[test]
+fn revealing_a_password_never_copies_it_into_the_painted_page_preview() {
+    let mut f = open(control(Kind::Secret(Keys::Text)));
+    assert!(f.type_text("never in the picture"));
+    assert!(f.preview().is_none());
+    assert_eq!(press(&mut f, "fill-show"), Did::Changed);
+    assert!(f.preview().is_none());
+}
+
+#[test]
 fn a_password_is_seen_as_dots_but_for_the_letter_just_typed() {
     let mut f = open(control(Kind::Secret(Keys::Text)));
     type_keys(&mut f, 3);

@@ -3,6 +3,8 @@
 //!
 //! What is hidden and what is a block is told by the styles of the page.
 
+use crate::boxes::look::Case;
+use crate::cased::{self, Change, Tongue};
 use crate::conv;
 use crate::global::html_this;
 use crate::page::page;
@@ -36,19 +38,11 @@ struct Style {
     spaces: bool,
     lines: bool,
     case: Case,
+    kana: bool,
+    tongue: Tongue,
     /// In a `select` but not in one of its options, where text is not shown.
     loose: bool,
 }
-/// `text-transform`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Case {
-    AsIs,
-    Upper,
-    Lower,
-    Words,
-    Name,
-}
-
 /// Drawings hold parts that are only there to be used by others.
 fn is_drawn_text(dom: &Dom, n: NodeId) -> bool {
     dom.element(n).is_none_or(|e| {
@@ -96,19 +90,19 @@ fn style_of(vm: &mut Vm, n: NodeId, loose: bool) -> Style {
         spaces: matches!(&*space, "preserve" | "break-spaces"),
         lines: space.starts_with("preserve") && space != "preserve-spaces"
             || space == "break-spaces",
-        case: match &*case {
-            c if c.contains("uppercase") => Case::Upper,
-            c if c.contains("lowercase") => Case::Lower,
-            c if c.contains("capitalize") => Case::Words,
-            "math-auto" => Case::Name,
-            _ => Case::AsIs,
+        case: Case::read(&case),
+        kana: case.contains("full-size-kana"),
+        tongue: match &*case {
+            "none" => Tongue::Other,
+            _ => cased::tongue(vm, n),
         },
         loose,
     };
+    if page(vm).dom.is_html(n, &local_name!("select")) {
+        s.loose = !draws_itself(vm, n);
+    }
     let p = page(vm);
-    if p.dom.is_html(n, &local_name!("select")) {
-        s.loose = true;
-    } else if p.dom.is_html(n, &local_name!("option")) {
+    if p.dom.is_html(n, &local_name!("option")) {
         s.loose = false;
     }
     if !is_drawn_text(&p.dom, n) {
@@ -121,6 +115,10 @@ fn style_of(vm: &mut Vm, n: NodeId, loose: bool) -> Style {
         s.display = Display::None;
     }
     s
+}
+/// Whether a page draws a `select` itself, with what stands in its button.
+fn draws_itself(vm: &mut Vm, select: NodeId) -> bool {
+    crate::css::value(vm, select, "appearance") == "base-select"
 }
 /// What stands in the line like a letter, so that spaces beside it count.
 fn is_replaced(dom: &Dom, n: NodeId) -> bool {
@@ -181,17 +179,25 @@ impl Out {
             self.text.push_str(" ");
         }
     }
-    fn write(&mut self, t: &Text, s: Style) {
+    /// `inside` tells that it goes on within a word.
+    fn write(&mut self, t: &Text, s: Style, inside: bool) {
         let changed;
-        let t = if s.case == Case::AsIs {
+        let t = if s.case == Case::AsIs && !s.kana {
             t
         } else {
             let x = t.to_str();
             changed = Text::from(match s.case {
-                Case::Upper => x.to_uppercase(),
-                Case::Lower => x.to_lowercase(),
                 Case::Name => crate::boxes::leaning(&x).unwrap_or_else(|| x.to_string()),
-                _ => capitals(&x),
+                case => {
+                    let change = Change {
+                        case,
+                        kana: s.kana,
+                        tongue: s.tongue,
+                        inside,
+                        keeps: false,
+                    };
+                    change.of(&x).into_owned()
+                }
             });
             &changed
         };
@@ -234,21 +240,6 @@ impl Out {
         self.text.push_str(s);
         self.begun = false;
     }
-}
-
-/// Every word with a capital at its front.
-fn capitals(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut inside = false;
-    for c in s.chars() {
-        if c.is_alphanumeric() && !inside {
-            out.extend(c.to_uppercase());
-        } else {
-            out.push(c);
-        }
-        inside = c.is_alphanumeric() || (inside && matches!(c, '\'' | '\u{2019}'));
-    }
-    out
 }
 
 /// What is left to do once an element's insides are done.
@@ -400,7 +391,9 @@ fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
     let choice = [local_name!("select"), local_name!("option")];
     let near = std::iter::successors(dom.parent(top), |&n| dom.parent(n))
         .find(|&n| choice.iter().any(|c| dom.is_html(n, c)));
-    let loose = near.is_some_and(|n| dom.is_html(n, &choice[0]));
+    // One that the page draws itself shows what stands in its button.
+    let near = near.filter(|&n| dom.is_html(n, &choice[0]));
+    let loose = near.is_some_and(|n| !draws_itself(vm, n));
     let own = match is_root {
         true => Style {
             display: Display::Block,
@@ -408,6 +401,8 @@ fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
             spaces: false,
             lines: false,
             case: Case::AsIs,
+            kana: false,
+            tongue: Tongue::Other,
             loose,
         },
         false => style_of(vm, top, loose),
@@ -451,9 +446,13 @@ fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
         match &dom.node(n).data {
             Data::Text(t) => {
                 let mut part = None;
+                let mut begun = false;
                 if let Some(c) = &mut cut {
                     let (from, to) = c.ends;
                     let start = if n == from.0 { from.1 as usize } else { 0 };
+                    begun = up.case == Case::Words
+                        && start > 0
+                        && cased::ends_inside(&t.slice(0, start.min(t.len())).to_str());
                     let end = if n == to.0 { to.1 as usize } else { t.len() };
                     part = Some(t.slice(start, end.max(start)));
                     if c.kept.is_none_or(|k| k.0 != parent) {
@@ -463,6 +462,14 @@ fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
                         part = Some(Text::new());
                     }
                 }
+                let is_cut = cut.as_ref().is_some_and(|c| {
+                    let from = c.ends.0;
+                    from.0 == n && from.1 > 0
+                });
+                let inside = match up.case {
+                    Case::Words if !is_cut => cased::goes_on(vm, n),
+                    _ => begun,
+                };
                 let dom = &page(vm).dom;
                 let Data::Text(t) = &dom.node(n).data else {
                     continue;
@@ -473,7 +480,7 @@ fn text_of(vm: &mut Vm, top: NodeId, mut cut: Option<Cut>) -> Text {
                     Display::Table | Display::Row | Display::InlineTable
                 ) && t.units().all(is_space);
                 if up.visible && !in_table && !up.loose && !keeps_text(dom, parent) {
-                    out.write(t, up);
+                    out.write(t, up, inside);
                 }
                 if cut.as_ref().is_some_and(|c| c.ends.1 .0 == n) {
                     break;
@@ -543,7 +550,8 @@ fn keeps_text(dom: &Dom, n: NodeId) -> bool {
 }
 /// Whether an element shows nothing of what it holds.
 fn is_shut_inside(vm: &mut Vm, n: NodeId) -> bool {
-    crate::css::value(vm, n, "content-visibility") == "hidden"
+    crate::boxes::unseen::is_shut(page(vm), n)
+        || crate::css::value(vm, n, "content-visibility") == "hidden"
 }
 /// Elements whose insides are only shown when they themselves are not.
 fn skips_inside(dom: &Dom, n: NodeId) -> bool {
@@ -568,7 +576,10 @@ fn skips_inside(dom: &Dom, n: NodeId) -> bool {
 pub fn inner_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::layout::wait_for(vm, crate::layout::What::Styles)?;
     let n = html_this(vm, c)?;
-    let t = match crate::boxes::unseen::is_left_out(page(vm), n) {
+    // What one around it leaves out is not laid out, though it has styles.
+    let is_shut = crate::boxes::unseen::is_left_out(page(vm), n)
+        || !crate::css::is_shown(vm, n) && crate::css::cascade::would_show(vm, n);
+    let t = match is_shut {
         true => Text::default(),
         false => text(vm, n),
     };

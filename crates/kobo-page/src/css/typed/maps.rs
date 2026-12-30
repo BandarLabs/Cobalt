@@ -199,7 +199,7 @@ fn by_itself(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<String> {
     };
     let is_line = compute::is_line_width(name);
     if !(is_line || props::long(i).colored() || name.starts_with("min-"))
-        && !matches!(name, "transform" | "line-height")
+        && !matches!(name, "transform" | "line-height" | "animation-duration")
     {
         return computed(vm, k, name);
     }
@@ -215,6 +215,7 @@ fn by_itself(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<String> {
             }
         }
         "color" => {}
+        "animation-duration" if given.contains("auto") => return Some(given.to_string()),
         _ if matches!(&*given, "auto" | "currentcolor") => return Some(given.to_string()),
         _ => {}
     }

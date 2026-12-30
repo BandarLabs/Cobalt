@@ -13,6 +13,10 @@ const KEPT: [&str; 4] = [
     "referrer-policy",
     TYPE,
 ];
+/// What a server asks to be done now that its page is here. A copy that is shown
+/// later must not have it done again, or whoever goes back to a page would lose
+/// what its site has kept since.
+const ONCE: &str = "clear-site-data";
 /// Only for the encoding in it, as Browse sees for itself what a page is.
 const TYPE: &str = "content-type";
 const MARK: &str = "<!--cobalt-rules ";
@@ -26,9 +30,14 @@ pub(crate) type Rules = Vec<(String, String)>;
 pub(crate) fn among(headers: &[(String, String)]) -> Rules {
     let counts = |(name, value): &&(String, String)| {
         let name = name.to_ascii_lowercase();
-        KEPT.contains(&&*name) && (name != TYPE || value.to_ascii_lowercase().contains("charset="))
+        name == ONCE
+            || KEPT.contains(&&*name)
+                && (name != TYPE || value.to_ascii_lowercase().contains("charset="))
     };
     headers.iter().filter(counts).cloned().collect()
+}
+fn lasts(header: &(String, String)) -> bool {
+    !header.0.eq_ignore_ascii_case(ONCE)
 }
 pub(crate) fn without_encoding(rules: &Rules) -> Rules {
     let stays = |h: &&(String, String)| !h.0.eq_ignore_ascii_case(TYPE);
@@ -46,7 +55,8 @@ pub(crate) fn encoding(rules: &Rules) -> Option<String> {
 /// and then the page must not be kept either.
 pub(crate) fn behind(page: &[u8], rules: &Rules) -> Option<Vec<u8>> {
     let mut out = page.to_vec();
-    if rules.is_empty() {
+    let mut rules = rules.iter().filter(|h| lasts(h)).peekable();
+    if rules.peek().is_none() {
         return Some(out);
     }
     let start = out.len();
@@ -90,7 +100,8 @@ pub(crate) fn of_kept(page: &[u8]) -> Rules {
     }
     let text = String::from_utf8_lossy(&text);
     let lines = text.lines().filter_map(|l| l.split_once(':'));
-    among(&lines.map(|(n, v)| (n.into(), v.into())).collect::<Vec<_>>())
+    let lines: Vec<_> = lines.map(|(n, v)| (n.into(), v.into())).collect();
+    among(&lines).into_iter().filter(lasts).collect()
 }
 
 #[cfg(test)]
@@ -112,6 +123,16 @@ mod tests {
         assert!(page.starts_with(b"<p>Hello</p><!--"));
         assert_eq!(of_kept(&page), rules);
         assert!(!String::from_utf8_lossy(&page).contains("made"));
+    }
+
+    #[test]
+    fn what_a_server_asks_for_once_is_not_asked_for_by_a_copy() {
+        let clear = ("Clear-Site-Data".to_owned(), "\"storage\"".to_owned());
+        let said = among(&[clear.clone()]);
+        assert_eq!(said, [clear]);
+        assert_eq!(behind(b"<p>", &said).as_deref(), Some(&b"<p>"[..]));
+        let made_up = b"<p><!--cobalt-rules clear%2dsite%2ddata:\"storage\"%0a-->";
+        assert!(of_kept(made_up).is_empty());
     }
 
     #[test]

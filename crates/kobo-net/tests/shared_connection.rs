@@ -675,6 +675,38 @@ fn an_exchange_shows_each_cookie_by_itself_and_follows_no_redirect() {
     );
 }
 
+#[test]
+fn of_requests_on_one_connection_only_the_first_took_time_to_open_it() {
+    let (_turn, _seen) = server();
+    let asking = Asking {
+        verb: Verb::Get,
+        headers: Vec::new(),
+        body: "",
+    };
+    let framed = asking.framed_with_way(None).unwrap();
+    let options = RequestOptions {
+        exchange: true,
+        ..RequestOptions::default()
+    };
+    for is_first in [true, false] {
+        let sent = Instant::now();
+        let answer = kobo_net::write_controlled(
+            WriteMethod::Post,
+            "https://localhost/plain/3",
+            framed.as_bytes(),
+            REQUEST_TYPE,
+            None,
+            &[],
+            1 << 20,
+            options,
+            &AtomicBool::new(false),
+        );
+        let told = Exchanged::told(&answer.unwrap(), sent).unwrap();
+        assert_eq!((told.line.is_some(), told.speaks), (is_first, Some("h2")));
+        assert!(told.asked < told.first && told.first <= told.last);
+    }
+}
+
 /// Its address was checked for less than an exchange asks.
 #[test]
 fn a_connection_whose_address_nobody_checked_is_not_shared_with_an_exchange() {

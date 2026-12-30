@@ -90,8 +90,15 @@ impl Fonts for Squares {
     }
     // What grows in a formula is drawn from files in every font, as nobody else
     // knows how large it comes out.
-    fn grown(&self, font: &Font, sign: char, upright: bool, size: f32) -> Option<Grown> {
-        self.book.as_ref()?.grown(font, sign, upright, size)
+    fn grown(
+        &self,
+        font: &Font,
+        sign: char,
+        upright: bool,
+        back: bool,
+        size: f32,
+    ) -> Option<Grown> {
+        self.book.as_ref()?.grown(font, sign, upright, back, size)
     }
     fn formula(&self, font: &Font) -> Option<Shares> {
         // The squares say how letters are raised and lowered, and no more.

@@ -246,6 +246,7 @@ mod tests {
             cut: (i % 5 == 0).then(|| cut.clone()),
             shadow,
             smooth: true,
+            filter: None,
         };
         c.draw(what, look);
     }

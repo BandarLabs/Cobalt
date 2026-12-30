@@ -28,6 +28,13 @@ fn served(worker: &str, files: &[File]) -> (World, LivePage) {
     w.urls();
     (w, p)
 }
+/// What was asked for since the last time, but for the script of the worker,
+/// which is looked for again after each page of a frame.
+fn asked_beside_the_worker(w: &World) -> Vec<String> {
+    let mut urls = w.urls();
+    urls.retain(|u| !u.ends_with("/w.js"));
+    urls
+}
 /// The value of a header of the last request to an address.
 fn said(w: &World, url: &str, name: &str) -> Option<String> {
     let asked = w.asked.borrow();
@@ -425,7 +432,7 @@ fn each_address_on_the_way_to_a_page_is_for_the_worker_that_has_it() {
         say(f.contentDocument.body.textContent, f.contentWindow.location.href)";
     let want = "c of #place https://example.com/c#place";
     assert_eq!(heard(&mut p, script), want);
-    assert_eq!(w.urls(), ["https://example.com/b"]);
+    assert_eq!(asked_beside_the_worker(&w), ["https://example.com/b"]);
 }
 #[test]
 fn a_worker_is_there_for_the_next_page_and_goes_when_it_is_taken_back() {
@@ -539,4 +546,190 @@ fn a_worker_of_a_frame_from_elsewhere_has_no_cookies_as_the_frame_has_none() {
     let script = "const f = document.createElement('iframe'); f.src = 'https://example.org/in';
         document.body.append(f); say((await new Promise(y => onmessage = y)).data)";
     assert_eq!(heard(&mut p, script), "|SecurityError||object");
+}
+
+/// What a frame at an address shows, and how often the worker was asked.
+const SHOWN: &str = "const shown = async url => {
+        const f = document.createElement('iframe'); f.src = url;
+        await new Promise(y => { f.onload = y; document.body.append(f); });
+        return f.contentDocument.body.textContent; };
+    const read = async (url, how) => (await fetch(url, how)).text();";
+
+#[test]
+fn the_rules_of_a_worker_say_which_requests_do_without_it() {
+    let worker = "oninstall = e => { e.waitUntil(caches.open('a').then(c =>
+            c.put('/kept', new Response('kept', { headers: { 'content-type': 'text/html' } }))));
+            e.addRoutes([
+                { condition: { urlPattern: '/*.txt', requestMethod: 'get' }, source: 'network' },
+                { condition: { urlPattern: new URLPattern({ pathname: '/kept' }) }, source: 'cache' },
+                { condition: { or: [{ urlPattern: '/b' }, { not: { requestMode: 'cors' } }] },
+                    source: { cacheName: 'none' } }]); };
+        onfetch = e => e.respondWith(new Response('worker'));";
+    let files = [
+        ("https://example.com/a.txt", TEXT, "network"),
+        ("https://example.com/b", TEXT, "network b"),
+    ];
+    let (w, mut p) = served(worker, &files);
+    let script = format!(
+        "{SHOWN} say(await read('/a.txt'), await read('/a.txt', {{ method: 'POST' }}));
+        say(await read('/kept'), await shown('/kept'), await read('/b'), await read('/c'))"
+    );
+    let want = "network worker; kept kept network b worker";
+    assert_eq!(heard(&mut p, &script), want);
+    let want = ["https://example.com/a.txt", "https://example.com/b"];
+    assert_eq!(asked_beside_the_worker(&w), want);
+}
+#[test]
+fn a_worker_that_does_not_listen_still_has_its_rules_on_the_next_page() {
+    let worker = "oninstall = e => { e.waitUntil(caches.open('a').then(c =>
+            c.put('/kept', new Response('kept'))));
+            e.addRoutes({ condition: { urlPattern: '/kept' }, source: 'cache' }); };";
+    let worker = leaked(format!("{CLAIMS}{worker}"));
+    let mut w = World::new(&[("https://example.com/w.js", JS, worker)]);
+    w.disk = Some(Disk::default());
+    let mut p = w.open(SITE);
+    let script = format!("{SERVED}{SHOWN} say(await read('/kept'))");
+    assert_eq!(heard(&mut p, &script), "kept");
+    drop(p);
+    let mut p = w.open(SITE);
+    let script = format!("{SHOWN} say(await read('/kept'))");
+    assert_eq!(heard(&mut p, &script), "kept");
+}
+#[test]
+fn rules_that_say_nothing_or_too_much_are_refused() {
+    let worker = "const all = [{ source: 'network' }, { condition: { requestMode: 'cors' } },
+            { condition: {}, source: 'network' },
+            { condition: { requestMethod: 'connect' }, source: 'network' },
+            { condition: { or: [], requestMode: 'cors' }, source: 'network' },
+            { condition: { urlPattern: '/a' }, source: 'fetch-event' },
+            { condition: { urlPattern: '/(a|b)' }, source: 'network' },
+            Array(1025).fill({ condition: { urlPattern: '/a' }, source: 'network' })];
+        let said = '', old;
+        oninstall = e => { old = e; e.waitUntil((async () => {
+            for (const r of all) said += await e.addRoutes(r).then(() => 1, x => x.name[0]);
+        })()); };
+        addEventListener('activate', e => e.waitUntil((async () => {
+            said += ' ' + await old.addRoutes(all[1]).catch(x => x.name);
+            await (await caches.open('a')).put('/said', new Response(said));
+        })()));";
+    // The worker may have ended since, and all that it knew is gone.
+    let (_, mut p) = served(worker, &[]);
+    let script = "say(await (await caches.match('/said')).text())";
+    assert_eq!(heard(&mut p, script), "TTTTTTTT InvalidStateError");
+}
+#[test]
+fn the_network_and_a_worker_can_be_asked_at_once() {
+    let worker = "oninstall = e => e.addRoutes({ condition: { urlPattern: '/*' },
+            source: 'race-network-and-fetch-handler' });
+        onfetch = e => { const u = e.request.url;
+            if (u.endsWith('quick')) e.respondWith(new Promise(() => {}));
+            if (u.endsWith('none')) e.respondWith(new Response('worker')); };";
+    let files = [
+        ("https://example.com/quick", TEXT, "network"),
+        ("https://example.com/silent", TEXT, "silent"),
+    ];
+    let (w, mut p) = served(worker, &files);
+    let script = format!(
+        "{SHOWN} say(await read('/quick'), await read('/none'), await read('/silent'),
+            (await fetch('/lost')).status)"
+    );
+    assert_eq!(heard(&mut p, &script), "network worker silent 404");
+    // None of them is sent twice.
+    assert_eq!(w.urls().len(), 4);
+}
+
+#[test]
+fn a_site_can_mend_a_worker_that_breaks_its_pages() {
+    let broken =
+        "onfetch = e => { if (e.request.mode == 'navigate') e.respondWith(Promise.reject(1)); }";
+    let (w, mut p) = served(broken, &[("https://example.com/page", HTML, "page")]);
+    let mended = leaked(format!("{CLAIMS} oninstall = () => skipWaiting();"));
+    w.files.borrow_mut()[0].2 = mended;
+    let script = format!(
+        "{SHOWN} const c = navigator.serviceWorker;
+        const next = new Promise(y => c.oncontrollerchange = y);
+        say(await shown('/page').catch(e => e.name)); await next; say(await shown('/page'))"
+    );
+    let said = heard(&mut p, &script);
+    assert!(said.ends_with("; page"), "{said}");
+}
+#[test]
+fn a_registration_that_ends_has_no_workers_when_they_hear_of_it() {
+    let (_, mut p) = served("onmessage = () => {}", &[]);
+    let script = "const other = await navigator.serviceWorker.register('/w.js', { scope: '/in/' });
+        const last = new Promise(y => { const v = other.installing || other.active;
+            v.addEventListener('statechange', () => v.state == 'redundant' && y('' + other.active)); });
+        await other.unregister(); say(await last)";
+    assert_eq!(heard(&mut p, script), "null");
+}
+
+#[test]
+fn a_worker_is_told_of_the_cookies_it_has_asked_for() {
+    let worker =
+        "const say = m => clients.matchAll().then(all => all.forEach(c => c.postMessage(m)));
+        const names = l => l.map(c => c.name + '=' + c.value).join('+');
+        oncookiechange = e => e.waitUntil(say(e.constructor.name + ' ' + names(e.changed)
+            + '/' + names(e.deleted)));";
+    let (_, mut p) = served(worker, &[]);
+    let script = "const c = navigator.serviceWorker; const { cookies } = await c.ready;
+        const got = []; let full;
+        c.onmessage = e => { got.push(e.data); if (got.length == 3) full(); };
+        const all = new Promise(y => full = y);
+        await cookies.subscribe([{ name: 'a' }, { url: '/in/' }, { name: 'a' }]);
+        say((await cookies.getSubscriptions()).map(s => s.name + ' ' + s.url).join());
+        for (const line of ['other=1', 'a=1; path=/', 'a=1; path=/', 'a=; max-age=0; path=/'])
+            document.cookie = line;
+        await all; say(got.join());
+        await cookies.unsubscribe([{ name: 'a' }]); say((await cookies.getSubscriptions()).length);
+        say(await cookies.subscribe([{ url: 'https://example.org/' }]).catch(e => e.name))";
+    let event = "ExtendableCookieChangeEvent";
+    let want = format!(
+        "a https://example.com/,undefined https://example.com/in/; {event} other=1/,\
+         {event} a=1/,{event} /a=undefined; 1; TypeError"
+    );
+    assert_eq!(heard(&mut p, script), want);
+}
+
+#[test]
+fn a_script_that_is_there_is_only_asked_for_if_it_is_another_one() {
+    let head = "200\ncontent-type: text/javascript\netag: \"one\"";
+    let w = World::new(&[("https://example.com/w.js", head, "onmessage = () => {}")]);
+    let mut p = w.open(SITE);
+    let script = "const r = await navigator.serviceWorker.register('/w.js');
+        await navigator.serviceWorker.ready; say('' + r.waiting)";
+    assert_eq!(heard(&mut p, script), "null");
+    let old = said(&w, "https://example.com/w.js", "if-none-match");
+    assert_eq!(old, None);
+    w.files.borrow_mut()[0] = ("https://example.com/w.js", "304", "");
+    let script = "const r = await navigator.serviceWorker.getRegistration();
+        await r.update(); say(r.installing, r.waiting, r.active.state)";
+    assert_eq!(heard(&mut p, script), "  activated");
+    let now = said(&w, "https://example.com/w.js", "if-none-match");
+    assert_eq!(now.as_deref(), Some("\"one\""));
+}
+#[test]
+fn a_site_that_clears_what_it_keeps_ends_its_workers_at_once() {
+    let worker = "onfetch = e => {
+        if (e.request.url.endsWith('/never')) e.respondWith(new Promise(() => {})); };";
+    let clears = "200\nclear-site-data: \"storage\"";
+    let files = [
+        ("https://example.com/clear", clears, ""),
+        (
+            "https://example.com/slow.js",
+            JS,
+            "oninstall = e => e.waitUntil(new Promise(() => {}));",
+        ),
+    ];
+    let (_, mut p) = served(worker, &files);
+    let script = "const w = navigator.serviceWorker, old = w.controller;
+        const over = v => new Promise(y => v.onstatechange = () => y(v.state));
+        const slow = (await w.register('/slow.js', {scope: '/slow/'})).installing;
+        const moved = new Promise(y => w.oncontrollerchange = () => y('moved'));
+        const all = [name(() => fetch('/never')), moved, over(old), over(slow)];
+        await fetch('/clear');
+        say((await w.getRegistrations()).length);
+        say(await Promise.all(all), String(w.controller));
+        say(await name(() => w.register('/w.js')));";
+    let want = "0; TypeError,moved,redundant,redundant null; fine";
+    assert_eq!(heard(&mut p, script), want);
 }

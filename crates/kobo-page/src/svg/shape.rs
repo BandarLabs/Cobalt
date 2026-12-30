@@ -10,7 +10,7 @@ use kobo_dom::{ns, Dom, NodeId};
 use kobo_js::Vm;
 use std::rc::Rc;
 
-type P = (f64, f64);
+pub type P = (f64, f64);
 
 /// The next number of a list and what follows it.
 pub fn number(s: &str) -> Option<(f64, &str)> {
@@ -132,6 +132,100 @@ pub fn functions(s: &str) -> Vec<Function> {
     }
 }
 
+/// A part of an ellipse: its middle, how far it reaches from there both ways,
+/// how it is turned, and where the part begins and how far it goes round.
+pub struct Round {
+    mid: P,
+    size: P,
+    turn: (f64, f64),
+    start: f64,
+    angle: f64,
+}
+/// The part of an ellipse that goes from one point to another, by the way of the
+/// standard from two ends to a middle and two angles. `None` for one that is a
+/// straight line. How it goes is the longer way round, and with rising angles.
+pub fn round(from: P, size: P, turn: f64, (large, sweep): (bool, bool), to: P) -> Option<Round> {
+    let (mut rx, mut ry) = (size.0.abs(), size.1.abs());
+    if rx == 0.0 || ry == 0.0 || from == to {
+        return None;
+    }
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let (dx, dy) = ((from.0 - to.0) / 2.0, (from.1 - to.1) / 2.0);
+    let (x, y) = (cos * dx + sin * dy, cos * dy - sin * dx);
+    let over = (x / rx).powi(2) + (y / ry).powi(2);
+    if over > 1.0 {
+        (rx, ry) = (rx * over.sqrt(), ry * over.sqrt());
+    }
+    let below = (rx * y).powi(2) + (ry * x).powi(2);
+    let k = (((rx * ry).powi(2) - below) / below).max(0.0).sqrt();
+    let k = if large == sweep { -k } else { k };
+    let (cx, cy) = (k * rx * y / ry, -k * ry * x / rx);
+    let mid = (from.0 + to.0) / 2.0 + cos * cx - sin * cy;
+    let mid = (mid, (from.1 + to.1) / 2.0 + sin * cx + cos * cy);
+    let start = ((y - cy) / ry).atan2((x - cx) / rx);
+    let mut angle = ((-y - cy) / ry).atan2((-x - cx) / rx) - start;
+    // One that is far longer than wide has its middle or its ends beyond all
+    // numbers, and looks like a line.
+    let is_near = |v: f64| v.abs() < 1e12;
+    if ![mid.0, mid.1, rx, ry].into_iter().all(is_near) || !angle.is_finite() {
+        return None;
+    }
+    let whole = std::f64::consts::TAU;
+    if sweep && angle < 0.0 {
+        angle += whole;
+    } else if !sweep && angle > 0.0 {
+        angle -= whole;
+    }
+    Some(Round {
+        mid,
+        size: (rx, ry),
+        turn: (sin, cos),
+        start,
+        angle,
+    })
+}
+impl Round {
+    /// The point at an angle.
+    fn at(&self, angle: f64) -> P {
+        let (s, c) = angle.sin_cos();
+        self.placed((c, s))
+    }
+    /// Where a point of the circle that has a radius of one comes to.
+    fn placed(&self, p: P) -> P {
+        let (sin, cos) = self.turn;
+        let (x, y) = (self.size.0 * p.0, self.size.1 * p.1);
+        (
+            self.mid.0 + cos * x - sin * y,
+            self.mid.1 + sin * x + cos * y,
+        )
+    }
+    /// Curves that look the same, none of them longer than a quarter: the two
+    /// control points of each and its end. The last one ends where it is told.
+    pub fn curves(&self, to: P) -> Vec<[P; 3]> {
+        let quarter = std::f64::consts::FRAC_PI_2 + 1e-3;
+        let many = (self.angle.abs() / quarter).ceil().clamp(1.0, 4.0) as usize;
+        let step = self.angle / many as f64;
+        let far = 4.0 / 3.0 * (step / 4.0).tan();
+        let mut out = Vec::with_capacity(many);
+        for i in 0..many {
+            let (a, b) = (step * i as f64, step * (i + 1) as f64);
+            let (s, c) = (self.start + a).sin_cos();
+            let (t, d) = (self.start + b).sin_cos();
+            let end = if i + 1 == many {
+                to
+            } else {
+                self.placed((d, t))
+            };
+            out.push([
+                self.placed((c - far * s, s + far * c)),
+                self.placed((d + far * t, t - far * d)),
+                end,
+            ]);
+        }
+        out
+    }
+}
+
 /// An outline as straight lines, curves cut into short ones. Each part starts
 /// anew somewhere.
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -151,12 +245,12 @@ impl Outline {
     fn go(&mut self, to: P) {
         self.0.push(vec![to]);
     }
-    fn line(&mut self, to: P) {
+    pub fn line(&mut self, to: P) {
         if let Some(part) = self.0.last_mut() {
             part.push(to);
         }
     }
-    fn curve(&mut self, a: P, b: P, c: P, d: P) {
+    pub fn curve(&mut self, a: P, b: P, c: P, d: P) {
         let long = apart(a, b) + apart(b, c) + apart(c, d);
         let steps = (long.sqrt() * 2.0).clamp(4.0, 64.0) as usize;
         for i in 1..=steps {
@@ -168,44 +262,13 @@ impl Outline {
         }
     }
     fn arc(&mut self, from: P, size: P, turn: f64, large: bool, sweep: bool, to: P) {
-        let (mut rx, mut ry) = (size.0.abs(), size.1.abs());
-        if rx == 0.0 || ry == 0.0 || from == to {
+        let Some(r) = round(from, size, turn, (large, sweep), to) else {
             return self.line(to);
-        }
-        // The standard's way from two ends to a middle and two angles.
-        let (sin, cos) = turn.to_radians().sin_cos();
-        let (dx, dy) = ((from.0 - to.0) / 2.0, (from.1 - to.1) / 2.0);
-        let (x, y) = (cos * dx + sin * dy, cos * dy - sin * dx);
-        let over = (x / rx).powi(2) + (y / ry).powi(2);
-        if over > 1.0 {
-            (rx, ry) = (rx * over.sqrt(), ry * over.sqrt());
-        }
-        let below = (rx * y).powi(2) + (ry * x).powi(2);
-        let k = (((rx * ry).powi(2) - below) / below).max(0.0).sqrt();
-        let k = if large == sweep { -k } else { k };
-        let (cx, cy) = (k * rx * y / ry, -k * ry * x / rx);
-        let mid = (from.0 + to.0) / 2.0 + cos * cx - sin * cy;
-        let mid = (mid, (from.1 + to.1) / 2.0 + sin * cx + cos * cy);
-        let start = ((y - cy) / ry).atan2((x - cx) / rx);
-        let mut angle = ((-y - cy) / ry).atan2((-x - cx) / rx) - start;
-        // One that is far longer than wide has its middle or its ends beyond all
-        // numbers, and looks like a line.
-        let is_near = |v: f64| v.abs() < 1e12;
-        if ![mid.0, mid.1, rx, ry].into_iter().all(is_near) || !angle.is_finite() {
-            return self.line(to);
-        }
-        let whole = std::f64::consts::TAU;
-        if sweep && angle < 0.0 {
-            angle += whole;
-        } else if !sweep && angle > 0.0 {
-            angle -= whole;
-        }
+        };
         // So short that the lines are as long as the arc, but for a thousandth.
-        let steps = (angle.abs() * 12.0).ceil().max(4.0) as usize;
+        let steps = (r.angle.abs() * 12.0).ceil().max(4.0) as usize;
         for i in 1..steps {
-            let (s, c) = (start + angle * i as f64 / steps as f64).sin_cos();
-            let (x, y) = (rx * c, ry * s);
-            self.line((mid.0 + cos * x - sin * y, mid.1 + sin * x + cos * y));
+            self.line(r.at(r.start + r.angle * i as f64 / steps as f64));
         }
         self.line(to);
     }
@@ -302,9 +365,15 @@ impl Outline {
     }
     /// The box around all points, moved by a matrix.
     pub fn around(&self, m: &M, into: &mut Option<[f64; 4]>) {
-        for p in self.0.iter().flatten() {
-            let [x, y, ..] = moved(m, [p.0, p.1, 0.0, 1.0]);
-            grow(into, x, y);
+        for (i, part) in self.0.iter().enumerate() {
+            // A move right after a move is as if the first had not been.
+            if part.len() == 1 && i + 1 < self.0.len() {
+                continue;
+            }
+            for p in part {
+                let [x, y, ..] = moved(m, [p.0, p.1, 0.0, 1.0]);
+                grow(into, x, y);
+            }
         }
     }
 
@@ -380,7 +449,7 @@ impl Outline {
     }
 }
 /// How many numbers follow the letter of a step.
-fn many(step: char) -> Option<usize> {
+pub fn many(step: char) -> Option<usize> {
     Some(match step.to_ascii_uppercase() {
         'M' | 'L' | 'T' => 2,
         'H' | 'V' => 1,
@@ -390,6 +459,43 @@ fn many(step: char) -> Option<usize> {
         'Z' => 0,
         _ => return None,
     })
+}
+/// A step of a path: its letter and the numbers after that.
+pub type Step = (char, [f64; 7]);
+/// The same steps with all points told from where the path begins to count.
+pub fn absolute(all: &[Step]) -> Vec<Step> {
+    let (mut at, mut start): (P, P) = Default::default();
+    let one = |&(letter, mut n): &Step| {
+        let kind = letter.to_ascii_uppercase();
+        let from = match letter.is_ascii_lowercase() {
+            true => at,
+            false => (0.0, 0.0),
+        };
+        match kind {
+            'H' => n[0] += from.0,
+            'V' => n[0] += from.1,
+            'A' => (n[5], n[6]) = (n[5] + from.0, n[6] + from.1),
+            _ => {
+                for p in n.chunks_exact_mut(2).take(many(kind).unwrap_or(0) / 2) {
+                    (p[0], p[1]) = (p[0] + from.0, p[1] + from.1);
+                }
+            }
+        }
+        at = match kind {
+            'H' => (n[0], at.1),
+            'V' => (at.0, n[0]),
+            'Z' => start,
+            _ => {
+                let end = many(kind).unwrap_or(2).max(2);
+                (n[end - 2], n[end - 1])
+            }
+        };
+        if kind == 'M' {
+            start = at;
+        }
+        (kind, n)
+    };
+    all.iter().map(one).collect()
 }
 /// The steps of a path, each with its letter, as far as they are right, and
 /// whether all of it is.
@@ -613,9 +719,35 @@ fn length_at(vm: &mut Vm, n: NodeId, attr: &str, depth: u32) -> Option<f64> {
     }
     let text = shown(vm, n, attr)?;
     let v = read_at(vm, n, attr, &text, depth)?;
-    // How large something is cannot be below nothing.
-    let is_size = matches!(attr, "r" | "rx" | "ry" | "width" | "height");
-    (v >= 0.0 || !is_size).then_some(v)
+    (v >= 0.0 || !is_size(attr)).then_some(v)
+}
+/// How long the side of a shape with sides is that a style leaves open or says
+/// as a share. `None` for any other element and for one that is not shown.
+pub fn used_side(vm: &mut Vm, n: NodeId, name: &str, said: &str) -> Option<f64> {
+    let e = page(vm).dom.element(n).filter(|e| e.name.ns == ns!(svg))?;
+    let is_image = &*e.name.local == "image";
+    if !is_image && !matches!(&*e.name.local, "rect" | "foreignObject") {
+        return None;
+    }
+    if !cascade::is_shown(vm, n) {
+        return None;
+    }
+    if said != "auto" {
+        return read(vm, n, name, said).map(|v| v.max(0.0));
+    }
+    if !is_image {
+        return Some(0.0);
+    }
+    let [_, _, w, h] = super::picture_at(vm, n);
+    Some(if name == "width" { w } else { h })
+}
+/// Whether an attribute says how large something is, which cannot be below
+/// nothing.
+pub fn is_size(attr: &str) -> bool {
+    matches!(
+        attr,
+        "r" | "rx" | "ry" | "width" | "height" | "markerWidth" | "markerHeight" | "textLength"
+    )
 }
 /// The width and height within a drawing. Without a layout, and without a word
 /// on it, it is as wide as the page and in proportion to its frame.
@@ -627,11 +759,11 @@ pub fn size_of(vm: &mut Vm, svg: NodeId) -> P {
 const DEEP: u32 = 32;
 fn size_within(vm: &mut Vm, svg: NodeId, depth: u32) -> P {
     if let Some(b) = crate::layout::element(page(vm), svg) {
-        if b.content.area() > 0.0 {
-            return (b.content.width, b.content.height);
-        }
-        if b.border.area() > 0.0 {
-            return (b.border.width, b.border.height);
+        let room = [b.content, b.border].into_iter().find(|r| r.area() > 0.0);
+        if let Some(r) = room {
+            // The box is as large as `zoom` makes it, but nothing in it is.
+            let zoom = super::zoom_of(vm, svg);
+            return (r.width / zoom, r.height / zoom);
         }
     }
     if depth > DEEP {
@@ -835,15 +967,31 @@ pub fn is_shape(dom: &Dom, n: NodeId) -> bool {
 pub fn view_around(vm: &mut Vm, n: NodeId) -> [f64; 2] {
     room_for(vm, n, 0).into()
 }
-/// The size that shares in the transform of an element are of.
-pub fn moving_room(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+/// The box that shares in the transform of an element are of, and that the
+/// place it turns about is in.
+pub fn moving_box(vm: &mut Vm, n: NodeId) -> Option<Rect> {
     page(vm).dom.element(n).filter(|e| e.name.ns == ns!(svg))?;
     let which = cascade::named(vm, (n, 0), "transform-box");
     if &*which == "view-box" {
-        return Some(room_for(vm, n, 0).into());
+        let (width, height) = room_for(vm, n, 0);
+        return Some(Rect::new(0.0, 0.0, width, height));
     }
     let r = bounds(vm, n)?;
-    Some([r.width, r.height])
+    let with_line = matches!(&*which, "stroke-box" | "border-box");
+    if !with_line || &*cascade::named(vm, (n, 0), "stroke") == "none" {
+        return Some(r);
+    }
+    let by = super::hit::line_width(vm, n) / 2.0;
+    Some(Rect::new(
+        r.x - by,
+        r.y - by,
+        r.width + 2.0 * by,
+        r.height + 2.0 * by,
+    ))
+}
+/// How large that box is.
+pub fn moving_room(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
+    moving_box(vm, n).map(|r| [r.width, r.height])
 }
 /// Whether an element of a drawing is one of those, or in one.
 pub fn is_apart(dom: &Dom, n: NodeId) -> bool {
@@ -938,12 +1086,18 @@ fn around_all(vm: &mut Vm, top: NodeId, with_lines: bool) -> Option<Rect> {
             "text" | "tspan" | "textPath" => super::text::cells(vm, n).around(&m, &mut all),
             "image" => {
                 let [x, y, w, h] = super::picture_at(vm, n);
+                if w <= 0.0 || h <= 0.0 {
+                    continue;
+                }
                 let corners = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
                 Outline(vec![corners]).around(&m, &mut all);
             }
             "foreignObject" => {
                 let mut at = |name: &str| length(vm, n, name).unwrap_or(0.0);
                 let (x, y, w, h) = (at("x"), at("y"), at("width"), at("height"));
+                if w <= 0.0 || h <= 0.0 {
+                    continue;
+                }
                 let corners = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
                 Outline(vec![corners]).around(&m, &mut all);
             }

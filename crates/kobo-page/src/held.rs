@@ -49,10 +49,18 @@ fn has_body(p: &Page, doc: NodeId) -> bool {
     p.dom.root_child(doc, &local_name!("body")).is_some()
 }
 /// Whether something has its place before the `body`.
-fn is_at_the_top(p: &Page, doc: NodeId, n: NodeId) -> bool {
+pub fn is_at_the_top(p: &Page, doc: NodeId, n: NodeId) -> bool {
     let root = p.dom.document_element(doc);
     let holder = p.dom.parent(n);
     holder.is_some() && (holder == root || holder == p.dom.root_child(doc, &local_name!("head")))
+}
+/// Whether something that counts only until the body begins has come too late
+/// for that.
+pub fn is_too_late(vm: &mut Vm, n: NodeId) -> bool {
+    let is_parsing = crate::css::sheets::is_parsing(vm);
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    has_body(p, doc) && !(is_parsing && is_at_the_top(p, doc, n))
 }
 /// A link, sheet or script came into the document or says something else now.
 pub fn look(vm: &mut Vm, n: NodeId) {
@@ -85,6 +93,15 @@ pub fn look(vm: &mut Vm, n: NodeId) {
     if holds && !things.contains(&n) {
         things.push(n);
     }
+}
+/// Whether nothing is drawn before the file of a sheet or script is there, as
+/// that is asked for. `by_parser` when the parser has made it one to wait for.
+pub fn would_hold(p: &Page, n: NodeId, by_parser: bool) -> bool {
+    let doc = p.dom.node(n).doc;
+    if p.document != Some(doc) || p.settled || has_body(p, doc) && !is_at_the_top(p, doc, n) {
+        return false;
+    }
+    by_parser || !has_body(p, doc) && says(p, n, "blocking", "render")
 }
 fn holds_as_script(p: &Page, n: NodeId, says_so: bool) -> bool {
     p.scripts.holds_parser(n) || says_so && p.scripts.waits_for(n)

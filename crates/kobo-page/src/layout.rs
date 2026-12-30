@@ -98,7 +98,9 @@ pub(crate) fn is_watched(p: &Page) -> bool {
         || crate::image::is_waiting(p)
         || crate::frame::is_waiting(p)
         || crate::boxes::is_watching_views(p)
+        || crate::css::decl::has_looked_at()
         || crate::boxes::remembered::is_any(p)
+        || crate::boxes::unseen::is_any(p)
         || crate::boxes::anchors::is_any(p)
         || crate::boxes::snap::is_any(p)
         || crate::driven::is_any(p)
@@ -154,7 +156,9 @@ pub fn refresh_for_script(vm: &mut Vm) {
         // This is one of several steps, and the next goes on with the styles.
         return;
     }
+    let from = crate::performance::is_timed(page(vm)).then(kobo_js::clock::now);
     crate::css::motion::look(vm);
+    crate::driven::catch_up(vm);
     let p = page(vm);
     let mut engine = p.part::<Boxes>().engine.take();
     match &mut engine {
@@ -162,6 +166,9 @@ pub fn refresh_for_script(vm: &mut Vm) {
         None => crate::boxes::refresh(vm),
     }
     page(vm).part::<Boxes>().engine = engine;
+    if let Some(from) = from {
+        crate::performance::laid(page(vm), kobo_js::clock::now() - from);
+    }
 }
 pub use crate::boxes::steps::{is_begun, step, wait_for, wait_no_more, What};
 /// Has the boxes brought up to date.
@@ -174,14 +181,23 @@ pub fn refresh(vm: &mut Vm) {
 /// The steps of a frame that look at boxes: after the callbacks of
 /// `requestAnimationFrame`, and before anything is drawn.
 pub fn in_frame(vm: &mut Vm, now: f64) -> Res<()> {
-    if !is_watched(page(vm)) {
+    // Which boxes leave their contents out while nobody is near is only known
+    // once the page was laid out.
+    let p = page(vm);
+    let is_first = p.options.glides && crate::boxes::is_new(p);
+    if !is_watched(p) && !is_first {
         return Ok(());
     }
-    if crate::boxes::giving_way(vm, refresh).is_none() {
+    let look = |vm: &mut Vm| {
+        refresh(vm);
+        crate::boxes::unseen::look_near(vm);
+    };
+    if crate::boxes::giving_way(vm, look).is_none() {
         // The next frame goes on with it.
         page(vm).tasks.draw();
         return Ok(());
     }
+    crate::boxes::unseen::tell(vm);
     crate::boxes::remembered::look(vm);
     crate::resize::look(vm)?;
     crate::boxes::anchors::drawn(page(vm));

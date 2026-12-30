@@ -68,6 +68,27 @@ fn only_scripts_with_the_word_of_the_day_run_when_a_page_has_one() {
 }
 
 #[test]
+fn rules_for_fetching_ahead_can_be_let_in_where_no_script_is() {
+    for (policy, rules) in [
+        ("'self'", false),
+        ("'unsafe-inline'", true),
+        ("'self' 'inline-speculation-rules'", true),
+    ] {
+        let mut p = page_with(&format!("script-src {policy}"), "<p id=p>x</p>");
+        let mut may = (false, false);
+        p.act(|vm| {
+            let doc = crate::page::page(vm).doc();
+            let n = crate::page::page(vm).dom.by_id(doc, &"p".into());
+            let n = n.expect("a paragraph");
+            may.0 = super::may_add_rules(vm, n, "{}", Some(1));
+            may.1 = super::may_run_at(vm, n, "{}", 1);
+            Ok(())
+        });
+        assert_eq!(may, (rules, policy == "'unsafe-inline'"), "{policy}");
+    }
+}
+
+#[test]
 fn a_script_is_known_by_its_digest() {
     // The digest of `told.push('known')`.
     let sum = crate::fetch::sha::sha256(b"told.push('known')");
@@ -165,6 +186,31 @@ fn an_empty_frame_is_no_way_around_the_rules() {
 }
 
 #[test]
+fn a_page_from_a_blob_or_from_its_address_has_the_rules_of_whoever_made_it() {
+    // A word of the day would be left to it as well, so its scripts are let run
+    // and what they ask for is not.
+    let body = "<script>var told = []; onmessage = e => told.push(e.data);
+         const text = \"<script>fetch('https://other.example/x').then(() => 'got', () => 'not')\
+.then(r => parent.postMessage(name + ' ' + r, '*'))<\\/script>\";
+         const add = (name, src) => { const f = document.createElement('iframe');
+             f.name = name; f.src = src; document.body.append(f) };
+         add('blob', URL.createObjectURL(new Blob([text], {type: 'text/html'})));
+         add('data', 'data:text/html,' + encodeURIComponent(text))</script>";
+    let mut p = page_with("script-src 'unsafe-inline'; connect-src 'none'", body);
+    p.run(Duration::from_secs(1));
+    let said = p.eval("told.sort().join()").expect("a script of ours");
+    assert_eq!(said, "blob not,data not");
+}
+
+#[test]
+fn an_object_without_an_address_is_told_of_where_none_may_be_there() {
+    let body = format!("{LISTENS}<object id=o type=application/x-thing></object>");
+    let mut p = page_with("script-src 'nonce-n1'; object-src 'none'", &body);
+    let said = told(&mut p);
+    assert!(said.contains("object-src||enforce"), "{said}");
+}
+
+#[test]
 fn a_page_says_who_may_show_it_in_a_frame() {
     let head = |lines: &[(&str, &str)]| crate::net::Head {
         headers: lines.iter().map(|l| (l.0.into(), l.1.into())).collect(),
@@ -172,11 +218,8 @@ fn a_page_says_who_may_show_it_in_a_frame() {
     };
     let may = |policy: &str, around: &[&str]| {
         let around: Vec<String> = around.iter().map(|a| a.to_string()).collect();
-        super::may_be_framed(
-            "https://bank.example/in",
-            &head(&[(super::HEADER, policy)]),
-            &around,
-        )
+        let head = head(&[(super::HEADER, policy)]);
+        super::framed("https://bank.example/in", &head, &around).0
     };
     assert_eq!(may("default-src 'none'", &["https://far.example"]), None);
     assert_eq!(

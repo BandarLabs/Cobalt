@@ -1,6 +1,7 @@
 //! Declarations: reading `name: value`, taking shorthands apart and putting
 //! them together again, and the block that holds them.
 
+use super::corners;
 use super::fill::{self, is_later};
 use super::grammar::{self, is_wide, plain, sound, Out, WIDE};
 use super::props::{self, How, Prop};
@@ -252,6 +253,9 @@ fn whole(g: &'static str, toks: &[Tok]) -> Option<Out> {
 /// What goes without saying is not said.
 fn tidy(i: u16, text: String) -> String {
     let name = props::long(i).name;
+    if name == "appearance" && text.starts_with("base") {
+        super::based::note();
+    }
     match name {
         "background-repeat" | "mask-repeat" => {
             let one = |l: &str| match l.trim() {
@@ -278,7 +282,10 @@ fn tidy(i: u16, text: String) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         }
-        "border-spacing" | "scroll-snap-align" | "border-image-repeat" => same_twice(&text),
+        "border-spacing"
+        | "scroll-snap-align"
+        | "border-image-repeat"
+        | "text-decoration-inset" => same_twice(&text),
         "border-image-outset" | "border-image-width" => sides(&words(&text)),
         "border-image-slice" => {
             let w = words(&text);
@@ -334,7 +341,6 @@ fn tidy(i: u16, text: String) -> String {
             all.join(", ")
         }
         "font-style" if text == "oblique 0deg" => "normal".into(),
-        "font-style" if text == "oblique 14deg" => "oblique".into(),
         "font-feature-settings" => switches(&text),
         "font-size-adjust" => match text.strip_prefix("ex-height ") {
             Some(t) => t.into(),
@@ -366,6 +372,8 @@ fn tidy(i: u16, text: String) -> String {
             None => text,
         },
         "text-emphasis-position" => text.trim_end_matches(" right").into(),
+        // Lines that are to be alike have to wrap, whether or not that is said.
+        "flex-wrap" if text == "wrap balance" => "balance".into(),
         "grid-auto-flow" => match &*text {
             "row dense" => "dense".into(),
             _ => text,
@@ -381,9 +389,9 @@ fn tidy(i: u16, text: String) -> String {
             Some(sides) => format!("rect({})", words(&sides.replace(", ", " ")).join(", ")),
             None => text,
         },
-        "contain-intrinsic-width" | "contain-intrinsic-height" => text,
         "counter-increment" => counted(&text, "1"),
         "counter-reset" | "counter-set" => counted(&text, "0"),
+        "content" if text.contains("symbols(symbolic ") => without_the_usual(&text),
         "list-style-type" => text.replacen("symbols(symbolic ", "symbols(", 1),
         "text-justify" if text == "distribute" => "inter-character".into(),
         "text-orientation" if text == "sideways-right" => "sideways".into(),
@@ -401,12 +409,24 @@ fn tidy(i: u16, text: String) -> String {
             Some((a, b)) if a == b => a.into(),
             _ => text,
         },
-        "clip-path" | "offset-path" | "shape-outside" => shape(&text),
+        "clip-path" | "offset-path" | "shape-outside" | "object-view-box" => shape(name, &text),
         "overflow-x" | "overflow-y" if text == "overlay" => "auto".into(),
+        "content-visibility" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
+            if text.starts_with("auto") {
+                LOOKED_AT.with(|t| t.set(true));
+            }
+            text
+        }
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             grid_line(text)
         }
         "scroll-snap-type" => text.trim_end_matches(" proximity").into(),
+        "scroll-marker-group" | "scroll-target-group" => {
+            if text != "none" {
+                super::steers::begin();
+            }
+            text
+        }
         _ if text == "first baseline" => "baseline".into(),
         _ => text,
     }
@@ -473,7 +493,7 @@ fn step(text: &str) -> String {
     all.join(" ")
 }
 /// A shape without what goes without saying in it.
-fn shape(text: &str) -> String {
+pub(super) fn shape(property: &str, text: &str) -> String {
     let mut all = words(text);
     for w in &mut all {
         let Some((name, args)) = w.split_once('(') else {
@@ -541,7 +561,12 @@ fn shape(text: &str) -> String {
         };
         *w = format!("{name}({short})");
     }
-    if all.len() > 1 && all.last().is_some_and(|w| w == "border-box") {
+    // The box that goes without saying.
+    let usual = match property {
+        "shape-outside" => "margin-box",
+        _ => "border-box",
+    };
+    if all.len() > 1 && all.last().is_some_and(|w| w == usual) {
         all.pop();
     }
     all.join(" ")
@@ -549,6 +574,26 @@ fn shape(text: &str) -> String {
 thread_local! {
     /// Whether any animation was said to go by something else than the clock.
     static TIMELINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether what a box is hangs on where it was, or how large, when the last
+    /// frame was made.
+    static LOOKED_AT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Reads ahead in the text of styles that nobody has asked for yet, since what
+/// a box was like in the first frame counts already.
+pub fn look_ahead(text: &str) -> bool {
+    let is_one = |(i, _): (usize, &str)| {
+        let rest = text.get(i..).unwrap_or_default();
+        rest.starts_with("contain-intrinsic") || rest.starts_with("content-visibility")
+    };
+    let is_any = text.match_indices("cont").any(is_one);
+    if is_any {
+        LOOKED_AT.with(|t| t.set(true));
+    }
+    is_any
+}
+/// Whether frames may have to look where boxes are and how large.
+pub fn has_looked_at() -> bool {
+    LOOKED_AT.with(std::cell::Cell::get)
 }
 /// Whether frames may have to look for animations that go by scrolling.
 pub fn has_timelines() -> bool {
@@ -732,6 +777,8 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             let out = whole(g, toks)?;
             let mut all = given(&out);
             match props::short(s).name {
+                // That none is told is not said in so many words.
+                "vertical-align" if all.iter().any(|a| a.1 == "auto") => return None,
                 "marker" | "rule-break" => {
                     let v = all[0].1.clone();
                     all = longs.iter().map(|l| (*l, v.clone())).collect();
@@ -805,33 +852,12 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             )
         }
         How::Radius => {
-            let slash = toks.iter().position(|t| t.t == Token::Delim('/'));
-            let read = |toks: &[Tok]| -> Option<[String; 4]> {
-                let w = whole("<lp+>{1,4}", toks)?.words;
-                let get = |i: usize| match (i, w.len()) {
-                    (i, n) if i < n => w[i].clone(),
-                    (3, 2..) => w[1].clone(),
-                    _ => w[0].clone(),
-                };
-                Some([get(0), get(1), get(2), get(3)])
-            };
-            let across = read(&toks[..slash.unwrap_or(toks.len())])?;
-            let down = match slash {
-                Some(i) => read(&toks[i + 1..])?,
-                None => across.clone(),
-            };
-            Some(
-                (0..4)
-                    .map(|i| {
-                        let v = if across[i] == down[i] {
-                            across[i].clone()
-                        } else {
-                            format!("{} {}", across[i], down[i])
-                        };
-                        (longs[i], v)
-                    })
-                    .collect(),
-            )
+            let all = corners::radii(toks, longs.len())?;
+            Some(longs.iter().copied().zip(all).collect())
+        }
+        How::Corners => {
+            let all = corners::read(toks, longs.len() / 2)?;
+            Some(longs.iter().copied().zip(all).collect())
         }
         How::BorderImage => {
             let out = whole(
@@ -971,6 +997,7 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             Some(longs.iter().copied().zip(all).collect())
         }
         How::GridTemplate => grid_template(toks),
+        How::GridLanes => grid_lanes(toks),
         How::Grid => {
             if let Some(t) = grid_template(toks) {
                 return Some(t);
@@ -1040,9 +1067,68 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             let out = whole(g, toks)?;
             Some(given(&out))
         }
+        How::Clamp(is_old) => clamp(is_old, longs, toks),
         // Only the words that every property takes.
         How::All => None,
     }
+}
+/// How many lines are shown: so many, as many as there is room for, or both.
+fn clamp(is_old: bool, longs: &[u16], toks: &[Tok]) -> Option<Given> {
+    let three = |most: &str, mark: &str, how: &str| -> Given {
+        let all = [most, mark, how].map(String::from);
+        longs.iter().copied().zip(all).collect()
+    };
+    if matches!(toks, [t] if t.t.is_ident("none")) {
+        return Some(three("auto", "no-ellipsis", "normal"));
+    }
+    if is_old {
+        let said = whole("<integer1>", toks)?;
+        return Some(three(said.words.first()?, "ellipsis", "-webkit-legacy"));
+    }
+    let g = "<integer1> || auto || [ no-ellipsis | ellipsis | <string> ] || -webkit-legacy";
+    let said = whole(g, toks)?;
+    let (mut count, mut fits, mut mark, mut how) = (None, false, None, "collapse");
+    for w in &said.words {
+        match w.as_str() {
+            "auto" => fits = true,
+            "-webkit-legacy" => how = "-webkit-legacy",
+            w if w.ends_with("ellipsis") || w.starts_with(['"', '\'']) => mark = Some(w),
+            w => count = Some(w),
+        }
+    }
+    let most = match (count, fits) {
+        (Some(n), true) => format!("{n} auto"),
+        (Some(n), false) => n.to_string(),
+        (None, true) => "auto".into(),
+        (None, false) if mark.is_some() => "auto".into(),
+        _ => return None,
+    };
+    Some(three(&most, mark.unwrap_or("ellipsis"), how))
+}
+/// The other way round. Empty where the property has no words for it.
+fn clamp_text(is_old: bool, [most, mark, how]: [&str; 3]) -> String {
+    if (most, mark, how) == ("auto", "no-ellipsis", "normal") {
+        return "none".into();
+    }
+    if is_old {
+        let is_plain = mark == "ellipsis" && how == "-webkit-legacy" && !most.contains("auto");
+        return if is_plain { most.into() } else { String::new() };
+    }
+    let is_legacy = how == "-webkit-legacy";
+    if !is_legacy && how != "collapse" {
+        return String::new();
+    }
+    let mut out = Vec::new();
+    if !(is_legacy && most == "auto" && mark != "ellipsis") {
+        out.push(most);
+    }
+    if mark != "ellipsis" {
+        out.push(mark);
+    }
+    if is_legacy {
+        out.push(how);
+    }
+    out.join(" ")
 }
 /// How wide columns are and how many there are, in any order: `auto` may be
 /// meant for either. How high they are comes after a slash.
@@ -1213,6 +1299,25 @@ fn put_rules(v: &[&str]) -> Option<String> {
     }
     Some(out.join(", "))
 }
+/// Counters written with symbols, which are `symbolic` where nothing else is
+/// said. What stands in a string is left alone.
+fn without_the_usual(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut is_string, mut is_escaped) = (false, false);
+    for (i, c) in text.char_indices() {
+        out.push(c);
+        match c {
+            _ if is_escaped => is_escaped = false,
+            '\\' => is_escaped = true,
+            '"' => is_string = !is_string,
+            ' ' if !is_string && text[..i].ends_with("symbols(symbolic") => {
+                out.truncate(out.len() - "symbolic ".len());
+            }
+            _ => {}
+        }
+    }
+    out
+}
 /// Lists with one entry for every layer.
 /// Whether the shorthand for animations sets this back without a way to say it.
 fn is_reset_only(n: &str) -> bool {
@@ -1264,6 +1369,11 @@ fn layers(s: u16, g: &'static str, toks: &[Tok]) -> Option<Given> {
                         "background-origin"
                     }))
                 }
+                // What is painted on the border begins there, too.
+                "background-origin" if out.part(long.name).is_none() => out
+                    .part("background-clip")
+                    .filter(|t| t.contains("border-area"))
+                    .map(|_| "border-box"),
                 n => out.part(n),
             };
             if long.name == "background-color" && i + 1 < count {
@@ -1444,6 +1554,44 @@ fn grid_template(toks: &[Tok]) -> Option<Given> {
     ])
 }
 
+/// `grid-lanes`: tracks and names for them, which are those of the rows or of
+/// the columns by the way the lanes go. That is one string whichever way it is.
+fn grid_lanes(toks: &[Tok]) -> Option<Given> {
+    let o = whole(
+        "<'grid-template-columns'> || <'grid-template-areas'> || <'grid-lanes-direction'>",
+        toks,
+    )?;
+    let way = o.part("grid-lanes-direction").unwrap_or("column");
+    let tracks = o.part("grid-template-columns").unwrap_or("none");
+    let is_rows = way.starts_with("row");
+    let areas = match o.part("grid-template-areas") {
+        None => "none".into(),
+        Some("none") => return None,
+        Some(t) => {
+            let all = words(t);
+            let [one] = &all[..] else { return None };
+            match is_rows {
+                true => {
+                    let cells = one.trim_matches('"').split(' ');
+                    let rows: Vec<String> = cells.map(|c| format!("\"{c}\"")).collect();
+                    whole("<strings>", &value::tokens(&rows.join(" ")))?.text()
+                }
+                false => one.clone(),
+            }
+        }
+    };
+    let (columns, rows) = match is_rows {
+        true => ("none", tracks),
+        false => (tracks, "none"),
+    };
+    Some(vec![
+        (id("grid-template-columns"), columns.into()),
+        (id("grid-template-rows"), rows.into()),
+        (id("grid-template-areas"), areas),
+        (id("grid-lanes-direction"), way.into()),
+    ])
+}
+
 /// The value of a shorthand from those of its longhands, empty when it
 /// cannot say them.
 pub fn put_together(s: u16, vals: &[&Val]) -> String {
@@ -1541,12 +1689,15 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 let all: Vec<String> = starts.iter().zip(&ends).map(one).collect();
                 all.join(", ")
             }
+            "vertical-align" if (0..3).all(|i| v[i] == start(i)) => "baseline".into(),
             "text-box" => match (v[0], v[1]) {
                 ("none", "auto") => "normal".into(),
                 (trim, "auto") => trim.into(),
                 ("trim-both", edge) => edge.into(),
                 (trim, edge) => format!("{trim} {edge}"),
             },
+            // This sets it back and has no way to say anything else.
+            "columns" if v[3] != start(3) => String::new(),
             "columns" => {
                 let said = v[..2].iter().filter(|x| **x != "auto");
                 let mut out = said.copied().collect::<Vec<_>>().join(" ");
@@ -1597,16 +1748,8 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 _ => v[0].into(),
             }
         }
-        How::Radius => {
-            let all: Vec<Vec<String>> = v.iter().map(|x| words(x)).collect();
-            let across: Vec<String> = all.iter().map(|w| w[0].clone()).collect();
-            let down: Vec<String> = all.iter().map(|w| w[w.len() - 1].clone()).collect();
-            if across == down {
-                sides(&across)
-            } else {
-                format!("{} / {}", sides(&across), sides(&down))
-            }
-        }
+        How::Radius => corners::put_radii(&v),
+        How::Corners => corners::put(&v),
         How::BorderImage => {
             let mut out = Vec::new();
             if v[0] != start(0) {
@@ -1700,6 +1843,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
             v[..n].join(" / ")
         }
         How::GridTemplate => put_grid_template(&v),
+        How::GridLanes => put_grid_lanes(&v),
         How::Grid => {
             let auto = v[3] == start(3) && v[4] == start(4) && v[5] == start(5);
             if auto {
@@ -1757,6 +1901,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 }
             }
         }
+        How::Clamp(is_old) => clamp_text(is_old, [v[0], v[1], v[2]]),
         How::All => String::new(),
     }
 }
@@ -1835,7 +1980,12 @@ fn put_layers(s: u16, longs: &[u16], v: &[&str]) -> String {
                     w.push(get("background-attachment").into());
                 }
                 let (origin, clip) = (get(&p("origin")), get(&p("clip")));
-                if said(&p("origin")) || said(&p("clip")) {
+                let is_free = clip == "no-clip" && !said(&p("origin"));
+                if is_free || clip.contains("border-area") && origin == "border-box" {
+                    // The first of them is no box, so it says nothing of the
+                    // other, and what is painted on the border begins there.
+                    w.push(clip.into());
+                } else if said(&p("origin")) || said(&p("clip")) {
                     w.push(origin.into());
                     if clip != origin {
                         w.push(clip.into());
@@ -1966,6 +2116,32 @@ fn put_font(longs: &[u16], v: &[&str]) -> String {
         out.push(format!("/ {}", get("line-height")));
     }
     out.push(get("font-family").into());
+    out.join(" ")
+}
+/// Columns, rows, areas and the way the lanes go. Tracks the other way are not
+/// used in lanes, so there is nothing to say of them.
+fn put_grid_lanes(v: &[&str]) -> String {
+    let &[columns, rows, areas, way] = v else {
+        return String::new();
+    };
+    let is_rows = way.starts_with("row");
+    let mut out: Vec<String> = Vec::new();
+    if areas != "none" {
+        let all = words(areas);
+        match (is_rows, &all[..]) {
+            (false, [one]) => out.push(one.clone()),
+            (true, all) if all.iter().all(|a| !a.contains(' ')) => {
+                let cells: Vec<&str> = all.iter().map(|a| a.trim_matches('"')).collect();
+                out.push(format!("\"{}\"", cells.join(" ")));
+            }
+            _ => return String::new(),
+        }
+    }
+    let tracks = if is_rows { rows } else { columns };
+    if tracks != "none" {
+        out.push(tracks.into());
+    }
+    out.push(way.into());
     out.join(" ")
 }
 fn put_grid_template(v: &[&str]) -> String {
@@ -2216,7 +2392,7 @@ impl Holds {
                 let is_held = ["animation", "container"]
                     .iter()
                     .any(|h| name.starts_with(h));
-                !is_held || own.contains(&name)
+                !(is_held || name == "contain") || own.contains(&name)
             }
             Holds::Page => [
                 "margin",
@@ -2318,6 +2494,7 @@ fn descriptor(g: &'static str, src: &str, toks: &[Tok]) -> Option<Val> {
     let text = match text.strip_suffix(" portrait") {
         Some(t) => t.into(),
         None if g.contains("<feature-tag>") => switches(&text),
+        None if text == "oblique 0deg" => "normal".into(),
         None => text,
     };
     // Numbers that only make sense in their order.
@@ -2867,12 +3044,16 @@ mod tests {
             ("background", "url(\"a\"), rgb(1, 2, 3)"),
             ("font", "italic bold 12px / 1.5 Arial, sans-serif"),
             ("border-radius", "1px 2px / 3px"),
+            ("mask", "no-clip"),
+            ("mask", "content-box no-clip"),
             ("flex", "1 1 0%"),
             ("flex", "0 0 auto"),
             ("grid-area", "1 / 2 / span 3"),
             ("grid-area", "main"),
             ("grid-template", "[a] \"x y\" 10px [b] \"z z\" / 1fr 2fr"),
             ("grid", "auto-flow dense 10px / 1fr"),
+            ("grid-lanes", "\"a b\" 10px 20px row fill-reverse"),
+            ("grid-lanes", "repeat(auto-fill, 10px) column"),
             ("transition", "opacity 1s 2s, color 1s linear"),
             ("animation", "3s linear infinite spin"),
             ("list-style", "inside url(\"a\")"),
@@ -2891,6 +3072,23 @@ mod tests {
             assert_eq!(shown(n, v), v, "{n}");
         }
         assert_eq!(shown("clip", "rect(0 0 0 0)"), "rect(0px, 0px, 0px, 0px)");
+    }
+
+    #[test]
+    fn where_a_box_stands_on_its_line_is_told_in_three_parts() {
+        for (v, want) in [
+            ("0", "baseline"),
+            ("baseline 0", "baseline"),
+            ("first baseline", "first"),
+            ("super middle first", "first middle super"),
+            ("1em last", "last 1em"),
+            ("auto", ""),
+            ("sub super", ""),
+        ] {
+            assert_eq!(shown("vertical-align", v), want, "{v}");
+        }
+        let b = block(&[("baseline-source", "last"), ("vertical-align", "middle")]);
+        assert_eq!(b.text(), "vertical-align: middle;");
     }
 
     #[test]

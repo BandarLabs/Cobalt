@@ -55,6 +55,64 @@ fn one_view_passes_into_the_next_at_once_and_in_order() {
 }
 
 #[test]
+fn a_view_that_is_left_out_changes_the_page_all_the_same_and_in_turn() {
+    let script = "const a = document.startViewTransition(() => say('a')); \
+         a.skipTransition(); say(document.activeViewTransition); \
+         const b = document.startViewTransition(() => say('b')); \
+         const c = document.startViewTransition(() => say('c')); \
+         await a.ready.catch(e => say(e.name)); await b.ready.catch(e => say(e.name)); \
+         await a.finished; await c.ready; say('ready'); await c.finished; say('end');";
+    assert_eq!(told(script), "null AbortError AbortError a b c ready end");
+}
+
+#[test]
+fn the_pictures_of_two_views_have_styles_and_move_until_they_are_done() {
+    let script = "document.head.insertAdjacentHTML('beforeend', '<style>\
+         :root { view-transition-name: none } p { width: 50px; height: 20px; margin: 0; \
+         view-transition-name: it; view-transition-class: slow } p.on { width: 90px } \
+         ::view-transition-group(*.slow) { animation-duration: 40ms; color: red } \
+         ::view-transition-old(*):only-child { color: green } </style>'); \
+         const on = part => getComputedStyle(document.documentElement, '::view-transition' + part); \
+         const t = document.startViewTransition(() => { say(on('-old(it)').position); \
+         p.className = 'on' }); await t.ready; \
+         const all = document.getAnimations(); say(all.length); \
+         say(all.filter(a => a.effect.pseudoElement == '::view-transition-group(it)').length); \
+         say(on('-group(it)').animationName); say(on('-old(it)').animationDuration); \
+         say(on('-image-pair(it)').color.replaceAll(' ', '')); say(on('-new(it)').mixBlendMode); \
+         await t.finished; say(document.getAnimations().length);";
+    assert_eq!(
+        told(script),
+        "absolute 5 1 -ua-view-transition-group-anim-it 0.04s rgb(255,0,0) plus-lighter 0"
+    );
+}
+
+#[test]
+fn two_elements_with_one_name_cannot_pass_and_no_frame_comes_while_the_page_changes() {
+    let script = "const s = 'view-transition-name: same'; p.style = s; \
+         const other = document.body.appendChild(document.createElement('p')); other.append('x'); \
+         const t = document.startViewTransition(async () => { \
+         requestAnimationFrame(() => say('frame')); \
+         await new Promise(r => setTimeout(r, 60)); say('changed'); other.style = s }); \
+         t.updateCallbackDone.then(() => say('done')); \
+         await t.ready.catch(e => say(e.name)); await t.finished; \
+         await new Promise(r => requestAnimationFrame(r)); \
+         const u = document.startViewTransition(() => say('again')); \
+         await u.ready.catch(e => say(e.name)); await u.finished;";
+    assert_eq!(
+        told(script),
+        "changed done InvalidStateError frame InvalidStateError again"
+    );
+}
+
+#[test]
+fn what_a_view_is_about_is_a_set_of_words() {
+    let script = "const { types } = document.startViewTransition({ types: ['a', 1, 'a'] }); \
+         say(types instanceof ViewTransitionTypeSet); say([...types]); types.add('b').delete('1'); \
+         say(types.size); say(types.has('b')); types.forEach((v, k, s) => say(v + (s === types)));";
+    assert_eq!(told(script), "true a,1 2 true atrue btrue");
+}
+
+#[test]
 fn cookies_can_be_kept_and_found_by_name() {
     let script = "cookieStore.onchange = e => say('changed:' + e.changed.map(c => c.name) + \
          ' deleted:' + e.deleted.map(c => c.name)); \
@@ -218,6 +276,19 @@ fn what_the_server_said_with_the_page_can_be_asked_for() {
     assert_eq!(
         p.eval(script).unwrap_or_default(),
         "[{\"name\":\"cache\",\"duration\":0,\"description\":\"hit\"},\
-         {\"name\":\"app\",\"duration\":12,\"description\":\"\"}]autoplay,fullscreen,storage-access,sync-xhr"
+         {\"name\":\"app\",\"duration\":12,\"description\":\"\"}]autoplay,cross-origin-isolated,\
+         deferred-fetch,deferred-fetch-minimal,fullscreen,storage-access,sync-xhr"
     );
+}
+/// A small device has nothing to play it with, and its pages are to see that.
+#[cfg(not(feature = "sound"))]
+#[test]
+fn a_program_without_sound_has_no_interfaces_for_it() {
+    let net = Box::new(crate::net::Offline::new());
+    let mut p = crate::LivePage::new("https://example.org/", crate::Options::default(), net);
+    p.read("<!DOCTYPE html><body>");
+    p.end();
+    let script =
+        "[typeof AudioContext, typeof OfflineAudioContext, typeof AudioWorkletNode].join()";
+    assert_eq!(p.eval(script).unwrap(), "undefined,undefined,undefined");
 }

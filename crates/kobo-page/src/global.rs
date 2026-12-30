@@ -67,8 +67,17 @@ pub fn install(vm: &mut Vm) {
             rw("translate", translate, set_translate),
             rw("hidden", hidden, set_hidden),
             ro("accessKeyLabel", |vm, c| {
-                html_this(vm, c)?;
-                Ok(vm.new_str(""))
+                let n = html_this(vm, c)?;
+                let key = page(vm).dom.attr(n, &local_name!("accesskey"));
+                let key = key.map(kobo_dom::Text::to_str).unwrap_or_default();
+                let mut letters = key.chars();
+                let label = match (letters.next(), letters.next()) {
+                    (Some(c), None) if !c.is_whitespace() => {
+                        format!("Alt+Shift+{}", c.to_uppercase())
+                    }
+                    _ => String::new(),
+                };
+                Ok(vm.new_str(&label))
             }),
             rw("draggable", draggable, set_true_false).with(0),
             rw("spellcheck", spellcheck, set_true_false).with(1),
@@ -303,7 +312,9 @@ fn nearest<T>(dom: &Dom, n: NodeId, own: impl Fn(NodeId) -> Option<T>) -> Option
 fn translate(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = html_this(vm, c)?;
     let dom = &page(vm).dom;
-    let yes = nearest(dom, n, |n| {
+    // It is not asked of the host of what is in a shadow tree.
+    let mut way = std::iter::successors(Some(n), |&n| dom.parent_element(n));
+    let yes = way.find_map(|n| {
         let t = html_attr(dom, n, &local_name!("translate"))?;
         if t.is_empty() || t.eq_ignore_case("yes") {
             Some(true)

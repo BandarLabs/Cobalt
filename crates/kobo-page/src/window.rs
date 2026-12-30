@@ -52,7 +52,9 @@ static ATTRS: &[Attr] = &[
     })
     .replaceable(),
     ro("isSecureContext", |vm, _| Ok(Value::bool(is_secure(vm)))),
-    ro("crossOriginIsolated", |_, _| Ok(Value::FALSE)),
+    ro("crossOriginIsolated", |vm, _| {
+        Ok(Value::bool(crate::isolation::is_apart(vm)))
+    }),
     ro("originAgentCluster", |vm, _| {
         Ok(Value::bool(page(vm).origin.is_apart()))
     }),
@@ -96,6 +98,13 @@ static ATTRS: &[Attr] = &[
     rw("status", label, set_label).with(1),
     rw("opener", |vm, _| Ok(popup::opener(vm)), set_opener),
 ];
+/// Asks a person for something, for which the script that runs is not to blame.
+fn paused<T>(vm: &mut Vm, ask: impl FnOnce(&mut Vm) -> T) -> T {
+    let from = kobo_js::clock::now();
+    let out = ask(vm);
+    crate::performance::waited(page(vm), kobo_js::clock::now() - from);
+    out
+}
 static METHODS: &[Method] = &[
     op("alert", 0, |vm, c| {
         let v = c.arg(vm, 0);
@@ -105,17 +114,17 @@ static METHODS: &[Method] = &[
             vm.to_text(v)?.to_string()
         };
         crate::console::line(vm, &s);
-        shell(vm).alert(&s);
+        paused(vm, |vm| shell(vm).alert(&s));
         Ok(Value::UNDEFINED)
     }),
     op("confirm", 0, |vm, c| {
         let s = message(vm, c, 0)?;
-        Ok(Value::bool(shell(vm).confirm(&s)))
+        Ok(Value::bool(paused(vm, |vm| shell(vm).confirm(&s))))
     }),
     op("prompt", 0, |vm, c| {
         let s = message(vm, c, 0)?;
         let preset = message(vm, c, 1)?;
-        Ok(match shell(vm).prompt(&s, &preset) {
+        Ok(match paused(vm, |vm| shell(vm).prompt(&s, &preset)) {
             Some(s) => vm.new_str(&s),
             None => Value::NULL,
         })
@@ -134,6 +143,9 @@ static METHODS: &[Method] = &[
             popup::close_this(vm);
         }
         Ok(Value::UNDEFINED)
+    }),
+    op("requestResize", 0, |vm, _| {
+        crate::frame::sizing::ask(vm).map(|()| Value::UNDEFINED)
     }),
     op("stop", 0, |vm, _| {
         crate::fetch::load::stop_all(vm);
@@ -265,7 +277,7 @@ pub fn is_secure(vm: &mut Vm) -> bool {
     let p = page(vm);
     let mut doc = p.document;
     while let Some(d) = doc {
-        if !comes_safely(&windows::address_of(p, d)) {
+        if !comes_safely(&windows::address_of(p, d)) || crate::frame::popup::is_unsafe(p, d) {
             return false;
         }
         doc = crate::frame::around(p, d).map(|n| p.dom.node(n).doc);
@@ -315,8 +327,17 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
         ..Navigation::get(url)
     };
     crate::safe::lead(page(vm), from, None, &mut nav.url);
+    // The page that all of this began with is the one that leads there, and is
+    // named to where it leads, whichever window it borrows the function from.
+    let first = crate::rest::entry(vm).filter(|&r| vm.has_realm(r));
+    let by = first.filter(|&r| crate::windows::may_look(page(vm), from, r));
+    let by = by.unwrap_or(from);
     let own_window = matches!(goal, Goal::Other);
-    let alone = features.is_alone() || own_window && frame::contact::is_alone(page(vm), from);
+    let p = page(vm);
+    let alone = features.is_alone()
+        || own_window
+            && (frame::contact::is_alone(p, from)
+                || crate::blob::is_from_elsewhere(p, from, &nav.url));
     // A program that shows windows has nothing but the reader's own wish to go
     // by: a page that opens one by itself wants to show something nobody asked
     // for.
@@ -327,7 +348,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
     let apart = alone && page(vm).options.shows_windows;
     if matches!(goal, Goal::Other) && page(vm).options.popups && !apart {
         let to = Some(nav).filter(|_| !empty);
-        let n = popup::open(vm, from, to, &target, &features, alone);
+        let n = popup::open(vm, (from, by), to, &target, &features, alone);
         let window = n.filter(|_| !alone).and_then(|n| frame::window_of(vm, n));
         return Ok(window.unwrap_or(Value::NULL));
     }
@@ -347,7 +368,7 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
             if !alone && named {
                 popup::used_by(vm, n, from);
             }
-            frame::sent(vm, n, nav, from);
+            frame::sent(vm, n, nav, by);
         }
         // Where another window opens, if at all, is not for this page to know.
         Goal::Other => {
@@ -531,12 +552,12 @@ fn named_properties(vm: &mut Vm) -> Obj {
     o
 }
 
-/// Notes the functions that windows of other sites may call, before a script
-/// can put something else in their place.
+/// Notes the functions that windows of other sites may call, and the one that a
+/// document calls, before a script can put something else in their place.
 pub fn note_open(vm: &mut Vm) {
     let g = vm.global;
     let mut open = Vec::new();
-    for name in ["close", "focus", "blur", "postMessage"] {
+    for name in ["close", "focus", "blur", "postMessage", "open"] {
         let key = vm.intern(name);
         if let Some(f) = vm.own_data(g, key).and_then(Value::as_object) {
             open.push((key, f));

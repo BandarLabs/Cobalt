@@ -116,3 +116,29 @@ fn a_file_can_be_kept_in_a_database_and_is_found_again() {
         "true text",
     );
 }
+#[test]
+fn a_directory_moves_with_all_that_is_in_it_but_not_into_itself() {
+    says(
+        "const a = await top.getDirectoryHandle('a', { create: true });
+        const b = await top.getDirectoryHandle('b', { create: true });
+        const f = await put(a, 'f', 'text');
+        const id = await a.getUniqueId();
+        say(await name(a.move(b)), await list(top), await list(b), await list(a));
+        say(await read(await a.getFileHandle('f')), await name(f.getFile()));
+        say(await a.getUniqueId() === id, (await a.getUniqueId()).length);
+        say(await name(a.move(a)), await name(b.move(a, 'c')), await name(a.move('')));
+        say(await name(a.move(top, 'c')), a.name, await list(top));",
+        "fine directory:b directory:a file:f; text NotFoundError; false 36; \
+         InvalidModificationError InvalidModificationError TypeError; \
+         fine c directory:b,directory:c",
+    );
+}
+#[test]
+fn a_file_is_free_again_after_something_wrong_was_written() {
+    says(
+        "const f = await put(top, 'a', 'before');
+        const w = await f.createWritable({ mode: 'exclusive' });
+        say(await name(w.write({ type: 'write' })), await name(top.removeEntry('a')));",
+        "SyntaxError fine",
+    );
+}

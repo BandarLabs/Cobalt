@@ -790,6 +790,7 @@ mod tests {
                     shape: self.shape(),
                     blur: self.upto(6),
                     filter: [1.0; 4],
+                    tint: None,
                     through: false,
                 },
                 7 => Item::Line {
@@ -865,7 +866,7 @@ mod tests {
             stuck: true,
             color: !dice.is(3),
         };
-        let (mut last, mut painter, mut before) = (None::<Last>, Painter::new(), None);
+        let (mut last, mut painter, mut before) = (None::<Last>, on_paper(), None);
         let mut painted = 0;
         for step in 0..count {
             let gaps = gaps(&scene.items);
@@ -892,7 +893,7 @@ mod tests {
             }
             let now = Rc::new(scene.clone());
             let bands = Bands::of(&now);
-            let whole = Painter::new().paint(&now, &bands, &fonts, window);
+            let whole = on_paper().paint(&now, &bands, &fonts, window);
             painted += match &last {
                 Some(l) if l.is_like(&now, &window) => {
                     let rows = news(l, &now, &order(&now, &bands, &window));
@@ -932,6 +933,13 @@ mod tests {
         }
         painted as f32 / (count as f32 * 200.0)
     }
+    /// Fine lines and text take their color from what is behind them there, so
+    /// it is harder to paint a part as the whole is.
+    fn on_paper() -> Painter {
+        let mut painter = Painter::new();
+        painter.set_paper(true);
+        painter
+    }
     /// A page of three boxes, of which the middle one has this color.
     fn boxes(middle: Color) -> Rc<Scene> {
         let one = |y: f32, color| Item::Fill {
@@ -965,7 +973,7 @@ mod tests {
             stuck: true,
             color: false,
         };
-        let (mut last, mut painter) = (None, Painter::new());
+        let (mut last, mut painter) = (None, on_paper());
         let mut paint = |last: &mut Option<Last>, scene: &Rc<Scene>, window, is_over: bool| {
             let bands = Bands::of(scene);
             painter.paint_again(last, scene, &bands, &fonts, window, &|| is_over)
@@ -978,7 +986,7 @@ mod tests {
         assert_eq!(paint(&mut last, &boxes(red), window, false), Some(false));
         // Then all of it has to be painted once more.
         assert_eq!(paint(&mut last, &boxes(blue), window, false), Some(true));
-        let whole = Painter::new().paint(&boxes(blue), &Bands::of(&boxes(blue)), &fonts, window);
+        let whole = on_paper().paint(&boxes(blue), &Bands::of(&boxes(blue)), &fonts, window);
         assert!(last.as_ref().is_some_and(|l| l.pixels == whole));
         // One that nobody waits for leaves nothing half done behind.
         let larger = Window {
@@ -1002,7 +1010,7 @@ mod tests {
             stuck: true,
             color: true,
         };
-        let (mut last, mut painter) = (None, Painter::new());
+        let (mut last, mut painter) = (None, on_paper());
         for x in [10.0, 25.0, 40.0, 10.0] {
             let mut scene = boxes(Color([0, 0, 255, 255]));
             let Item::Fill { shape, .. } = &mut Rc::make_mut(&mut scene).items[1] else {
@@ -1014,7 +1022,7 @@ mod tests {
                 painter.paint_again(&mut last, &scene, &bands, &fonts, window, &|| false),
                 Some(true)
             );
-            let all = Painter::new().paint(&scene, &bands, &fonts, window);
+            let all = on_paper().paint(&scene, &bands, &fonts, window);
             assert!(last.as_ref().is_some_and(|l| l.pixels == all));
             assert_eq!(
                 painter.paint_again(&mut last, &scene, &bands, &fonts, window, &|| false),
@@ -1049,7 +1057,7 @@ mod tests {
         let mut scene = (*boxes(Color([255, 0, 0, 255]))).clone();
         // More than anybody would wait for, so that some of them are left out.
         scene.items.extend(vec![veil; 900]);
-        let (mut last, mut painter) = (None::<Last>, Painter::new());
+        let (mut last, mut painter) = (None::<Last>, on_paper());
         for middle in [90, 160, 230] {
             if let Item::Fill { brush, .. } = &mut scene.items[1] {
                 *brush = Brush::Solid(Color([middle, middle, middle, 255]));
@@ -1057,7 +1065,7 @@ mod tests {
             let now = Rc::new(scene.clone());
             let bands = Bands::of(&now);
             painter.paint_again(&mut last, &now, &bands, &fonts, window, &|| false);
-            let whole = Painter::new().paint(&now, &bands, &fonts, window);
+            let whole = on_paper().paint(&now, &bands, &fonts, window);
             assert!(last.as_ref().is_some_and(|l| l.pixels == whole));
             assert!(last.as_ref().is_some_and(|l| l.spent >= 0.25));
         }
@@ -1127,7 +1135,7 @@ mod tests {
         assert_eq!(parts.len(), 1, "{parts:?}");
         let [l, t, r, b] = parts[0];
         assert!(l >= 195 && r <= 250 && t >= 95 && b <= 115, "{parts:?}");
-        let (fonts, mut painter) = (FontBook::new(), Painter::new());
+        let (fonts, mut painter) = (FontBook::new(), on_paper());
         let whole = painter.paint(&new, &is, &fonts, window).data;
         let part = painter.paint_part(&new, &is, &fonts, window, parts[0]);
         let row = |y: i32| &whole[((y * 400 + l) * 3) as usize..((y * 400 + r) * 3) as usize];

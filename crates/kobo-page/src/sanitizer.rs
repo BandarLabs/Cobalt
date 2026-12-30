@@ -588,6 +588,28 @@ impl Config {
 /// A config that nobody changes any more, for the parser to ask.
 #[derive(Clone, Debug)]
 pub struct Rules(Rc<Config>);
+impl Rules {
+    /// The same rules, or none, without all that could run a script.
+    pub fn safe_within(around: Option<&Rules>) -> Rules {
+        let mut c = match around {
+            Some(r) => (*r.0).clone(),
+            None => Config::new(Raw::default(), true).expect("nothing contradicts itself"),
+        };
+        c.remove_unsafe();
+        Rules(Rc::new(c))
+    }
+}
+
+impl Rules {
+    /// Lets all through that cannot run a script, whoever reads it later.
+    pub fn harmless(vm: &mut Vm) -> Res<Rules> {
+        let mut config = Given::Raw(Box::default()).config(vm, true)?;
+        config.remove_unsafe();
+        // What is in it is markup to one reader and text to another.
+        config.remove_element((Namespace::from(HTML), LocalName::from("noscript")));
+        Ok(Rules(Rc::new(config)))
+    }
+}
 
 impl Filter for Rules {
     fn node(&self, data: &Data) -> Kept {

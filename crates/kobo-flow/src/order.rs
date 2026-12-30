@@ -3,7 +3,7 @@
 //! and each line is put in order once it is known what stands on it.
 
 use crate::lines::{Item, Line, Part, What};
-use crate::style::{Bidi, Mode};
+use crate::style::{Bidi, Len, Mode};
 use crate::text::Kind;
 use crate::{Flow, Id};
 use unicode_bidi::{BidiInfo, Level};
@@ -16,17 +16,37 @@ pub(crate) struct Levels {
     starts: Vec<u32>,
     all: Vec<Level>,
     base: Level,
+    /// Where paragraphs begin that go by their own letters, and which way each
+    /// of them goes.
+    each: Vec<(u32, Level)>,
 }
 impl Levels {
     pub fn start(&self, item: usize) -> u32 {
         self.starts[item]
     }
-    /// Whether the paragraph as a whole goes to the left.
-    pub fn is_leftward(&self) -> bool {
-        self.base.is_rtl()
+    /// Whether the paragraph of a line goes to the left as a whole.
+    pub fn is_leftward(&self, line: &Line) -> bool {
+        self.base_of(line).is_rtl()
+    }
+    fn base_of(&self, line: &Line) -> Level {
+        if self.each.len() < 2 {
+            return self.base;
+        }
+        let first = line.parts.iter().map(|p| p.at).min().unwrap_or(0);
+        let after = self.each.partition_point(|e| e.0 <= first);
+        let own = after.checked_sub(1).and_then(|i| self.each.get(i));
+        own.map_or(self.base, |e| e.1)
     }
     fn at(&self, at: u32) -> Level {
         self.all.get(at as usize).copied().unwrap_or(self.base)
+    }
+    /// The outermost direction in between two places.
+    fn between(&self, from: u32, to: u32) -> Option<Level> {
+        self.all
+            .get(from as usize..to as usize)?
+            .iter()
+            .min()
+            .copied()
     }
 }
 /// Letters that may turn the order of a text around.
@@ -67,10 +87,48 @@ fn marks(bidi: Bidi, leftward: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// What is left to be said of the levels in a paragraph once its letters have
+/// theirs. A tab goes the way of the paragraph whatever it stands in, with the
+/// white space before it. Signs that begin a direction or end one show nothing,
+/// and go with the letters that they are about.
+fn settle(all: &mut [Level], text: &str, range: std::ops::Range<usize>, base: Level) {
+    let Some(text) = text.get(range.clone()) else {
+        return;
+    };
+    if !text.contains([
+        '\t', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
+    ]) {
+        return;
+    }
+    // From the end, so that what comes after is known.
+    let (mut after, mut is_tab) = (base, false);
+    for (i, c) in text.char_indices().rev() {
+        let at = range.start + i;
+        let Some(own) = all.get_mut(at..at + c.len_utf8()) else {
+            return;
+        };
+        match c {
+            '\t' => {
+                is_tab = true;
+                own.fill(base);
+            }
+            ' ' if is_tab => own.fill(base),
+            '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}' => {
+                own.fill(after);
+                continue;
+            }
+            '\u{202c}' | '\u{2066}'..='\u{2069}' => continue,
+            _ => is_tab = false,
+        }
+        after = own.first().copied().unwrap_or(base);
+    }
+}
+
 impl Flow {
-    /// Nothing when all goes to the right, which is most of what there is. With
-    /// `by_text` the first letter that has a direction tells it for all.
-    pub(crate) fn levels(&mut self, items: &[Item], mode: Mode, by_text: bool) -> Option<Levels> {
+    /// Nothing when all goes to the right, which is most of what there is. The
+    /// box around it all may say that the first letter that has a direction
+    /// tells it for the rest, or that no letter has a say.
+    pub(crate) fn levels(&mut self, items: &[Item], mode: Mode, by: Bidi) -> Option<Levels> {
         let mut is_plain = !mode.reversed;
         for i in items {
             is_plain &= match i {
@@ -80,7 +138,15 @@ impl Flow {
                 },
                 Item::Open(id) => {
                     let look = &self.node(*id).look;
-                    look.bidi == Bidi::Normal || !look.mode.reversed
+                    // Its first edge is on the right even around letters that go
+                    // the usual way.
+                    let has_edges = || {
+                        let zero = |l: &Len| matches!(l, Len::Px(0.0));
+                        look.border != [0.0; 4]
+                            || !look.padding.iter().all(zero)
+                            || !look.margin.iter().all(zero)
+                    };
+                    !look.mode.reversed || look.bidi == Bidi::Normal && !has_edges()
                 }
                 _ => true,
             };
@@ -91,6 +157,12 @@ impl Flow {
         let mut text = String::new();
         let mut starts = Vec::with_capacity(items.len());
         let mut open: Vec<(&str, &str)> = Vec::new();
+        if matches!(by, Bidi::Override | Bidi::IsolateOverride) {
+            // It is set anew in each paragraph, like those of the boxes within.
+            let m = marks(Bidi::Override, mode.reversed);
+            text.push_str(m.0);
+            open.push(m);
+        }
         for i in items {
             starts.push(text.len() as u32);
             // Each paragraph begins anew, within the same boxes.
@@ -129,14 +201,30 @@ impl Flow {
             true => Level::rtl(),
             false => Level::ltr(),
         };
-        if by_text {
+        if by == Bidi::Plaintext {
             let info = BidiInfo::new(&text, None);
             let base = info.paragraphs.first().map_or(base, |p| p.level);
-            let all = info.levels;
-            return Some(Levels { starts, all, base });
+            let each = info.paragraphs.iter();
+            let each = each.map(|p| (p.range.start as u32, p.level)).collect();
+            let mut all = info.levels;
+            for p in &info.paragraphs {
+                settle(&mut all, &text, p.range.clone(), p.level);
+            }
+            return Some(Levels {
+                starts,
+                all,
+                base,
+                each,
+            });
         }
-        let all = BidiInfo::new(&text, Some(base)).levels;
-        Some(Levels { starts, all, base })
+        let mut all = BidiInfo::new(&text, Some(base)).levels;
+        settle(&mut all, &text, 0..text.len(), base);
+        Some(Levels {
+            starts,
+            all,
+            base,
+            each: Vec::new(),
+        })
     }
 
     /// Puts the parts of a line where they are seen, counted from the side
@@ -148,6 +236,7 @@ impl Flow {
         mode: Mode,
         whole: f32,
     ) -> Vec<Vec<[f32; 2]>> {
+        let base = levels.base_of(line);
         self.part_by_direction(line, levels);
         add_empty(line);
         // White space at the end stands where the line ends.
@@ -155,11 +244,11 @@ impl Flow {
             if !matches!(p.what, What::Space { .. } | What::Mark) {
                 break;
             }
-            p.level = levels.base.number();
+            p.level = base.number();
         }
-        let number = |p: &Part| Level::new(p.level).unwrap_or(levels.base);
+        let number = |p: &Part| Level::new(p.level).unwrap_or(base);
         let given: Vec<Level> = line.parts.iter().map(number).collect();
-        let mut order = BidiInfo::reorder_visual(&given);
+        let mut order = visual(&line.parts, &given, levels);
         if mode.reversed {
             order.reverse();
         }
@@ -342,6 +431,31 @@ impl Flow {
         out.push(to);
         out
     }
+}
+
+/// The order in which the parts are seen. What stands around an isolated text
+/// goes the way of the text outside of it, and keeps it apart from what is
+/// beside it even where both go the same way. No part of the line shows it, so
+/// it takes a place of its own for as long as the parts are put in order.
+fn visual(parts: &[Part], given: &[Level], levels: &Levels) -> Vec<usize> {
+    let mut all: Vec<Level> = Vec::with_capacity(given.len());
+    let mut of: Vec<Option<usize>> = Vec::with_capacity(given.len());
+    for (i, (part, level)) in parts.iter().zip(given).enumerate() {
+        if let Some((before, last)) = i
+            .checked_sub(1)
+            .and_then(|b| parts.get(b).zip(given.get(b)))
+        {
+            let least = levels.between(before.at, part.at);
+            if let Some(l) = least.filter(|l| l < last && l < level) {
+                all.push(l);
+                of.push(None);
+            }
+        }
+        all.push(*level);
+        of.push(Some(i));
+    }
+    let order = BidiInfo::reorder_visual(&all);
+    order.into_iter().filter_map(|i| of[i]).collect()
 }
 
 /// The boxes around a part, the innermost first.

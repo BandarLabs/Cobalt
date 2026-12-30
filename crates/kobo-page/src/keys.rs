@@ -125,6 +125,11 @@ pub static CLONER: Cloner = Cloner {
         Ok(k.map(|k| Rc::new(k.0.clone()) as Packed))
     },
     unpack: |vm, p| match p.downcast_ref::<Raw>() {
+        // Whoever has no ciphers does not get a key by way of a message.
+        Some(_) if !crate::window::is_secure(vm) => {
+            let why = "Keys are only for pages that came safely.";
+            Err(crate::error::dom_error(vm, "DataCloneError", why))
+        }
         Some(k) => new_key(vm, k.clone()).map(Some),
         None => Ok(None),
     },

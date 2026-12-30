@@ -8,7 +8,7 @@
 
 use crate::boxes::{self, Boxes, Doc};
 use crate::css::cascade::{self, Key};
-use crate::page::page;
+use crate::page::{page, Page};
 use kobo_dom::NodeId;
 use kobo_flow::style::Look;
 use kobo_flow::{Fragment, Id, Kind, Place};
@@ -30,6 +30,11 @@ pub enum Source {
     /// The text that a control or a pseudo-element shows, which is no part of
     /// the tree. It is in the box of whatever shows it.
     Own(NodeId),
+    /// A button or a mark that scrolls something, or the group of the marks,
+    /// with its number among the boxes of the element. Below those numbers it is
+    /// the tick before an option or the arrow of a control to choose by, see
+    /// [`crate::boxes::EXTRAS`].
+    Part(NodeId, u8),
 }
 
 /// The mark beside an item of a list. It takes no room, so it is no box.
@@ -114,6 +119,11 @@ impl<'a> Shown<'a> {
     pub fn column_pieces(self, id: Id) -> Vec<[f32; 3]> {
         self.d.flow.column_pieces(id)
     }
+    /// The head and the foot of a table that are there again in other columns,
+    /// each with how far from its own place that is.
+    pub fn column_repeats(self, table: Id) -> &'a [(Id, [f32; 2])] {
+        self.d.flow.column_repeats(table)
+    }
     pub(crate) fn column_ancestor_piece(
         self,
         ancestor: Id,
@@ -122,20 +132,14 @@ impl<'a> Shown<'a> {
     ) -> Option<[f32; 3]> {
         self.d.flow.column_ancestor_piece(ancestor, child, index)
     }
-    /// The lines between the columns of a text, from its contents on.
-    pub fn between_columns(self, id: Id) -> &'a [[f32; 3]] {
-        self.d.flow.between_columns(id)
-    }
-    /// The gaps in a grid or a flexible box that lines are drawn in.
-    pub fn gaps(self, id: Id) -> &'a [kobo_flow::gaps::Gap] {
-        self.d.flow.gaps(id)
+    /// The gaps that lines are drawn in, for each piece of a box, and how far
+    /// that is moved.
+    pub fn gaps_in_pieces(self, id: Id) -> Vec<(Vec<kobo_flow::gaps::Gap>, [f32; 2])> {
+        self.d.flow.gaps_in_pieces(id)
     }
     /// What an `offset-path` does to a box, about its corner.
     pub fn along(self, id: Id) -> Option<crate::css::matrix::M> {
         self.boxes.along(self.d, id)
-    }
-    pub fn between_rows(self, id: Id) -> &'a [[f32; 3]] {
-        self.d.flow.between_rows(id)
     }
     /// What a sticky box holds on to.
     pub fn hold(self, id: Id) -> Option<crate::boxes::stick::Hold> {
@@ -145,8 +149,21 @@ impl<'a> Shown<'a> {
     pub fn stuck(self, id: Id, scrolled: impl Fn(Id) -> (f64, f64)) -> [f64; 2] {
         self.boxes.stuck(self.d, id, scrolled)
     }
+    /// The sticky boxes along lines that one is in.
+    pub fn sticky_around(self, id: Id) -> impl Iterator<Item = Id> + 'a {
+        crate::boxes::stick::in_lines_around(&self.d.flow, id)
+    }
     pub fn box_of(self, n: NodeId) -> Option<Id> {
         self.boxes.id(n)
+    }
+    /// The body, where the whole page is painted with its background.
+    pub fn giving_body(self, p: &Page, doc: NodeId) -> Option<NodeId> {
+        self.boxes.giving_body(p, doc)
+    }
+    /// Whether a box is not shown, with all that is in it, for the way it
+    /// stands to the box that it is placed by.
+    pub fn is_veiled(self, id: Id) -> bool {
+        self.boxes.is_veiled(self.d, id)
     }
     /// What is in a box, in the order of the page: elements, text and what
     /// the styles add. Those of a parent without a box stand in its place, and
@@ -154,9 +171,17 @@ impl<'a> Shown<'a> {
     pub fn kids(self, id: Id) -> &'a [Id] {
         self.d.flow.shown_kids(id)
     }
+    /// The same in the order they are painted in.
+    pub fn painted_kids(self, id: Id) -> std::borrow::Cow<'a, [Id]> {
+        self.d.flow.painted_kids(id)
+    }
     /// The boxes that the layout made for one itself.
     pub fn made(self, id: Id) -> &'a [Id] {
         self.d.flow.made(id)
+    }
+    /// Whether it stands in a drawing, which says where it is.
+    pub fn is_foreign(self, id: Id) -> bool {
+        self.d.is_foreign(id)
     }
     /// The box around one, [`PAGE`] for the outermost.
     pub fn parent(self, id: Id) -> Id {
@@ -175,6 +200,7 @@ impl<'a> Shown<'a> {
             3 => Source::Marker(n),
             4 => Source::Initial(n),
             9 => Source::Own(n),
+            5 | 6 | boxes::markers::GROUP.. => Source::Part(n, which),
             _ if matches!(self.d.flow.kind(id), Kind::Text(_)) => Source::Text(n),
             _ => Source::Element(n),
         })
@@ -192,7 +218,25 @@ impl<'a> Shown<'a> {
                 Source::Before(_) => "before",
                 Source::After(_) => "after",
                 Source::Initial(_) => "first-letter",
-                Source::Text(_) | Source::Marker(_) | Source::Own(_) => continue,
+                Source::Marker(_) => "marker",
+                Source::Part(_, i) if i < boxes::markers::GROUP => {
+                    boxes::EXTRAS[usize::from(i).saturating_sub(2).min(4)]
+                }
+                Source::Text(n) => {
+                    // An element without a box of its own still has a say in how
+                    // the text in it looks.
+                    let around = cascade::above(vm, (n, 0));
+                    if let Some(k) = around.filter(|k| !self.has_box(k.0, at)) {
+                        return Some(k);
+                    }
+                    continue;
+                }
+                Source::Own(_) => continue,
+                Source::Part(n, i) => {
+                    let which = self.boxes.which_of(n, i)?;
+                    let name = crate::css::steers::name_of(which);
+                    return Some((n, cascade::pseudo(vm, &Rc::new(name))));
+                }
             };
             let which = kobo_dom::select::PseudoElement {
                 name: which.into(),
@@ -202,6 +246,24 @@ impl<'a> Shown<'a> {
             return Some((n, cascade::pseudo(vm, &Rc::new(which))));
         }
         None
+    }
+    /// Whether the first box of an element or of a part of one around a text
+    /// is of this element.
+    fn has_box(self, n: NodeId, text: Id) -> bool {
+        let mut up = self.d.flow.above(text).filter_map(|i| self.source(i));
+        match up.next() {
+            Some(Source::Element(m)) => m == n,
+            // Parts of elements have styles of their own.
+            _ => true,
+        }
+    }
+    /// Whether a text stands right in an element that has no box, whose styles
+    /// it has all the same.
+    pub fn is_without_box_around(self, vm: &mut Vm, text: Id) -> bool {
+        let Some(Source::Text(n)) = self.source(text) else {
+            return false;
+        };
+        cascade::above(vm, (n, 0)).is_some_and(|k| !self.has_box(k.0, text))
     }
     /// What the layout knows of its style: font, alignment, how it is placed.
     pub fn look(self, id: Id) -> &'a Rc<Look> {
@@ -218,6 +280,10 @@ impl<'a> Shown<'a> {
     pub fn metrics(self, id: Id) -> kobo_flow::Metrics {
         self.d.flow.metrics(id)
     }
+    /// How far its letters stand below those around it.
+    pub fn lowered(self, id: Id) -> f32 {
+        self.d.flow.lowered(id)
+    }
     /// Its sizes and edges, and the box it is measured from.
     pub fn place(self, id: Id) -> &'a Place {
         self.d.flow.place(id)
@@ -232,6 +298,10 @@ impl<'a> Shown<'a> {
         let [x, y] = self.d.flow.origin(id);
         let [w, h] = self.d.flow.place(id).size;
         [x, y, w, h]
+    }
+    /// Whether it is the title that stands on the border of the box around it.
+    pub fn is_title(self, id: Id) -> bool {
+        self.d.flow.stands_on_border(id)
     }
     /// The pieces of a text, or of a box that runs along lines, one for each
     /// line or more. The first of a box has its edge at the start and the last
@@ -259,41 +329,92 @@ impl<'a> Shown<'a> {
     pub fn scrolled(self, n: NodeId) -> [f32; 2] {
         self.boxes.scrolled_by(n)
     }
+    /// Whether a box is an item of a list, with a mark beside it perhaps.
+    pub fn is_item(self, id: Id) -> bool {
+        use kobo_flow::style::Display::*;
+        match self.d.flow.look(id).display {
+            ListItem => true,
+            InlineBlock | FlowRoot => match self.source(id) {
+                Some(Source::Element(n)) => self.boxes.dress(n).is_some_and(|d| d.item),
+                Some(Source::Before(_) | Source::After(_)) => {
+                    self.d.made.get(&id).is_some_and(|d| d.item)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    /// What stands at the end of the last line in a block that does not show
+    /// all of them.
+    pub fn end_mark(self, id: Id) -> Option<&'a kobo_flow::EndMark> {
+        self.d.flow.end_mark(id)
+    }
+    /// Whether a box comes after the last line that is shown.
+    pub fn is_hidden(self, id: Id) -> bool {
+        self.d.flow.is_hidden(id)
+    }
     /// The mark beside an item of a list, if there is one.
     pub fn mark(self, vm: &mut Vm, id: Id) -> Option<Mark> {
-        let n = match self.source(id)? {
-            Source::Element(n) => n,
+        // What styles put before or after an element can be an item as well.
+        let (n, dress, own) = match self.source(id)? {
+            Source::Element(n) => (n, self.boxes.dress(n)?, self.d.signs.get(&n)),
+            Source::Before(n) | Source::After(n) => (n, &**self.d.made.get(&id)?, None),
             _ => return None,
         };
-        let dress = self.boxes.dress(n)?;
         let look = self.d.flow.look(id);
-        if look.display != kobo_flow::style::Display::ListItem || dress.list.inside {
+        // One with a title is a frame, whatever else it is called.
+        if !dress.item || look.framed || boxes::lists::is_inside(dress) {
             return None;
         }
-        let own = self.d.signs.get(&n);
         let (text, kind) = match own.map(|s| &s.says) {
             Some(boxes::lists::Says::Nothing) => return None,
             Some(boxes::lists::Says::Text(t)) => (t.clone(), "".into()),
             _ => {
                 let kind = dress.list.kind.clone();
                 // One without a sign is only an item because of its picture.
-                let text = boxes::lists::mark(vm, n, &kind);
+                let odd = match self.source(id)? {
+                    Source::Element(_) => self.d.numbers.as_ref().and_then(|all| all.get(&n)),
+                    _ => self.d.made_numbers.get(&id),
+                };
+                let text = match odd {
+                    Some(i) if boxes::lists::has_numbers(&kind) => {
+                        Some(boxes::lists::numbered(vm, n, &kind, *i))
+                    }
+                    _ => boxes::lists::mark(vm, n, &kind),
+                };
                 (text.unwrap_or_default(), kind)
             }
         };
         let place = self.d.flow.place(id);
         let [x, y] = self.d.flow.origin(id);
-        let base = self
-            .first_line(id)
-            .unwrap_or_else(|| y + place.border[0] + place.padding[0] + self.metrics(id).ascent);
-        let x = match look.mode.reversed {
-            true => x + place.size[0],
-            false => x,
+        let (vertical, reversed) = (look.mode.vertical, look.mode.reversed);
+        // Lines that go down stand beside each other.
+        let ([along, across], long) = match vertical {
+            true => ([y, x], place.size[1]),
+            false => ([x, y], place.size[0]),
+        };
+        let base = self.first_line(id).unwrap_or_else(|| {
+            let m = self.metrics(id);
+            match vertical {
+                true => across + place.border[3] + place.padding[3] + (m.ascent + m.descent) / 2.0,
+                false => across + place.border[0] + place.padding[0] + m.ascent,
+            }
+        });
+        let aside = self.d.flow.aside(id);
+        let along = match reversed {
+            true => along + long - aside,
+            false => along + aside,
         };
         Some(Mark {
             kind,
-            text,
-            at: [x, base],
+            text: match own {
+                Some(s) => s.dress.cased(&text, false).into_owned(),
+                None => text,
+            },
+            at: match vertical {
+                true => [base, along],
+                false => [along, base],
+            },
             look: own.map_or(&dress.text, |s| &s.dress.text).clone(),
         })
     }
@@ -472,7 +593,9 @@ pub(crate) mod tests {
             for (e.className of ['h', '']) all.push(high());
             return all.join() != 'true,true,true';
         }).join()";
-        assert_eq!(p.eval(script).unwrap(), "td,p");
+        // Neither words, nor what has no box, nor any part of a table can be as
+        // large as if it were empty.
+        assert_eq!(p.eval(script).unwrap(), "p");
     }
     #[test]
     fn an_item_without_a_line_is_as_high_as_its_mark() {
@@ -918,6 +1041,54 @@ pub(crate) mod tests {
         assert_eq!(high("a.firstChild.data = ''; a.className = ''"), before);
         assert_ne!(high("a.className = 'n'"), before);
     }
+    /// All that a page says, with the marks of its lists.
+    fn said(html: &str) -> Vec<String> {
+        let mut p = page_of(&format!(
+            "<!DOCTYPE html><style>body, ol, li {{ margin: 0; font: 10px/1 serif }}</style>{html}"
+        ));
+        let said = read(&mut p.vm, |vm, t| {
+            let d = t.page().unwrap();
+            let mut out = Vec::new();
+            let mut work = vec![d.root().unwrap()];
+            while let Some(i) = work.pop() {
+                let all = d.fragments(i);
+                let texts = all.iter().map(|f| d.text(i, f).trim().to_string());
+                out.extend(texts.filter(|t| !t.is_empty()));
+                out.extend(d.mark(vm, i).map(|m| m.text.trim().to_string()));
+                work.extend(d.kids(i).iter().rev());
+            }
+            out
+        });
+        said.unwrap()
+    }
+    #[test]
+    fn items_of_lists_are_numbered_by_a_counter_that_the_page_may_change() {
+        let all = said(
+            "<ol start=4><li>a<li style='counter-increment: list-item 5'>b
+             <li value=2>c<li hidden>d<li>e</ol>",
+        );
+        assert_eq!(all, ["4.", "a", "9.", "b", "2.", "c", "3.", "e"]);
+        let all = said("<ol reversed><li>a<li style='counter-increment: list-item -3'>b<li>c</ol>");
+        assert_eq!(all, ["5.", "a", "2.", "b", "1.", "c"]);
+        let all = said(
+            "<ol style='list-style-position: inside'><li>a<li style='counter-set: list-item 7'>b
+             <li>c</ol>",
+        );
+        assert_eq!(all, ["1.", "a", "7.", "b", "8.", "c"]);
+    }
+    #[test]
+    fn a_counter_that_goes_down_to_nothing_begins_where_what_follows_asks() {
+        let all = said(
+            "<style>div { counter-reset: reversed(c) } p { counter-increment: c -2; margin: 0 }
+             p::before { content: counter(c) }</style><div><p></p><p></p><p></p></div>",
+        );
+        assert_eq!(all, ["6", "4", "2"]);
+    }
+    #[test]
+    fn what_is_quoted_has_the_marks_of_the_language_around_it() {
+        let all = said("<p lang=fr><q lang=ja>a<q>b</q></q><p lang=de><q>c</q>");
+        assert_eq!(all, ["«", "a", "『", "b", "』", "»", "„", "c", "“"]);
+    }
     #[test]
     fn a_reader_finds_every_box_with_its_text_and_what_the_styles_add() {
         let mut p = page_of(
@@ -1023,6 +1194,26 @@ pub(crate) mod tests {
         // Margins stay within what keeps to itself.
         assert_eq!(size(""), "520x20");
         assert_eq!(size("content-visibility: auto"), "520x38");
+    }
+
+    #[test]
+    fn a_size_from_before_is_forgotten_once_nobody_asks_for_it() {
+        let mut p = page_of(
+            "<!DOCTYPE html><div id=d style='float: left; contain-intrinsic-size: auto 5px'>
+             <p style='width: 30px; height: 20px; margin: 0'></p></div><script>
+             const size = () => d.offsetWidth + 'x' + d.offsetHeight</script>",
+        );
+        p.run(std::time::Duration::from_millis(50));
+        let hidden = "d.style.contentVisibility = 'hidden'; size()";
+        assert_eq!(p.eval(hidden).unwrap(), "30x20");
+        // Along the lines it is as long as it was, whichever way they go.
+        let turned = "d.style.writingMode = 'vertical-rl'; size()";
+        assert_eq!(p.eval(turned).unwrap(), "20x30");
+        p.eval("d.style.writingMode = ''").unwrap();
+        let plain = "d.style.containIntrinsicSize = '5px'; size()";
+        assert_eq!(p.eval(plain).unwrap(), "5x5");
+        let again = "d.style.containIntrinsicSize = 'auto 5px'; size()";
+        assert_eq!(p.eval(again).unwrap(), "5x5");
     }
 
     #[test]

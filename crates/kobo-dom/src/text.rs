@@ -26,12 +26,18 @@ fn next_word_key<T: Copy + Into<u16>>(
     s: &[T],
     at: &mut usize,
 ) -> Option<(u64, std::ops::Range<usize>)> {
-    let space = |u: &T| is_space((*u).into());
-    let from = *at + s[*at..].iter().position(|u| !space(u))?;
-    let word = &s[from..];
-    let word = &word[..word.iter().position(space).unwrap_or(word.len())];
-    *at = from + word.len();
-    Some((loose_key(word.iter().map(|u| (*u).into())), from..*at))
+    let from = *at + s[*at..].iter().position(|u| !is_space((*u).into()))?;
+    // Hash while looking for the end. Keep the range in the original
+    // units for exact comparisons and step past the separator we found.
+    let mut to = from;
+    let word = s[from..]
+        .iter()
+        .map(|u| (*u).into())
+        .take_while(|&u| !is_space(u))
+        .inspect(|_| to += 1);
+    let key = loose_key(word);
+    *at = to + usize::from(to < s.len());
+    Some((key, from..to))
 }
 
 impl Default for Text {
@@ -335,6 +341,17 @@ mod tests {
                 .collect();
             assert_eq!(found, t.words());
         }
+    }
+
+    #[test]
+    fn keys_skip_separators_without_losing_the_next_word() {
+        let text = Text::Wide(vec![32, 9, 65, 32, 97, 10, 13, 0xd800, 11, 12]);
+        let a = Text::from("a").loose_key();
+        let last = Text::Wide(vec![0xd800, 11]).loose_key();
+        assert_eq!(
+            text.word_ranges().collect::<Vec<_>>(),
+            [(a, 2..3), (a, 4..5), (last, 7..9)]
+        );
     }
 
     #[test]

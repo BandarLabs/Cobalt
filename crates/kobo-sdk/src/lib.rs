@@ -40,6 +40,8 @@ pub use kobo_protocol::printed;
 pub use kobo_protocol::EXCHANGE_HEADER;
 pub use kobo_protocol::LARGE_ANSWER_HEADER;
 use kobo_protocol::MAX_TASK_BYTES_U32;
+/// The protocol that introduced text sweeps.
+pub use kobo_protocol::SWEEP_VERSION;
 pub use kobo_protocol::{
     is_valid_key, AppInfo, AppLinkState, AudioChapter, AudioDetail, AudioEntry, AudioPlaybackState,
     AudioSource, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Credential, DenyReason,
@@ -622,6 +624,8 @@ pub enum Command {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Context {
     commands: Vec<Command>,
+    /// A standalone context uses the current SDK.
+    protocol_version: Option<u8>,
     next_task: u32,
     in_flight: usize,
     /// Timers under way, where they take no place from other work.
@@ -735,6 +739,13 @@ impl Context {
     #[must_use]
     pub const fn metrics(&self) -> DisplayMetrics {
         self.metrics
+    }
+
+    /// Whether this session can ask the runtime to render part of a PDF page.
+    /// Earlier protocols can request a full page and crop it locally.
+    #[must_use]
+    pub fn supports_pdf_regions(&self) -> bool {
+        self.protocol_version.unwrap_or(kobo_protocol::VERSION) >= kobo_protocol::PDF_REGION_VERSION
     }
 
     /// Whether the reader's panel shows colour.
@@ -1685,21 +1696,19 @@ impl Context {
         // is reading. On the panel that looks like every tap being ignored.
         // Checked in debug builds only, so an application's own tests fail on
         // the screen that built it rather than a device session doing nothing.
-        debug_assert!(
-            kobo_protocol::encode(&kobo_protocol::Frame {
-                version: kobo_protocol::VERSION,
+        #[cfg(debug_assertions)]
+        {
+            let result = kobo_protocol::encode(&kobo_protocol::Frame {
+                version: self.protocol_version.unwrap_or(kobo_protocol::VERSION),
                 request_id: 1,
                 message: kobo_protocol::Message::SetScreen(screen.clone()),
-            })
-            .is_ok(),
-            "this screen cannot be sent to the runtime: {:?}",
-            kobo_protocol::encode(&kobo_protocol::Frame {
-                version: kobo_protocol::VERSION,
-                request_id: 1,
-                message: kobo_protocol::Message::SetScreen(screen.clone()),
-            })
-            .err()
-        );
+            });
+            debug_assert!(
+                result.is_ok(),
+                "this screen cannot be sent to the runtime: {:?}",
+                result.err()
+            );
+        }
         // The same idea one layer up: a character the installed face has no
         // glyph for is drawn as an empty box, which reads on the panel as a
         // broken renderer rather than as a missing character. Checked against
@@ -3424,6 +3433,17 @@ fn whole_seconds(duration: Duration) -> u32 {
 
 /// Application lifecycle driven by the embedding platform.
 pub trait KoboApp {
+    /// The wire format for this session. An app that must also run on
+    /// older readers can choose an earlier protocol if it uses only
+    /// commands and screen features available at that version.
+    #[must_use]
+    fn protocol_version() -> u8
+    where
+        Self: Sized,
+    {
+        kobo_protocol::VERSION
+    }
+
     fn on_start(&mut self, context: &mut Context);
     fn on_action(&mut self, context: &mut Context, action: ActionId);
 
@@ -3862,6 +3882,7 @@ impl<A: KoboApp> AppRunner<A> {
     pub fn context(&self) -> Context {
         Context {
             commands: Vec::new(),
+            protocol_version: Some(A::protocol_version()),
             next_task: self.next_task,
             in_flight: self.in_flight,
             timers: self.timers.clone(),
@@ -4240,19 +4261,7 @@ impl<A: KoboApp> AppRunner<A> {
         &mut self,
         callback: impl FnOnce(&mut A, &mut Context, &mut Option<Screen>),
     ) -> Vec<Command> {
-        let mut context = Context {
-            commands: Vec::new(),
-            next_task: self.next_task,
-            in_flight: self.in_flight,
-            timers: self.timers.clone(),
-            offers: self.offers,
-            metrics: self.metrics,
-            colour_panel: self.colour_panel,
-            retrying: Vec::new(),
-            sockets: self.lines.waiting(),
-            sockets_ending: self.sockets_ending(),
-            orders: Vec::new(),
-        };
+        let mut context = self.context();
         if let Some(task) = self.settled.take() {
             context.settle(task);
         }
@@ -4428,6 +4437,7 @@ impl From<StreamError> for ClientError {
 #[derive(Debug)]
 pub struct Client {
     stream: channel::Stream,
+    version: u8,
     /// The same connection, for reading.
     inbox: std::rc::Rc<std::cell::RefCell<inbox::Inbox>>,
     next_request: u32,
@@ -4459,11 +4469,19 @@ impl Client {
     ///
     /// Returns a protocol or stream error, or `UnexpectedMessage` when the peer
     /// does not identify itself as `kobod`.
-    pub fn from_stream(mut stream: channel::Stream, app_name: &str) -> Result<Self, ClientError> {
+    pub fn from_stream(stream: channel::Stream, app_name: &str) -> Result<Self, ClientError> {
+        Self::from_stream_at(stream, app_name, kobo_protocol::VERSION)
+    }
+
+    fn from_stream_at(
+        mut stream: channel::Stream,
+        app_name: &str,
+        version: u8,
+    ) -> Result<Self, ClientError> {
         kobo_protocol::write_to(
             &mut stream,
             &Frame {
-                version: kobo_protocol::VERSION,
+                version,
                 request_id: 1,
                 message: Message::Hello {
                     name: app_name.to_owned(),
@@ -4471,6 +4489,9 @@ impl Client {
             },
         )?;
         let response = kobo_protocol::read_from(&mut stream)?;
+        if response.version != version {
+            return Err(ClientError::UnexpectedMessage);
+        }
         let Message::Welcome {
             width,
             height,
@@ -4484,6 +4505,7 @@ impl Client {
         let inbox = inbox::Inbox::new(stream.try_clone().map_err(StreamError::from)?);
         Ok(Self {
             stream,
+            version,
             inbox,
             next_request: 2,
             simulator_callbacks: std::env::var("KOBO_SIM_CALLBACKS").as_deref() == Ok("1"),
@@ -4697,7 +4719,7 @@ impl Client {
         kobo_protocol::write_to(
             &mut self.stream,
             &Frame {
-                version: kobo_protocol::VERSION,
+                version: self.version,
                 request_id,
                 message,
             },
@@ -5852,31 +5874,54 @@ mod tests {
         assert_ne!(action_id("increment"), action_id("close"));
     }
 
+    fn welcome(version: u8, request_id: u32) -> Frame {
+        Frame {
+            version,
+            request_id,
+            message: Message::Welcome {
+                colour_panel: false,
+                width: 1072,
+                height: 1448,
+                pixels_per_inch: 300,
+                text_scale: kobo_ui::TextScale::Default,
+            },
+        }
+    }
+
+    #[test]
+    fn client_handshake_rejects_a_different_screen_format() {
+        let (client, mut daemon) = channel::pair().expect("socket pair");
+        kobo_protocol::write_to(&mut daemon, &welcome(kobo_protocol::VERSION, 1)).expect("welcome");
+        assert!(matches!(
+            Client::from_stream_at(client, "counter", SWEEP_VERSION),
+            Err(ClientError::UnexpectedMessage)
+        ));
+    }
+
     #[test]
     fn client_handshake_and_screen_delivery() {
+        check_client_delivery(kobo_protocol::VERSION);
+        check_client_delivery(SWEEP_VERSION);
+    }
+
+    fn check_client_delivery(version: u8) {
         let (client_stream, mut daemon_stream) = channel::pair().expect("socket pair");
         let daemon = thread::spawn(move || {
             let hello = kobo_protocol::read_from(&mut daemon_stream).expect("hello");
+            assert_eq!(hello.version, version);
             assert!(matches!(hello.message, Message::Hello { .. }));
-            kobo_protocol::write_to(
-                &mut daemon_stream,
-                &Frame {
-                    version: kobo_protocol::VERSION,
-                    request_id: hello.request_id,
-                    message: Message::Welcome {
-                        colour_panel: false,
-                        width: 1072,
-                        height: 1448,
-                        pixels_per_inch: 300,
-                        text_scale: kobo_ui::TextScale::Default,
-                    },
-                },
-            )
-            .expect("welcome");
+            kobo_protocol::write_to(&mut daemon_stream, &welcome(version, hello.request_id))
+                .expect("welcome");
             let screen = kobo_protocol::read_from(&mut daemon_stream).expect("screen");
+            assert_eq!(screen.version, version);
             assert!(matches!(screen.message, Message::SetScreen(_)));
         });
-        let mut client = Client::from_stream(client_stream, "counter").expect("connect");
+        let mut client = if version == kobo_protocol::VERSION {
+            Client::from_stream(client_stream, "counter")
+        } else {
+            Client::from_stream_at(client_stream, "counter", version)
+        }
+        .expect("connect");
         assert_eq!(client.metrics(), kobo_ui::CLARA_BW_METRICS);
         client
             .send_commands([Command::SetScreen(
@@ -5893,17 +5938,7 @@ mod tests {
             let hello = kobo_protocol::read_from(&mut daemon_stream).expect("hello");
             kobo_protocol::write_to(
                 &mut daemon_stream,
-                &Frame {
-                    version: kobo_protocol::VERSION,
-                    request_id: hello.request_id,
-                    message: Message::Welcome {
-                        colour_panel: false,
-                        width: 1072,
-                        height: 1448,
-                        pixels_per_inch: 300,
-                        text_scale: kobo_ui::TextScale::Default,
-                    },
-                },
+                &welcome(kobo_protocol::VERSION, hello.request_id),
             )
             .expect("welcome");
 
@@ -6836,7 +6871,8 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
     // screen that leaves its colour to the application gets this as it is
     // sent. See [`KoboApp::accent`].
     let accent = app.accent();
-    let mut client = Client::connect(socket, name)?;
+    let stream = channel::connect(socket).map_err(StreamError::from)?;
+    let mut client = Client::from_stream_at(stream, name, A::protocol_version())?;
     client.set_app_accent(accent);
     // The same typeface the runtime lays out with, so an application that
     // measures its own text agrees with what will actually be drawn. Failure

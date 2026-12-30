@@ -75,7 +75,7 @@ impl Page {
             + self.token_lists.len() * 32
             + self.holders_len() * 64
             + self.console.iter().map(|s| s.len() + 24).sum::<usize>()
-            + blobs.values().map(|b| 200 + b.0.weigh()).sum::<usize>()
+            + blobs.values().map(|b| 200 + b.data.weigh()).sum::<usize>()
             + parts(&self.parts)
             + parts(self.shared_parts())
             + windows.map(|w| WINDOW + parts(&w.parts)).sum::<usize>();

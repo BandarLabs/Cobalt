@@ -283,6 +283,37 @@ struct ServerProcessTests {
         }
     }
 
+    @Test("A known exit stays an exit while its last output drains")
+    func exitAtDeadline() async {
+        let wait = LineWait()
+        wait.ended(after: 0.1)
+        guard case .ended = await wait.outcome(within: 0) else {
+            Issue.record("The handoff timed out after the command had exited")
+            return
+        }
+    }
+
+    @Test("Either stream can close first and the last handoff line still wins")
+    func closingStreams() async {
+        let wait = LineWait()
+        wait.streamClosed()
+        wait.heard(Data((line + "\n").utf8))
+        wait.streamClosed()
+        guard case .line(let answer) = await wait.outcome(within: 0) else {
+            Issue.record("The final handoff was lost")
+            return
+        }
+        #expect(answer == line)
+
+        let empty = LineWait()
+        empty.streamClosed()
+        empty.streamClosed()
+        guard case .ended = await empty.outcome(within: 0) else {
+            Issue.record("The closed streams were mistaken for silence")
+            return
+        }
+    }
+
     @Test("A command that says nothing is given up on when the time allowed has passed")
     func silent() async {
         await #expect(throws: ServerProcess.Trouble.silent(seconds: 1)) {

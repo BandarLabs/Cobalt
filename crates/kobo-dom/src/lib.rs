@@ -5,6 +5,7 @@
 //! which is how the page reaches the part of Browse that lays it out.
 
 mod attributes;
+mod choosing;
 pub mod instruction;
 pub mod parse;
 mod patch;

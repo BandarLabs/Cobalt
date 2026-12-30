@@ -116,7 +116,16 @@ pub static INSTRUCTION: Interface = Interface {
     name: "ProcessingInstruction",
     parent: Some(&CHARACTER_DATA),
     make: Some((1, make_instruction)),
-    attrs: &[ro("target", instruction_target)],
+    attrs: &[
+        ro("target", instruction_target),
+        ro("sheet", |vm, c| {
+            let n = this_node(vm, c)?;
+            if !matches!(page(vm).dom.node(n).data, Data::Instruction(_)) {
+                return illegal_this(vm);
+            }
+            Ok(crate::css::sheets::sheet_of(vm, n))
+        }),
+    ],
     methods: &[
         op("hasAttributes", 0, pi_has_any),
         op("getAttributeNames", 0, pi_names),

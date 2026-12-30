@@ -72,15 +72,24 @@ impl Boxes {
             Pane::Window(doc) => {
                 let root = p.dom.document_element(doc)?;
                 let mut r = self.reach(p, root);
+                let flow = &self.docs.get(&doc)?.flow;
+                // Where a page goes to the left, or up, nothing lies the other way.
+                let back = flow.root().map_or([false; 2], |id| flow.goes_back(id));
                 if let Some(ui) = p.part_ref::<Ui>().filter(|_| doc == p.main_doc()) {
-                    r[2] = r[2].max(ui.page_size.0);
-                    r[3] = r[3].max(ui.page_size.1);
+                    let told = [ui.page_size.0, ui.page_size.1];
+                    for i in (0..2).filter(|i| !back[*i]) {
+                        r[i + 2] = r[i + 2].max(told[i]);
+                    }
                 }
-                let [w, h] = self.docs.get(&doc)?.flow.view().map(f64::from);
+                let [w, h] = flow.view().map(f64::from);
                 Some([
                     (r[0].min(0.0), (r[2] - w).max(0.0)),
                     (r[1].min(0.0), (r[3] - h).max(0.0)),
                 ])
+            }
+            Pane::Element(n) if self.is_line_field(p, n) => {
+                let most = f64::from(self.typed_beyond(p, n)?);
+                Some([(0.0, most), (0.0, 0.0)])
             }
             Pane::Element(n) => {
                 let look = self.dress(n)?.look.clone();
@@ -89,10 +98,17 @@ impl Boxes {
                 }
                 let r = self.reach(p, n);
                 let [_, _, w, h] = self.client(p, n);
-                Some([
+                let mut room = [
                     (r[0].min(0.0), (r[2] - w).max(0.0)),
                     (r[1].min(0.0), (r[3] - h).max(0.0)),
-                ])
+                ];
+                // One that scrolls one way only stays where it is the other way.
+                for (room, own) in room.iter_mut().zip(look.overflow) {
+                    if own == Overflow::Clip {
+                        *room = (0.0, 0.0);
+                    }
+                }
+                Some(room)
             }
         }
     }
@@ -199,7 +215,7 @@ pub(super) fn fitted(p: &mut Page, pane: Pane, to: (f64, f64)) -> Option<(f64, f
     Some((fit(to.0, x), fit(to.1, y)))
 }
 /// Has a pane scrolled so far.
-pub(super) fn put(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
+pub(crate) fn put(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
     let p = page(vm);
     let Some(to) = fitted(p, pane, to) else {
         return false;
@@ -221,6 +237,7 @@ pub(super) fn put(vm: &mut Vm, pane: Pane, to: (f64, f64)) -> bool {
         },
         Pane::Element(n) => n,
     };
+    crate::keeping::let_go_in(p, pane);
     let b = p.part::<Boxes>();
     if to == (0.0, 0.0) {
         b.scrolls.remove(&n);
@@ -290,7 +307,7 @@ impl Boxes {
             // What only scripts can scroll shows nobody that there is more.
             let says = |n: NodeId| self.dress(n).map(|d| d.overflow);
             let body = match pane {
-                Pane::Window(doc) => p.dom.body(doc),
+                Pane::Window(doc) => self.giving_body(p, doc),
                 Pane::Element(_) => None,
             };
             let own = says(n).filter(|o| body.is_none() || *o != [Overflow::Visible; 2]);
@@ -356,6 +373,9 @@ fn tell_one(vm: &mut Vm, n: NodeId, kind: &str) -> Res<()> {
         return Ok(());
     }
     let is_window = n == doc || p.dom.document_element(doc) == Some(n);
+    if is_window && kind == "scroll" {
+        crate::performance::scrolled(vm, doc);
+    }
     match is_window {
         true => fire(vm, Target::Node(doc), kind, BUBBLES)?,
         false => fire(vm, Target::Node(n), kind, QUIET)?,
@@ -500,9 +520,19 @@ pub fn into_view(
 ) {
     layout::refresh_for_script(vm);
     // What is in a drawing has its place there, and the drawing a box.
-    let Some(r) = crate::geometry::box_of(vm, n) else {
-        return;
-    };
+    if let Some(r) = crate::geometry::box_of(vm, n) {
+        rect_into_view(vm, n, r, [along, across], only_nearest, pace);
+    }
+}
+/// The same for a part of an element, such as some words in it.
+pub fn rect_into_view(
+    vm: &mut Vm,
+    n: NodeId,
+    r: Rect,
+    [along, across]: [Rest; 2],
+    only_nearest: bool,
+    pace: Pace,
+) {
     let p = page(vm);
     let Some(holder) = boxed(p, n) else {
         return;
@@ -559,13 +589,14 @@ pub fn boxed(p: &Page, n: NodeId) -> Option<NodeId> {
     let mut all = std::iter::once(n).chain(p.dom.ancestors(n));
     all.find(|&a| b.has_box(a))
 }
-fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
+/// What scrolls around an element in its own document, the nearest first.
+pub fn panes_around(p: &Page, n: NodeId) -> Vec<Pane> {
     let b = p.part_ref::<Boxes>();
     b.map_or(Vec::new(), |b| b.panes_around(p, n))
 }
 impl Boxes {
     /// What scrolls around an element in its own document, the nearest first.
-    pub(super) fn panes_around(&self, p: &Page, n: NodeId) -> Vec<Pane> {
+    pub(crate) fn panes_around(&self, p: &Page, n: NodeId) -> Vec<Pane> {
         let b = self;
         let mut panes = Vec::new();
         let doc = p.dom.node(n).doc;
@@ -662,7 +693,7 @@ pub fn stuck_at(p: &Page, pane: Pane, n: NodeId, axis: usize, to: f64) -> f64 {
     all.map(|id| b.stuck(d, id, |_| to)[axis]).sum()
 }
 /// Where one sees into an element: its padding box in the window.
-fn view_in(b: &Boxes, p: &Page, e: NodeId) -> Option<[f64; 4]> {
+pub(crate) fn view_in(b: &Boxes, p: &Page, e: NodeId) -> Option<[f64; 4]> {
     let o = b.border(p, e)?;
     let [l, t, w, h] = b.client(p, e);
     Some([o.x + l, o.y + t, w, h])
@@ -739,6 +770,54 @@ pub fn by_wheel(vm: &mut Vm, n: NodeId, by: (f64, f64)) {
         let part = |i: usize, by: f64| if goes[i] { by } else { 0.0 };
         snap::turned(vm, pane, (part(0, by.0), part(1, by.1)))
     });
+}
+/// In which ways, across and down, a person can scroll something by hand. What
+/// is `hidden` moves only for scripts.
+pub fn by_hand(p: &Page, pane: Pane) -> [bool; 2] {
+    let Some(b) = p.part_ref::<Boxes>() else {
+        return [matches!(pane, Pane::Window(_)); 2];
+    };
+    let says = |n: NodeId| b.dress(n).map(|d| d.overflow);
+    let own = match pane {
+        Pane::Element(n) if b.is_plain_inline(p, n) => return [false; 2],
+        Pane::Element(n) => {
+            let own = b.dress(n).map(|d| d.look.overflow);
+            return own.map_or([false; 2], |o| o.map(|o| o == Overflow::Scroll));
+        }
+        // The window goes by what its root says, or else its body.
+        Pane::Window(doc) => {
+            let root = p.dom.document_element(doc).and_then(says);
+            let root = root.filter(|o| *o != [Overflow::Visible; 2]);
+            root.or_else(|| p.dom.body(doc).and_then(says))
+        }
+    };
+    let own = own.unwrap_or_default();
+    own.map(|o| !matches!(o, Overflow::Hidden | Overflow::Clip))
+}
+/// What a finger on an element scrolls that first goes to one side, and in
+/// which ways: the innermost pane with something left there. The sides are left,
+/// right, up and down.
+pub fn under_finger(vm: &mut Vm, n: NodeId, side: usize) -> Option<(Pane, [bool; 2])> {
+    let axis = side / 2 % 2;
+    let mut found = None;
+    outwards(vm, n, |vm, pane, goes| {
+        let p = page(vm);
+        let hands = by_hand(p, pane);
+        if !goes[axis] || !hands[axis] {
+            return false;
+        }
+        let Some(room) = room(p, pane) else {
+            return false;
+        };
+        let at = position(p, pane);
+        let (at, (low, high)) = ([at.0, at.1][axis], room[axis]);
+        let left = if side % 2 == 0 { at - low } else { high - at };
+        if left >= 0.5 {
+            found = Some((pane, hands));
+        }
+        left >= 0.5
+    });
+    found
 }
 /// How far a key scrolls something.
 #[derive(Clone, Copy, PartialEq, Debug)]

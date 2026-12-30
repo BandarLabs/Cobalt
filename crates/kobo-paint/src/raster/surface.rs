@@ -100,10 +100,7 @@ impl<const N: usize> Surface<N> {
         // many at a time. A page is mostly paper, so this is worth it.
         let mut all = vec![[0; N]; area.pixels()];
         if color.iter().any(|c| *c != 0) {
-            match color.iter().all(|c| *c == color[0]) {
-                true => all.as_flattened_mut().fill(color[0]),
-                false => all.fill(color),
-            }
+            solid(&mut all, color);
         }
         Surface {
             area,
@@ -186,6 +183,44 @@ impl<const N: usize> Surface<N> {
         }
         put(color, alpha, Amount::Each(&self.row), paint);
     }
+    /// Adds a row of colors to those that are there, and what they cover to
+    /// what is covered.
+    pub fn add(
+        &mut self,
+        clip: &Clip,
+        [x, y]: [i32; 2],
+        amount: u8,
+        color: &[[u8; N]],
+        through: Option<&[u8]>,
+    ) {
+        let area = clip.area.and(&self.area);
+        let from = x.max(area.left);
+        let to = x.saturating_add(color.len() as i32).min(area.right);
+        if y < area.top || y >= area.bottom || from >= to {
+            return;
+        }
+        let one = Area::new(from, y, to, y + 1);
+        self.laid = match self.laid.is_empty() {
+            true => one,
+            false => self.laid.with(&one),
+        };
+        self.work += (to - from + 8) as u64 * (1 + clip.shapes.len() as u64);
+        let mut row = vec![amount; (to - from) as usize];
+        for s in &clip.shapes {
+            s.cut(y, from, &mut row);
+        }
+        let start = self.at(from, y);
+        for (i, much) in row.into_iter().enumerate() {
+            let n = i + (from - x) as usize;
+            for (p, &c) in self.color[start + i].iter_mut().zip(&color[n]) {
+                *p = p.saturating_add(of(c, much));
+            }
+            if let Some(a) = &mut self.alpha {
+                let own = through.map_or(255, |t| t[n]);
+                a[start + i] = a[start + i].saturating_add(of(own, much));
+            }
+        }
+    }
     /// Paints an area evenly.
     pub fn fill(&mut self, clip: &Clip, area: Area, ink: Ink<N>) {
         let area = area.and(&clip.area).and(&self.area);
@@ -245,6 +280,33 @@ const RUN: usize = 64;
 pub fn is_all(run: &[u8], v: u8) -> bool {
     run.iter().fold(0, |all, x| all | (x ^ v)) == 0
 }
+/// An opaque grey needs just one byte repeated. For other colors a
+/// three-byte pixel is an awkward width to store one at a time. Copy
+/// 32 together so that whole rows can use wide stores.
+fn solid<const N: usize>(pixels: &mut [[u8; N]], color: [u8; N]) {
+    if color.iter().all(|c| *c == color[0]) {
+        pixels.as_flattened_mut().fill(color[0]);
+        return;
+    }
+    if pixels.len() < BLOCK {
+        pixels.fill(color);
+        return;
+    }
+    repeat_block(pixels, &[color; BLOCK]);
+}
+
+const BLOCK: usize = 32;
+
+// Keep the pattern opaque to the copy loop. With ThinLTO, inlining this
+// turned each 96-byte RGB copy back into 96 individual byte stores on arm64.
+#[inline(never)]
+fn repeat_block<const N: usize>(pixels: &mut [[u8; N]], block: &[[u8; N]; BLOCK]) {
+    let mut parts = pixels.chunks_exact_mut(BLOCK);
+    for part in &mut parts {
+        part.copy_from_slice(block);
+    }
+    parts.into_remainder().fill(block[0]);
+}
 /// Paints one color as far as `amount` says. The processor takes many bytes at
 /// a time only where all of them are treated alike, whichever color of a pixel
 /// they are.
@@ -285,10 +347,7 @@ fn put<const N: usize>(
             Amount::Even(v) => {
                 let v = of(v, ink.alpha);
                 if v == 255 {
-                    match ink.color.iter().all(|c| *c == ink.color[0]) {
-                        true => color.as_flattened_mut().fill(ink.color[0]),
-                        false => color.fill(ink.color),
-                    }
+                    solid(color, ink.color);
                     alpha.into_iter().for_each(|a| a.fill(255));
                 } else if v > 0 {
                     tint(color, ink.color, v);
@@ -381,6 +440,20 @@ fn put<const N: usize>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn solid_spans_match_single_pixels_including_the_tail() {
+        for color in [[33, 45, 67], [55; 3], [0; 3]] {
+            for n in (0..=3 * BLOCK).chain([255, 8960]) {
+                let mut pixels = vec![[255; 3]; n + 2];
+                solid(&mut pixels[1..=n], color);
+                assert_eq!(pixels[0], [255; 3]);
+                assert_eq!(pixels[n + 1], [255; 3]);
+                let whole = Surface::filled(Area::new(0, 0, n as i32, 1), color);
+                assert_eq!(whole.color, vec![color; n]);
+                assert_eq!(pixels[1..=n], whole.color);
+            }
+        }
+    }
     /// Numbers that come in runs, as the pixels of pictures do.
     fn runs(seed: &mut u32, count: usize) -> Vec<u8> {
         let mut out = Vec::new();

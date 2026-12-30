@@ -128,6 +128,14 @@ static HANDLE: Interface = Interface {
                 Ok(Value::bool(own == other))
             })
         }),
+        op("getUniqueId", 0, |vm, c| {
+            soon(vm, |vm| {
+                let own = any(vm, c.this)?;
+                own.is_there(vm)?;
+                let id = files::id(vm, own.at, &own.path);
+                Ok(vm.new_str(&id))
+            })
+        }),
         op("move", 1, |vm, c| soon(vm, |vm| rename(vm, c))),
         op("remove", 0, |vm, c| {
             soon(vm, |vm| {
@@ -217,7 +225,10 @@ pub fn install(vm: &mut Vm) {
         crate::idl::install(vm, i);
     }
     // What does not go by promises would keep a window waiting.
-    if crate::workers::is_worker(vm) && !crate::workers::is_shared(vm) {
+    let waits = crate::workers::is_worker(vm) && !crate::workers::is_shared(vm);
+    #[cfg(feature = "offline")]
+    let waits = waits && !crate::workers::is_service(vm);
+    if waits {
         crate::idl::install(vm, &ACCESS);
         let proto = crate::idl::install(vm, &FILE);
         let make = op("createSyncAccessHandle", 0, |vm, c| {
@@ -362,15 +373,30 @@ fn rename(vm: &mut Vm, c: &Call) -> Res<Value> {
         at: own.at,
         path: own.parent().to_vec(),
     });
-    if is_directory(&own.path) || !is_directory(&into.path) || own.at != into.at {
-        let why = "Only files can be moved, and only into directories of the same site.";
+    if !is_directory(&into.path) || own.at != into.at {
+        let why = "Things can only be moved into directories of the same site.";
         return Err(dom_error(vm, "NotSupportedError", why));
     }
-    let (to, as_directory) = into.with(vm, &name)?;
+    if is_directory(&own.path) && into.path.starts_with(&own.path) {
+        let why = "A directory cannot be moved into itself.";
+        return Err(dom_error(vm, "InvalidModificationError", why));
+    }
+    let (as_file, as_directory) = into.with(vm, &name)?;
+    let (to, other) = match is_directory(&own.path) {
+        true => (as_directory, as_file),
+        false => (as_file, as_directory),
+    };
     own.is_there(vm)?;
     into.is_there(vm)?;
-    if files::is_there(vm, into.at, &as_directory.path) {
-        let why = "A directory has this name.";
+    if to == own {
+        return Ok(Value::UNDEFINED);
+    }
+    // A file takes the place of another one, but a directory would take away
+    // all that is in it.
+    let is_taken = files::is_there(vm, into.at, &other.path)
+        || is_directory(&to.path) && files::is_there(vm, into.at, &to.path);
+    if is_taken {
+        let why = "Something else has this name.";
         return Err(dom_error(vm, "InvalidModificationError", why));
     }
     if is_held(vm, own.at, &own.path, false) || is_held(vm, to.at, &to.path, false) {
@@ -560,7 +586,17 @@ fn new_writable(vm: &mut Vm, open: Open) -> Res<Value> {
     let state = streams::hold(vm, open);
     let sink = writable::Sink::Native {
         state: state.into(),
-        write: |vm, state, chunk| told(vm, state, |vm, o| take(vm, o, chunk)),
+        write: |vm, state, chunk| {
+            told(vm, state, |vm, o| {
+                let taken = take(vm, o, chunk);
+                if taken.is_err() {
+                    // Nothing can be done with the stream after this, so that
+                    // others may have the file.
+                    let_go(vm, o);
+                }
+                taken
+            })
+        },
         close: |vm, state, _| {
             told(vm, state, |vm, o| {
                 let saved = save(vm, o);

@@ -3,7 +3,7 @@
 
 use super::grammar::{self, Out};
 use super::value::{self, Cur};
-use kobo_dom::token::Token;
+use kobo_dom::token::{Tok, Token};
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,10 +105,18 @@ pub fn read(s: &str, text: &str) -> Option<(String, Is)> {
 /// Whether a syntax and the value it starts with are good.
 #[allow(clippy::result_unit_err)]
 pub fn check(s: &str, initial: Option<&str>) -> Result<(), ()> {
-    let Some(parts) = syntax(s).ok_or(())? else {
+    let parts = syntax(s).ok_or(())?;
+    // Without a value to start with it has none until one is said.
+    let Some(initial) = initial else {
         return Ok(());
     };
-    let initial = initial.ok_or(())?;
+    let Some(parts) = parts else {
+        let is_later = |t: &Tok| matches!(&t.t, Token::Function(f) if super::fill::is_later(f));
+        return match value::tokens(initial).iter().any(is_later) {
+            true => Err(()),
+            false => Ok(()),
+        };
+    };
     let text = read_by(&parts, initial).ok_or(())?.0.join(" ");
     // What it starts with may hang on nothing.
     let toks = value::tokens(&text);
@@ -127,6 +135,35 @@ pub fn check(s: &str, initial: Option<&str>) -> Result<(), ()> {
         return Err(());
     }
     Ok(())
+}
+/// What a rule says that has all of it in one line: a type, a colon and the
+/// value it starts with. Any of these may be missing.
+pub fn in_short(text: &str) -> Option<(String, Option<String>)> {
+    let mut depth = 0usize;
+    let mut colon = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '!' if depth == 0 => return None,
+            ':' if depth == 0 && colon.is_none() => colon = Some(i),
+            _ => {}
+        }
+    }
+    let (kind, initial) = match colon {
+        Some(i) => (&text[..i], Some(text[i + 1..].trim().to_string())),
+        None => (text, None),
+    };
+    let kind = kind.trim();
+    let inner = kind.get(..5).filter(|w| w.eq_ignore_ascii_case("type("));
+    let syntax = match inner {
+        Some(_) => kind[5..].strip_suffix(')')?.trim(),
+        None if kind.is_empty() => "*",
+        // Several kinds need the word around them, and so do plain words.
+        None if kind.starts_with('<') && !kind.contains('|') => kind,
+        None => return None,
+    };
+    is_syntax(syntax).then(|| (syntax.to_string(), initial))
 }
 /// Each value of a list, and what stands between them.
 type Items = (Vec<String>, Is, &'static str);
@@ -213,8 +250,29 @@ mod tests {
         assert_eq!(r("big | <number>+").read("1 2").unwrap().0, "1 2");
         assert_eq!(r("red | <color>").read("red").unwrap().1, Is::Word);
         assert_eq!(check("<length>", Some("1em")), Err(()));
-        assert_eq!(check("<length>", None), Err(()));
+        // Without one it has no value until one is said.
+        assert_eq!(check("<length>", None), Ok(()));
+        assert_eq!(check("*", Some("var(--b)")), Err(()));
         assert_eq!(check("*", None), Ok(()));
         assert_eq!(check("<nothing>", Some("1px")), Err(()));
+    }
+    #[test]
+    fn a_rule_may_say_its_type_and_its_first_value_in_one_line() {
+        let is = |t: &str| in_short(t).map(|(s, i)| format!("{s}/{}", i.unwrap_or("-".into())));
+        assert_eq!(is("<length> : 10px").unwrap(), "<length>/10px");
+        assert_eq!(
+            is("type( <length> | auto ): auto").unwrap(),
+            "<length> | auto/auto"
+        );
+        assert_eq!(is(": one, two").unwrap(), "*/one, two");
+        assert_eq!(is("").unwrap(), "*/-");
+        for bad in [
+            "a | b",
+            "<nothing>: 1",
+            ": red !important",
+            "\"<length>\": 1px",
+        ] {
+            assert_eq!(is(bad), None, "{bad}");
+        }
     }
 }

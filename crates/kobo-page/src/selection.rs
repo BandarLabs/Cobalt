@@ -9,7 +9,7 @@ use crate::css::{cascade, props};
 use crate::editing::Unit;
 use crate::error::{check, dom_error};
 use crate::event::{fire, Target, BUBBLES, QUIET};
-use crate::idl::{need, op, ro, Interface, INTERFACE};
+use crate::idl::{need, op, ro, Interface, Method, INTERFACE};
 use crate::page::{page, wrap, Page, Part};
 use crate::range::{check_point, ends_of, new_range, touches};
 use kobo_dom::range::{Point, Take};
@@ -36,6 +36,8 @@ struct Marked {
 #[derive(Default)]
 pub struct Selected {
     object: Option<Obj>,
+    /// The same for scripts within a shadow tree, who see what is marked there.
+    within: Vec<(NodeId, Obj)>,
     marked: Option<Marked>,
     /// What the last `selectionchange` told of, or will.
     seen: Option<(Point, Point)>,
@@ -56,6 +58,7 @@ impl Part for Selected {
         if let Some(o) = self.object {
             m.object(o);
         }
+        self.within.iter().for_each(|w| m.object(w.1));
         if let Some(s) = &self.marked {
             m.object(s.range);
         }
@@ -63,6 +66,9 @@ impl Part for Selected {
     fn nodes(&self) -> Vec<NodeId> {
         let ends = self.marked.iter().map(|s| s.ends.get());
         ends.flat_map(|(a, b)| [a.0, b.0]).collect()
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.within.retain(|w| !gone(w.0));
     }
 }
 
@@ -105,7 +111,11 @@ pub const CLASS: u16 = 5;
 pub fn install(vm: &mut Vm) {
     crate::idl::install(vm, &SELECTION);
     let g = vm.global;
-    crate::idl::members(vm, g, &[], &[op("getSelection", 0, |vm, _| Ok(object(vm)))]);
+    let ops: &[Method] = &[
+        op("getSelection", 0, |vm, _| Ok(object(vm))),
+        op("find", 0, crate::finding::find),
+    ];
+    crate::idl::members(vm, g, &[], ops);
 }
 fn object(vm: &mut Vm) -> Value {
     if let Some(o) = page(vm).part::<Selected>().object {
@@ -131,6 +141,43 @@ pub fn of_document(vm: &mut Vm, c: &Call) -> Res<Value> {
         Value::NULL
     })
 }
+/// The same as a shadow tree asks for it.
+pub fn of_root(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let root = conv::this_node(vm, c)?;
+    let p = page(vm);
+    if p.dom.shadow(root).is_none() {
+        return crate::idl::illegal_this(vm);
+    }
+    if p.document != Some(p.dom.node(root).doc) {
+        return Ok(Value::NULL);
+    }
+    let known = p.part::<Selected>().within.iter().find(|w| w.0 == root);
+    if let Some(w) = known {
+        return Ok(w.1.into());
+    }
+    let proto = crate::idl::install(vm, &SELECTION);
+    let (class, id) = (CLASS, root.raw());
+    let o = vm.new_with(proto, Kind::Page { class, id });
+    page(vm).part::<Selected>().within.push((root, o));
+    page(vm).hold(o, move |v| v.push(root));
+    Ok(o.into())
+}
+/// A place as those see it who asked for the selection: what is in a shadow
+/// tree that they are not in is where its host is.
+fn seen_by(vm: &mut Vm, c: &Call, mut at: Point) -> Option<Point> {
+    let id = vm.page_thing(c.this).map_or(0, |t| t.1);
+    let own = NodeId::from_raw(id);
+    let dom = &page(vm).dom;
+    loop {
+        let root = dom.root(at.0);
+        let shadow = dom.shadow(root);
+        if shadow.is_none() || own == Some(root) {
+            return (own.is_none() || own == Some(root)).then_some(at);
+        }
+        let host = shadow?.host;
+        at = (dom.parent(host)?, dom.index_of(host));
+    }
+}
 fn this(vm: &mut Vm, c: &Call) -> Res<()> {
     match vm.page_thing(c.this) {
         Some((CLASS, _)) => Ok(()),
@@ -145,7 +192,7 @@ fn marked(vm: &mut Vm) -> Option<&mut Marked> {
 }
 /// Which of two places comes first, when they may be in different trees of one
 /// page. What a shadow tree holds counts as inside its host, at the beginning.
-fn order(dom: &Dom, a: Point, b: Point) -> std::cmp::Ordering {
+pub(crate) fn order(dom: &Dom, a: Point, b: Point) -> std::cmp::Ordering {
     let trees = |p: Point| {
         let mut all = vec![(dom.root(p.0), p, false)];
         while let Some(s) = dom.shadow(all[all.len() - 1].0) {
@@ -309,14 +356,14 @@ pub fn sides(vm: &mut Vm) -> Option<(Point, Point)> {
 }
 fn side(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
-    let Some((anchor, focus)) = sides(vm) else {
+    let p = sides(vm).map(|(anchor, focus)| if c.data < 2 { anchor } else { focus });
+    let Some(p) = p.and_then(|p| seen_by(vm, c, p)) else {
         return Ok(if c.data & 1 == 0 {
             Value::NULL
         } else {
             Value::ZERO
         });
     };
-    let p = if c.data < 2 { anchor } else { focus };
     Ok(if c.data & 1 == 0 {
         wrap(vm, p.0)
     } else {
@@ -342,10 +389,12 @@ fn kind(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn direction(vm: &mut Vm, c: &Call) -> Res<Value> {
     this(vm, c)?;
-    let name = match marked(vm).map(|s| s.backward) {
+    let name = match marked(vm).map(|s| (s.ends.get(), s.backward)) {
+        // A caret looks neither way.
+        Some((ends, _)) if ends.0 == ends.1 => "none",
         None => "none",
-        Some(true) => "backward",
-        Some(false) => "forward",
+        Some((_, true)) => "backward",
+        Some((_, false)) => "forward",
     };
     Ok(vm.new_str(name))
 }
@@ -364,7 +413,17 @@ fn range_at(vm: &mut Vm, c: &Call) -> Res<Value> {
             "There is no range of this number.",
         ));
     }
-    Ok(marked(vm).map_or(Value::NULL, |s| s.range.into()))
+    let Some(range) = marked(vm).map(|s| s.range) else {
+        return Ok(Value::NULL);
+    };
+    let (start, end) = ends_of(vm, range.into()).map(|e| e.get()).unzip();
+    let seen = |vm: &mut Vm, p: Option<Point>| p.and_then(|p| seen_by(vm, c, p));
+    let (a, b) = (seen(vm, start), seen(vm, end));
+    match a.zip(b) {
+        // It is in a tree that is not theirs to change.
+        Some((a, b)) if (Some(a), Some(b)) != (start, end) => Ok(new_range(vm, a, b).into()),
+        _ => Ok(range.into()),
+    }
 }
 /// `sequence<ShadowRoot>` in the options of `getComposedRanges`, or the shadow
 /// roots given one by one, which is how it was first shipped.
@@ -786,5 +845,26 @@ mod tests {
             let said = p.eval(&format!("({code})({ends})"));
             assert_eq!(said.as_deref(), Ok(&*format!("\"{want}\"")), "{ends}");
         }
+    }
+    #[test]
+    fn what_is_marked_in_a_shadow_tree_is_at_its_host_for_those_outside() {
+        let net = Box::new(Offline::new());
+        let mut p = LivePage::new("https://example.org/", Options::default(), net);
+        p.read("<body><p>one</p><div id=h></div>");
+        p.end();
+        p.eval(
+            "var root = h.attachShadow({mode: 'closed'}); root.innerHTML = '<b>within</b>';
+             var t = root.firstChild.firstChild;
+             getSelection().setBaseAndExtent(t, 1, t, 3)",
+        )
+        .unwrap();
+        let script = "(s => [s.anchorNode.nodeName, s.anchorOffset, s.focusOffset,
+            s.getRangeAt(0).startContainer.nodeName, s.isCollapsed, s].join())";
+        let outside = p.eval(&format!("{script}(getSelection())"));
+        assert_eq!(outside.as_deref(), Ok("BODY,1,1,BODY,false,it"));
+        let inside = p.eval(&format!("{script}(root.getSelection())"));
+        assert_eq!(inside.as_deref(), Ok("#text,1,3,#text,false,it"));
+        let same = "root.getSelection() === root.getSelection()";
+        assert_eq!(p.eval(same).as_deref(), Ok("true"));
     }
 }

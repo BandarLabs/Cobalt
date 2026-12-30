@@ -96,23 +96,48 @@ pub fn at(vm: &mut Vm, at: (f64, f64)) -> Option<(NodeId, u32)> {
 /// layout of its own.
 pub fn letter(vm: &mut Vm, place: (f64, f64)) -> Option<(NodeId, u32)> {
     crate::layout::own(page(vm))?;
-    at(vm, place)
+    let doc = page(vm).doc();
+    let top = *crate::geometry::under(vm, doc, place).first()?;
+    // Beside the text of an element that shows a tree of its own, that text is
+    // what a person means.
+    let dom = &page(vm).dom;
+    if dom.element(top).is_some_and(|e| e.shadow.is_some()) {
+        let mut texts = Vec::new();
+        let mut open = vec![top];
+        for _ in 0..LOOKED_AT {
+            let Some(n) = open.pop() else { break };
+            if dom.is_text(n) {
+                texts.push(n);
+            }
+            open.extend(crate::boxes::flat_kids(dom, n).into_iter().rev());
+        }
+        return Some(among(vm, texts, place).unwrap_or_else(|| nearest(vm, top, place)));
+    }
+    Some(nearest(vm, top, place))
 }
 fn nearest(vm: &mut Vm, top: NodeId, (x, y): (f64, f64)) -> (NodeId, u32) {
     let dom = &page(vm).dom;
-    // What is within these is not the page's to see.
-    let is_field = ["input", "textarea", "select"]
+    // What is within these is not the page's to see, or no text at all.
+    let is_closed = ["input", "textarea", "select", "audio", "video"]
         .iter()
         .any(|&t| dom.is_html(top, &t.into()));
-    if is_field || dom.element(top).is_some_and(|e| e.shadow.is_some()) {
+    if is_closed || dom.element(top).is_some_and(|e| e.shadow.is_some()) {
         let parent = dom.node(top).parent;
         return parent.map_or((top, 0), |p| (p, dom.index_of(top)));
     }
+    if let Some(found) = crate::svg::letter_at(vm, top, (x, y)) {
+        return found;
+    }
+    let dom = &page(vm).dom;
     let texts: Vec<NodeId> = dom
         .descendants(top)
         .take(LOOKED_AT)
         .filter(|&n| dom.is_text(n))
         .collect();
+    among(vm, texts, (x, y)).unwrap_or((top, 0))
+}
+/// The place in some texts that is nearest.
+fn among(vm: &mut Vm, texts: Vec<NodeId>, (x, y): (f64, f64)) -> Option<(NodeId, u32)> {
     let found = ask(vm, |b, p| {
         // The nearest line, those at the same height first.
         let off = |from: f64, to: f64, at: f64| (from - at).max(at - to).max(0.0);
@@ -164,7 +189,7 @@ fn nearest(vm: &mut Vm, top: NodeId, (x, y): (f64, f64)) -> (NodeId, u32) {
         let is_nearer = low > 0 && (goal - before.max(0.0)).abs() < (after - goal).abs();
         Some((n, if is_nearer { low - 1 } else { low }))
     });
-    found.flatten().unwrap_or((top, 0))
+    found.flatten()
 }
 
 #[cfg(test)]

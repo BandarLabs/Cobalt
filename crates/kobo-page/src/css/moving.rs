@@ -13,6 +13,7 @@ use super::matching::{self, Source};
 use super::motion::{self, list, motions, Animation, Under};
 use super::props;
 use super::rules::{Rule, What};
+use super::sized;
 use crate::page::{moment, page};
 use crate::timelines::Place;
 use kobo_js::Vm;
@@ -187,7 +188,11 @@ pub fn read(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     for (u, names) in all {
         // They may go by each other.
         for _ in 0..names.len().min(2) {
-            let told = |n: &Name| now(vm, u, n).map(|v| (n.clone(), v));
+            let told = |n: &Name| {
+                cascade::has_met_told(vm);
+                let v = now(vm, u, n)?;
+                Some((n.clone(), v, cascade::has_met_told(vm)))
+            };
             let told: Vec<_> = names.iter().filter_map(told).collect();
             cascade::say_instead(vm, u, told);
         }
@@ -250,7 +255,7 @@ fn moving_in(vm: &mut Vm, k: Key) -> Vec<Name> {
         all.iter().map(|u| u.name.clone()).collect()
     });
     for name in named {
-        let Some(rule) = matching::frames(vm, k.0, &name) else {
+        let Some(rule) = matching::frames(vm, k, &name) else {
             continue;
         };
         let What::Keyframes { rules, .. } = &rule.what else {
@@ -287,13 +292,17 @@ pub fn now(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
 pub fn so_far(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let so_far = in_transition(vm, k, p);
     let name = p.text();
-    if name.starts_with("animation") || name.starts_with("transition") {
+    let is_still = |s| name.starts_with(s);
+    if ["animation", "transition", "interpolate-size"]
+        .into_iter()
+        .any(is_still)
+    {
         return None;
     }
     if matches!(p, Name::Long(i) if k.1 != 0 && !cascade::takes(vm, k.1, *i)) {
         return None;
     }
-    let mut all = of_sheets(vm, k, p);
+    let mut all = of_sheets(vm, k, p, None);
     all.extend(crate::animation::effects_on(vm, k));
     if all.is_empty() {
         return so_far;
@@ -313,6 +322,40 @@ pub fn so_far(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     }
     Some(value)
 }
+/// What a property comes to by one movement and all that have less to say, for
+/// a script that has a style keep it. A row of transforms stays one.
+pub fn up_to(vm: &mut Vm, k: Key, p: &Name, last: kobo_js::Obj, rank: Rank) -> Rc<str> {
+    let under = in_transition(vm, k, p);
+    let mut value = under.unwrap_or_else(|| cascade::as_if(vm, k, p, None));
+    let mut all = match rank {
+        Rank::Transition => Vec::new(),
+        Rank::OfSheet => of_sheets(vm, k, p, Some(last)),
+        Rank::OfScript => of_sheets(vm, k, p, None),
+    };
+    if rank == Rank::OfScript {
+        all.extend(crate::animation::effects_until(vm, k, Some(last)));
+    }
+    let names = all_names(vm, k, p);
+    let is_about = |s: &Step| {
+        s.says
+            .with(|b| b.list.iter().any(|d| names.contains(&d.name)))
+    };
+    all.retain(|e| e.steps.iter().any(is_about));
+    for e in &all {
+        value = come_to(vm, k, p, &names, e, &value);
+    }
+    match p {
+        Name::Long(l) if props::long(*l).name == "transform" => value,
+        _ => finished(vm, k, p, &value),
+    }
+}
+/// Which kind of movement one is: what comes later has more to say.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rank {
+    Transition,
+    OfSheet,
+    OfScript,
+}
 /// What a property is without its animations, as scripts are told it.
 pub fn without(vm: &mut Vm, k: Key, p: &Name) -> Rc<str> {
     let v = cascade::as_if(vm, k, p, None);
@@ -322,11 +365,18 @@ pub fn without(vm: &mut Vm, k: Key, p: &Name) -> Rc<str> {
 pub struct Effect {
     pub steps: Rc<Vec<Step>>,
     pub progress: f64,
+    /// A step that it is at has not been taken yet.
+    pub is_before: bool,
+    /// How many rounds came before this one that it goes on from.
+    pub rounds: u32,
+    /// How it goes on from the start where no keyframe says what is there, if
+    /// that is not evenly.
+    pub usual: Option<Easing>,
 }
 /// Where the transition of a longhand is, if there is one under way.
 pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let u = motions(vm).transitions.get(&(k, p.clone()))?;
-    let object = u.object;
+    let (object, is_told) = (u.object, u.is_told);
     let way = u.easing.clone()?;
     let (by, [from, to]) = (u.by.clone()?, u.between.clone()?);
     let times = times(&by);
@@ -335,6 +385,9 @@ pub(super) fn in_transition(vm: &mut Vm, k: Key, p: &Name) -> Option<Rc<str>> {
     let (part, is_before) = times.progress(time?, false)?;
     let part = Easing::read(&way).map_or(part, |e| e.at(part, is_before));
     let value = mixed(vm, k, p, &from, &to, part);
+    if is_told {
+        cascade::meet_told(vm);
+    }
     Some(finished(vm, k, p, &value))
 }
 pub(super) fn times(a: &Animation) -> Times {
@@ -368,8 +421,9 @@ fn time_of(
 pub fn whole_steps(time: f64) -> f64 {
     (time * 1e6).round() / 1e6
 }
-/// The animations that the styles of an element name, in their order.
-fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
+/// The animations that the styles of an element name, in their order, all of
+/// them or those up to one.
+fn of_sheets(vm: &mut Vm, k: Key, p: &Name, last: Option<kobo_js::Obj>) -> Vec<Effect> {
     let Some(all) = motions(vm).animations.get(&k) else {
         return Vec::new();
     };
@@ -389,12 +443,17 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
             Some(o) => crate::animation::eased(vm, o),
             None => {
                 let time = time_of(vm, u.began, u.held, None, by);
-                let part = time.and_then(|t| times(by).progress(t, false));
-                part.map(|p| p.0)
+                time.and_then(|t| times(by).progress(t, false))
             }
         };
-        let Some(progress) = progress else { continue };
+        let Some((progress, is_before)) = progress else {
+            continue;
+        };
         let given = u.object.and_then(|o| crate::animation::given_steps(vm, o));
+        let usual = match given {
+            Some(_) => None,
+            None => Easing::read(&nth(vm, k, "animation-timing-function", i)),
+        };
         let steps = given.unwrap_or_else(|| {
             let mut steps = steps_of(vm, k, name, i);
             steps.retain(|s| {
@@ -404,7 +463,16 @@ fn of_sheets(vm: &mut Vm, k: Key, p: &Name) -> Vec<Effect> {
             Rc::new(steps)
         });
         let steps = crate::animation::placed(vm, u.object, steps);
-        out.push(Effect { steps, progress });
+        out.push(Effect {
+            steps,
+            progress,
+            is_before,
+            rounds: u.object.map_or(0, |o| crate::animation::rounds(vm, o)),
+            usual,
+        });
+        if last.is_some() && u.object == last {
+            break;
+        }
     }
     out
 }
@@ -420,11 +488,11 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
         let ways = cascade::named(vm, k, "animation-timing-function");
         ways.contains("step")
     };
-    if a.delay == 0.0 && !is_stepped(vm) || cascade::base(vm, k).zoom != 1.0 {
+    if a.delay == 0.0 && !is_stepped(vm) {
         return None;
     }
-    let (progress, _) = times(a).progress(0.0, false)?;
-    let rule = matching::frames(vm, k.0, &a.name)?;
+    let (progress, is_before) = times(a).progress(0.0, false)?;
+    let rule = matching::frames(vm, k, &a.name)?;
     let What::Keyframes { rules, .. } = &rule.what else {
         return None;
     };
@@ -449,13 +517,22 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
     let e = Effect {
         steps: Rc::new(steps_of(vm, k, &a.name, i)),
         progress,
+        is_before,
+        rounds: 0,
+        usual: Easing::read(&nth(vm, k, "animation-timing-function", i)),
     };
+    let zoom = cascade::zoom(vm, k);
     for p in about {
         let names = all_names(vm, k, &p);
         let under = cascade::as_if(vm, k, &p, None);
         let v = come_to(vm, k, &p, &names, &e, &under);
+        let mut v = finished(vm, k, &p, &v);
+        if let (Name::Long(l), true) = (&p, zoom != 1.0) {
+            // It is enlarged like all that a keyframe says.
+            v = super::compute::unzoomed(super::props::long(*l).name, &v, zoom).into();
+        }
         block.list.push(super::decl::Decl {
-            val: Val::Text(finished(vm, k, &p, &v)),
+            val: Val::Text(v),
             name: p,
             important: false,
         });
@@ -468,21 +545,22 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
         body: super::rules::Body::ready(block),
     }))
 }
+/// What a list of the styles says of the `i`th animation.
+fn nth(vm: &mut Vm, k: Key, name: &str, i: usize) -> String {
+    let all = cascade::named(vm, k, name);
+    let all = list(&all);
+    all.get(i % all.len().max(1)).map_or("", |t| *t).to_string()
+}
 /// The keyframes of the animation that is the `i`th an element names.
 pub(super) fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Step> {
-    let Some(rule) = matching::frames(vm, k.0, name) else {
+    let Some(rule) = matching::frames(vm, k, name) else {
         return Vec::new();
     };
     let What::Keyframes { rules, .. } = &rule.what else {
         return Vec::new();
     };
-    let nth = |vm: &mut Vm, name: &str| {
-        let all = cascade::named(vm, k, name);
-        let all = list(&all);
-        all[i % all.len()].to_string()
-    };
-    let way = nth(vm, "animation-timing-function");
-    let joins = nth(vm, "animation-composition");
+    let way = nth(vm, k, "animation-timing-function", i);
+    let joins = nth(vm, k, "animation-composition", i);
     let mut out = Vec::new();
     for rule in rules.borrow().iter() {
         let What::Keyframe { keys, body } = &rule.what else {
@@ -515,7 +593,7 @@ pub(super) fn steps_of(vm: &mut Vm, k: Key, name: &str, i: usize) -> Vec<Step> {
 /// and the last at 1, and `usual` is how it goes on from one that is not said.
 pub(super) fn leg(
     all: &[(f64, Option<&Easing>)],
-    at: f64,
+    (at, is_before): (f64, bool),
     usual: Option<&Easing>,
 ) -> (usize, usize, f64) {
     let last = all.len() - 1;
@@ -537,7 +615,7 @@ pub(super) fn leg(
         1.0
     };
     let easing = all[from].1.or(usual.filter(|_| all[from].0 == 0.0));
-    (from, to, easing.map_or(part, |e| e.at(part, false)))
+    (from, to, easing.map_or(part, |e| e.at(part, is_before)))
 }
 /// What an effect makes of what is under it.
 fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc<str>) -> Rc<str> {
@@ -564,13 +642,29 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
         .iter()
         .map(|s| (s.0, s.1.as_ref().map(|s| &*s.0.easing)))
         .collect();
-    let usual = e.steps.first().map(|s| &*s.easing);
-    let (from, to, part) = leg(&places, e.progress, usual);
+    let (from, to, part) = leg(&places, (e.progress, e.is_before), e.usual.as_ref());
+    // What is told as nothing may be a word, which a page can want mixed
+    // and otherwise is nothing that lies on the way to a length.
+    let keeps_words = matches!(p, Name::Long(p) if props::long(*p).name.starts_with("min-"));
+    let last = all.last().and_then(|s| s.1.as_ref());
+    let piled = last.filter(|_| e.rounds > 0).and_then(|(s, val)| {
+        let last = cascade::as_if(vm, k, p, Some((val.clone(), s.says.clone())));
+        times_over(vm, k, p, &last, e.rounds)
+    });
     let mut value = |place: &Place| -> Rc<str> {
         let Some((s, val)) = &place.1 else {
+            if keeps_words && &**under == "0px" {
+                return cascade::to_go_by(vm, k, p).text;
+            }
             return under.clone();
         };
-        let own = cascade::as_if(vm, k, p, Some((val.clone(), s.says.clone())));
+        if keeps_words && matches!(val.shown(), "auto" | "initial" | "unset") {
+            return "auto".into();
+        }
+        let mut own = cascade::as_if(vm, k, p, Some((val.clone(), s.says.clone())));
+        if let Some(before) = &piled {
+            own = between(vm, k, p, before, &own, Op::Accumulate).map_or(own, Into::into);
+        }
         let op = match s.joins {
             Joins::Replace => return own,
             Joins::Add => Op::Add,
@@ -587,6 +681,25 @@ fn come_to(vm: &mut Vm, k: Key, p: &Name, names: &[Name], e: &Effect, under: &Rc
     let (a, b) = (value(&all[from]), value(&all[to]));
     mixed(vm, k, p, &a, &b, part)
 }
+/// So many times a value on top of itself. Twice as much is one step, or a long
+/// row of rounds would take as many.
+fn times_over(vm: &mut Vm, k: Key, p: &Name, v: &Rc<str>, mut n: u32) -> Option<Rc<str>> {
+    let mut twice = v.clone();
+    let mut out: Option<Rc<str>> = None;
+    loop {
+        if n & 1 == 1 {
+            out = Some(match out {
+                Some(so_far) => between(vm, k, p, &so_far, &twice, Op::Accumulate)?.into(),
+                None => twice.clone(),
+            });
+        }
+        n >>= 1;
+        if n == 0 {
+            return out;
+        }
+        twice = between(vm, k, p, &twice, &twice, Op::Accumulate)?.into();
+    }
+}
 /// The longhand whose values are like those of a property. What the type of a
 /// custom one takes says what is alike, and without one nothing is.
 pub(super) fn kind(vm: &mut Vm, k: Key, p: &Name) -> Option<&'static str> {
@@ -596,15 +709,44 @@ pub(super) fn kind(vm: &mut Vm, k: Key, p: &Name) -> Option<&'static str> {
             let syntax = cascade::syntax_of(vm, k, n)?;
             match () {
                 _ if syntax.trim() == "*" => return None,
-                _ if syntax.contains("<transform-") => "transform",
+                _ if syntax.contains("<transform-list>") => "transform",
+                _ if syntax.contains("<transform-function>+") => "transform",
+                _ if syntax.contains("<transform-function>") => "transform-function",
                 _ => "--",
             }
         }
     })
 }
+/// Whether a custom property takes one function to move a box and a list of
+/// them, too.
+fn takes_either(vm: &mut Vm, k: Key, p: &Name) -> bool {
+    let Name::Custom(n) = p else {
+        return false;
+    };
+    cascade::syntax_of(vm, k, n).is_some_and(|s| {
+        let has_list = s.contains("<transform-list>");
+        has_list && s.split('|').any(|x| x.trim() == "<transform-function>")
+    })
+}
+/// Whether a page wants words for sizes mixed with lengths. What moves in the
+/// element has no say in this.
+fn mixes_words(vm: &mut Vm, k: Key) -> bool {
+    let asks = Name::Long(props::id("interpolate-size"));
+    &*cascade::as_if(vm, k, &asks, None) == "allow-keywords"
+}
 /// What lies between two values of a property.
 pub(super) fn between(vm: &mut Vm, k: Key, p: &Name, a: &str, b: &str, op: Op) -> Option<String> {
     let name = kind(vm, k, p)?;
+    if name == "transform" && takes_either(vm, k, p) {
+        // One function alone is not a list of one there.
+        let is_one = |t: &str| super::decl::words(t).len() == 1;
+        if is_one(a) != is_one(b) {
+            return None;
+        }
+    }
+    if sized::may_be(name) && sized::is_for(a, b, || mixes_words(vm, k)) {
+        return sized::both(a, b, op);
+    }
     if name == "outline-color" && [a, b].contains(&"auto") {
         // This is the color of the letters, which is not said.
         let letters = cascade::named(vm, k, "color");
@@ -639,7 +781,12 @@ fn finished(vm: &mut Vm, k: Key, p: &Name, v: &Rc<str>) -> Rc<str> {
             Some((n, _)) => super::value::number(n.clamp(1.0, 1000.0)).into(),
             None => v.clone(),
         },
-        "display" | "color" | "math-depth" | "line-height" | "zoom" => v.clone(),
+        "display" | "overlay" | "color" | "math-depth" | "line-height" => v.clone(),
+        // It cannot be less than nothing, and nothing means the usual size.
+        "zoom" => match super::value::single(v) {
+            Some((n, _)) if n <= 0.0 => "1".into(),
+            _ => v.clone(),
+        },
         "font-size" if v.starts_with('-') => "0px".into(),
         "font-size" => v.clone(),
         _ => cascade::written(vm, k, p, v),
@@ -661,6 +808,10 @@ pub fn heed(vm: &mut Vm) {
 /// known from here on.
 pub fn asked(vm: &mut Vm, k: Key) {
     heed(vm);
+    // Whoever looks at something that takes time to change will look again.
+    if cascade::that_take_time(vm, k.0).contains(&k) {
+        motion::listened(vm, "transition");
+    }
     motion::look(vm);
     if &*cascade::named(vm, k, "animation-name") != "none" {
         motion::listened(vm, "animation");
@@ -668,7 +819,36 @@ pub fn asked(vm: &mut Vm, k: Key) {
             motion::follow(vm, true);
         }
     }
+    asked_around(vm, k);
     crate::driven::catch_up(vm);
+}
+/// What an element has from further out moves as that does, and so does what
+/// goes by the size of a letter there. A script asks for one value after the
+/// other, so what is around is looked at once.
+fn asked_around(vm: &mut Vm, k: Key) {
+    let Some(top) = cascade::above(vm, k) else {
+        return;
+    };
+    let now = (top.0, page(vm).dom.version, page(vm).states);
+    if motions(vm).around == Some(now) {
+        return;
+    }
+    let root = page(vm).dom.root(k.0);
+    let is_any = matching::rules_of(vm, root)
+        .iter()
+        .any(|r| !r.frames.is_empty());
+    let mut at = Some(top).filter(|_| is_any);
+    while let Some(u) = at {
+        if &*cascade::named(vm, u, "animation-name") != "none" {
+            motion::listened(vm, "animation");
+            if !motions(vm).animations.contains_key(&u) {
+                motion::follow(vm, true);
+                break;
+            }
+        }
+        at = cascade::above(vm, u);
+    }
+    motions(vm).around = Some(now);
 }
 /// Whether there is any movement in the page that [`now`] could tell of.
 pub fn is_any(vm: &mut Vm) -> bool {

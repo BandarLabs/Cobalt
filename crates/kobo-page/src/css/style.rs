@@ -4,6 +4,7 @@ use super::cascade;
 use super::decl::{block_of, put_together, Block, Decl, Holds, Name, Val};
 use super::objects::{css, make, thing, this, SharedBlock, Thing};
 use super::props::{self, Prop as Property};
+use super::sized;
 use super::value::number;
 use crate::conv;
 use crate::error::dom_error;
@@ -362,6 +363,11 @@ fn this_style(vm: &mut Vm, c: &Call) -> Res<Thing> {
 /// Reads the `style` attribute of an element whose page has rules for them, so
 /// that it hears at once of one that they do not allow.
 pub fn ask_about_inline(vm: &mut Vm, n: NodeId) {
+    // One that says what is remembered between frames is read before the first.
+    let dom = &page(vm).dom;
+    if let Some(t) = dom.attr(n, &local_name!("style")) {
+        super::decl::look_ahead(&t.to_str());
+    }
     if crate::csp::has_rules(vm, n) {
         inline_block(vm, n);
     }
@@ -450,7 +456,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
         })
     };
     let size = matches!(name, "width" | "height" | "inline-size" | "block-size");
-    let size = size || matches!(name, "grid-template-columns" | "grid-template-rows");
+    let size = size || name == "grid" || name.starts_with("grid-template");
     match size || is_placed || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
         true => {
             wait_for(vm, What::Boxes)?;
@@ -527,7 +533,18 @@ pub(super) fn text_of(vm: &mut Vm, t: &Thing, name: &str) -> String {
             let v = match super::moving::read(vm, k, &Name::Long(i)) {
                 // The layout has only seen where it ends, but knows best what
                 // a word comes to.
-                Some(v) if is_size(name) && v.contains(|c: char| c.is_ascii_digit()) => {
+                Some(v) if hangs_on_contents(name, &v) => {
+                    let laid = size_as_if(vm, k, name, &v);
+                    laid.or_else(|| share_of_around(vm, k, name, &v))
+                        .unwrap_or(v.to_string())
+                }
+                // How far a side is from its place only tells something of a
+                // box that is moved, and is worked out as at any other time.
+                Some(v)
+                    if is_size(name)
+                        && !is_inset(name)
+                        && v.contains(|c: char| c.is_ascii_digit()) =>
+                {
                     share_of_around(vm, k, name, &v).unwrap_or(v.to_string())
                 }
                 now => {
@@ -559,7 +576,8 @@ pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Strin
         Property::Short(i) => {
             let longs = props::longs_of(i).iter();
             let moves = super::moving::is_any(vm);
-            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e));
+            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e))
+                || matches!(name, "grid" | "grid-template");
             let by = cascade::zoom(vm, k);
             let mut one = |l: u16| {
                 let l = if moves { physical_of(vm, k, l) } else { l };
@@ -596,6 +614,41 @@ fn is_size(name: &str) -> bool {
     ) || name.starts_with("margin-")
         || name.starts_with("padding-")
 }
+/// Whether a size is told as the layout finds it, and by what is in the box.
+fn hangs_on_contents(name: &str, v: &str) -> bool {
+    // What a share of a height is of may hang on what is in the box around.
+    let is_open = name == "height" && v.contains('%');
+    let is_named = v.starts_with(sized::OPENS) || sized::is_word(v);
+    matches!(name, "width" | "height") && (is_open || is_named)
+}
+/// What the layout would make of a size that it has not seen, as the box is
+/// only on its way to another one.
+fn size_as_if(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
+    if k.1 != 0 || !crate::layout::is_there(page(vm)) || !has_size(vm, k) {
+        return None;
+    }
+    crate::layout::refresh_for_script(vm);
+    let axis = usize::from(name == "height");
+    let b = crate::boxes::resized::as_if(vm, k.0, axis, v)?;
+    Some(size_told(vm, k, name, &b))
+}
+/// Whether its style says how large the box of an element is.
+fn has_size(vm: &mut Vm, k: cascade::Key) -> bool {
+    match &*cascade::named(vm, k, "display") {
+        "none" | "contents" => false,
+        "inline" => is_replaced(vm, k.0),
+        _ => true,
+    }
+}
+fn size_told(vm: &mut Vm, k: cascade::Key, name: &str, b: &crate::layout::ElementBox) -> String {
+    let whole = &*cascade::named(vm, k, "box-sizing") == "border-box";
+    let r = if whole { b.border } else { b.content };
+    // Logical names follow the lines.
+    let across = matches!(name, "width" | "inline-size");
+    let across = across != (b.vertical && name.ends_with("-size"));
+    let n = if across { r.width } else { r.height };
+    number(n) + "px"
+}
 /// A size with percentages in pixels, by the box around it.
 fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     let is_size = matches!(
@@ -604,6 +657,10 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
     ) || name.starts_with("margin-")
         || name.starts_with("padding-");
     if k.1 != 0 || !is_size || !v.contains('%') || !crate::layout::is_there(page(vm)) {
+        return None;
+    }
+    if is_inset(name) && &*cascade::named(vm, k, "position") == "static" {
+        // What stays in its place is not put anywhere by it.
         return None;
     }
     crate::layout::refresh_for_script(vm);
@@ -618,8 +675,8 @@ fn share_of_around(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<
     };
     let env = cascade::base(vm, k).env;
     let n = super::compute::share(v, &env, whole)?;
-    // Edges are told in the steps that the layout has for them.
-    let is_edge = name.starts_with("margin-") || name.starts_with("padding-");
+    // These are told in the steps that the layout has for them.
+    let is_edge = name == "width" || name.starts_with("margin-") || name.starts_with("padding-");
     let n = if is_edge {
         (n * 64.0).round() / 64.0
     } else {
@@ -636,6 +693,11 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     if is_inset(name) {
         return used_inset(vm, k, name, v);
     }
+    if k.1 == 0 && matches!(name, "width" | "height") && !v.ends_with("px") {
+        if let Some(n) = crate::svg::shape::used_side(vm, k.0, name, v) {
+            return Some(number(n) + "px");
+        }
+    }
     if name == "caret-color" && v == "auto" {
         return Some(cascade::named(vm, k, "color").to_string());
     }
@@ -645,8 +707,7 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
         let by_clock = &*cascade::named(vm, k, "animation-timeline") == "auto";
         return by_clock.then(|| v.replace("auto", "0s"));
     }
-    let across = matches!(name, "width" | "inline-size");
-    let size = across || matches!(name, "height" | "block-size");
+    let size = matches!(name, "width" | "inline-size" | "height" | "block-size");
     let edge = name.starts_with("padding-") || name.starts_with("margin-");
     let is_auto = v == "auto" && name.starts_with("margin-");
     let open = edge && (is_auto || v.contains('%') || v.contains("calc("));
@@ -654,6 +715,15 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     let is_spot = matches!(name, "transform-origin" | "perspective-origin");
     let is_shared = name == "transform" && v.contains('%');
     let is_asked = size || open || tracks || is_spot || is_shared;
+    if k.1 != 0 && size && crate::layout::is_there(page(vm)) {
+        // One made before or after what is in an element has a box as well.
+        crate::layout::refresh_for_script(vm);
+        let whole = &*cascade::named(vm, k, "box-sizing") == "border-box";
+        let (size, vertical) = crate::boxes::query::size_beside(vm, k, whole)?;
+        let across = matches!(name, "width" | "inline-size");
+        let across = across != (vertical && name.ends_with("-size"));
+        return Some(number(size[usize::from(!across)]) + "px");
+    }
     if k.1 != 0 || !is_asked || !crate::layout::is_there(page(vm)) {
         return None;
     }
@@ -677,6 +747,15 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
         if is_shared {
             let whole = |t: &str, i: usize| super::compute::share(t, &env, room[i]);
             return super::matrix::of(&crate::boxes::look::with_shares(v, &whole));
+        }
+        // Parts of a drawing turn about its corner if no style says otherwise.
+        let of_drawing = page(vm)
+            .dom
+            .element(k.0)
+            .is_some_and(|e| e.name.ns == kobo_dom::ns!(svg) && &*e.name.local != "svg");
+        let is_said = cascade::names(vm, k).has(props::id(name));
+        if of_drawing && name == "transform-origin" && !is_said {
+            return Some("0px 0px".into());
         }
         let mut all = super::decl::words(v);
         for (w, whole) in all.iter_mut().zip(room) {
@@ -708,15 +787,12 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
         let env = cascade::base(vm, k).env;
         return super::compute::share(v, &env, whole).map(|n| number(n) + "px");
     }
-    if &*display == "inline" && !is_replaced(vm, k.0) {
+    // What goes along in lines has no size of its own.
+    let in_lines = &*display == "inline" || display.starts_with("ruby");
+    if in_lines && !is_replaced(vm, k.0) {
         return None;
     }
-    let whole = &*cascade::named(vm, k, "box-sizing") == "border-box";
-    let r = if whole { b.border } else { b.content };
-    // Logical names follow the lines.
-    let across = across != (b.vertical && name.ends_with("-size"));
-    let n = if across { r.width } else { r.height };
-    Some(number(n) + "px")
+    Some(size_told(vm, k, name, &b))
 }
 /// The same for a box that is placed by another one.
 pub(super) fn placed(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
@@ -771,8 +847,9 @@ fn used_inset(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<Strin
 /// The room that shares in a transform are of: that within the border of a
 /// box, and for a part of a drawing the box around it or the drawing.
 fn room_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 2]> {
-    if let Some(size) = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n))) {
-        return size;
+    let own = crate::geometry::ask(vm, |b, p| b.has_box(n).then(|| b.offset_size(p, n)));
+    if let Some(Some(size)) = own {
+        return Some(size);
     }
     crate::svg::shape::moving_room(vm, n)
 }
@@ -789,7 +866,12 @@ pub fn part_named(t: &str) -> Option<Rc<PseudoElement>> {
     let [s] = &list.all[..] else { return None };
     let is_part = |p: &&kobo_dom::select::Part| !matches!(p, kobo_dom::select::Part::Any(_));
     let is_alone = s.parts.iter().filter(is_part).count() == 1;
-    is_alone.then(|| s.element().cloned())?
+    // A selector may be about all names at once, while this asks for one.
+    let is_one = |e: &&Rc<PseudoElement>| {
+        let of_all = e.arg.as_deref().is_some_and(|a| a.starts_with('*'));
+        !(of_all && e.name.starts_with("view-transition-"))
+    };
+    is_alone.then(|| s.element().filter(is_one).cloned())?
 }
 pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::need(vm, c, 1)?;
@@ -800,7 +882,13 @@ pub fn get_computed(vm: &mut Vm, c: &Call) -> Res<Value> {
     if !which.is_nullish() {
         let t = conv::text(vm, which)?.to_str();
         if t.starts_with(':') {
-            number = part_named(&t).map(|e| cascade::pseudo(vm, &e));
+            number = part_named(&t).map(|e| {
+                let e = match e.steers() {
+                    true => super::steers::physical(&e, &cascade::base(vm, (n, 0)).mode),
+                    false => e,
+                };
+                cascade::pseudo(vm, &e)
+            });
         }
     }
     let owner = c.arg(vm, 0);
@@ -838,6 +926,17 @@ pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool)
     css(vm).inline.insert(n, (text.clone(), block));
     page(vm).dom.set_attr(n, local_name!("style"), text);
     crate::changes::settle(vm)
+}
+/// Has the `style` attribute of an element say these values. It is written once
+/// for all of them.
+pub fn say(vm: &mut Vm, n: NodeId, all: &[(Name, Rc<str>)]) -> Res<()> {
+    change(vm, &Thing::Inline(n), |b| {
+        for (name, v) in all {
+            b.set(&name.text(), v, false);
+        }
+        // The attribute is written even if it says the same as before.
+        !all.is_empty()
+    })
 }
 /// The names in a block, as its numbered properties give them.
 pub fn count_names(vm: &mut Vm, t: &Thing) -> usize {

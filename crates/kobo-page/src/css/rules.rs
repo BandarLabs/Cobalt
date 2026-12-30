@@ -27,6 +27,8 @@ pub struct Sheet {
     pub href: Option<String>,
     /// What addresses in it start from.
     pub base: Rc<str>,
+    /// How much its server lets others be told of it, if it says.
+    pub policy: Option<&'static str>,
     pub title: RefCell<String>,
     pub media: Media,
     pub disabled: Cell<bool>,
@@ -49,6 +51,16 @@ pub struct Sheet {
     rules: RefCell<Rules>,
 }
 pub type Rules = Vec<Rc<Rule>>;
+
+thread_local! {
+    /// Whether a sheet was ever read with a `@starting-style` in it.
+    static STARTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Whether what comes into view may have to move there from somewhere. Most
+/// pages say nothing of that, and none of their elements is looked at for it.
+pub fn has_starting() -> bool {
+    STARTING.with(std::cell::Cell::get)
+}
 
 pub struct Rule {
     pub what: What,
@@ -370,7 +382,7 @@ pub const SOURCE: &str = "local( <family> ) | [ <url> [ format( <string> | colle
 pub const FONT_FACE: &[(&str, &str)] = &[
     ("font-family", "<family>"),
     ("src", SOURCE),
-    ("font-style", "auto | normal | italic | oblique <angle0>{0,2}"),
+    ("font-style", "auto | normal | italic | oblique <slant>{0,2}"),
     ("font-weight", "auto | [ normal | bold | <weight> ]{1,2}"),
     ("font-stretch", "auto | [ normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+> ]{1,2}"),
     ("font-width", "auto | [ normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | <percent+> ]{1,2}"),
@@ -412,8 +424,10 @@ const PROPERTY: &[(&str, &str)] = &[
     ("inherits", "true | false"),
     ("initial-value", "<any>"),
 ];
-const VIEW_TRANSITION: &[(&str, &str)] =
-    &[("navigation", "auto | none"), ("types", "none | <ident>+")];
+const VIEW_TRANSITION: &[(&str, &str)] = &[
+    ("navigation", "auto | none"),
+    ("types", "none | <view-type>+"),
+];
 const MARGINS: &[&str] = &[
     "top-left-corner",
     "top-left",
@@ -700,6 +714,7 @@ impl Reader<'_> {
                 if !toks.is_empty() {
                     return None;
                 }
+                STARTING.with(|s| s.set(true));
                 What::Starting {
                     rules: RefCell::new(self.group(p.body?, inner)),
                 }
@@ -814,16 +829,16 @@ impl Reader<'_> {
                     Holds::Descriptors(VIEW_TRANSITION),
                 ))
             }
+            "property" if p.body.is_none() => property_in_short(src, &p.prelude)?,
             "property" => {
-                let name = one_name().filter(|n| n.starts_with("--") && n.len() > 2)?;
                 let body = p.body?;
+                let name = one_name().filter(|n| n.starts_with("--") && n.len() > 2)?;
                 let b = block_of(&src[body.0..body.1], Holds::Descriptors(PROPERTY));
-                let syntax = string_of(&b.value("syntax"))?;
-                let inherits = match &*b.value("inherits") {
-                    "true" => true,
-                    "false" => false,
-                    _ => return None,
-                };
+                // What is missing or makes no sense is as if it was not said.
+                let syntax = string_of(&b.value("syntax"));
+                let syntax = syntax.filter(|s| super::registry::is_syntax(s));
+                let syntax = syntax.unwrap_or_else(|| "*".into());
+                let inherits = &*b.value("inherits") != "false";
                 // One that holds nothing is not one that is not there.
                 let initial = b.find(&super::decl::Name::Custom("initial-value".into()));
                 let initial = initial.map(|d| d.val.shown().to_string());
@@ -1011,6 +1026,25 @@ fn add_name(names: &mut Names, prefix: Option<&str>, uri: &str) {
             names.prefixes.push((p.into(), ns));
         }
     }
+}
+/// `@property` without a block. All that it does not say is as usual.
+fn property_in_short(src: &str, prelude: &[Tok]) -> Option<What> {
+    let at = prelude.iter().position(|t| t.t != Token::White)?;
+    let Token::Ident(name) = &prelude[at].t else {
+        return None;
+    };
+    if !name.starts_with("--") || name.len() < 3 {
+        return None;
+    }
+    let rest = decl::verbatim(src, &prelude[at + 1..]);
+    let (syntax, initial) = super::registry::in_short(rest)?;
+    super::registry::check(&syntax, initial.as_deref()).ok()?;
+    Some(What::Property {
+        name: name.to_string(),
+        syntax,
+        inherits: true,
+        initial,
+    })
 }
 fn string_of(s: &str) -> Option<String> {
     match &value::tokens(s)[..] {
@@ -1319,11 +1353,13 @@ pub fn loose(text: &str, holds: Holds) -> Option<Rc<Rule>> {
 impl Sheet {
     pub fn new(source: &str, base: &str) -> Sheet {
         let text: Rc<str> = kobo_dom::token::preprocess(source).into();
+        super::decl::look_ahead(&text);
         Sheet {
             owner: Cell::new(None),
             owner_rule: RefCell::new(Weak::new()),
             href: None,
             base: base.into(),
+            policy: None,
             title: RefCell::default(),
             media: Media::default(),
             disabled: Cell::new(false),
@@ -1337,6 +1373,14 @@ impl Sheet {
             source: RefCell::new(Some(text.clone())),
             text,
             rules: RefCell::new(Vec::new()),
+        }
+    }
+    /// How much is told of whoever asks for what it names. What stands in the
+    /// page itself goes by the rules of the page.
+    pub fn policy(&self) -> &'static str {
+        match self.href {
+            Some(_) => self.policy.unwrap_or("strict-origin-when-cross-origin"),
+            None => "",
         }
     }
     /// The rules, read now if nobody asked before.
@@ -1413,6 +1457,7 @@ impl Sheet {
         }
         *self.names.borrow_mut() = Names::default();
         let text = kobo_dom::token::preprocess(text);
+        super::decl::look_ahead(&text);
         *self.source.borrow_mut() = Some(text.into());
         // Imports have no place in a sheet that a script made.
         drop(self.rules());

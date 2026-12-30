@@ -554,19 +554,19 @@ fn a_script_that_waits_for_a_long_layout_can_be_ended_and_the_page_is_still_laid
 
 #[test]
 fn the_size_of_a_frame_is_not_asked_for_while_styles_are_owed() {
-    // Only one that is not laid out has the size its styles say.
+    // One that is not shown has no size, whatever its styles say.
     let html = "<!doctype html><style>.b p { color: red } iframe { width: 40px }</style>
         <iframe id=f srcdoc='<p>in it' style='display:none'></iframe>";
     let mut p = page(with_boxes(), &format!("{html}{}", "<p>x</p>".repeat(20)));
     p.eval("document.body.offsetHeight; const last = document.body.lastElementChild;")
         .expect("it is laid out");
     let color = "f.contentWindow.innerWidth + getComputedStyle(last).color";
-    assert_eq!(p.eval(color).as_deref(), Ok("40rgb(0, 0, 0)"));
+    assert_eq!(p.eval(color).as_deref(), Ok("0rgb(0, 0, 0)"));
     p.eval("document.body.className = 'b'").expect("it changes");
     let mut steps = [1].into_iter();
     let cuts = in_pieces(&mut p, &mut || steps.next().unwrap_or(u32::MAX));
     assert_eq!(cuts, 1);
-    assert_eq!(p.eval(color).as_deref(), Ok("40rgb(255, 0, 0)"));
+    assert_eq!(p.eval(color).as_deref(), Ok("0rgb(255, 0, 0)"));
 }
 
 fn with_boxes() -> Options {

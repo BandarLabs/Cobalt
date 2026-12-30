@@ -262,6 +262,7 @@ pub fn use_it(p: &mut LivePage, seed: u64) {
         state % n
     };
     let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
+    painter.set_paper(true);
     let mut last = None;
     for _ in 0..40 {
         let n = below(1500) as u32;

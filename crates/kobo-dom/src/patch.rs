@@ -1,6 +1,8 @@
 //! Markup that arrives late: what is in `<template for="x">` goes to the place
 //! that `<?marker name="x">`, or `<?start name="x">` and `<?end>`, keep for it.
 
+use crate::local_name;
+use crate::stream::Place;
 use crate::text::Text;
 use crate::tree::{Data, Dom, NodeId};
 
@@ -64,6 +66,43 @@ impl Dom {
                 all.push(n);
             }
         }
+    }
+    /// What says where the place of a name is, the first below `scope`.
+    fn mark_for(&self, scope: NodeId, name: &Text) -> Option<NodeId> {
+        let all = self.marks.get(name)?.iter().copied();
+        // Names change and nodes go without a word about it.
+        let all =
+            all.filter(|&n| !self.is_free(n.raw()) && name_of(self, n).as_ref() == Some(name));
+        let below = all.filter(|&n| self.contains(scope, n));
+        below.min_by(|&a, &b| self.order(a, b))
+    }
+    /// Where the place for a template that stands in the page has to be, and
+    /// its name. What stands right in the body may be for the head too.
+    fn wanted_by(&self, template: NodeId) -> Option<(NodeId, Text)> {
+        let name = self.attr(template, &local_name!("for"));
+        let name = name.filter(|t| !t.is_empty())?.clone();
+        let parent = self.parent(template)?;
+        let up = self.parent(parent).filter(|&up| {
+            let doc = self.node(parent).doc;
+            self.is_html(parent, &local_name!("body")) && self.document_element(doc) == Some(up)
+        });
+        Some((up.unwrap_or(parent), name))
+    }
+    /// The node that the place kept for a template is in.
+    pub fn place_for(&self, template: NodeId) -> Option<NodeId> {
+        let (scope, name) = self.wanted_by(template)?;
+        self.parent(self.mark_for(scope, &name)?)
+    }
+    /// Empties that place. Also gives the instructions around it, which are to
+    /// go once it is filled.
+    pub fn open_place_for(&mut self, template: NodeId) -> Option<(Place, Vec<NodeId>)> {
+        let (scope, name) = self.wanted_by(template)?;
+        let patch = self.begin_patch(scope, &name, (template, template))?;
+        let place = Place {
+            parent: patch.parent,
+            before: patch.before,
+        };
+        Some((place, patch.marks))
     }
     /// The first place of a name below `scope`, emptied for what is to come.
     pub(crate) fn begin_patch(

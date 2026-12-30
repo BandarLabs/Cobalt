@@ -1,7 +1,8 @@
 //! What stands in a box that is not made of the page's own text: pictures,
 //! frames and controls, and how large they are by themselves.
 
-use super::look::Dress;
+use super::look::{Dress, Shows};
+use super::looked_at;
 use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
 use crate::page::{page, Page};
@@ -48,19 +49,28 @@ pub fn spans(p: &Page, n: NodeId) -> [u16; 2] {
         return [1, 1];
     };
     if e.name.ns == ns!(mathml) && &*e.name.local == "mtd" {
-        return [
-            count(p, n, "columnspan", 1, 1000) as u16,
-            count(p, n, "rowspan", 1, 1000) as u16,
-        ];
+        // No rows at all means all that are left of the group.
+        let rows = p.dom.attr(n, &LocalName::from("rowspan"));
+        let is_rest = rows.and_then(crate::number::integer) == Some(0.0);
+        let rows = match is_rest {
+            true => 1000,
+            false => count(p, n, "rowspan", 1, 1000) as u16,
+        };
+        return [count(p, n, "columnspan", 1, 1000) as u16, rows];
     }
     if e.name.ns != ns!(html) {
         return [1, 1];
     }
     match &*e.name.local {
-        "td" | "th" => [
-            count(p, n, "colspan", 1, 1000) as u16,
-            count(p, n, "rowspan", 1, 1000) as u16,
-        ],
+        "td" | "th" => {
+            let rows = p.dom.attr(n, &LocalName::from("rowspan"));
+            let rows = match rows.and_then(crate::number::integer) {
+                // To the end of its group.
+                Some(0.0) => 0,
+                _ => count(p, n, "rowspan", 1, 65_534) as u16,
+            };
+            [count(p, n, "colspan", 1, 1000) as u16, rows]
+        }
         "col" | "colgroup" => [count(p, n, "span", 1, 1000) as u16, 1],
         _ => [1, 1],
     }
@@ -100,8 +110,12 @@ fn with_level_lines(
     if e.name.ns == ns!(svg) {
         return match &*tag {
             "svg" => {
-                let kind = drawing(vm, n, d.look.style.font.size);
-                (enlarged(vm, n, kind), Inside::Nothing)
+                let kind = drawing(vm, n);
+                let inside = match super::foreign::is_around_some(&page(vm).dom, n) {
+                    true => Inside::Kids,
+                    false => Inside::Nothing,
+                };
+                (enlarged(vm, n, kind), inside)
             }
             _ => kids,
         };
@@ -109,6 +123,15 @@ fn with_level_lines(
     if e.name.ns != ns!(html) {
         return kids;
     }
+    // One without a box has no place for a picture instead of what is in it.
+    let shown = match d.shows {
+        Shows::Contents => None,
+        _ => super::shown::kind_of(vm, n, &d.content, wait),
+    };
+    if let Some(kind) = shown {
+        return (enlarged(vm, n, kind), Inside::Nothing);
+    }
+    let p = page(vm);
     let style = &d.look.style;
     let em = style.font.size;
     let line = text::line_height(fonts, &d.look);
@@ -123,23 +146,41 @@ fn with_level_lines(
         },
         "canvas" => {
             let size = crate::canvas::pixels::size(p, n).map(|x| x as f32);
-            Kind::Replaced(Natural {
+            let whole = Natural {
                 size: size.map(Some),
                 ratio: (size[0] > 0.0 && size[1] > 0.0).then(|| size[0] / size[1]),
                 is_field: false,
-            })
+            };
+            Kind::Replaced(looked_at::sized(vm, n, whole))
         }
         "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
         "audio" => fixed(300.0, 54.0),
-        "iframe" => fixed(300.0, 150.0),
+        "iframe" => {
+            let axis = d.fits_frame.map(|fit| fit.axis(d.look.mode.vertical));
+            let [w, h] = crate::frame::sizing::natural(p, n, axis);
+            fixed(w as f32, h as f32)
+        }
         "embed" | "object" => {
             let has = |a: &str| p.dom.has_attr(n, &LocalName::from(a));
             let shown = crate::frame::shown_in(p, n);
             let root = shown.and_then(|doc| p.dom.document_element(doc));
+            if let Some((_, size)) = crate::frame::picture_in(p, n) {
+                let [w, h] = size.map(|x| x as f32);
+                return (
+                    Kind::Replaced(Natural {
+                        size: [Some(w), Some(h)],
+                        ratio: (w > 0.0 && h > 0.0).then(|| w / h),
+                        is_field: false,
+                    }),
+                    Inside::Nothing,
+                );
+            }
             match (shown, root) {
                 // It is as large as the drawing that it shows, like a picture.
-                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r, 16.0),
+                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r),
                 (Some(_), _) if has("data") => fixed(300.0, 150.0),
+                // One that names nothing stands for nothing.
+                _ if &*tag == "embed" && !has("src") && !has("type") => fixed(0.0, 0.0),
                 _ if &*tag == "embed" => fixed(300.0, 150.0),
                 _ => return kids,
             }
@@ -162,6 +203,7 @@ fn with_level_lines(
             // With the room for a bar to scroll by.
             field((cols * letter).ceil() + 16.0, rows * line)
         }
+        "select" if crate::picker::is_drawn_by_page(p, n) => return kids,
         "select" => {
             // Its words stand close, whatever lines are like around it.
             let m = *text::metrics(fonts, &d.look);
@@ -170,20 +212,46 @@ fn with_level_lines(
             let several = p.dom.has_attr(n, &local_name!("multiple"));
             let mut rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
             let is_list = rows > 1 || several;
-            let mut shown = &options[..options.len().min(500)];
-            let chosen;
-            if d.fits && is_list {
-                rows = options.len().clamp(1, 10_000) as u32;
+            // One that is kept from growing with its contents is as large as
+            // if it had none, and only that side of it.
+            let is_shut = style.ignores_contents[style.mode.line()];
+            let most = if is_shut { 0 } else { options.len().min(500) };
+            let mut shown = options;
+            shown.truncate(most);
+            let mut listed = Vec::new();
+            if is_list {
+                let hidden = crate::listed::hidden(vm, n);
+                shown.retain(|o| !hidden.contains(o));
+                listed = crate::listed::rows(&page(vm).dom, n, 1.0, &hidden);
+                crate::listed::measured(page(vm), n, close + 2.0, hidden);
+            }
+            if is_shut {
+                listed.clear();
+            }
+            let p = page(vm);
+            if is_shut {
+                // As many rows as it asks for, whatever there is.
+            } else if d.fits && is_list {
+                rows = listed.len().clamp(1, 10_000) as u32;
             } else if d.fits {
-                chosen = crate::choice::chosen(p, n);
-                shown = &chosen[..chosen.len().min(1)];
+                shown = crate::choice::chosen(p, n);
+                shown.truncate(1);
             }
             let p = page(vm);
             let widest = shown.iter().map(|&o| {
                 let t = crate::choice::label_of(&p.dom, o).to_str().to_string();
-                text::width(fonts, &style.font, &t)
+                text::width(fonts, &style.font, &d.cased(&t, false))
             });
-            let widest = widest.fold(0.0, f32::max).ceil();
+            let mut widest = widest.fold(0.0, f32::max).ceil();
+            if listed.iter().any(|r| r.within) {
+                // Those in groups stand further in, and the groups have names.
+                for r in listed.iter().take(500) {
+                    let t = crate::listed::text(&page(vm).dom, r);
+                    let more = if r.within { crate::listed::INDENT } else { 0.0 };
+                    widest = widest
+                        .max((text::width(fonts, &style.font, &d.cased(&t, false)) + more).ceil());
+                }
+            }
             match is_list {
                 true => field(widest + 4.0, rows as f32 * (close + 2.0)),
                 false => {
@@ -337,18 +405,26 @@ fn input(
 ) -> (Kind, Inside) {
     let (look, bare) = (&d.look, d.bare);
     let font = &look.font;
+    // Those that are not measured by letters.
+    let zoom = cascade::base(vm, (n, 0)).zoom as f32;
     let p = page(vm);
     let ty = forms::input_type(&p.dom, n);
     let kind = match ty {
         // A box like any other, in which pages draw a tick of their own.
         Type::Checkbox | Type::Radio if bare => return (Kind::Box, Inside::Kids),
-        Type::Checkbox | Type::Radio => fixed(13.0, 13.0),
-        Type::Range => field(129.0, 16.0),
-        Type::Color => field(42.0, 21.0),
-        Type::Image => picture(vm, n),
+        Type::Checkbox | Type::Radio => field(13.0 * zoom, 13.0 * zoom),
+        Type::Range => field(129.0 * zoom, 16.0 * zoom),
+        Type::Color => field(42.0 * zoom, 21.0 * zoom),
+        Type::Image => match crate::image::words_for(p, n) {
+            Some(t) => return (Kind::Box, Inside::Text(t)),
+            None => picture(vm, n),
+        },
         Type::File => {
             let b = file_button(vm, fonts, n, font, line);
-            field(253.0, line.max(b.around[0] + b.size[1] + b.around[2]))
+            field(
+                253.0 * zoom,
+                line.max(b.around[0] + b.size[1] + b.around[2]),
+            )
         }
         Type::Date | Type::Month | Type::Week => field(14.6 * letter, line),
         Type::Time => field(11.9 * letter, line),
@@ -379,7 +455,7 @@ fn input(
             let usual = text::metrics(fonts, look).line;
             let width = match d.fits {
                 true => {
-                    let t = d.case.of(&written_in(p, n)).into_owned();
+                    let t = d.cased(&written_in(p, n), false).into_owned();
                     // With the room for the place where something is typed.
                     text::width(fonts, font, &t).ceil() + 1.0
                 }
@@ -393,11 +469,22 @@ fn input(
 /// A picture that styles put before or after an element.
 pub fn picture_at(vm: &mut Vm, address: &str) -> Kind {
     use crate::scene::pictures::{Gallery, Of};
-    let art = Of(vm).art(address);
+    of_art(Of(vm).art(address))
+}
+/// A picture that is not there yet takes no room.
+pub fn of_art(art: Option<crate::scene::pictures::Art>) -> Kind {
     let (size, ratio) = art.map_or(([Some(0.0); 2], None), |a| a.natural());
     Kind::Replaced(Natural {
         size,
         ratio,
+        is_field: false,
+    })
+}
+/// What is painted as large as it is told to be.
+pub fn any_size() -> Kind {
+    Kind::Replaced(Natural {
+        size: [None; 2],
+        ratio: None,
         is_field: false,
     })
 }
@@ -407,11 +494,12 @@ fn poster(vm: &mut Vm, n: NodeId, wait: &mut QuickSet<NodeId>) -> Option<Kind> {
     let address = crate::image::poster(vm, n).filter(|_| is_on(vm))?;
     wait.insert(n);
     let (size, ratio) = For(vm, n).art(&address)?.natural();
-    Some(Kind::Replaced(Natural {
+    let whole = Natural {
         size,
         ratio,
         is_field: false,
-    }))
+    };
+    Some(Kind::Replaced(looked_at::sized(vm, n, whole)))
 }
 fn picture(vm: &mut Vm, n: NodeId) -> Kind {
     let p = page(vm);
@@ -419,11 +507,12 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
         Some((size, shaped)) => {
             let told = crate::image::told_sides(p, n);
             let [w, h] = size.map(|x| x as f32);
-            Kind::Replaced(Natural {
+            let whole = Natural {
                 size: [told[0].then_some(w), told[1].then_some(h)],
                 ratio: (shaped && w > 0.0 && h > 0.0).then(|| w / h),
                 is_field: false,
-            })
+            };
+            Kind::Replaced(looked_at::sized(vm, n, whole))
         }
         None => Kind::Replaced(Natural {
             size: [Some(0.0), Some(0.0)],
@@ -432,20 +521,23 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
         }),
     }
 }
-fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
+fn drawing(vm: &mut Vm, n: NodeId) -> Kind {
     let attr = |vm: &mut Vm, name: &str| {
         let own = page(vm).dom.attr(n, &LocalName::from(name));
         own.map(|t| t.to_str().to_string())
     };
     let mut one = |name: &str| {
         let t = attr(vm, name)?;
-        let (x, unit) = crate::svg::shape::number(&t)?;
-        let each = match unit.trim() {
-            "%" => return None,
-            "em" => f64::from(em),
-            unit => crate::svg::shape::dots(vm, Some(n), unit, 0.0)?,
-        };
-        Some((x * each) as f32)
+        // What hangs on a font or a room only counts as what a style says.
+        let t = t.trim_ascii().to_ascii_lowercase();
+        // The lists of drawings may begin with a comma, but no length does.
+        if t.starts_with(',') {
+            return None;
+        }
+        let (x, unit) = crate::svg::shape::number(&t).filter(|(x, _)| *x >= 0.0)?;
+        let is_whole = matches!(unit, "" | "px" | "in" | "cm" | "mm" | "q" | "pt" | "pc");
+        let each = is_whole.then(|| crate::svg::shape::dots(vm, None, unit, 0.0));
+        Some((x * each??) as f32)
     };
     let (w, h) = (one("width"), one("height"));
     let frame = attr(vm, "viewBox").map(|t| crate::svg::numbers(&t));
@@ -554,6 +646,27 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_gets_its_natural_size_only_from_absolute_lengths() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.com/", options, net);
+        p.read("<!doctype html><style>svg{width:auto;height:auto}</style><svg id=art></svg>");
+        p.end();
+        let ask = "['101.6Q',' 1e2pX ','-0cm','+10','2em','1vw','0%','-1',',10','10 px'].map(x=>{
+            art.setAttribute('width', x);
+            art.setAttribute('height', x);
+            return art.clientWidth + 'x' + art.clientHeight;
+        }).join()";
+        assert_eq!(
+            p.eval(ask).as_deref(),
+            Ok("96x96,100x100,0x0,10x10,300x150,300x150,300x150,300x150,300x150,300x150")
+        );
+    }
+
+    #[test]
     fn an_enlarged_page_enlarges_frames_and_drawings_that_tell_no_size_too() {
         let options = Options {
             fonts: Some(Rc::new(kobo_flow::Average)),
@@ -595,5 +708,145 @@ mod tests {
             ["300 150,300 150", "40 20,300 150"]
         );
         assert_eq!(sizes("v.poster = ''"), ["300 150,300 150"; 2]);
+    }
+    #[test]
+    fn a_size_may_be_worked_out_from_what_the_contents_come_to() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><style>#a { width: 100px } i { display: block; width: 30px;
+            height: 20px }</style><div id=a><div id=b><i></i></div></div><script>
+            const is = (name, t) => { b.style = ''; b.style[name] = t;
+                const s = getComputedStyle(b); return parseFloat(s[name]) }</script>",
+        );
+        p.end();
+        let mut is = |name: &str, t: &str| {
+            let script = format!("is('{name}', 'calc-size({t})')");
+            p.eval(&script).expect("runs")
+        };
+        assert_eq!(is("height", "auto, size * 2 + 1px"), "41");
+        assert_eq!(is("height", "any, 50% + 7px"), "7");
+        assert_eq!(is("height", "50%, size * 3"), "60");
+        assert_eq!(
+            is("height", "calc-size(max-content, size + 5px), size * 2"),
+            "50"
+        );
+        assert_eq!(is("width", "min-content, size + 10%"), "40");
+        assert_eq!(is("width", "fit-content, size - 90px"), "0");
+        assert_eq!(is("width", "50%, size - 10px"), "40");
+        assert_eq!(is("width", "20px, size * 2"), "40");
+    }
+    #[test]
+    fn sizes_on_their_way_are_told_as_the_layout_would_have_them() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><style>#a { width: 100px } i { display: block; width: 30px;
+            height: 20px }</style><div id=a><div id=b><i></i></div></div><script>
+            const is = (name, from, to, at) => {
+                const m = b.animate({ [name]: [from, to] }, 100);
+                m.pause(); m.currentTime = at;
+                const s = getComputedStyle(b)[name]; m.cancel(); return s }</script>",
+        );
+        p.end();
+        // There is nothing between a word and a length.
+        for (at, size) in [(30, "0px"), (60, "20px")] {
+            let script = format!("is('minHeight', 'auto', '20px', {at})");
+            assert_eq!(p.eval(&script).expect("runs"), size);
+        }
+        // A share of a height that nobody named is no height.
+        let script = "is('height', '10px', '50%', 50)";
+        assert_eq!(p.eval(script).expect("runs"), "20px");
+        p.eval("a.style.height = '60px'").expect("runs");
+        assert_eq!(p.eval(script).expect("runs"), "20px");
+        p.eval("a.style.height = '100px'").expect("runs");
+        assert_eq!(p.eval(script).expect("runs"), "30px");
+    }
+    #[test]
+    fn what_comes_of_a_size_counts_where_shapes_and_boxes_around_it_go_by_that() {
+        let options = Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://a.test/", options, net);
+        p.read("<!DOCTYPE html><style>b { display: block }</style><body>");
+        p.end();
+        // Each of these comes to 100 pixels across and down.
+        let words = "<i style='display: inline-block; width: 20px'></i>";
+        let around = |room: u32, basis: &str, more: u32| {
+            format!(
+                "<b style='width: {room}px'><b class=t style='width: fit-content; height: 100px'>
+                 <b style='width: calc-size({basis}, size + {more}px)'>{words}{words}</b></b></b>"
+            )
+        };
+        let item = |way: &str, least: &str, own: &str, inner: &str| {
+            let (a, b) = match way {
+                "row" => ("width", "height"),
+                _ => ("height", "width"),
+            };
+            format!(
+                "<b style='display: flex; flex-direction: {way}; {a}: 0px; {b}: 100px'>
+                 <b class=t style='min-{a}: calc-size(auto, size {least}); {a}: {own}'>
+                 <b style='{a}: {inner}'></b></b></b>"
+            )
+        };
+        let mut all = vec![
+            "<b class=t style='aspect-ratio: 1/2; height: 100px;
+             width: calc-size(auto, size + 50px)'></b>"
+                .to_string(),
+            "<b class=t style='aspect-ratio: 2/1; width: 100px;
+             height: calc-size(auto, size + 50px)'></b>"
+                .into(),
+            "<b class=t style='aspect-ratio: 2/1; width: 100px;
+             min-height: calc-size(auto, size - 50px)'><b style='height: 150px'></b></b>"
+                .into(),
+            "<b class=t style='aspect-ratio: 1/2; height: 100px;
+             min-width: calc-size(auto, size - 50px)'><b style='width: 150px'></b></b>"
+                .into(),
+            "<b class=t style='width: fit-content'><b style='aspect-ratio: 1/2; height: 100px;
+             min-width: calc-size(auto, size - 50px)'><b style='width: 150px'></b></b></b>"
+                .into(),
+            // Limits in shares of what is not known yet do not count.
+            "<b class=t style='width: fit-content; height: 100px'><b style='display: grid;
+             box-sizing: border-box; padding: 5px; min-width: 60px;
+             grid-template-columns: repeat(auto-fill, 90px);
+             max-width: calc-size(min-content, size * 1000)'></b></b>"
+                .into(),
+        ];
+        for basis in ["auto", "fit-content"] {
+            all.extend([
+                around(0, basis, 80),
+                around(200, basis, 60),
+                around(100, basis, 70),
+            ]);
+        }
+        for way in ["row", "column"] {
+            all.push(item(way, "+ 20px", "auto", "80px"));
+            all.push(item(way, "+ 40px", "60px", "80px"));
+            all.push(item(way, "+ 40px", "80px", "60px"));
+        }
+        for html in &all {
+            let script = format!(
+                "document.body.innerHTML = {html:?};
+                 var t = document.querySelector('.t'); t.offsetWidth + ' ' + t.offsetHeight"
+            );
+            assert_eq!(p.eval(&script).expect("runs"), "100 100", "{html}");
+        }
+        // How high it may get is not known when lines are parted.
+        let script = "document.body.innerHTML = `<b style='display: flex; width: 100px;
+            flex-flow: column wrap; height: calc-size(auto, min(size, 100px))'>
+            <b style='width: 100px; height: 60px'></b><b style='width: 100px; height: 60px'></b>
+            </b>`; [...document.querySelectorAll('b b')].map(b => b.offsetLeft - b.parentNode.offsetLeft
+            + ' ' + b.offsetHeight).join()";
+        assert_eq!(p.eval(script).expect("runs"), "0 50,0 50");
     }
 }

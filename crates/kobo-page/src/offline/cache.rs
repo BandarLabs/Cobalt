@@ -67,7 +67,7 @@ pub static CACHE: Interface = Interface {
                     return Ok(Value::UNDEFINED);
                 };
                 let found = shelf::first(vm, &s, &want, how);
-                Ok(give(vm, &s, found).unwrap_or(Value::UNDEFINED))
+                Ok(give(vm, &s, found)?.unwrap_or(Value::UNDEFINED))
             })
         }),
         op("matchAll", 0, |vm, c| {
@@ -75,7 +75,7 @@ pub static CACHE: Interface = Interface {
                 let s = this(vm, c.this)?;
                 let mut out = Vec::new();
                 for i in several(vm, c, &s)? {
-                    if let Some(v) = give(vm, &s, Some(i)) {
+                    if let Some(v) = give(vm, &s, Some(i))? {
                         out.push(v);
                     }
                 }
@@ -228,14 +228,31 @@ fn several(vm: &mut Vm, c: &Call, s: &Shared) -> Res<Vec<usize>> {
         None => Vec::new(),
     })
 }
-fn give(vm: &mut Vm, s: &Shared, at: Option<usize>) -> Option<Value> {
-    let (answer, body) = shelf::answer(vm, s, at?)?;
+/// Throws for what the window or worker would not get from the network either.
+fn give(vm: &mut Vm, s: &Shared, at: Option<usize>) -> Res<Option<Value>> {
+    let Some(at) = at else {
+        return Ok(None);
+    };
+    let Some((answer, body)) = shelf::answer(vm, s, at) else {
+        return Ok(None);
+    };
+    if answer.is_hidden() {
+        let real = answer.behind.as_deref();
+        let came = real.and_then(|b| b.urls.last().map(|u| (u.clone(), b.headers.clone())));
+        let asked = shelf::asked(s, at).map_or(String::new(), |a| a.url);
+        let lets = came
+            .is_none_or(|(came, headers)| crate::embedding::may_have(vm, &asked, &came, &headers));
+        if !lets {
+            return Err(vm.type_error("The other site does not say that it lends the answer."));
+        }
+    }
     let body = body.map_or(Body::default(), |b| Body {
         some: true,
         data: Some(b),
         ..Body::default()
     });
-    Some(response::new(vm, answer, body, Guard::Immutable).into())
+    let made = response::new(vm, answer, body, Guard::Immutable);
+    Ok(Some(made.into()))
 }
 /// `caches.match`
 fn match_any(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -258,7 +275,7 @@ fn match_any(vm: &mut Vm, c: &Call) -> Res<Value> {
                 continue;
             }
             let found = shelf::first(vm, &s, &want, how);
-            if let Some(v) = give(vm, &s, found) {
+            if let Some(v) = give(vm, &s, found)? {
                 return Ok(v);
             }
         }

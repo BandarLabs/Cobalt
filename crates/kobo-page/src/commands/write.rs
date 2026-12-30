@@ -211,9 +211,31 @@ impl Work<'_> {
         let fits = (self.is_block(b) || is_host) && self.may_hold(b, &span);
         (fits && !self.is(b, &["td", "th"])).then_some(b)
     }
+    /// Whether a place in a text is where one of its lines begins, in a text
+    /// whose line ends are kept.
+    fn begins_kept_line(&mut self, (n, i): Point) -> bool {
+        if !self.dom().is_text(n) {
+            return false;
+        }
+        let says = self.css(n, "white-space-collapse");
+        if !matches!(&*says, "preserve" | "preserve-breaks" | "break-spaces") {
+            return false;
+        }
+        match i.checked_sub(1) {
+            Some(i) => {
+                let t = self.dom().char_data(n);
+                t.is_some_and(|t| (i as usize) < t.len() && t.at(i as usize) == 10)
+            }
+            None => {
+                let block = self.block_of(n);
+                self.dom().first(block) == Some(n)
+            }
+        }
+    }
     /// Takes away what is marked.
     pub fn erase(&mut self, how: Erase) {
         let start = self.start();
+        let whole_lines = self.begins_kept_line(start);
         self.even_spaces(start, true);
         let end = self.end();
         self.even_spaces(end, true);
@@ -287,6 +309,13 @@ impl Work<'_> {
         let ends = first
             .zip(last)
             .filter(|&(a, b)| how.join && a != b && self.same_host(a, b));
+        // Lines in front of a block that go as a whole leave nothing which the
+        // first line of that block could be joined to.
+        if ends.is_some_and(|(a, b)| whole_lines && self.dom().contains(a, b)) {
+            self.to_end(false);
+            self.give(&looks);
+            return;
+        }
         match ends {
             Some((first, last)) => self.join_blocks(first, last),
             None => self.to_end(how.forward),

@@ -17,12 +17,14 @@ use crate::css::cascade;
 use crate::css::color::{self, Around, Rgba, Space, BLACK};
 use crate::css::decl::Block;
 use crate::css::matrix::{about, times, M, ONE};
+use crate::css::value::tokens;
 use crate::error::dom_error;
 use crate::idl::{
     construct, illegal_this, need, new_object, op, ro, rw, Attr, Interface, INTERFACE,
 };
 use crate::matrix::{self, plane};
 use crate::page::page;
+use kobo_dom::token::Token;
 use kobo_dom::NodeId;
 use kobo_js::data::{ElemKind, HostData, Kind};
 use kobo_js::shape::attr;
@@ -32,7 +34,7 @@ use kobo_paint::scene::Color as Seen;
 use letters::Metrics;
 use path::{Trace, PATH};
 use pixels::Print;
-use spaces::Settings;
+use spaces::{Numbers, Settings};
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -379,18 +381,16 @@ const DRAWS: Interface = Interface {
             this(vm, c)?;
             let v = c.arg(vm, 0);
             let known = vm.host_data::<ImageData>(v);
-            if let Some((w, h, space)) = known.map(|d| (d.width, d.height, d.space)) {
-                return image_data(vm, w, h, space);
+            if let Some((w, h, how)) = known.map(|d| (d.width, d.height, d.numbers)) {
+                return image_data(vm, w, h, how);
             }
             need(vm, c, 2)?;
             let (w, h, how) = (c.arg(vm, 0), c.arg(vm, 1), c.arg(vm, 2));
             let [w, h] = [side(vm, w)?, side(vm, h)?];
             let n = this(vm, c)?.node;
-            let space = match spaces::member(vm, how, "colorSpace")? {
-                Some(s) => s,
-                None => pixels::settings(vm, n).space,
-            };
-            image_data(vm, w.unsigned_abs(), h.unsigned_abs(), space)
+            let own = pixels::settings(vm, n).space;
+            let how = Numbers::read(vm, how, own)?;
+            image_data(vm, w.unsigned_abs(), h.unsigned_abs(), how)
         }),
         op("getImageData", 4, draw::read),
         op("putImageData", 3, draw::write),
@@ -410,11 +410,7 @@ const DRAWS: Interface = Interface {
         op("fill", 0, draw::path).with(0),
         op("stroke", 0, draw::path).with(1),
         op("clip", 0, draw::path).with(2),
-        op("drawFocusIfNeeded", 1, |vm, c| {
-            this(vm, c)?;
-            need(vm, c, 1)?;
-            Ok(Value::UNDEFINED)
-        }),
+        op("drawFocusIfNeeded", 1, draw::focus_ring),
         op("fillText", 3, draw::text).with(0),
         op("strokeText", 3, draw::text).with(1),
         op("drawImage", 3, draw::picture),
@@ -468,12 +464,25 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
             (n.is_finite() && right(n)).then(|| Value::num(n))
         }
         Truth => Some(Value::bool(vm.truthy(v))),
-        Paint(_) if paints => Some(v),
+        Paint(_) if paints => {
+            // From here on what the canvas shows may be of another site,
+            // whether anything is drawn with it or not.
+            let tiles = vm.host_data::<Tiles>(v);
+            if tiles.is_some_and(|t| t.print.foreign) {
+                let n = this(vm, c)?.node;
+                pixels::change(vm, n, true);
+            }
+            Some(v)
+        }
         Paint(_) | Color(_) => {
             let text = vm.to_text(v)?.to_string();
-            let told = match hangs_on_styles(&text) {
-                true => told_here(vm, c, &text)?,
-                false => known(&text).0,
+            let has_letters = this(vm, c)?.of_element;
+            // Most are set thousands of times, so all of this is looked up.
+            let known = known(&text);
+            let told = match known.hangs_on {
+                Hangs::Styles => told_here(vm, c, &text)?,
+                Hangs::Letters if !has_letters => None,
+                _ => known.told,
             };
             told.map(|t| vm.new_str(&t))
         }
@@ -507,12 +516,28 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     Ok(Value::UNDEFINED)
 }
-/// How the context tells a color that a script has named, and the color. A
+/// What a color takes to be worked out.
+#[derive(Clone, Copy)]
+enum Hangs {
+    Nothing,
+    /// The font of the canvas.
+    Letters,
+    /// The styles of the canvas.
+    Styles,
+}
+/// A color that a script has named.
+#[derive(Clone)]
+struct Known {
+    /// How the context tells it.
+    told: Option<Rc<str>>,
+    seen: Option<Seen>,
+    hangs_on: Hangs,
+}
+/// What there is to know of a color that a script has named. A
 /// chart has a handful of them and sets one before each shape.
-fn known(text: &str) -> (Option<Rc<str>>, Option<Seen>) {
-    type Colors = HashMap<Box<str>, (Option<Rc<str>>, Option<Seen>)>;
+fn known(text: &str) -> Known {
     thread_local! {
-        static ALL: RefCell<Colors> = RefCell::default();
+        static ALL: RefCell<HashMap<Box<str>, Known>> = RefCell::default();
     }
     ALL.with_borrow_mut(|all| {
         if let Some(c) = all.get(text) {
@@ -522,7 +547,15 @@ fn known(text: &str) -> (Option<Rc<str>>, Option<Seen>) {
         if all.len() >= 256 {
             all.clear();
         }
-        let made = (shown(text).map(Rc::from), crate::scene::read::color(text));
+        let made = Known {
+            told: shown(text).map(Rc::from),
+            seen: crate::scene::read::color(text),
+            hangs_on: match () {
+                () if hangs_on_styles(text) => Hangs::Styles,
+                () if is_told_in_letters(text) => Hangs::Letters,
+                () => Hangs::Nothing,
+            },
+        };
         if text.len() <= 64 {
             all.insert(text.into(), made.clone());
         }
@@ -553,7 +586,19 @@ fn shown_with(s: &str, around: &Around) -> Option<String> {
 /// another one for.
 fn hangs_on_styles(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    text.contains("currentcolor") || text.contains("light-dark")
+    text.contains("currentcolor") || text.contains("light-dark") || crate::css::accent::is_in(&text)
+}
+/// Whether a color is worked out with a length that depends on a font, which a
+/// canvas without a place on a page has none for.
+fn is_told_in_letters(text: &str) -> bool {
+    const ALL: [&str; 12] = [
+        "em", "rem", "ex", "rex", "ch", "rch", "ic", "ric", "cap", "rcap", "lh", "rlh",
+    ];
+    text.contains("calc")
+        && tokens(text).iter().any(|t| {
+            matches!(&t.t, Token::Dimension(_, unit)
+                if ALL.iter().any(|a| a.eq_ignore_ascii_case(unit)))
+        })
 }
 /// The same as the first of [`known`] for such a color, with the styles that
 /// the canvas has now.
@@ -565,7 +610,12 @@ fn told_here(vm: &mut Vm, c: &Call, text: &str) -> Res<Option<Rc<str>>> {
         current: b.color,
         dark: b.dark,
     });
-    Ok(shown_with(text, &around.unwrap_or(PLAIN)).map(Rc::from))
+    let around = around.unwrap_or(PLAIN);
+    if let Some(n) = element.filter(|_| crate::css::accent::is_in(&text.to_ascii_lowercase())) {
+        let text = crate::css::accent::filled(vm, (n, 0), "", text);
+        return Ok(shown_with(&text, &around).map(Rc::from));
+    }
+    Ok(shown_with(text, &around).map(Rc::from))
 }
 /// What a canvas without a place on a page has around it.
 const PLAIN: Around = Around {
@@ -680,7 +730,7 @@ struct ImageData {
     width: u32,
     height: u32,
     data: Value,
-    space: Space,
+    numbers: Numbers,
 }
 impl HostData for ImageData {
     fn as_any(&self) -> &dyn Any {
@@ -693,7 +743,7 @@ impl HostData for ImageData {
         m.value(self.data);
     }
 }
-fn points(vm: &mut Vm, width: u32, height: u32, space: Space) -> Res<ImageData> {
+fn points(vm: &mut Vm, width: u32, height: u32, numbers: Numbers) -> Res<ImageData> {
     if width == 0 || height == 0 {
         return Err(dom_error(
             vm,
@@ -704,21 +754,21 @@ fn points(vm: &mut Vm, width: u32, height: u32, space: Space) -> Res<ImageData> 
     let many = (width as usize)
         .saturating_mul(height as usize)
         .saturating_mul(4);
-    let data = vm.new_typed(ElemKind::U8Clamped, many)?.into();
+    let data = vm.new_typed(numbers.kind(), many)?.into();
     vm.root(data);
     Ok(ImageData {
         width,
         height,
         data,
-        space,
+        numbers,
     })
 }
 /// One side of a picture made of points, which may be told backwards.
 fn side(vm: &mut Vm, v: Value) -> Res<i32> {
     Ok(conv::enforce(vm, v, f64::from(i32::MIN), f64::from(i32::MAX))? as i32)
 }
-fn image_data(vm: &mut Vm, width: u32, height: u32, space: Space) -> Res<Value> {
-    let d = points(vm, width, height, space)?;
+fn image_data(vm: &mut Vm, width: u32, height: u32, numbers: Numbers) -> Res<Value> {
+    let d = points(vm, width, height, numbers)?;
     Ok(new_object(vm, &IMAGE_DATA, d).into())
 }
 fn this_data<'a>(vm: &'a mut Vm, c: &Call) -> Res<&'a mut ImageData> {
@@ -728,25 +778,25 @@ fn this_data<'a>(vm: &'a mut Vm, c: &Call) -> Res<&'a mut ImageData> {
     Ok(vm.host_data_mut::<ImageData>(c.this).expect("just looked"))
 }
 /// The points of a picture in a message, by its width.
-struct PackedPoints(u32, Vec<u8>, Space);
+struct PackedPoints(u32, Vec<u8>, Numbers);
 pub static CLONER: Cloner = Cloner {
     pack: |vm, o| {
         let Some(d) = vm.host_data::<ImageData>(o.into()) else {
             return Ok(None);
         };
-        let (width, data, space) = (d.width, d.data, d.space);
+        let (width, data, how) = (d.width, d.data, d.numbers);
         let Some(bytes) = data.as_object().and_then(|o| vm.buffer_bytes(o)) else {
             return Ok(None);
         };
-        let p: Packed = Rc::new(PackedPoints(width, bytes.to_vec(), space));
+        let p: Packed = Rc::new(PackedPoints(width, bytes.to_vec(), how));
         Ok(Some(p))
     },
     unpack: |vm, p| {
-        let Some(PackedPoints(width, bytes, space)) = p.downcast_ref::<PackedPoints>() else {
+        let Some(PackedPoints(width, bytes, how)) = p.downcast_ref::<PackedPoints>() else {
             return Ok(None);
         };
-        let height = (bytes.len() / 4) as u32 / width;
-        let v = image_data(vm, *width, height, *space)?;
+        let height = (bytes.len() / how.bytes()) as u32 / width;
+        let v = image_data(vm, *width, height, *how)?;
         vm.root(v);
         let data = vm.host_data::<ImageData>(v).map(|d| d.data);
         if let Some(o) = data.and_then(|d| d.as_object()) {
@@ -755,27 +805,35 @@ pub static CLONER: Cloner = Cloner {
         Ok(Some(v))
     },
 };
-fn given_space(vm: &mut Vm, how: Value) -> Res<Space> {
+fn given(vm: &mut Vm, how: Value) -> Res<Numbers> {
     if !how.is_object() && !how.is_undefined() && !how.is_null() {
         return Err(vm.type_error("The settings are no object."));
     }
-    Ok(spaces::member(vm, how, "colorSpace")?.unwrap_or(Space::Srgb))
+    Numbers::read(vm, how, Space::Srgb)
 }
 pub static IMAGE_DATA: Interface = Interface {
     name: "ImageData",
     make: Some((2, |vm, c| {
         need(vm, c, 2)?;
         let (first, second, third) = (c.arg(vm, 0), c.arg(vm, 1), c.arg(vm, 2));
-        let given = first.as_object().map(|o| &vm.heap.head(o).kind);
-        let clamped = matches!(given, Some(Kind::Typed(t)) if t.kind == ElemKind::U8Clamped);
-        let data = if clamped {
+        let kind = first.as_object().map(|o| &vm.heap.head(o).kind);
+        let half = match kind {
+            Some(Kind::Typed(t)) if t.kind == ElemKind::U8Clamped => Some(false),
+            Some(Kind::Typed(t)) if t.kind == ElemKind::F16 => Some(true),
+            _ => None,
+        };
+        let data = if let Some(half) = half {
             let key = vm.intern("length");
             let long = vm.get(first.as_object().expect("an array"), key)?;
             let long = long.as_num().unwrap_or(0.0) as u32;
             let width = conv::unsigned_long(vm, second)?;
             let height = long / 4 / width.max(1);
             let how = c.arg(vm, 3);
-            let space = given_space(vm, how)?;
+            let numbers = given(vm, how)?;
+            if numbers.half != half {
+                let words = "The numbers are not of the kind that was told.";
+                return Err(dom_error(vm, "InvalidStateError", words));
+            }
             if long == 0 || long % 4 != 0 {
                 return Err(dom_error(
                     vm,
@@ -798,13 +856,13 @@ pub static IMAGE_DATA: Interface = Interface {
                 width,
                 height,
                 data: first,
-                space,
+                numbers,
             }
         } else {
             let width = conv::unsigned_long(vm, first)?;
             let height = conv::unsigned_long(vm, second)?;
-            let space = given_space(vm, third)?;
-            points(vm, width, height, space)?
+            let numbers = given(vm, third)?;
+            points(vm, width, height, numbers)?
         };
         construct(vm, c, &IMAGE_DATA, data)
     })),
@@ -817,8 +875,12 @@ pub static IMAGE_DATA: Interface = Interface {
         }),
         ro("data", |vm, c| Ok(this_data(vm, c)?.data)),
         ro("colorSpace", |vm, c| {
-            let space = this_data(vm, c)?.space;
+            let space = this_data(vm, c)?.numbers.space;
             Ok(vm.new_str(spaces::name_of(space)))
+        }),
+        ro("pixelFormat", |vm, c| {
+            let name = this_data(vm, c)?.numbers.name();
+            Ok(vm.new_str(name))
         }),
     ],
     ..INTERFACE
@@ -1082,6 +1144,57 @@ mod tests {
             "['blur(2px)', 'blur(2)', 'inherit', '', null].map(f => { x.filter = f; return x.filter })
             .join()",
             "blur(2px),blur(2px),blur(2px),blur(2px),blur(2px)",
+        );
+    }
+    #[test]
+    fn a_filter_is_run_over_each_shape_and_one_of_the_page_is_found_by_its_name() {
+        let mut is = page();
+        is(
+            "document.body.insertAdjacentHTML('beforeend', `<svg width=0 height=0><filter id=swap
+            color-interpolation-filters=sRGB><feColorMatrix
+            values='0 0 0 0 0  0 0 0 0 1  0 0 0 0 0  0 0 0 0 1'/></filter></svg>`);
+            x.fillStyle = 'red'; x.filter = 'url(#swap)'; x.fillRect(0, 0, 10, 40);
+            x.filter = 'invert(1)'; x.fillRect(10, 0, 10, 40);
+            x.filter = 'drop-shadow(10px 0 0 blue)'; x.fillRect(20, 0, 10, 40);
+            [at(5, 5), at(15, 5), at(25, 5), at(35, 5)].join(' ')",
+            "0,255,0,255 0,255,255,255 255,0,0,255 0,0,255,255",
+        );
+    }
+    #[test]
+    fn a_ring_is_drawn_for_an_element_inside_that_has_the_focus() {
+        let mut is = page();
+        is(
+            "c.innerHTML = '<a href=#x tabindex=0>a</a>'; var a = c.firstChild;
+            x.rect(10, 10, 20, 20); x.drawFocusIfNeeded(a); var before = at(20, 10);
+            a.focus(); x.globalAlpha = 0; x.drawFocusIfNeeded(a);
+            [before, at(20, 10), fails(() => x.drawFocusIfNeeded('a'))].join(' ')",
+            "0,0,0,0 0,95,204,255 TypeError",
+        );
+    }
+    #[test]
+    fn points_are_told_as_fractions_when_a_script_asks_for_them() {
+        let mut is = page();
+        is(
+            "x.fillStyle = '#ff8000'; x.fillRect(0, 0, 9, 9);
+            var d = x.getImageData(0, 0, 1, 1, {pixelFormat: 'rgba-float16'});
+            [d.pixelFormat, d.data instanceof Float16Array, d.data[0], d.data[1].toFixed(2),
+             x.getImageData(0, 0, 1, 1).pixelFormat].join()",
+            "rgba-float16,true,1,0.50,rgba-unorm8",
+        );
+        is(
+            "d.data.set([0, 7, 0, 1]); x.putImageData(d, 3, 3);
+            [at(3, 3), fails(() => new ImageData(d.data, 1)),
+             new ImageData(d.data, 1, 1, {pixelFormat: 'rgba-float16'}).data === d.data].join(' ')",
+            "0,255,0,255 InvalidStateError true",
+        );
+    }
+    #[test]
+    fn a_color_told_in_letters_is_none_where_there_are_no_styles() {
+        let mut is = page();
+        is(
+            "var y = new OffscreenCanvas(9, 9).getContext('2d'); y.fillStyle = '#0f0';
+            y.fillStyle = 'rgb(from #f00 calc(r * 1em / 1px) g b)'; y.fillStyle",
+            "#00ff00",
         );
     }
     #[test]

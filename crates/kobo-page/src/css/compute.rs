@@ -62,7 +62,7 @@ pub fn zoom(t: &str) -> f64 {
 }
 /// A value with all lengths in it so many times as large, but for those that
 /// hang on the font, which is as large already.
-fn zoomed(t: &str, by: f64) -> String {
+pub(super) fn zoomed(t: &str, by: f64) -> String {
     rewrite(t, |c| match c.next()? {
         Token::Dimension(n, u) => match v::unit(u)? {
             ("em" | "ex" | "ch" | "cap" | "ic" | "lh", _) => None,
@@ -71,6 +71,60 @@ fn zoomed(t: &str, by: f64) -> String {
         },
         _ => None,
     })
+}
+/// The same for what a transformation does. Those that are told as a matrix
+/// have lengths in them that do not look like any.
+pub fn zoomed_moves(t: &str, by: f64) -> String {
+    let t = zoomed(t, by);
+    if by == 1.0 || !t.contains("matrix") {
+        return t;
+    }
+    rewrite(&t, |c| {
+        let name = match c.next()? {
+            Token::Function(f) => f.to_ascii_lowercase(),
+            _ => return None,
+        };
+        let many = match &*name {
+            "matrix" => 6,
+            "matrix3d" => 16,
+            _ => return None,
+        };
+        c.at -= 1;
+        let mut inner = c.enter()?;
+        let mut all = Vec::with_capacity(many);
+        while !inner.done() {
+            match inner.next()? {
+                Token::Number(n) => all.push(n.value),
+                Token::Comma => {}
+                _ => return None,
+            }
+        }
+        if all.len() != many {
+            return None;
+        }
+        let (moves, shares) = match many {
+            6 => (4..6, None),
+            _ => (12..15, Some([3, 7, 11])),
+        };
+        all[moves].iter_mut().for_each(|x| *x *= by);
+        for i in shares.into_iter().flatten() {
+            all[i] /= by;
+        }
+        let all: Vec<String> = all.into_iter().map(number).collect();
+        Some(format!("{name}({})", all.join(", ")))
+    })
+}
+/// The lengths of lines in drawings, where a number stands for as many pixels.
+fn zoomed_lines(t: &str, by: f64) -> String {
+    // In a sum numbers say how often a length is taken.
+    if t.contains('(') {
+        return zoomed(t, by);
+    }
+    let t = rewrite(t, |c| match c.next()? {
+        Token::Number(n) => Some(number(n.value * by)),
+        _ => None,
+    });
+    zoomed(&t, by)
 }
 /// What a script is told of a value: as if nothing were zoomed.
 pub fn unzoomed(name: &str, t: &str, by: f64) -> String {
@@ -138,23 +192,24 @@ pub fn font_weight(t: &str, outer: f64) -> f64 {
             w if w < 750.0 => 400.0,
             _ => 700.0,
         },
-        _ => v::single(&resolve_math(
-            t,
-            &Env {
-                em: 0.0,
-                rem: 0.0,
-                lh: 0.0,
-                rlh: 0.0,
-                width: 0.0,
-                height: 0.0,
-                letters: Default::default(),
-                root_letters: Default::default(),
-                around: [0.0; 2],
-                vertical: false,
-            },
-        ))
-        .map_or(400.0, |n| n.0.clamp(1.0, 1000.0)),
+        _ => plain_number(t).map_or(400.0, |n| n.clamp(1.0, 1000.0)),
     }
+}
+/// What a number comes to that has nothing to do with any length.
+pub fn plain_number(t: &str) -> Option<f64> {
+    let env = Env {
+        em: 0.0,
+        rem: 0.0,
+        lh: 0.0,
+        rlh: 0.0,
+        width: 0.0,
+        height: 0.0,
+        letters: Default::default(),
+        root_letters: Default::default(),
+        around: [0.0; 2],
+        vertical: false,
+    };
+    v::single(&resolve_math(t, &env)).map(|n| n.0)
 }
 /// A text with all colors in it as numbers.
 pub fn colors(t: &str, around: &Around) -> String {
@@ -262,6 +317,20 @@ pub(super) fn addresses(t: &str, base: &str) -> String {
     })
 }
 
+/// What `justify-items` comes to where only `legacy` is said of it: what the
+/// element around it says, if that is for all in it as `<center>` is.
+fn outer_legacy(vm: &mut Vm, k: Key) -> String {
+    let mut up = above(vm, k);
+    while let Some(u) = up {
+        let t = given_word(vm, u, "justify-items");
+        match &*t {
+            "legacy" => up = above(vm, u),
+            t if t.starts_with("legacy ") => return t.into(),
+            _ => break,
+        }
+    }
+    "normal".into()
+}
 fn sibling(vm: &mut Vm, k: Key, name: &str) -> Rc<str> {
     cascade::value(vm, k, props::id(name))
 }
@@ -282,6 +351,18 @@ fn rule_widths(p: u16, t: &str, b: &Base) -> String {
         _ => None,
     });
     whole_lines(&in_range(p, resolve_math(&t, &b.env)))
+}
+/// How far letters lean, no more than half way round, and not at all when they
+/// stand upright.
+fn slanted(by: &str) -> String {
+    let (n, unit) = v::single(by).unwrap_or((14.0, "deg".into()));
+    let one = v::unit(&unit).map_or(1.0, |u| v::canonical(u.0).1);
+    // What is written has six places, of which turning it leaves four.
+    let turn = (n * one * 1e4).round() / 1e4;
+    match turn == 0.0 || turn.is_nan() {
+        true => "normal".into(),
+        false => format!("oblique {}deg", number(turn.clamp(-90.0, 90.0))),
+    }
 }
 /// Lines as thick as they can be drawn, with none that is less than one.
 fn whole_lines(t: &str) -> String {
@@ -317,6 +398,9 @@ fn in_range(p: u16, t: String) -> String {
             _ => t,
         };
     }
+    if let Some(t) = only_where_needed(&t, fits) {
+        return t;
+    }
     let near = |low: f64, whole: bool| {
         super::grammar::rewrite(&t, |cur| {
             let (n, u) = match cur.peek()? {
@@ -350,6 +434,37 @@ fn in_range(p: u16, t: String) -> String {
     tries.find(|t| fits(t)).unwrap_or(t)
 }
 
+/// Where some of the numbers may be below nothing and others may not, only the
+/// latter are brought up to it.
+fn only_where_needed(t: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    const MANY: usize = 32;
+    let raised = |spared: &dyn Fn(usize) -> bool| {
+        let mut many = 0;
+        let text = super::grammar::rewrite(t, |cur| {
+            let (n, u) = match cur.peek()? {
+                Token::Number(n) => (n.value, ""),
+                Token::Percent(n) => (n.value, "%"),
+                Token::Dimension(n, u) => (n.value, v::unit(u)?.0),
+                _ => return None,
+            };
+            if n >= 0.0 {
+                return None;
+            }
+            many += 1;
+            cur.at += 1;
+            Some(v::dimension(if spared(many - 1) { n } else { 0.0 }, u))
+        });
+        (text, many)
+    };
+    let (none_below, many) = raised(&|_| false);
+    if !(2..=MANY).contains(&many) || !fits(&none_below) {
+        return None;
+    }
+    let spared: Vec<bool> = (0..many).map(|i| fits(&raised(&|k| k == i).0)).collect();
+    let (text, _) = raised(&|k| spared.get(k).copied().unwrap_or(false));
+    fits(&text).then_some(text)
+}
+
 /// A value that lies between others, or beyond them, brought to the nearest
 /// that the property takes and written in its shortest form.
 pub fn within(p: u16, t: &str) -> String {
@@ -373,8 +488,22 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
     let t = match b.zoom == 1.0 {
         true => t,
         false => {
-            larger = zoomed(t, b.zoom);
+            larger = match name {
+                "transform" => zoomed_moves(t, b.zoom),
+                "stroke-width" | "stroke-dasharray" | "stroke-dashoffset" => {
+                    zoomed_lines(t, b.zoom)
+                }
+                _ => zoomed(t, b.zoom),
+            };
             &larger
+        }
+    };
+    let accented;
+    let t = match super::accent::is_in(t) && name != "color" {
+        false => t,
+        true => {
+            accented = super::accent::filled(vm, k, name, t);
+            &accented
         }
     };
     match name {
@@ -388,12 +517,25 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             };
         }
         "math-depth" => return b.depth.to_string(),
+        "d" if t != "none" => {
+            let inner = t.split_once('"').and_then(|t| t.1.rsplit_once('"'));
+            let steps = inner.map(|t| crate::svg::shape::steps(t.0).0);
+            // All points are told from where the path begins to count.
+            let all = crate::svg::shape::absolute(&steps.unwrap_or_default());
+            return format!("path(\"{}\")", crate::svg::shape::joined(&all));
+        }
         "display" => return display(vm, k, t),
+        "scroll-marker-group" if matches!(t, "before" | "after") => return format!("{t} links"),
         "position" if !matches!(t, "absolute" | "fixed") && k.1 == 0 => {
             // What lies over the page is not in line with anything in it.
             if crate::popover::in_top_layer(page(vm), k.0) {
                 return "absolute".into();
             }
+        }
+        // Only what opens something over the page can say this, and no style.
+        "overlay" => {
+            let is_over = k.1 == 0 && crate::popover::is_raised(page(vm), k.0);
+            return if is_over { "auto" } else { "none" }.into();
         }
         "float" if t != "none" => {
             if matches!(&*sibling(vm, k, "position"), "absolute" | "fixed") {
@@ -407,16 +549,17 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             }
         }
         "overflow-x" | "overflow-y" => {
-            // One that scrolls makes the other one scroll as well.
+            // One that scrolls makes the other one scroll as well, if that is
+            // not told to cut off.
             let other = if name == "overflow-x" {
                 "overflow-y"
             } else {
                 "overflow-x"
             };
-            if matches!(t, "visible" | "clip") {
+            if t == "visible" {
                 let other = given_word(vm, k, other);
                 if !matches!(&*other, "visible" | "clip") {
-                    return if t == "visible" { "auto" } else { "hidden" }.into();
+                    return "auto".into();
                 }
             }
         }
@@ -429,12 +572,31 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             let Some(u) = up else {
                 return "start".into();
             };
+            // The head of a column is in the middle, unless something around it
+            // says where text goes. That is what this word is there for the
+            // styles that every page has.
+            if k.1 == 0 && page(vm).dom.is_html(k.0, &kobo_dom::local_name!("th")) {
+                let around = sibling(vm, u, "text-align");
+                return match &*around {
+                    "start" => "center".into(),
+                    a => a.into(),
+                };
+            }
             let direction = sibling(vm, u, "direction");
             return match (&*sibling(vm, u, "text-align"), &*direction) {
                 ("start", "rtl") | ("end", "ltr") => "right".into(),
                 ("start" | "end", _) => "left".into(),
                 (a, _) => a.into(),
             };
+        }
+        "justify-items" if t == "legacy" => return outer_legacy(vm, k),
+        // The newer words for the same two sides, which say that these are not
+        // only for flexible boxes.
+        "align-content" | "align-items" | "align-self" | "justify-content" | "justify-items"
+        | "justify-self"
+            if t.contains("flex-") =>
+        {
+            return t.replace("flex-", "flow-");
         }
         "word-spacing" if t == "normal" => return "0px".into(),
         _ if name.starts_with("corner-") => {
@@ -472,10 +634,21 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 up = up.and_then(|u| above(vm, u));
                 display = up.map(|u| given_word(vm, u, "display"));
             }
-            let keeps = display.is_some_and(|d| has_items(&d));
+            let is_item = !matches!(&*sibling(vm, k, "position"), "absolute" | "fixed")
+                && !matches!(&*sibling(vm, k, "display"), "contents" | "none");
+            let keeps = is_item && display.is_some_and(|d| has_items(&d));
             let keeps =
                 (keeps || &*sibling(vm, k, "aspect-ratio") != "auto") && cascade::is_shown(vm, k.0);
             return if keeps { "auto" } else { "0px" }.into();
+        }
+        // What may be left out while nobody sees it keeps the size it had.
+        "contain-intrinsic-width"
+        | "contain-intrinsic-height"
+        | "contain-intrinsic-block-size"
+        | "contain-intrinsic-inline-size"
+            if !t.starts_with("auto") && &*sibling(vm, k, "content-visibility") == "auto" =>
+        {
+            return format!("auto {}", in_range(p, resolve_math(t, &b.env)));
         }
         // The short words for them all.
         "contain" => {
@@ -492,8 +665,10 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         }
         "zoom" => {
             let t = resolve_math(t, &b.env);
+            // Nothing at all has always meant that all stays as it is.
             return number(match v::single(&t) {
-                Some((n, u)) => n.max(0.0) / if u == "%" { 100.0 } else { 1.0 },
+                Some((n, _)) if n <= 0.0 => 1.0,
+                Some((n, u)) => n / if u == "%" { 100.0 } else { 1.0 },
                 None => 1.0,
             });
         }
@@ -549,7 +724,12 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         _ => t,
     };
     let t = addresses(&t, from);
-    if matches!(name, "clip-path" | "offset-path" | "shape-outside") {
+    let is_shape = match name {
+        "clip-path" | "offset-path" | "object-view-box" => true,
+        "shape-outside" => !crate::boxes::beside::is_picture(&t),
+        _ => false,
+    };
+    if is_shape {
         return shape(&t, &b.env);
     }
     // What goes without saying is not said.
@@ -583,6 +763,10 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
             t.replace("from-font", &number(share))
         }
         "letter-spacing" if t == "0px" => "normal".into(),
+        "font-style" => match t.strip_prefix("oblique ") {
+            Some(by) => slanted(by),
+            None => t,
+        },
         "position-area" => super::areas::computed(&t),
         "font-size-adjust" => match t.rsplit_once(' ') {
             Some((of, n)) if n.starts_with('-') => format!("{of} 0"),
@@ -600,11 +784,22 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
                 _ => usual.into(),
             }
         }
-        "text-decoration-thickness" | "text-underline-offset" => {
+        "text-decoration-thickness" | "text-underline-offset" | "flex-basis" => {
             let share = t
                 .strip_prefix("calc(")
                 .and_then(|t| t.strip_suffix("% + 0px)"));
             share.map_or(t.clone(), |n| format!("{n}%"))
+        }
+        "text-decoration-inset" if t.contains("% + 0px)") => {
+            let one = |t: &String| {
+                let share = t
+                    .strip_prefix("calc(")
+                    .and_then(|t| t.strip_suffix("% + 0px)"));
+                share.map_or(t.clone(), |n| format!("{n}%"))
+            };
+            let mut all: Vec<String> = super::decl::words(&t).iter().map(one).collect();
+            all.dedup();
+            all.join(" ")
         }
         "animation-timing-function" | "transition-timing-function" if t.contains('(') => {
             let one = |t: &str| super::easing::Easing::written(t).unwrap_or(t.into());
@@ -615,6 +810,11 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             super::decl::grid_line(t)
         }
+        // The two may be told either way round.
+        "grid-lanes-direction" => match t.strip_suffix(" track-reverse fill-reverse") {
+            Some(way) => format!("{way} fill-reverse track-reverse"),
+            None => t,
+        },
         "offset-anchor" | "offset-position" if t == "auto" || t == "normal" => t,
         "offset-anchor" | "offset-position" => places(&t, name),
         "offset-rotate" => match t.strip_prefix("reverse") {
@@ -843,6 +1043,24 @@ fn has_items(display: &str) -> bool {
     let all = ["flex", "grid", "grid-lanes"];
     all.contains(&display.strip_prefix("inline-").unwrap_or(display))
 }
+/// Whether a box lays out what is in it as a formula does.
+pub fn is_formula_part(vm: &mut Vm, k: Key, display: &str) -> bool {
+    let e = page(vm).dom.element(k.0);
+    let is_one = k.1 == 0 && e.is_some_and(|e| e.name.ns == ns!(mathml));
+    is_one && matches!(display, "math" | "inline math" | "block math")
+}
+/// Whether an element stands in a part of a formula.
+pub fn is_formula_item(vm: &mut Vm, k: Key) -> bool {
+    let mut up = above(vm, k);
+    while let Some(u) = up {
+        let d = given_word(vm, u, "display");
+        if &*d != "contents" {
+            return is_formula_part(vm, u, &d);
+        }
+        up = above(vm, u);
+    }
+    false
+}
 /// Boxes that float, are placed by hand or stand in a flexible box or a grid
 /// are blocks, and so is the outermost.
 fn display(vm: &mut Vm, k: Key, t: &str) -> String {
@@ -875,7 +1093,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         "block math" if !is_math(vm) => "block",
         "-webkit-box" | "-webkit-inline-box"
             if &*given_word(vm, k, "-webkit-box-orient") == "vertical"
-                && &*given_word(vm, k, "line-clamp") != "none" =>
+                && &*given_word(vm, k, "continue") != "normal" =>
         {
             match t {
                 "-webkit-box" => "flow-root",
@@ -901,6 +1119,11 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
     }
     let mut up = above(vm, k);
     let is_root = up.is_none() && page(vm).dom.is_element(k.0);
+    if k.1 != 0 && cascade::pseudo_name(vm, k.1).is_some_and(|w| w.steers()) {
+        // The box it goes into is not that of its element, and only the layout
+        // knows which one it is.
+        up = None;
+    }
     let mut block = is_root
         || matches!(&*sibling(vm, k, "position"), "absolute" | "fixed")
         || &*sibling(vm, k, "float") != "none";
@@ -914,8 +1137,17 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         break;
     }
     if !block {
-        return t.into();
+        // Lines that go another way cannot be a part of the one around them.
+        return match up {
+            Some(u) if t == "inline" && has_other_lines(vm, k, u) => "inline-block",
+            _ => t,
+        }
+        .into();
     }
+    as_block(t).into()
+}
+/// The `display` of something that has a line of its own.
+pub fn as_block(t: &str) -> &str {
     match t {
         "inline"
         | "inline-block"
@@ -931,16 +1163,29 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
         | "ruby-base"
         | "ruby-text"
         | "ruby-base-container"
-        | "ruby-text-container" => "block".into(),
-        "inline-table" => "table".into(),
-        "inline-flex" => "flex".into(),
-        "inline-grid" => "grid".into(),
-        "inline-grid-lanes" => "grid-lanes".into(),
-        "-webkit-inline-box" => "-webkit-box".into(),
-        "ruby" => "block ruby".into(),
-        "math" => "block math".into(),
-        t => t.into(),
+        | "ruby-text-container" => "block",
+        "inline-table" => "table",
+        "inline-flex" => "flex",
+        "inline-grid" => "grid",
+        "inline-grid-lanes" => "grid-lanes",
+        "-webkit-inline-box" => "-webkit-box",
+        "ruby" => "block ruby",
+        "math" => "block math",
+        t => t,
     }
+}
+/// Whether an element says of itself that its lines go another way than those
+/// of the one around it.
+fn has_other_lines(vm: &mut Vm, k: Key, up: Key) -> bool {
+    if cascade::is_taken_over(vm, k, props::id("writing-mode")) {
+        return false;
+    }
+    let e = page(vm).dom.element(k.0);
+    if e.is_some_and(|e| e.name.ns == ns!(svg)) {
+        return false;
+    }
+    let way = |b: Rc<Base>| (b.mode.vertical, b.mode.block_from_far, b.mode.upward);
+    way(cascade::base(vm, k)) != way(cascade::base(vm, up))
 }
 /// What a value taken over from outside comes to, which for a few is not the
 /// same.
@@ -969,10 +1214,18 @@ pub fn inherited_as(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>, said: Key) -> R
     // Lengths as if there were no zoom are what is taken over.
     let (own, around) = (cascade::zoom(vm, k), cascade::zoom(vm, up));
     if own != around {
-        outer = zoomed(&outer, own / around).into();
+        outer = match props::long(p).name {
+            "transform" => zoomed_moves(&outer, own / around),
+            _ => zoomed(&outer, own / around),
+        }
+        .into();
     }
     match props::long(p).name {
         "display" => display(vm, k, &outer).into(),
+        "overlay" => {
+            let b = cascade::base(vm, k);
+            value(vm, k, p, "none", "", &b).into()
+        }
         "font-size" | "color" | "font-weight" => outer,
         "line-height" => {
             // A number is taken over as such, and only then becomes a length.
@@ -998,7 +1251,12 @@ pub fn inherited_as(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>, said: Key) -> R
                 true => t,
                 false => zoomed(&t, b.zoom).into(),
             };
-            in_range(p, line_width(&t, b.zoom, &b.env)).into()
+            let t = line_width(&t, b.zoom, &b.env);
+            let t = match own == b.zoom {
+                true => t,
+                false => zoomed(&t, own / b.zoom),
+            };
+            in_range(p, t).into()
         }
         _ => outer,
     }

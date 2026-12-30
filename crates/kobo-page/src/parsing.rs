@@ -247,6 +247,36 @@ fn parse_html(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(v)
 }
 
+/// Markup that somebody else may have written, without all that could run a
+/// script where it is put in.
+pub(crate) fn without_scripts(vm: &mut Vm, html: &str) -> Res<String> {
+    let rules = Rules::harmless(vm)?;
+    let mut now = html.to_string();
+    // What is written out may be read in another way than it was the first
+    // time, and there are people who make use of that.
+    for _ in 0..5 {
+        let doc = page(vm).dom.make_document(blank_html("about:blank"));
+        wrap(vm, doc);
+        read_html_by(vm, doc, &now, Some(rules.clone()));
+        crate::changes::settle(vm)?;
+        let dom = &page(vm).dom;
+        let options = kobo_dom::write::Options::default();
+        let mut next = String::new();
+        if let Some(root) = dom.document_element(doc) {
+            // The head and the body.
+            for n in dom.children(root) {
+                let part = kobo_dom::write::inner_html(dom, n, &options);
+                next.push_str(&part.to_str());
+            }
+        }
+        if next == now {
+            return Ok(next);
+        }
+        now = next;
+    }
+    Ok(String::new())
+}
+
 fn serialize_to_string(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 1)?;
     let v = c.arg(vm, 0);
@@ -438,15 +468,18 @@ fn set_outer_html(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = c.arg(vm, 0);
     let html = Markup::read_or_null(vm, v)?;
     let Some(parent) = page(vm).dom.parent(n) else {
+        comply_text(vm, c.this, html, "Element outerHTML")?;
         return Ok(Value::UNDEFINED);
     };
     let context = match page(vm).dom.node(parent).data {
         Data::Document(_) => {
+            // The page is told of it even though nothing comes of it.
+            comply_text(vm, c.this, html, "Element outerHTML")?;
             return Err(dom_error(
                 vm,
                 "NoModificationAllowedError",
                 "The root element cannot be replaced this way.",
-            ))
+            ));
         }
         Data::Fragment(_) => body_like(vm, parent),
         _ => parent,
@@ -524,6 +557,13 @@ fn place_html(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
     };
     let run = options.run;
+    if stream {
+        let p = page(vm);
+        let r = p.realm_of_node(n);
+        if r != crate::frame::NO_WINDOW && !crate::frame::is_live(p, r) {
+            return Err(crate::streaming::gone(vm));
+        }
+    }
 
     let into = if inside {
         children_of(vm, n)
@@ -639,14 +679,10 @@ fn open(vm: &mut Vm, c: &Call) -> Res<Value> {
             ));
         }
         let args = c.args(vm);
-        return in_realm_of(vm, doc, |vm| {
-            let key = vm.intern("open");
-            let global = vm.global;
-            let f = vm.get(global, key)?;
-            vm.call(f, global.into(), &args)
-        });
+        return in_realm_of(vm, doc, |vm| crate::window::open_member(vm, "open", &args));
     }
     crate::reader::open(vm, doc)?;
+    crate::frame::opened(vm, doc);
     Ok(c.this)
 }
 fn close(vm: &mut Vm, c: &Call) -> Res<Value> {

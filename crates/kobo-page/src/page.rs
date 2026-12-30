@@ -43,7 +43,7 @@ slots! {
     implementation, style_sheets, sheet, scripts, images, forms, links, anchors, embeds, all,
     validity, signal, search_params, headers, body, files, labels, tokens, rows, cells, bodies,
     t_bodies, applets, areas, track, tracks, drawing, context, slot_a, slot_b, slot_c, slot_d,
-    style_map, computed_map,
+    style_map, computed_map, media_session, permissions_policy, feature_policy, focus_group,
 }
 
 pub struct Listener {
@@ -55,6 +55,8 @@ pub struct Listener {
     pub removed: std::rc::Rc<std::cell::Cell<bool>>,
     /// An `onclick` attribute or property rather than `addEventListener`.
     pub handler: bool,
+    /// The window whose script put it here.
+    pub from: kobo_js::RealmId,
 }
 
 pub struct Page {
@@ -62,6 +64,10 @@ pub struct Page {
     /// Goes up when what selectors ask for changes without a change of the
     /// tree: what has the focus, what is checked, what is open.
     pub states: u64,
+    /// How often `states` and the version of the tree went up only because
+    /// something in a control became another: whether it is ticked, what is
+    /// written in it. That says nothing new about what is pointed at or open.
+    pub ticks: [u64; 2],
     /// Bytes of what has been made since anybody last asked for the page.
     pub grown: usize,
     /// Bytes the page may take beside the heap.
@@ -125,6 +131,11 @@ pub struct Page {
     /// every question for a style asks this, and on most pages it is all that
     /// they ask of [`crate::svg::moves`].
     pub has_moves: bool,
+    /// Some window has rules for what is fetched before anybody goes there; see
+    /// [`crate::speculation`].
+    pub speculates: bool,
+    /// What the program adds to each window of the page as it is made.
+    pub each_window: Option<fn(&mut Vm)>,
     /// Lines written to the console, for whoever wants to look.
     pub console: Vec<String>,
     /// Nodes that native code still needs though no script holds them. Whoever
@@ -145,6 +156,8 @@ pub struct Page {
     pub(crate) realm: RealmId,
     /// Microtasks are being run, or have to wait for something.
     pub no_checkpoint: bool,
+    /// The window that the last task was of.
+    pub ran_in: RealmId,
     /// The time of the frame that is being made.
     pub frame_time: Option<f64>,
     /// See [`moment`].
@@ -266,9 +279,12 @@ impl ProtoFor {
 
 impl Page {
     pub fn new(vm: &mut Vm, options: crate::live::Options, net: Box<dyn crate::net::Net>) -> Page {
+        let (tasks, mut wire) = (Tasks::default(), Wire::new(net));
+        wire.skipped = tasks.skipped.clone();
         Page {
             dom: Dom::new(),
             states: 0,
+            ticks: [0; 2],
             grown: 0,
             beside: options.beside,
             memo: Default::default(),
@@ -291,16 +307,18 @@ impl Page {
             natives_of: QuickMap::default(),
             needs: HashMap::new(),
             slots: Slots::new(vm),
-            tasks: Tasks::default(),
+            tasks,
             events: crate::event::Events::new(vm),
             scripts: crate::script::Scripts::default(),
-            wire: Rc::new(RefCell::new(Wire::new(net))),
+            wire: Rc::new(RefCell::new(wire)),
             body_handlers: HashMap::new(),
             options,
             ready_state: "loading",
             settled: false,
             content_told: false,
             has_moves: false,
+            speculates: false,
+            each_window: None,
             console: Vec::new(),
             held: Vec::new(),
             holders: Vec::new(),
@@ -311,6 +329,7 @@ impl Page {
             windows: Vec::new(),
             realm: 0,
             no_checkpoint: false,
+            ran_in: crate::windows::MAIN,
             frame_time: None,
             moment: None,
             rest: Default::default(),

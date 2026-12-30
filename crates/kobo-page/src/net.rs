@@ -3,14 +3,17 @@
 //! The process that runs scripts has no network of its own. It asks for a
 //! request to be made and is told, bit by bit, what comes back.
 
+mod passed;
 #[cfg(feature = "offline")]
 mod served;
+pub use passed::{Hop, Passed, Road};
 #[cfg(feature = "offline")]
 pub use served::{leads_on, mismatch, By, Caught, Made, Next, Way};
 
 use crate::asker::Signed;
 pub use crate::cookies::Step;
 use crate::cookies::{Owner, Why};
+use crate::embedding::{Embeds, Withheld};
 use crate::fetch::data;
 use crate::fetch::load::is_trustworthy;
 use crate::url::Url;
@@ -98,11 +101,24 @@ pub struct Request {
     pub is_made_safe: bool,
     /// It has to fail, because it goes over an open line.
     pub is_refused: bool,
+    /// What the page takes in from other sites.
+    pub embeds: crate::embedding::Embeds,
+    /// What it would take in by rules that only tell.
+    pub tells: crate::embedding::Embeds,
+    /// The address that the page has asked for, where this is a later one on
+    /// the way from there. Empty for the first.
+    pub first: String,
+    /// Under which name whoever asks keeps things, for the address of a blob.
+    /// `None` when that is nothing to go by.
+    pub place: Option<String>,
     /// Where servers may send it on to, by the page's own rules.
     pub ways: crate::csp::Ways,
     /// Whether the last server that sent it on named an open line, which gave
     /// way to a safe one. What is on its way and what waits for it share it.
     pub led_open: Option<Arc<AtomicBool>>,
+    /// Whether it has ever been with another site, for whoever wants to know
+    /// that of a file that came from its own in the end.
+    pub strayed: Option<Arc<AtomicBool>>,
 }
 /// Whose rules something is fetched by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -168,6 +184,9 @@ fn bare(url: &str) -> &str {
 /// How a request went, for `performance`.
 #[derive(Clone, Debug)]
 pub struct Trip {
+    pub id: u64,
+    /// It is for a page of its own, in a frame or a window.
+    pub is_page: bool,
     pub realm: u16,
     pub url: String,
     pub initiator: &'static str,
@@ -179,7 +198,12 @@ pub struct Trip {
     /// Bytes of the body as they came to the page.
     pub size: usize,
     pub kind: Option<String>,
+    /// How it was packed, and what the server said of its work.
+    pub packing: Option<String>,
     pub server: Option<String>,
+    pub road: Road,
+    /// Where it was led to so far.
+    there: Option<String>,
     /// The page may know all of this: it asked its own site, or that other one
     /// has nothing against it.
     pub open: bool,
@@ -187,8 +211,43 @@ pub struct Trip {
     pub readable: bool,
     /// It came over a line that nobody else can read.
     pub is_safe: bool,
+    /// Nothing is painted before it is there.
+    pub blocks: bool,
     from: String,
     follow: bool,
+}
+impl Trip {
+    /// That of a page that the program has fetched by itself.
+    pub fn of_page(realm: u16, url: &str, start: Instant) -> Trip {
+        let from = crate::url::origin(url);
+        Trip {
+            id: 0,
+            is_page: true,
+            realm,
+            url: url.into(),
+            initiator: "navigation",
+            start,
+            turned: None,
+            head: None,
+            status: 0,
+            size: 0,
+            kind: None,
+            packing: None,
+            server: None,
+            road: Road::default(),
+            there: None,
+            open: true,
+            readable: true,
+            is_safe: url.starts_with("https:"),
+            blocks: false,
+            from,
+            follow: true,
+        }
+    }
+    /// Who asked for it.
+    pub fn from(&self) -> &str {
+        &self.from
+    }
 }
 impl Request {
     /// Which cookies go with it, and whether those of the answer are kept.
@@ -261,7 +320,14 @@ impl Request {
     /// asked, for the asking alone could tell them something. `None` when it
     /// may go on.
     pub fn is_stopped_at(&self, next: &Url) -> Option<Head> {
-        (!self.ways.lead_to(next)).then(|| Head {
+        // What has to come from the page's own site does not go anywhere else,
+        // also when it would come back from there.
+        let leaves = self.mode == Mode::SameOrigin
+            && !self.is_own_affair
+            && !self.from.is_empty()
+            && matches!(&*next.scheme, "http" | "https")
+            && next.origin() != self.from;
+        (leaves || !self.ways.lead_to(next)).then(|| Head {
             status: 200,
             url: next.href(),
             ..Head::default()
@@ -289,6 +355,11 @@ impl Request {
             });
         }
         let is_other = next.origin() != last.origin();
+        if let Some(strayed) = &self.strayed {
+            if last.origin() != self.from || next.origin() != self.from {
+                strayed.store(true, Ordering::Relaxed);
+            }
+        }
         if is_other {
             // It was meant for the site before.
             { &mut self.headers }.retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
@@ -416,13 +487,47 @@ impl Request {
             return None;
         }
         match self.mode {
-            Mode::NoCors if !self.is_for_somebody && !head.lends_to(&self.from, &came) => {
+            Mode::NoCors
+                if !self.is_for_somebody
+                    && !head.lends_to(&self.from, &came, self.wants_leave()) =>
+            {
                 Some("the other site does not lend it to other pages")
             }
             Mode::Cors if !self.is_own_affair && !self.may_read(head, &came) => {
                 Some("the other site does not let this page read it")
             }
             _ => None,
+        }
+    }
+    /// Whether an answer is kept from the page only because the other site does
+    /// not say that it lends it, and whether it would be by the rules that only
+    /// tell.
+    fn withholds(&self, head: &Head) -> (bool, bool) {
+        let (holds, tells) = (self.wants_leave(), self.tells == Embeds::Lent);
+        if self.mode != Mode::NoCors || self.is_for_somebody || !(holds || tells) {
+            return (false, false);
+        }
+        #[cfg(feature = "offline")]
+        if matches!(head.made(), Some(Made::Open | Made::Declined)) {
+            return (false, false);
+        }
+        let url = match head.url.is_empty() {
+            true => &self.url,
+            false => &head.url,
+        };
+        let came = Url::parse(url, None).filter(|u| matches!(&*u.scheme, "http" | "https"));
+        let is_silent = came.is_some_and(|u| {
+            head.lends_to(&self.from, &u, false) && !head.lends_to(&self.from, &u, true)
+        });
+        (is_silent && holds, is_silent && tells)
+    }
+    /// Whether another site has to say that it lends what the page takes in, so
+    /// that its silence does not do.
+    fn wants_leave(&self) -> bool {
+        match self.embeds {
+            Embeds::Anything => false,
+            Embeds::Lent => true,
+            Embeds::Nameless => self.credentials,
         }
     }
     /// Whether another site lets this page read what it sent.
@@ -549,13 +654,15 @@ impl Head {
     }
     /// Whether a site lets a page that must not look into it have it at all. It
     /// can keep what it has to its own pages, or to those of its neighbours.
-    pub fn lends_to(&self, from: &str, came: &Url) -> bool {
+    /// `wants_leave` when it is not enough that it says nothing.
+    pub fn lends_to(&self, from: &str, came: &Url, wants_leave: bool) -> bool {
         let says = self.header("cross-origin-resource-policy");
         match (says.map(str::trim), Site::between(from, came)) {
             (Some("same-origin"), at) => at == Site::Own,
             // A safe site does not count those as neighbours that are not.
             (Some("same-site"), at) => at != Site::Foreign,
-            _ => true,
+            (Some("cross-origin"), _) => true,
+            (_, at) => !wants_leave || at == Site::Own,
         }
     }
     /// What the body is said to be. A server that says so more than once means
@@ -609,6 +716,12 @@ pub trait Net {
     fn hurry(&mut self, _id: u64, _rank: Rank) {}
     /// The next thing to arrive, waiting this long for it at most.
     fn poll(&mut self, wait: Duration) -> Option<(u64, Arrival)>;
+    /// What has happened to requests on their way since this was asked last, for
+    /// those who can tell. It is asked after each [`Net::poll`], so that it is
+    /// known by the time that the answer is.
+    fn passed(&mut self) -> Vec<(u64, Passed)> {
+        Vec::new()
+    }
     /// Whether anything asked for has yet to arrive.
     fn busy(&self) -> bool;
     /// Whether [`Net::poll`] may be called until an answer is there, while
@@ -704,12 +817,19 @@ pub struct Wire {
     pub realm: u16,
     whose: HashMap<u64, u16>,
     trips: HashMap<u64, Trip>,
+    /// How far the clock of the page is ahead of the real one; see
+    /// [`crate::task::Tasks::skip_to`].
+    pub skipped: std::rc::Rc<std::cell::Cell<Duration>>,
+    /// The way of those that no trip is kept of yet.
+    ways: HashMap<u64, Vec<Passed>>,
     /// What was asked, without its body and headers, for as long as nothing has
     /// come of it.
     asked: HashMap<u64, Request>,
     /// Addresses that something came from in place of the open ones that a
     /// server had named, the latest last.
     named_open: VecDeque<String>,
+    /// What windows have not been given, until they are told.
+    withheld: Vec<Withheld>,
     /// Those whose answers may change what the page says: scripts, sheets and
     /// what scripts fetch.
     wanted: HashSet<u64>,
@@ -718,7 +838,7 @@ pub struct Wire {
     held: Vec<(u64, Request)>,
     /// What `blob:` addresses stand for. They work for anything the page
     /// fetches, because the answer is given here.
-    pub blobs: HashMap<String, (crate::blob::Bytes, String)>,
+    pub blobs: HashMap<String, crate::blob::Given>,
     /// What service workers are asked for.
     #[cfg(feature = "offline")]
     served: served::Served,
@@ -736,8 +856,11 @@ impl Wire {
             realm: 0,
             whose: HashMap::new(),
             trips: HashMap::new(),
+            skipped: Default::default(),
+            ways: HashMap::new(),
             asked: HashMap::new(),
             named_open: VecDeque::new(),
+            withheld: Vec::new(),
             wanted: HashSet::new(),
             holding: None,
             held: Vec::new(),
@@ -745,6 +868,9 @@ impl Wire {
             #[cfg(feature = "offline")]
             served: served::Served::default(),
         }
+    }
+    fn now(&self) -> Instant {
+        kobo_js::clock::now() + self.skipped.get()
     }
     /// Asks for something the page is about to ask for in the same words. What
     /// comes is kept until it does.
@@ -783,7 +909,7 @@ impl Wire {
                 bytes: 0,
                 is_over: false,
                 asked_in: None,
-                began: kobo_js::clock::now(),
+                began: self.now(),
             });
         }
     }
@@ -801,6 +927,10 @@ impl Wire {
             let id = a.id;
             if a.asked_in.replace(realm).is_none() {
                 let began = a.began;
+                let request = Request {
+                    strayed: a.request.strayed.clone(),
+                    ..request
+                };
                 self.whose.insert(id, realm);
                 self.set_out(id, &request, began);
                 // What has come of it so far is looked at now.
@@ -833,7 +963,7 @@ impl Wire {
             bytes: 0,
             is_over: false,
             asked_in: Some(realm),
-            began: kobo_js::clock::now(),
+            began: self.now(),
         });
         self.told.insert(id, (realm, true));
         self.keep_few();
@@ -944,6 +1074,10 @@ impl Wire {
                 self.net.hurry(a.id, request.rank);
             } else {
                 self.note(a.id, a.request.rank);
+                let request = Request {
+                    strayed: a.request.strayed.clone(),
+                    ..request
+                };
                 self.set_out(a.id, &request, a.began);
             }
             for x in a.got.into_iter().rev() {
@@ -954,6 +1088,14 @@ impl Wire {
         }
         self.planned.retain(|a| !a.asks_the_same(&request));
         self.start_new(request)
+    }
+    /// Hands out once more what has come of a request, before anything else
+    /// that does. It is for the page's own window from now on.
+    pub fn again(&mut self, id: u64, got: Vec<Arrival>) {
+        self.whose.insert(id, 0);
+        for x in got.into_iter().rev() {
+            self.early.push_front((id, x));
+        }
     }
     /// See [`Net::hurry`].
     pub fn hurry(&mut self, id: u64, rank: Rank) {
@@ -967,23 +1109,19 @@ impl Wire {
         if request.initiator.is_empty() || !request.url.starts_with("http") {
             return;
         }
-        let trip = Trip {
+        let mut trip = Trip {
+            id,
+            is_page: false,
             realm: self.realm,
-            url: request.url.clone(),
             initiator: request.initiator,
-            start,
-            turned: None,
-            head: None,
-            status: 0,
-            size: 0,
-            kind: None,
-            server: None,
-            open: true,
-            readable: true,
             is_safe: false,
             from: request.from.clone(),
             follow: request.follow,
+            ..Trip::of_page(self.realm, &request.url, start)
         };
+        for what in self.ways.remove(&id).unwrap_or_default() {
+            trip.passed(what);
+        }
         self.trips.insert(id, trip);
     }
     /// What arrives, unless it is something the page must not have.
@@ -1014,6 +1152,21 @@ impl Wire {
             self.early.push_front((id, Arrival::Done));
             return Arrival::Head(head);
         }
+        if let (Some(r), Some(&realm)) = (self.asked.get(&id), self.whose.get(&id)) {
+            let (holds, tells) = r.withholds(head);
+            if holds || tells {
+                let first = if r.first.is_empty() { &r.url } else { &r.first };
+                let it = Withheld {
+                    realm,
+                    what: "corp",
+                    url: first.clone(),
+                    dest: Some(r.dest),
+                    holds,
+                    tells,
+                };
+                self.withhold(it);
+            }
+        }
         let why = self.asked.get(&id).and_then(|r| r.refuses(head));
         match why {
             Some(why) => {
@@ -1023,23 +1176,42 @@ impl Wire {
             None => what,
         }
     }
+    /// Keeps in mind that a window is to be told of something it was not given.
+    pub fn withhold(&mut self, it: Withheld) {
+        if self.withheld.len() < NAMED {
+            self.withheld.push(it);
+        }
+    }
+    pub fn take_withheld(&mut self) -> Vec<Withheld> {
+        std::mem::take(&mut self.withheld)
+    }
+    /// The address that was asked for something, and whether the site there was
+    /// told who the reader is.
+    pub fn asked_of(&self, id: u64) -> Option<(String, bool)> {
+        let r = self.asked.get(&id)?;
+        Some((r.url.clone(), r.credentials))
+    }
     /// Whether an address that a server has led to stands for an open one that
     /// it named.
     pub fn was_named_open(&self, url: &str) -> bool {
         self.named_open.iter().any(|named| named == url)
     }
+    /// Whether a request that is under way has been with another site before it
+    /// was answered. Only those are watched that say so.
+    pub fn has_strayed(&self, id: u64) -> bool {
+        let strayed = self.asked.get(&id).and_then(|r| r.strayed.as_ref());
+        strayed.is_some_and(|s| s.load(Ordering::Relaxed))
+    }
     /// Notes what has arrived. The trip of a request that is over, if a page
     /// is told of it.
     pub fn went(&mut self, id: u64, what: &Arrival) -> Option<Trip> {
+        let now = self.now();
         match what {
             Arrival::Head(h) => {
                 let asked = self.asked.get(&id);
                 let is_cors = asked.is_some_and(|r| r.mode == Mode::Cors);
                 let t = self.trips.get_mut(&id)?;
-                let allows = h.header("timing-allow-origin").is_some_and(|a| {
-                    let mut all = a.split(',').map(str::trim);
-                    all.any(|o| o == "*" || o == t.from)
-                });
+                let allows = passed::lets(h.header("timing-allow-origin"), t.who());
                 let there = if h.url.is_empty() { &t.url } else { &h.url };
                 let of_own = |url: &str| crate::url::origin(url) == t.from;
                 let is_own = of_own(there) && of_own(&t.url);
@@ -1048,20 +1220,21 @@ impl Wire {
                 let led = bare(there) != bare(&t.url);
                 // Each server on the way has to have nothing against it.
                 t.open &= allows || is_own;
-                t.readable &= lets || is_own;
+                t.readable &= lets || is_own && t.stayed_at(&t.from);
                 t.is_safe = there.starts_with("https:");
                 if led && t.turned.is_none() {
                     // The host has followed by itself and does not say when.
-                    t.turned = Some(kobo_js::clock::now());
+                    let hop = Hop::new(&t.url, there, now, None);
+                    t.led(hop, now);
                 }
-                t.head = Some(kobo_js::clock::now());
+                t.head = Some(t.began(now));
                 t.status = h.status;
-                if t.readable {
-                    t.kind = h.kind();
-                }
-                if t.open {
-                    t.server = h.header("server-timing").map(String::from);
-                }
+                t.kind = h.kind();
+                t.packing = h.header("content-encoding").map(String::from);
+                let all = h.headers.iter();
+                let all = all.filter(|h| h.0.eq_ignore_ascii_case("server-timing"));
+                let all: Vec<&str> = all.map(|h| &*h.1).collect();
+                t.server = (!all.is_empty()).then(|| all.join(","));
                 None
             }
             Arrival::Data(d) => {
@@ -1079,6 +1252,20 @@ impl Wire {
             _ => None,
         }
     }
+    /// The trip of a request that needed no network, as its answer had been
+    /// kept.
+    pub fn was_at_hand(&mut self, request: &Request, head: &Head, size: usize) -> Option<Trip> {
+        self.last += 1;
+        let id = self.last;
+        self.set_out(id, request, kobo_js::clock::now());
+        self.went(id, &Arrival::Head(head.clone()));
+        if let Some(t) = self.trips.get_mut(&id) {
+            t.size = size;
+        }
+        let trip = self.went(id, &Arrival::Done);
+        self.over(id);
+        trip
+    }
     /// A server has led on to another address: what is known of the way so far.
     pub fn leads_on(&mut self, id: u64) -> Option<Trip> {
         self.trips.remove(&id)
@@ -1087,11 +1274,16 @@ impl Wire {
     /// two are one, which began with the first.
     pub fn comes_from(&mut self, id: u64, before: Trip) {
         if let Some(t) = self.trips.get_mut(&id) {
-            t.turned = Some(t.start);
+            let turned = t.start;
+            let last = before.there.as_ref().unwrap_or(&before.url);
+            let mut hop = Hop::new(last, &t.url, before.head.unwrap_or(turned), None);
+            hop.is_said(before.open);
+            t.there = Some(std::mem::replace(&mut t.url, before.url));
             t.start = before.start;
-            t.url = before.url;
             t.open = before.open;
             t.readable = before.readable;
+            t.road.hops = before.road.hops;
+            t.led(hop, turned);
         }
     }
     fn note(&mut self, id: u64, rank: Rank) {
@@ -1141,7 +1333,7 @@ impl Wire {
         let id = self.last;
         self.note(id, request.rank);
         self.whose.insert(id, self.realm);
-        self.set_out(id, &request, kobo_js::clock::now());
+        self.set_out(id, &request, self.now());
         if let Some(answer) = self.at_hand(&request) {
             match answer {
                 Ok((head, body)) => {
@@ -1184,6 +1376,10 @@ impl Wire {
         let old = std::mem::replace(&mut self.realm, 0);
         let id = self.start(request);
         self.realm = old;
+        if let Some(t) = self.trips.get_mut(&id) {
+            // It is a worker that waits for it, and that is told how it went.
+            t.realm = old;
+        }
         id
     }
     /// Whether something is under way for a window.
@@ -1221,16 +1417,19 @@ impl Wire {
     }
     fn blob(&self, request: &Request) -> Result<(Head, Vec<u8>), String> {
         let url = request.url.split('#').next().unwrap_or("");
-        let (data, kind) = self.blobs.get(url).ok_or("nothing is at this address")?;
+        let given = self.blobs.get(url).ok_or("nothing is at this address")?;
         let owner = Url::parse(url, None).map(|u| u.origin());
         // Another site may show the page that one has made, and no more.
         if request.mode != Mode::Navigate && owner.as_deref() != Some(request.from_text()) {
             return Err("it belongs to another site".into());
         }
+        if request.place.as_ref().is_some_and(|p| *p != given.place) {
+            return Err("it was given out below another site".into());
+        }
         if request.method != "GET" {
             return Err("only GET works here".into());
         }
-        let all = data.get();
+        let all = given.data.get();
         let (mut status, mut body, mut headers) = (200, all, Vec::new());
         let range = |h: &(String, String)| h.0.eq_ignore_ascii_case("range");
         if let Some((_, r)) = request.headers.iter().find(|h| range(h)) {
@@ -1244,7 +1443,7 @@ impl Wire {
             ));
         }
         headers.push(("Content-Length".into(), body.len().to_string()));
-        headers.push(("Content-Type".into(), kind.clone()));
+        headers.push(("Content-Type".into(), given.kind.clone()));
         let head = Head {
             reason: if status == 200 {
                 "OK"
@@ -1261,6 +1460,26 @@ impl Wire {
     /// The answer to a request is for the page's own window, whoever asked.
     pub fn of_page(&mut self, id: u64) {
         self.whose.insert(id, 0);
+        if let Some(t) = self.trips.get_mut(&id) {
+            t.is_page = true;
+        }
+    }
+    /// Nothing is painted before this is there.
+    pub fn holds_paint(&mut self, id: u64) {
+        if let Some(t) = self.trips.get_mut(&id) {
+            t.blocks = true;
+        }
+    }
+    /// How a request went that nothing came of for the page, though there may
+    /// have been an answer.
+    pub fn broke(&mut self, id: u64) -> Option<Trip> {
+        let mut t = self.trips.remove(&id)?;
+        (t.open, t.readable) = (false, false);
+        Some(t)
+    }
+    /// How a request went so far.
+    pub fn trip(&self, id: u64) -> Option<&Trip> {
+        self.trips.get(&id)
     }
     /// The realm of the window that waits for an answer.
     pub fn whose(&self, id: u64) -> u16 {
@@ -1342,6 +1561,18 @@ impl Wire {
     fn hear(&mut self, wait: Duration) -> Option<(u64, Arrival)> {
         #[cfg_attr(not(feature = "offline"), allow(unused_mut))]
         let mut next = self.net.poll(wait);
+        let by = self.skipped.get();
+        for (id, what) in self.net.passed() {
+            let what = what.later(by);
+            match self.trips.get_mut(&id) {
+                Some(t) => t.passed(what),
+                // It is for something that the page has not come to yet.
+                None if self.ahead.iter().any(|a| a.id == id) => {
+                    self.ways.entry(id).or_default().push(what);
+                }
+                None => {}
+            }
+        }
         #[cfg(feature = "offline")]
         if let Some((_, what)) = &mut next {
             served::clean(what);
@@ -1353,6 +1584,7 @@ impl Wire {
         self.wanted.remove(&id);
         self.whose.remove(&id);
         self.trips.remove(&id);
+        self.ways.remove(&id);
         self.asked.remove(&id);
         #[cfg(feature = "offline")]
         self.forget_served(id);
@@ -1615,6 +1847,20 @@ mod tests {
         assert!(!refused(Mode::NoCors, &[]));
         assert!(refused(Mode::NoCors, &[(lends, "same-origin")]));
         assert!(!refused(Mode::NoCors, &[(lends, "cross-origin")]));
+        // A page that takes care wants to be told, unless nobody hears who asks.
+        for (embeds, credentials, is_refused) in [
+            (Embeds::Lent, false, true),
+            (Embeds::Nameless, true, true),
+            (Embeds::Nameless, false, false),
+        ] {
+            let r = Request {
+                embeds,
+                credentials,
+                ..asks(Mode::NoCors, to)
+            };
+            assert_eq!(r.refuses(&answer(to, &[])).is_some(), is_refused);
+            assert!(r.refuses(&answer(to, &[(lends, "cross-origin")])).is_none());
+        }
         let lets = "Access-Control-Allow-Origin";
         assert!(refused(Mode::Cors, &[]));
         assert!(refused(Mode::Cors, &[(lets, "https://c.example")]));

@@ -328,6 +328,13 @@ impl Context {
         self.offers.sign_in
     }
 
+    /// Whether a framed request may ask how it went, with
+    /// [`Asking::framed_with_way`]. A runtime from before that refuses one.
+    #[must_use]
+    pub const fn tells_the_way(&self) -> bool {
+        self.offers.way
+    }
+
     /// Hands over a framed request together with a body that may be any bytes,
     /// up to [`Self::longest_body`].
     ///

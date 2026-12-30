@@ -288,6 +288,30 @@ optional operator timing. Never substitute command round-trip time.
 Framebuffer snapshots cannot measure optical refresh, ghosting or battery.
 Restore the previous app and keep reader screenshots out of git.
 
+### Observe a list of live pages in Browse
+
+Reserve the reader, use a clean test profile and open a page in Browse with
+the toolbar visible and the keyboard closed. This opt-in run sends real
+keystrokes and navigates to public sites. Set READER to the paired address,
+BUILD to the installed build identifier and OWNER to the name you put in
+the reservation directory’s `owner` file.
+
+```sh
+python tools/browser-benchmark/reader_sweep.py --device "$READER" --build "$BUILD" \
+  --lock-dir /tmp/cobalt-clara-bw.device-lock --lock-owner "$OWNER" \
+  --out target/reader-trial --ids 1 2 10
+```
+
+Omit `--ids` to observe every HTML case. Check the PDF (095) separately.
+The runner never installs software, takes a lock or switches apps. It stops
+on lost ownership, a changed foreground app or a load timeout. Inspect the
+reader before resuming with the same command. Existing observations with
+matching metadata and PNG hashes are skipped, including timeouts. Use a new
+directory for a retry. Keep captures private. A picture can contain a blank
+page or an error. Verify content and interactions separately. Observation
+time includes polling and is unsuitable for comparing speed with Nickel.
+Restore the original session and release the reservation after testing.
+
 ## Existing network probes
 
 Each row of [urls.tsv](urls.tsv) has a stable ID, a public URL, a short text
@@ -392,3 +416,47 @@ remain separate. The output includes all cases, including Chrome failures.
 A changed control stops the comparison by default. Use `--report-drift`
 to keep those rows as `CONTROL_DRIFT`, excluded from gains and losses.
 Compare the recorded and replayed control counts in the last three columns.
+
+### Verify the shared engine in Browse and Smalt
+
+Run this from the Browse checkout with committed engine changes and both
+histories available. Point it to the Smalt checkout that will be built.
+
+```sh
+python tools/browser-benchmark/engine_sync.py ../smalt > target/engine-sync.json
+```
+
+The check resolves each product’s normal Cargo dependencies for its target.
+Both must use the local DOM, flow, JavaScript, page and paint crates. It
+records enabled features, then applies all edits to those crates since the
+reviewed Browse revision to a temporary index at the paired Smalt revision.
+The comparison also covers html5ever, kobo-web-document, the Zstandard
+decoder and the shared cache code in fresh.rs.
+Any unmatched file fails the check. Neither working tree is edited.
+
+The baseline already differs for desktop capabilities such as video, WebGL
+and animation. This check verifies subsequent changes and does not certify
+that the baseline or the two products behave identically. Review any new
+platform differences before moving the pair with `--base` and
+`--desktop-base`. Run the shell and device tests separately. Kobo’s SDK
+protocol is between its app and Cobalt and does not apply to Smalt.
+
+To compare identical website captures, first build the Browse and control
+drivers as in the paired run. Fetch the Smalt dependencies in its checkout
+with Cargo. Use a separate target so the desktop binary cannot overwrite
+the Browse build.
+
+```sh
+tools=tools/browser-benchmark
+CARGO_TARGET_DIR="$PWD/target/smalt-check" python "$tools/desktop_check.py" ../smalt target/smalt-driver
+python "$tools/journeys.py" --before target/paired-browser/before/checked/page-check \
+    --after target/paired-browser/after/checked/page-check \
+    --desktop target/smalt-check/checked/page-check --out target/three-way-journeys
+```
+
+The desktop driver copies the tracked page-check harness into a new directory,
+links the Smalt checkout’s crates, and requests the features Cargo reports
+for Smalt. Keep its generated lockfile and build.json with the results.
+The driver runs outside AppKit with extra testing features. The native
+fixture and wheel tests exercise Smalt itself. A result from a physical
+Kobo always requires a separate capture on the reader.

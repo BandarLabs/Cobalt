@@ -415,6 +415,9 @@ fn adopted(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(o) = c.this.as_object() else {
         return illegal_this(vm);
     };
+    adopted_of(vm, n, o)
+}
+fn adopted_of(vm: &mut Vm, n: NodeId, o: Obj) -> Res<Value> {
     sheets::forget_adopted(vm, n);
     let slot = page(vm).slots.slot_c;
     same(vm, o, slot, |vm| {
@@ -509,16 +512,46 @@ fn set_adopted(vm: &mut Vm, c: &Call) -> Res<Value> {
         vm.root(v);
         check_adoptable(vm, root, v)?;
     }
+    adopt(vm, root, list)?;
+    Ok(Value::UNDEFINED)
+}
+/// Gives a document or shadow tree these sheets in place of those it has.
+pub fn adopt(vm: &mut Vm, root: NodeId, list: Vec<Value>) -> Res<()> {
+    let Some(o) = crate::page::wrap(vm, root).as_object() else {
+        return Ok(());
+    };
     // Made now if it was never asked for.
-    adopted(vm, c)?;
-    let target = sheets(vm).adopted[&root];
+    adopted_of(vm, root, o)?;
+    let Some(&target) = sheets(vm).adopted.get(&root) else {
+        return Ok(());
+    };
     vm.set(target, kobo_js::atom::Atom::LENGTH, Value::from_u32(0))?;
     for (i, v) in list.into_iter().enumerate() {
         let key = kobo_js::atom::Atom::from_index(i as u32);
         vm.create_data_or_throw(target, key, v)?;
     }
     changed(vm);
-    Ok(Value::UNDEFINED)
+    Ok(())
+}
+/// Puts one sheet in every place that another has in such a list.
+pub fn replace_adopted(vm: &mut Vm, root: NodeId, old: Value, new: Value) {
+    let Some(Thing::Sheet(old)) = thing(vm, old) else {
+        return;
+    };
+    let Some(&target) = sheets(vm).adopted.get(&root) else {
+        return;
+    };
+    let all = vm.heap.obj(target).elems().to_vec();
+    let mut any = false;
+    for (i, v) in all.into_iter().enumerate() {
+        if matches!(thing(vm, v), Some(Thing::Sheet(s)) if Rc::ptr_eq(&s, &old)) {
+            let key = kobo_js::atom::Atom::from_index(i as u32);
+            any |= vm.create_data_or_throw(target, key, new).is_ok();
+        }
+    }
+    if any {
+        changed(vm);
+    }
 }
 
 // ---- StyleSheet and CSSStyleSheet ----
@@ -850,8 +883,9 @@ fn finish_replace(vm: &mut Vm, job: Value) -> Res<()> {
     page(vm).charge(s.weigh());
     changed(vm);
     if let Some(p) = parts[2].as_object() {
-        // What a script wrote on the sheet cannot make it wait again.
-        vm.fulfill_promise(p, parts[0]);
+        // A script may have given sheets a `then`, which is asked like that of
+        // anything else.
+        vm.resolve_promise(p, parts[0]);
     }
     Ok(())
 }
@@ -1178,12 +1212,7 @@ fn types(vm: &mut Vm, c: &Call) -> Res<Value> {
     let What::ViewTransition(b) = &r.what else {
         return illegal_this(vm);
     };
-    let text = b.get().value("types");
-    let list: Vec<String> = text
-        .split(' ')
-        .filter(|t| !t.is_empty() && *t != "none")
-        .map(str::to_string)
-        .collect();
+    let list = super::views::types_of(b);
     same_list(vm, c, &list)
 }
 fn conditions(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -1251,10 +1280,32 @@ fn set_descriptor(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(b) = r.what.body() else {
         return illegal_this(vm);
     };
-    b.change().set(DESCRIPTORS[c.data as usize], &text, false);
+    let name = DESCRIPTORS[c.data as usize];
+    if matches!(r.what, What::CounterStyle { .. }) && !fits_system(&b.get(), name, &text) {
+        return Ok(Value::UNDEFINED);
+    }
+    b.change().set(name, &text, false);
     r.touched();
     changed(vm);
     Ok(Value::UNDEFINED)
+}
+
+/// How a counter works stays as it is, and it needs signs enough for that.
+fn fits_system(b: &super::decl::Block, name: &str, text: &str) -> bool {
+    let system = b.value("system");
+    let of = |t: &str| {
+        t.split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    match (name, &*of(&system)) {
+        ("system", "") => of(text) == "symbolic",
+        ("system", now) => of(text) == now,
+        ("symbols" | "additive-symbols", "extends") => false,
+        ("symbols", "alphabetic" | "numeric") => super::value::tokens(text).len() >= 2,
+        _ => true,
+    }
 }
 
 // ---- Keyframes ----

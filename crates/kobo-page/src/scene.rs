@@ -7,11 +7,13 @@
 
 pub mod boxes;
 pub mod controls;
+mod cuts;
 pub mod depth;
 pub mod drawing;
 #[cfg(test)]
 mod extreme;
 pub mod filters;
+mod foreign;
 mod gaps;
 #[cfg(any(test, feature = "helpers"))]
 pub mod helpers;
@@ -20,10 +22,12 @@ pub mod helpers;
 mod helpers;
 mod lit;
 pub mod order;
+mod others;
 pub mod pictures;
 pub mod read;
 #[cfg(test)]
 mod seen_tests;
+mod sheets;
 pub mod skin;
 pub mod tables;
 pub mod targets;
@@ -38,7 +42,9 @@ use kobo_flow::style::Position;
 use kobo_flow::{Id, PAGE};
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
-use kobo_paint::scene::{Color, Cover, Item, Layer, Rect, Scene, Shape, Source, Stick, Target};
+use kobo_paint::scene::{
+    Brush, Color, Cover, Item, Layer, Rect, Scene, Shape, Source, Stick, Target,
+};
 use kobo_paint::FontBook;
 use pictures::Of;
 use skin::Skin;
@@ -50,6 +56,20 @@ struct Clip {
     /// The one it is in, by its number and one more; 0 for none.
     up: u32,
     shape: Shape,
+    /// The outline of all its pieces, if it goes over several columns.
+    corners: Option<Rc<[[f32; 2]]>>,
+}
+
+/// One line around several rectangles. It goes back to where it began after each
+/// of them, so the ways between them cancel each other out.
+fn outline_of(rects: &[Rect]) -> Rc<[[f32; 2]]> {
+    let mut out = Vec::with_capacity(rects.len() * 6);
+    let base = rects.first().map_or([0.0; 2], |r| r.at);
+    for r in rects {
+        let ([x, y], [w, h]) = (r.at, r.size);
+        out.extend([[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y], base]);
+    }
+    out.into()
 }
 
 /// Paints one document. What is worked out for a box is kept until the end,
@@ -65,6 +85,8 @@ pub struct Painter<'a, 'v> {
     clips: Vec<Clip>,
     /// What holds for the insides of a box.
     inside: QuickMap<Id, u32>,
+    /// The same for a box itself that `clip` cuts.
+    clipped: QuickMap<Id, u32>,
     /// What moves with the page, and what stays in place.
     sinks: [Sink; 2],
     on: usize,
@@ -78,9 +100,15 @@ pub struct Painter<'a, 'v> {
     stick: Option<Stick>,
     work: Vec<order::Work>,
     column_transforms: Vec<order::ColumnTransform>,
+    /// The blocks in a box along lines, where there are any: it is painted in
+    /// parts then.
+    parted: QuickMap<Id, Vec<Id>>,
     size: [f32; 2],
     /// The box whose background is that of the whole page.
     canvas: Option<Id>,
+    /// The canvas is painted within the layer of the outermost element, as it
+    /// fades and is cut together with that.
+    canvas_inside: bool,
     texts: text::Texts,
     lights: lit::Lights,
     taps: QuickMap<Id, Option<(NodeId, kobo_paint::scene::TargetKind)>>,
@@ -140,6 +168,7 @@ impl<'a, 'v> Painter<'a, 'v> {
             places: QuickMap::default(),
             clips: Vec::new(),
             inside: QuickMap::default(),
+            clipped: QuickMap::default(),
             sinks,
             on: 0,
             between: Vec::new(),
@@ -148,8 +177,10 @@ impl<'a, 'v> Painter<'a, 'v> {
             stick: None,
             work: Vec::new(),
             column_transforms: Vec::new(),
+            parted: QuickMap::default(),
             size,
             canvas: None,
+            canvas_inside: false,
             texts: text::Texts::default(),
             lights: lit::Lights::default(),
             taps: QuickMap::default(),
@@ -223,7 +254,10 @@ impl<'a, 'v> Painter<'a, 'v> {
         }
         let s = match self.d.key(self.vm, id) {
             Some(k) => {
-                let own = skin::skin(self.vm, k);
+                let mut own = skin::skin(self.vm, k);
+                if self.d.is_foreign(id) {
+                    own = self.skin_in_drawing(id, own);
+                }
                 // Rows and cells of a table mostly look like those before them.
                 match self.latest.iter().find(|s| ***s == own) {
                     Some(s) => s.clone(),
@@ -265,6 +299,8 @@ impl<'a, 'v> Painter<'a, 'v> {
                 let by = self.stuck_within(i);
                 at = [at[0] + by[0], at[1] + by[1]];
             }
+            let by = self.moved_in_lines(i);
+            at = [at[0] + by[0], at[1] + by[1]];
             self.places.insert(i, at);
         }
         at
@@ -282,9 +318,28 @@ impl<'a, 'v> Painter<'a, 'v> {
         });
         by.map(|x| x as f32)
     }
+    /// The same for all the boxes along lines that something is in.
+    fn moved_in_lines(&self, id: Id) -> [f32; 2] {
+        let mut sum = [0.0; 2];
+        for i in self.d.sticky_around(id) {
+            let by = self.stuck_within(i);
+            sum = [sum[0] + by[0], sum[1] + by[1]];
+        }
+        sum
+    }
     /// Where the pieces of what runs along lines are measured from.
     pub fn line_corner(&mut self, id: Id) -> [f32; 2] {
-        let holder = self.d.place(id).holder;
+        let at = self.corner_of_lines(self.d.place(id).holder);
+        let mut by = self.moved_in_lines(id);
+        if self.d.look(id).position == Position::Sticky {
+            let own = self.stuck_within(id);
+            by = [by[0] + own[0], by[1] + own[1]];
+        }
+        [at[0] + by[0], at[1] + by[1]]
+    }
+    /// The same for what is on the lines of a block, without what moves only a
+    /// part of them.
+    pub fn corner_of_lines(&mut self, holder: Id) -> [f32; 2] {
         let at = self.at(holder);
         match self.element(holder) {
             Some(n) => {
@@ -401,8 +456,16 @@ impl<'a, 'v> Painter<'a, 'v> {
             i = self.d.place(i).holder;
         };
         while let Some(i) = way.pop() {
-            if let Some(shape) = self.own_clip(i) {
-                self.clips.push(Clip { up: c, shape });
+            if self.d.is_title(i) {
+                c = self.around_title(i);
+            }
+            c = self.cut_in(i, c);
+            if let Some((shape, corners)) = self.own_clip(i) {
+                self.clips.push(Clip {
+                    up: c,
+                    shape,
+                    corners,
+                });
                 c = self.clips.len() as u32;
             }
             self.inside.insert(i, c);
@@ -410,45 +473,109 @@ impl<'a, 'v> Painter<'a, 'v> {
         c
     }
     pub fn clip_of(&mut self, id: Id) -> u32 {
-        let holder = self.d.place(id).holder;
-        self.clip_in(holder)
+        let c = self.clip_around(id);
+        self.cut_in(id, c)
     }
-    fn own_clip(&mut self, id: Id) -> Option<Shape> {
+    /// What of a box is seen but for what it cuts off itself.
+    fn clip_around(&mut self, id: Id) -> u32 {
+        let holder = self.d.place(id).holder;
+        let c = self.clip_in(holder);
+        match self.d.is_title(id) {
+            true => self.around_title(id),
+            false => c,
+        }
+    }
+    /// The clips around a title: the box whose border it stands on cuts off its
+    /// contents, but not that. All around it must have been looked at.
+    fn around_title(&self, id: Id) -> u32 {
+        let holder = self.d.place(id).holder;
+        if let Some(c) = self.clipped.get(&holder) {
+            return *c;
+        }
+        let around = self.d.place(holder).holder;
+        self.inside.get(&around).copied().unwrap_or(0)
+    }
+    /// What a `clip` leaves, which counts for the box and all that is in it.
+    fn cut_in(&mut self, id: Id, up: u32) -> u32 {
+        let is_out = matches!(
+            self.d.look(id).position,
+            Position::Absolute | Position::Fixed
+        );
+        if !is_out {
+            return up;
+        }
+        if let Some(c) = self.clipped.get(&id) {
+            return *c;
+        }
+        let mut c = up;
+        if let Some(cut) = self.skin(id).clip.clone() {
+            let mut l = Layer::default();
+            boxes::cut(&mut l, &cut, self.frame(id).border);
+            if let Some(shape) = l.clip {
+                self.clips.push(Clip {
+                    up,
+                    shape,
+                    corners: l.corners,
+                });
+                c = self.clips.len() as u32;
+            }
+        }
+        self.clipped.insert(id, c);
+        c
+    }
+    fn own_clip(&mut self, id: Id) -> Option<(Shape, Option<Rc<[[f32; 2]]>>)> {
         use kobo_flow::style::Overflow::Visible;
         let shown = self.d.look(id).overflow;
         if shown == [Visible; 2] || self.d.is_in_lines(id) {
             return None;
         }
         let skin = self.skin(id);
-        let f = self.frame(id);
+        // What only scrolls out of sight is in a box that is never divided.
+        let frames = match shown.contains(&kobo_flow::style::Overflow::Clip) {
+            true => self.frames(id),
+            false => vec![self.frame(id)],
+        };
         let mut area = skin::Area::Padding;
-        let mut margin = 0.0;
+        let mut by = 0.0;
         if shown.contains(&kobo_flow::style::Overflow::Clip) {
             if let Some(k) = self.d.key(self.vm, id) {
+                use crate::boxes::clips::{margin, Edge};
                 let t = crate::css::cascade::named(self.vm, k, "overflow-clip-margin");
-                for part in t.split_ascii_whitespace() {
-                    match part {
-                        "content-box" => area = skin::Area::Content,
-                        "border-box" => area = skin::Area::Border,
-                        "padding-box" => area = skin::Area::Padding,
-                        _ => {
-                            margin =
-                                crate::css::compute::pixels(part).unwrap_or(0.0).max(0.0) as f32
-                        }
-                    }
+                let (from, more) = margin(&t);
+                area = match from {
+                    Edge::Border => skin::Area::Border,
+                    Edge::Padding => skin::Area::Padding,
+                    Edge::Content => skin::Area::Content,
+                };
+                by = more;
+            }
+        }
+        const FAR: f32 = 1.0e5;
+        let one = |f: &Frame| {
+            let mut shape = boxes::swollen(f.shape(&skin, area), by);
+            let inner = f.area(skin::Area::Padding);
+            for (i, o) in shown.iter().enumerate() {
+                // The way it scrolls it ends at its padding.
+                if o.scrolls() && (area != skin::Area::Padding || by != 0.0) {
+                    shape = plain(shape.rect);
+                    shape.rect.at[i] = inner.at[i];
+                    shape.rect.size[i] = inner.size[i];
+                }
+                if *o == Visible {
+                    shape = plain(shape.rect);
+                    shape.rect.at[i] -= FAR;
+                    shape.rect.size[i] += 2.0 * FAR;
                 }
             }
+            shape
+        };
+        if let [f] = frames[..] {
+            return Some((one(&f), None));
         }
-        let mut shape = boxes::grown(f.shape(&skin, area), margin);
-        const FAR: f32 = 1.0e5;
-        for (i, o) in shown.iter().enumerate() {
-            if *o == Visible {
-                shape = plain(shape.rect);
-                shape.rect.at[i] -= FAR;
-                shape.rect.size[i] += 2.0 * FAR;
-            }
-        }
-        Some(shape)
+        // What is in it is seen in each of its pieces, and not between them.
+        let rects: Vec<Rect> = frames.iter().map(|f| one(f).rect).collect();
+        let all = rects.iter().copied().reduce(boxes::around)?;
+        Some((plain(all), Some(outline_of(&rects))))
     }
     /// Brings the clips in force to those of what is painted next.
     pub fn go_to(&mut self, clip: u32) {
@@ -469,9 +596,11 @@ impl<'a, 'v> Painter<'a, 'v> {
         for c in chain {
             if !self.open.contains(&c) {
                 self.open.push(c);
-                let shape = self.clips[c as usize - 1].shape;
+                let clip = &self.clips[c as usize - 1];
+                let (shape, corners) = (clip.shape, clip.corners.clone());
                 self.push(Item::layer(Layer {
                     clip: Some(shape),
+                    corners,
                     ..Layer::default()
                 }));
             }
@@ -484,7 +613,7 @@ impl<'a, 'v> Painter<'a, 'v> {
     /// the body, over white.
     fn ground(&mut self) -> Color {
         let mut under = [255.0f32; 3];
-        if let Some(id) = self.canvas {
+        if let Some(id) = self.canvas.filter(|_| !self.canvas_inside) {
             let c = self.skin(id).background.0;
             let a = f32::from(c[3]) / 255.0;
             under = std::array::from_fn(|i| f32::from(c[i]) * a + under[i] * (1.0 - a));
@@ -526,23 +655,36 @@ impl<'a, 'v> Painter<'a, 'v> {
         let has = |s: &Skin| !read::is_clear(s.background) || !s.layers.is_empty();
         let mut from = root;
         if !has(&self.skin(root)) {
-            let body = page(self.vm).dom.body(self.doc);
+            let body = self.d.giving_body(page(self.vm), self.doc);
             let body = body.and_then(|b| self.d.box_of(b));
             match body.filter(|b| self.d.parent_is(*b, root)) {
-                Some(b) => from = b,
-                None => return,
+                // What is for its border alone is nothing for a page.
+                Some(b) if !self.skin(b).background_clip.is_in_edge() => from = b,
+                _ => return,
             }
         }
         self.canvas = Some(from);
+    }
+    /// The pictures of the canvas, and its color where that is not simply what
+    /// all is painted on.
+    fn paint_canvas(&mut self, root: Id) {
+        let Some(from) = self.canvas else { return };
         let skin = self.skin(from);
         let f = self.frame(root);
         let shown = plain(Rect {
             at: [0.0; 2],
             size: self.size,
         });
+        let sink = &mut self.sinks[0];
+        if self.canvas_inside && !read::is_clear(skin.background) {
+            sink.push(Item::Fill {
+                shape: shown,
+                brush: Brush::Solid(skin.background),
+            });
+        }
         let mut of = Of(self.vm);
         for l in skin.layers.iter().rev() {
-            boxes::layer(&mut self.sinks[0], l, f.area(l.origin), shown, &mut of);
+            boxes::layer(sink, l, f.area(l.origin), shown, &mut of);
         }
     }
 }

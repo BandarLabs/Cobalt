@@ -590,9 +590,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     let is_broken = matches!(p.files.get(&address).map(|e| &e.file), Some(File::Broken));
     tell_lost(vm);
     crate::image::has_file(vm, &address, !is_broken);
-    if crate::performance::is_awaited(page(vm)) {
-        page(vm).tasks.draw();
-    }
+    crate::performance::news(page(vm));
     crate::boxes::picture_came(page(vm));
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
         page(vm).wire.borrow_mut().cancel(id);
@@ -627,6 +625,10 @@ fn ask(vm: &mut Vm, key: Rc<str>) {
     }
     let mut request = Request::picture(&key);
     request.initiator = "css";
+    if let Some((sheet, policy)) = crate::css::whence::of(vm, &key) {
+        request.told = sheet.to_string();
+        request.policy = policy;
+    }
     let mut request = page(vm).sign(request);
     if has_strangers {
         request.is_for_somebody();

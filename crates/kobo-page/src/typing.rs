@@ -223,12 +223,15 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool
     set_mod(vm, key, true);
     if !matches!(&*key.key, "Shift" | "Control" | "Alt" | "Meta") {
         crate::focus::by_keys(page(vm));
+        // Who types between two presses does not mean them as one, and what
+        // was typed is not to be marked and written over by what comes next.
+        page(vm).part::<Ui>().last = None;
     }
     if key.key != "Escape" {
         crate::ui::touch_now(vm);
     }
     // No page may keep this from anybody.
-    if key.key == "Escape" && crate::whole::leave_all(vm) {
+    if key.key == "Escape" && (crate::pointer_lock::leave(vm) || crate::whole::leave_all(vm)) {
         return Ok(false);
     }
     let n = listener(page(vm));
@@ -250,6 +253,10 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool
             return command(vm, c).map(|()| false);
         }
     }
+    // What this chooses or opens does not wait for the letter that comes of it.
+    if query.is_none() && crate::picker::key(vm, key)? {
+        return Ok(false);
+    }
     let types = match &*key.key {
         "Enter" => Some(13),
         _ => key.text().and_then(|t| t.chars().next()).map(|c| c as u32),
@@ -266,6 +273,10 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool
                 crate::submit::submit_by_return(vm, field)?;
             }
         }
+        return Ok(false);
+    }
+    let is_plain = !(m.ctrl || m.alt || m.meta || m.shift);
+    if is_plain && focus::group::go(vm, &key.key)? {
         return Ok(false);
     }
     let is_taken = takes(vm, key);
@@ -373,6 +384,17 @@ fn access(vm: &mut Vm, c: &str) -> Res<()> {
     let Some(n) = found else { return Ok(()) };
     if focus::is_disabled(p, n) {
         return Ok(());
+    }
+    // An option is chosen by its key, which its list has the focus for.
+    let is_option = p.dom.is_html(n, &local_name!("option"));
+    let list = crate::choice::select_of(&p.dom, n).filter(|_| is_option);
+    if let Some(select) = list {
+        let is_multiple = p.dom.has_attr(select, &local_name!("multiple"));
+        focus::focus(vm, select, true)?;
+        return match is_multiple {
+            true => crate::forms::choose_by_user(vm, n),
+            false => crate::forms::choose_alone_by_user(vm, n),
+        };
     }
     focus::focus(vm, n, true)?;
     synthetic_click(vm, n, true)?;

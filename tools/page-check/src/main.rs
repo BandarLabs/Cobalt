@@ -48,6 +48,20 @@ static MEMORY: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 
 mod deep;
 mod driver;
+/// What the browsers of this engine keep of the files of a site.
+#[path = "../../../apps/browser/src/fresh.rs"]
+#[allow(dead_code)]
+mod fresh;
+/// What [`fresh`] keeps.
+mod jar {
+    #[derive(Clone)]
+    pub(crate) struct Answer {
+        pub(crate) status: u16,
+        pub(crate) url: String,
+        pub(crate) headers: Vec<(String, String)>,
+        pub(crate) body: Vec<u8>,
+    }
+}
 mod files;
 mod fonts;
 mod leaves;
@@ -66,6 +80,8 @@ mod steps;
 mod texts;
 mod words;
 mod zones;
+#[path = "../../../crates/kobo-net/src/zstd.rs"]
+mod zstd;
 
 use std::path::PathBuf;
 use std::time::Duration;

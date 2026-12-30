@@ -1,11 +1,12 @@
 //! `ResizeObserver`.
 
 use crate::conv;
+use crate::css::cascade;
 use crate::idl::{illegal_this, need, op, ro, Interface, INTERFACE};
 use crate::layout::{self, ElementBox};
 use crate::page::{page, Page, Part};
 use crate::rect::Rect;
-use kobo_dom::NodeId;
+use kobo_dom::{ns, NodeId};
 use kobo_js::data::{HostData, Kind};
 use kobo_js::{Call, Marker, Obj, Res, Value, Vm};
 use std::any::Any;
@@ -183,6 +184,11 @@ fn observe(vm: &mut Vm, c: &Call) -> Res<Value> {
         turn,
         targets: Vec::new(),
     });
+    // Whoever asks again for what is watched already has heard of it.
+    let is_same = |t: &Target| t.node == node && t.which == which;
+    if watch.targets.iter().any(is_same) {
+        return Ok(Value::UNDEFINED);
+    }
     watch.targets.retain(|t| t.node != node);
     watch.targets.push(Target {
         node,
@@ -220,7 +226,7 @@ fn turned(vertical: bool, width: f64, height: f64) -> Size {
         [width, height]
     }
 }
-fn size_of(b: &ElementBox, which: Which, scale: f64) -> Size {
+fn size_of((b, by): &Seen, which: Which, scale: f64) -> Size {
     let r = if which == Which::Border {
         &b.border
     } else {
@@ -230,7 +236,53 @@ fn size_of(b: &ElementBox, which: Which, scale: f64) -> Size {
     if which == Which::Device {
         return size.map(|x| (x * scale).round());
     }
-    size
+    size.map(|x| x / by)
+}
+/// The boxes of an element as they are laid out, and how many times as large as
+/// it says itself it is drawn.
+type Seen = (ElementBox, f64);
+/// The boxes of an element as they are before anything turns them or moves them
+/// to other columns, which makes none of them larger.
+fn laid(p: &Page, n: NodeId) -> Option<ElementBox> {
+    let mut b = layout::element(p, n)?;
+    let own = p.part_ref::<crate::boxes::Boxes>();
+    if let Some(own) = own.filter(|own| own.has_box(n)) {
+        [b.border.width, b.border.height] = own.offset_size(p, n);
+    }
+    Some(b)
+}
+/// The elements for which more has to be asked than where their box is: those
+/// that are enlarged, and parts of drawings, which have no box and are as large
+/// as what they draw. Few pages have any.
+fn apart(vm: &mut Vm) -> HashMap<NodeId, Seen> {
+    let mut out = HashMap::new();
+    let is_zoomed = cascade::is_any_zoomed();
+    let p = page(vm);
+    let Some(r) = p.part_ref::<Resizes>() else {
+        return out;
+    };
+    let dom = &p.dom;
+    let is_drawing = |n: NodeId| dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
+    let all = r.on.values().flat_map(|w| &w.targets).map(|t| t.node);
+    let all: Vec<NodeId> = all.filter(|&n| is_zoomed || is_drawing(n)).collect();
+    for n in all {
+        if out.contains_key(&n) {
+            continue;
+        }
+        if let Some(b) = laid(page(vm), n) {
+            let by = crate::geometry::zoom_of(vm, n);
+            out.insert(n, (b, by));
+        } else if let Some((w, h)) = crate::svg::size_alone(vm, n) {
+            let r = Rect::new(0.0, 0.0, w, h);
+            let b = ElementBox {
+                border: r,
+                content: r,
+                ..ElementBox::default()
+            };
+            out.insert(n, (b, 1.0));
+        }
+    }
+    out
 }
 /// How far down in the tree a node is, as it is shown.
 fn depth(p: &Page, n: NodeId) -> u32 {
@@ -241,12 +293,14 @@ fn depth(p: &Page, n: NodeId) -> u32 {
 struct News {
     observer: Obj,
     turn: u32,
-    targets: Vec<(NodeId, ElementBox)>,
+    targets: Vec<(NodeId, Seen)>,
 }
 /// Finds what has another size than the scripts know of, among the elements
 /// deeper than `above`. Tells also whether something higher up has to wait,
 /// and how high the highest of those found is.
-fn gather(p: &mut Page, above: u32) -> (Vec<News>, bool, u32) {
+fn gather(vm: &mut Vm, above: u32) -> (Vec<News>, bool, u32) {
+    let apart = apart(vm);
+    let p = page(vm);
     let scale = p.options.scale;
     let (mut news, mut found) = (Vec::new(), Vec::new());
     let (mut waits, mut highest) = (false, u32::MAX);
@@ -254,8 +308,11 @@ fn gather(p: &mut Page, above: u32) -> (Vec<News>, bool, u32) {
         for (&observer, w) in &r.on {
             let mut targets = Vec::new();
             for (at, t) in w.targets.iter().enumerate() {
-                let b = layout::element(p, t.node).unwrap_or_default();
-                let size = size_of(&b, t.which, scale);
+                let seen = match apart.get(&t.node) {
+                    Some(seen) => *seen,
+                    None => (laid(p, t.node).unwrap_or_default(), 1.0),
+                };
+                let size = size_of(&seen, t.which, scale);
                 // What is left out may have been laid out only for a script.
                 if t.last == Some(size) || crate::boxes::unseen::is_left_out(p, t.node) {
                     continue;
@@ -266,7 +323,7 @@ fn gather(p: &mut Page, above: u32) -> (Vec<News>, bool, u32) {
                     continue;
                 }
                 highest = highest.min(deep);
-                targets.push((t.node, b));
+                targets.push((t.node, seen));
                 found.push((observer, at, size));
             }
             if !targets.is_empty() {
@@ -297,7 +354,7 @@ pub fn look(vm: &mut Vm) -> Res<()> {
         if !is_watching(page(vm)) {
             return Ok(());
         }
-        let (news, waits, highest) = gather(page(vm), above);
+        let (news, waits, highest) = gather(vm, above);
         if news.is_empty() {
             if waits {
                 page(vm).tasks.draw();
@@ -326,19 +383,22 @@ fn tell(vm: &mut Vm, news: Vec<News>) -> Res<()> {
         };
         let f = f.callback;
         let mut list = Vec::with_capacity(n.targets.len());
-        for (node, b) in &n.targets {
-            let e = entry(vm, *node, b)?;
+        for (node, seen) in &n.targets {
+            let e = entry(vm, *node, seen)?;
             vm.root(e);
             list.push(e);
         }
         let list = vm.new_array(list);
         vm.root(list.into());
+        let what = || crate::performance::What::Callback("ResizeObserverCallback", f);
+        let first = crate::performance::script_enters(vm, what);
         let done = vm.call(f, n.observer.into(), &[list.into(), n.observer.into()]);
         let done = match done {
             Err(t) if t.is_stopped() => Err(t),
             Err(t) => crate::script::report_of(vm, f, t.value()),
             Ok(_) => crate::script::checkpoint(vm),
         };
+        crate::performance::script_ends(vm, first);
         vm.release(mark);
         if done.is_err() {
             out = done;
@@ -359,18 +419,19 @@ fn tell(vm: &mut Vm, news: Vec<News>) -> Res<()> {
     p.held.truncate(keep);
     out
 }
-fn entry(vm: &mut Vm, node: NodeId, b: &ElementBox) -> Res<Value> {
+fn entry(vm: &mut Vm, node: NodeId, seen: &Seen) -> Res<Value> {
     let target = crate::page::wrap(vm, node);
     let scale = page(vm).options.scale;
-    let c = b.content;
-    let rect = crate::rect::read_only(vm, Rect::new(c.x, c.y, c.width, c.height));
+    let (c, by) = (seen.0.content, seen.1);
+    let rect = Rect::new(c.x / by, c.y / by, c.width / by, c.height / by);
+    let rect = crate::rect::read_only(vm, rect);
     vm.root(rect);
     let mut all = [target, rect, Value::NULL, Value::NULL, Value::NULL];
     for (at, which) in [Which::Border, Which::Content, Which::Device]
         .into_iter()
         .enumerate()
     {
-        let size = SizeObject(size_of(b, which, scale));
+        let size = SizeObject(size_of(seen, which, scale));
         let proto = crate::idl::install(vm, &RESIZE_OBSERVER_SIZE);
         let o = vm.new_with(proto, Kind::host(size));
         vm.root(o.into());
