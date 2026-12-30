@@ -1985,6 +1985,16 @@ impl Dom {
         }
         self.note_options(&nodes, parent);
         self.step();
+        self.inserted(&nodes, parent, prev, child, quiet);
+    }
+    fn inserted(
+        &mut self,
+        nodes: &[NodeId],
+        parent: NodeId,
+        prev: Option<NodeId>,
+        child: Option<NodeId>,
+        quiet: bool,
+    ) {
         if !quiet
             && (self.telling(parent)
                 || (!self.node(parent).connected
@@ -1994,7 +2004,7 @@ impl Dom {
         {
             self.changes.push(Change::Children {
                 target: parent,
-                added: nodes.clone(),
+                added: nodes.to_vec(),
                 removed: Vec::new(),
                 prev,
                 next: child,
@@ -2005,7 +2015,7 @@ impl Dom {
                 self.changes.push(Change::Filled(parent));
             }
             self.restyled(Some(parent));
-            for n in nodes {
+            for &n in nodes {
                 self.set_connected(n, true);
                 self.touches.push(Touch::Came(n));
                 self.changes.push(Change::Connected(n));
@@ -2025,6 +2035,21 @@ impl Dom {
                     || (e.name.local == local_name!("form") && !self.node(parent).connected))
                     && e.name.ns == ns!(html)
             })
+    }
+    /// A fresh leaf in plain markup belongs to this document already. It
+    /// cannot bring options, move a range at the end or leave another parent.
+    /// The parser keeps insertion records only for a whole document, never
+    /// for the private fragment it is still making.
+    pub(crate) fn append_plain(&mut self, n: NodeId, parent: NodeId) {
+        debug_assert_eq!(self.node(n).doc, self.node(parent).doc);
+        debug_assert!(!self.is_html(n, &local_name!("option")));
+        debug_assert!(self.parent(n).is_none() && self.first(n).is_none());
+        let prev = self.node(parent).last;
+        self.link(n, parent, None);
+        self.step();
+        if self.node(parent).connected {
+            self.inserted(&[n], parent, prev, None, false);
+        }
     }
     pub fn append(&mut self, node: NodeId, parent: NodeId) {
         self.insert(node, parent, None);
@@ -2349,10 +2374,11 @@ impl Dom {
     }
     /// Marks a subtree, with the shadow trees in it, as in the page or not.
     fn set_connected(&mut self, top: NodeId, connected: bool) {
-        let mut work = vec![top];
+        let mut work = Vec::new();
+        let mut next = Some(top);
         let above = self.parent(top);
         let mut shaded = connected && above.is_some_and(|p| self.node(p).shaded);
-        while let Some(root) = work.pop() {
+        while let Some(root) = next {
             let mut at = Some(root);
             while let Some(n) = at {
                 let me = self.node_mut(n);
@@ -2368,6 +2394,7 @@ impl Dom {
             }
             // The others are the shadow trees in it.
             shaded = connected;
+            next = work.pop();
         }
     }
     /// Puts an element on the lists of what is in documents, or takes it off.

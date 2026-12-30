@@ -154,7 +154,7 @@ fn is_space(b: u8) -> bool {
 /// Looks through the markup. `None` if it is not plain.
 fn look_through(t: &str) -> Option<Steps<'_>> {
     let b = t.as_bytes();
-    if b.len() > LONGEST || b.iter().any(|b| matches!(b, 0 | b'\r')) {
+    if b.len() > LONGEST || b.contains(&0) || b.contains(&b'\r') {
         return None;
     }
     let mut out = Steps {
@@ -180,16 +180,17 @@ fn look_through(t: &str) -> Option<Steps<'_>> {
         if !b.get(from).is_some_and(u8::is_ascii_alphabetic) {
             return None;
         }
-        let name = small(&t[from..from + long]);
+        let name = &t[from..from + long];
         at = from + long;
         if ends {
-            if b.get(at) != Some(&b'>') || open.pop()? != name {
+            if b.get(at) != Some(&b'>') || !open.pop()?.eq_ignore_ascii_case(name) {
                 return None;
             }
             out.steps.push(Step::Close);
             at += 1;
             continue;
         }
+        let name = small(name);
         let is_void = is_void(&name);
         let is_known = is_void || (is_plain_place(&name) && name != "body");
         if !is_known || open.len() >= DEEPEST || !may_begin(&name, &open) {
@@ -303,11 +304,11 @@ pub fn plain_document(dom: &mut Dom, doc: NodeId, text: &str) -> bool {
     // No doctype. Unlike a fragment, this tree keeps all its changes.
     dom.document_mut(doc).expect("the empty document").quirks = crate::Quirks::Quirks;
     let html = dom.make_element(doc, html_name("html"));
-    dom.append(html, doc);
+    dom.append_plain(html, doc);
     let head = dom.make_element(doc, html_name("head"));
-    dom.append(head, html);
+    dom.append_plain(head, html);
     let body = dom.make_element(doc, html_name("body"));
-    dom.append(body, html);
+    dom.append_plain(body, html);
     populate(dom, doc, body, all);
     true
 }
@@ -325,7 +326,7 @@ fn populate(dom: &mut Dom, doc: NodeId, root: NodeId, all: Steps<'_>) {
         match step {
             Step::Text(t) => {
                 let n = dom.make_text(doc, Text::from(t));
-                dom.append(n, parent);
+                dom.append_plain(n, parent);
             }
             Step::Close => {
                 open.pop();
@@ -354,7 +355,7 @@ fn populate(dom: &mut Dom, doc: NodeId, root: NodeId, all: Steps<'_>) {
                         dom.changes.push(Change::Read(n));
                     }
                 }
-                dom.append(n, parent);
+                dom.append_plain(n, parent);
                 if !is_void {
                     open.push(n);
                 }
@@ -489,6 +490,27 @@ mod tests {
         let doc = dom.make_document(data);
         dom.changes.clear();
         (dom, doc)
+    }
+
+    #[test]
+    fn watching_children_does_not_expose_the_building_of_a_fragment() {
+        let (mut dom, doc) = inert();
+        dom.watched = true;
+        let place = dom.make_element(doc, html_name("div"));
+        dom.append(place, doc);
+        dom.changes.clear();
+        let before = dom.version;
+        let fragment = read(&mut dom, place, "<p>one<input onclick='go()'></p><br>").unwrap();
+        assert_eq!(dom.version, before + 4);
+        assert!(dom
+            .changes
+            .iter()
+            .all(|c| matches!(c, Change::Read(_) | Change::Handlers(_) | Change::Made(_))));
+        let p = dom.first(fragment).unwrap();
+        assert!(!dom.node(p).connected);
+        dom.append(fragment, place);
+        assert!(dom.node(p).connected);
+        assert!(dom.changes.iter().any(|c| matches!(c, Change::Children { target, added, .. } if *target == place && added.len() == 2)));
     }
 
     #[test]
