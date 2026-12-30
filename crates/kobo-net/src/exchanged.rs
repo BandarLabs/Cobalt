@@ -447,6 +447,8 @@ pub(crate) enum Sending<'a> {
 /// whether the body is wanted.
 pub type Wanted = fn(head: &[u8]) -> bool;
 
+type Listener<'a> = &'a dyn Fn(&[u8]) -> Result<(), TaskError>;
+
 /// A framed request with everything that belongs to it.
 pub struct Exchange<'a> {
     pub asking: Asking<'a>,
@@ -454,7 +456,7 @@ pub struct Exchange<'a> {
     pub(crate) body: Sending<'a>,
     pub(crate) wanted: Option<Wanted>,
     /// Told of the answer as far as it is here, each time more of it is.
-    pub(crate) hears: Option<&'a dyn Fn(&[u8]) -> Result<(), TaskError>>,
+    pub(crate) hears: Option<Listener<'a>>,
 }
 
 /// By hand for the same reason as that of [`Asking`].

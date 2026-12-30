@@ -301,7 +301,7 @@ pub fn install(vm: &mut Vm) {
     crate::console::install(vm);
     crate::performance::install(vm);
     crate::streams::install(vm);
-    #[cfg(feature = "wasm-memory")]
+    #[cfg(all(feature = "wasm-memory", not(feature = "wasm")))]
     crate::wasm_memory::install(vm);
     crate::fetch::install(vm);
     if !service {

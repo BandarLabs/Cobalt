@@ -186,9 +186,10 @@ impl<'a> Arriving<'a> {
             header.extend_from_slice(packed);
             // It cannot be told from a broken one while it is cut off.
             let Ok(end) = gzip::header_length(header) else {
-                return match header.len() > MAX_HEADER_BYTES {
-                    true => Err(TaskError::Unreachable),
-                    false => Ok(()),
+                return if header.len() > MAX_HEADER_BYTES {
+                    Err(TaskError::Unreachable)
+                } else {
+                    Ok(())
                 };
             };
             let rest = header.split_off(end.min(header.len()));
@@ -269,14 +270,14 @@ impl<'a> Arriving<'a> {
         let is_whole = match &self.body {
             Some((Framing::Over | Framing::Close | Framing::Length(0), unpacking)) => {
                 matches!(unpacking, Unpacking::Identity | Unpacking::Over)
-                    || self.left_untouched(unpacking)
+                    || Self::left_untouched(unpacking)
             }
             _ => false,
         };
         is_whole.then_some(()).ok_or(TaskError::Unreachable)
     }
     /// A body of no bytes at all is none, however it says that it is packed.
-    fn left_untouched(&self, unpacking: &Unpacking) -> bool {
+    fn left_untouched(unpacking: &Unpacking) -> bool {
         matches!(unpacking, Unpacking::GzipHeader(header) if header.is_empty())
     }
 }
