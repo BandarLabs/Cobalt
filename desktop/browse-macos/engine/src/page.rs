@@ -30,6 +30,8 @@ use std::time::{Duration, Instant};
 
 #[path = "desk.rs"]
 mod desk;
+#[path = "marks.rs"]
+mod marks;
 #[path = "mouth.rs"]
 mod mouth;
 #[path = "photos.rs"]
@@ -1049,7 +1051,7 @@ impl View {
         }
         let chosen = self.p.act(|vm| {
             let text = selection::ordered(vm).map(|(a, b)| [a, b].map(|p| (p.0.raw(), p.1)));
-            Ok([text, typed(vm)].map(|c| c.filter(|c| c[0] != c[1])))
+            Ok([text, marks::typed(vm)].map(|c| c.filter(|c| c[0] != c[1])))
         });
         let chosen = chosen.unwrap_or_default();
         self.moved |= std::mem::replace(&mut self.chosen, chosen) != chosen;
@@ -1075,7 +1077,7 @@ impl View {
         self.scene = Some(scene.clone());
         self.marks = match self.p.is_aside() {
             true => Vec::new(),
-            false => self.p.act(|vm| Ok(marked(vm))).unwrap_or_default(),
+            false => self.p.act(|vm| Ok(marks::marked(vm))).unwrap_or_default(),
         };
         let pixels = self.pixels(&scene, self.top, self.size[1], true);
         self.numbers.paint += used() - before;
@@ -1195,19 +1197,6 @@ impl View {
     }
 }
 
-/// Where the text stands that is marked, in the page or in a field.
-fn marked(vm: &mut kobo_js::Vm) -> Vec<Rect> {
-    let mut all = kobo_page::geometry::marked(vm);
-    all.extend(kobo_page::geometry::marked_in_field(vm));
-    all
-}
-/// The ends of what is marked in the field with the focus.
-fn typed(vm: &mut kobo_js::Vm) -> Option<[(u32, u32); 2]> {
-    let p = kobo_page::page::page(vm);
-    let n = kobo_page::field::focused(p)?;
-    let (_, from, to) = kobo_page::field::content(p, n);
-    Some([from, to].map(|at| (n.raw(), at)))
-}
 /// How often it is looked whether a page asks for a password, and for how long
 /// after one was sent.
 const LOGINS: Duration = Duration::from_millis(300);

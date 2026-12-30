@@ -854,34 +854,6 @@ pub fn marked(vm: &mut Vm) -> Vec<Rect> {
         _ => Vec::new(),
     }
 }
-/// The same for what is marked in the text field with the focus. Its letters are
-/// no part of the tree, so no range tells of them. What is scrolled out of the
-/// field is not seen.
-pub fn marked_in_field(vm: &mut Vm) -> Vec<Rect> {
-    let Some(n) = crate::field::focused(page(vm)) else {
-        return Vec::new();
-    };
-    let p = page(vm);
-    // A date is painted in parts and not as it is written.
-    let is_date = !crate::field::is_area(p, n) && crate::forms::input_type(&p.dom, n).is_temporal();
-    let (text, from, to) = crate::field::content(p, n);
-    if is_date || from >= to {
-        return Vec::new();
-    }
-    let all = ask(vm, |b, p| b.typed_rects(p, n, &text, (from, to))).unwrap_or_default();
-    let Some(field) = box_of(vm, n) else {
-        return Vec::new();
-    };
-    let seen = all.into_iter().filter_map(|r| {
-        let (x, y) = (r.x.max(field.x), r.y.max(field.y));
-        let (right, end) = (
-            (r.x + r.width).min(field.x + field.width),
-            (r.y + r.height).min(field.y + field.height),
-        );
-        (right > x && end > y).then(|| Rect::new(x, y, right - x, end - y))
-    });
-    seen.collect()
-}
 /// The first node with something in a range, and the one after the last.
 pub fn ends_of_walk(
     dom: &kobo_dom::Dom,
