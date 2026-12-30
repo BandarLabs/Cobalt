@@ -16,7 +16,7 @@ use crate::css::props;
 use crate::event::EVENT_TARGET;
 use crate::handler;
 use crate::idl::{construct, illegal_this, new_object, op, ro, rw, Interface, INTERFACE};
-use crate::page::{page, Page, Part};
+use crate::page::{page, wrap, Page, Part};
 use crate::timelines::{self, Edge, Place};
 use kobo_dom::{ns, NodeId};
 use kobo_js::data::HostData;
@@ -256,6 +256,14 @@ impl HostData for Animation {
     }
 }
 
+/// The timeline of a document.
+struct Timeline {
+    doc: NodeId,
+    /// What scripts know the document by.
+    of: Obj,
+    made: Value,
+}
+
 /// The animations that are not over, for `getAnimations()`.
 #[derive(Default)]
 struct Running {
@@ -265,7 +273,7 @@ struct Running {
     held: Vec<(Obj, Obj)>,
     made: u64,
     /// That of each document that has been asked for.
-    timelines: Vec<(NodeId, Value)>,
+    timelines: Vec<Timeline>,
     /// What the elements look like by them.
     shown: HashMap<NodeId, SharedBlock>,
     /// While a frame looks at those that go by scrolling: which are over.
@@ -285,7 +293,6 @@ impl Part for Running {
         self
     }
     fn trace(&self, m: &mut Marker) {
-        self.timelines.iter().for_each(|t| m.value(t.1));
         self.over.iter().flatten().for_each(|&v| m.value(v));
     }
     fn trace_more(&self, m: &mut Marker) -> bool {
@@ -296,15 +303,25 @@ impl Part for Running {
                 more = true;
             }
         }
+        // It holds the window it was made in. So only the document may hold
+        // it, or no frame that ever had one would go.
+        for t in &self.timelines {
+            let is_new = t.made.as_object().is_some_and(|o| !m.has_object(o));
+            if is_new && m.has_object(t.of) {
+                m.value(t.made);
+                more = true;
+            }
+        }
         more
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.shown.retain(|n, _| !gone(*n));
-        self.timelines.retain(|t| !gone(t.0));
+        self.timelines.retain(|t| !gone(t.doc));
     }
     fn swept(&mut self, m: &Marker) {
         self.all.retain(|&a| m.has_object(a));
         self.held.retain(|&(a, _)| m.has_object(a));
+        self.timelines.retain(|t| m.has_object(t.of));
     }
 }
 
@@ -928,11 +945,14 @@ fn timeline(vm: &mut Vm) -> Value {
 /// The timeline of a document, always the same one.
 fn timeline_in(vm: &mut Vm, doc: NodeId) -> Value {
     let known = &page(vm).part::<Running>().timelines;
-    if let Some(t) = known.iter().find(|t| t.0 == doc) {
-        return t.1;
+    if let Some(t) = known.iter().find(|t| t.doc == doc) {
+        return t.made;
     }
     let made = crate::windows::in_realm_of(vm, doc, timelines::clock);
-    page(vm).part::<Running>().timelines.push((doc, made));
+    if let Some(of) = wrap(vm, doc).as_object() {
+        let new = Timeline { doc, of, made };
+        page(vm).part::<Running>().timelines.push(new);
+    }
     made
 }
 fn this(vm: &mut Vm, v: Value) -> Res<&mut Animation> {

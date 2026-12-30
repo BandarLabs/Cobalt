@@ -201,6 +201,28 @@ fn the_windows_of_frames_that_are_gone_are_given_back() {
     assert!(left <= 1, "{left} windows are left");
 }
 
+#[test]
+fn a_frame_whose_page_has_animated_something_is_given_back_too() {
+    let (mut p, _) = shown(Frames::All, "<div id=box></div>", INNER);
+    let script = "box.innerHTML = '<iframe></iframe>';
+        d = box.firstChild.contentDocument;
+        d.body.animate([{ opacity: 0 }, { opacity: 1 }], 10);
+        d.timeline.mine = 1; 0";
+    for _ in 0..5 {
+        ask(&mut p, script);
+        p.run(Duration::from_millis(50));
+    }
+    p.vm.collect_garbage();
+    // The clock of a page that is there is the same one all along.
+    assert_eq!(ask(&mut p, "d.timeline.mine"), "1");
+    ask(&mut p, "d = null; box.innerHTML = ''");
+    p.run(Duration::from_millis(50));
+    p.vm.collect_garbage();
+    p.vm.collect_garbage();
+    let left = page(&mut p.vm).windows.iter().flatten().count();
+    assert!(left <= 1, "{left} windows are left");
+}
+
 /// A page whose scripts may open windows, after it ran one.
 fn opening(script: &str) -> LivePage {
     let options = Options {
