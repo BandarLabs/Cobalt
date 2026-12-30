@@ -5,8 +5,10 @@
 //! registry, made from what the program kept when it was opened, so what one
 //! page changes the other finds the next time.
 
+use super::cookies::{self, Wishes};
 use super::events::Event;
 use super::jobs::Queue;
+use super::router::{self, Routes};
 use super::shelf;
 use crate::asker;
 use crate::cloning::bytes::{In, Out};
@@ -82,6 +84,8 @@ pub struct Registration {
     /// What `navigationPreload` was told. Nothing is fetched ahead.
     pub preload: bool,
     pub preload_header: String,
+    /// The cookies its worker is told of.
+    pub cookies: Wishes,
 }
 impl Registration {
     pub fn slot(&mut self, slot: Slot) -> &mut Option<u32> {
@@ -136,6 +140,8 @@ pub struct Version {
     pub rest: Option<u32>,
     /// How many bytes its scripts take of what the site may keep.
     pub size: usize,
+    /// Which requests do without it.
+    pub routes: Routes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -196,6 +202,8 @@ pub struct Registry {
     /// What workers still have to give of their answers: for which request, in
     /// which realm, and what knows the rest.
     pub feeds: Vec<(u64, RealmId, kobo_js::Obj)>,
+    /// Registrations whose script is about to be looked for.
+    pub looking: Vec<u32>,
     /// Pages that workers have sent somewhere.
     pub travels: Vec<super::clients::Travel>,
 }
@@ -214,8 +222,8 @@ impl Part for Registry {
     }
     fn weigh(&self) -> usize {
         let scripts = self.versions.iter().map(|v| match &v.script {
-            Some(_) => 500 + v.size,
-            None => 500,
+            Some(_) => 500 + v.size + v.routes.len() * 300,
+            None => 500 + v.routes.len() * 300,
         });
         scripts.sum::<usize>()
             + self.all.len() * 500
@@ -355,9 +363,13 @@ pub fn site_of(p: &Page, version: u32) -> Option<String> {
     Some(crate::url::origin(&r.scope))
 }
 /// Whether a worker is to be asked for something, or is known not to listen.
+/// One that does not may still have rules for where answers come from.
 pub fn answers(p: &Page, version: u32) -> bool {
     let v = known(p).and_then(|a| a.see(version));
-    v.is_some_and(|v| v.listens != Some(false) && v.state != State::Redundant)
+    v.is_some_and(|v| {
+        let is_asked = v.listens != Some(false) || !v.routes.is_empty();
+        is_asked && v.state != State::Redundant
+    })
 }
 /// Which worker is asked first for what a window or worker wants.
 pub fn asked_first(p: &Page, r: RealmId, request: &Request) -> Option<By> {
@@ -643,16 +655,31 @@ pub fn know(vm: &mut Vm, key: &str) {
     let Some(plan) = shelf::take_other(vm, key, &kept_as()) else {
         return;
     };
-    if read(registry(page(vm)), key, &plan).is_none() {
+    let Some(ruled) = read(registry(page(vm)), key, &plan) else {
         page(vm)
             .console
             .push("What was kept of the site's workers cannot be read.".into());
+        return;
+    };
+    for (version, rules) in ruled {
+        let routes = router::read(vm, &rules);
+        if let (Some(v), Some(routes)) = (registry(page(vm)).version(version), routes) {
+            v.routes = routes;
+        }
+    }
+    let all = registry(page(vm)).all.iter();
+    let asks = all.filter(|r| r.key == key && !r.cookies.all.is_empty());
+    let asks: Vec<u32> = asks.map(|r| r.id).collect();
+    for of in asks {
+        cookies::begin(vm, of);
     }
 }
 /// One worker of a plan: its number there, its script's address, and whether
 /// that is a module and hears of requests.
 type Kin = (u32, String, bool, u8, usize);
-fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<()> {
+/// Reads a plan, and gives what stands in it of rules with the numbers of the
+/// workers that have them.
+fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
     let mut i = In(plan);
     let string = |i: &mut In| String::from_utf8(i.bytes()?.to_vec()).ok();
     let kin = |i: &mut In| -> Option<Vec<Kin>> {
@@ -689,6 +716,7 @@ fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<()> {
                     .flatten(),
                 rest: None,
                 size,
+                routes: Routes::default(),
             });
             Some(own)
         };
@@ -706,9 +734,35 @@ fn read(all: &mut Registry, key: &str, plan: &[u8]) -> Option<()> {
             checked,
             preload,
             preload_header,
+            cookies: Wishes::default(),
         });
     }
-    Some(())
+    // One that was written before there were rules ends here.
+    if i.0.is_empty() {
+        return Some(Vec::new());
+    }
+    let ruled = i.list(|i| {
+        let id = u32::try_from(i.count()?).ok()?;
+        Some((id, i.bytes()?.to_vec()))
+    })?;
+    // And one from before there were wishes for cookies here.
+    if !i.0.is_empty() {
+        let wishes = i.list(|i| {
+            let scope = string(i)?;
+            let one = |i: &mut In| {
+                let named = i.byte()? != 0;
+                let (name, url) = (string(i)?, string(i)?);
+                Some((named.then_some(name), url))
+            };
+            Some((scope, i.list(one)?))
+        })?;
+        for (scope, wishes) in wishes {
+            if let Some(r) = all.at(key, &scope) {
+                r.cookies.all = wishes;
+            }
+        }
+    }
+    Some(ruled)
 }
 fn plan(all: &Registry, key: &str) -> (Vec<u8>, bool) {
     let mut o = Out::default();
@@ -731,6 +785,30 @@ fn plan(all: &Registry, key: &str) -> (Vec<u8>, bool) {
                 o.byte(u8::from(v.module));
                 o.byte(v.listens.map_or(0, |l| 1 + u8::from(l)));
                 o.count(v.size);
+            }
+        }
+    }
+    let kept = own.iter().flat_map(|r| [r.active, r.waiting]);
+    let ruled = kept.flatten().filter_map(|v| all.see(v));
+    let ruled: Vec<_> = ruled.filter(|v| !v.routes.is_empty()).collect();
+    let asks = own.iter().filter(|r| !r.cookies.all.is_empty());
+    let asks: Vec<_> = asks.collect();
+    if !ruled.is_empty() || !asks.is_empty() {
+        o.count(ruled.len());
+        for v in ruled {
+            o.count(v.id as usize);
+            o.bytes(&router::write(&v.routes));
+        }
+    }
+    if !asks.is_empty() {
+        o.count(asks.len());
+        for r in asks {
+            o.bytes(r.scope.as_bytes());
+            o.count(r.cookies.all.len());
+            for (name, url) in &r.cookies.all {
+                o.byte(u8::from(name.is_some()));
+                o.bytes(name.as_deref().unwrap_or("").as_bytes());
+                o.bytes(url.as_bytes());
             }
         }
     }

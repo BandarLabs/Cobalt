@@ -2,6 +2,7 @@ use super::*;
 use crate::style::*;
 
 mod changes;
+mod clamps;
 mod columns;
 mod edges;
 mod flexes;
@@ -876,6 +877,24 @@ fn how_far_the_contents_reach_leaves_out_what_is_cut_off() {
     p.at(list);
     assert_eq!(p.flow.reach(list, &|_| None), [0.0, 0.0, 30.0, 500.0]);
     assert_eq!(p.flow.page_reach(&|_| None)[2..], [100.0, 20.0]);
+}
+
+#[test]
+fn margins_that_fell_together_at_the_end_can_be_scrolled_to_once() {
+    let mut p = Page::new(block());
+    let mut s = sized(100.0, 100.0);
+    s.overflow = [Overflow::Scroll; 2];
+    s.padding[2] = Len::Px(5.0);
+    let list = p.add(p.root, s);
+    let mut first = sized(50.0, 100.0);
+    first.margin[2] = Len::Px(10.0);
+    p.add(list, first);
+    // This one has no height, so what is above it falls together with its own.
+    let mut last = block();
+    last.margin[2] = Len::Px(50.0);
+    p.add(list, last);
+    p.at(list);
+    assert_eq!(p.flow.reach(list, &|_| None)[3], 155.0);
 }
 
 #[test]

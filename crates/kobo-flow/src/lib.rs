@@ -12,6 +12,7 @@ mod absolute;
 mod around;
 mod balance;
 mod block;
+mod clamp;
 pub mod clusters;
 mod columns;
 mod ends;
@@ -39,6 +40,7 @@ mod words;
 mod tests;
 
 pub use absolute::Stand;
+pub use clamp::Mark as EndMark;
 pub use grid::Lines;
 pub use style::{Len, Look, Style};
 pub use syllables::Hyphens;
@@ -121,8 +123,6 @@ pub enum End {
     None,
     /// The line ends within a word.
     Hyphen,
-    /// There is more that is not shown.
-    Dots,
 }
 
 /// Where a box has come to be.
@@ -147,6 +147,8 @@ pub struct Place {
     /// Where a box placed by hand would be if it were not.
     still: [f32; 2],
     still_in: Id,
+    /// It comes after the last line that the box around it shows.
+    hidden: bool,
 }
 impl Place {
     /// Its borders with the room that a title on one of them takes, for a box
@@ -181,6 +183,7 @@ impl Default for Place {
             sunk: 0.0,
             still: [0.0; 2],
             still_in: PAGE,
+            hidden: false,
         }
     }
 }
@@ -287,6 +290,8 @@ struct Rare {
     seats: Option<Rc<columns::Seats>>,
     /// Height, space used, and gap of an enclosing column.
     outer_columns: Option<[f32; 3]>,
+    /// What stands at the end of its last line, where more is not shown.
+    end_mark: Option<clamp::Mark>,
 }
 impl Node {
     fn done(&self) -> Option<Done> {
@@ -1515,7 +1520,6 @@ impl Flow {
         match f.end {
             End::None => shown,
             End::Hyphen => (shown.into_owned() + n.look.hyphen()).into(),
-            End::Dots => (shown.into_owned() + "\u{2026}").into(),
         }
     }
     /// The same for the page as a whole.
@@ -1534,8 +1538,11 @@ impl Flow {
             if std::mem::replace(&mut seen[i as usize], true) {
                 continue;
             }
-            order.push(i);
             let n = self.node(i);
+            if n.place.hidden {
+                continue;
+            }
+            order.push(i);
             match &n.boxes {
                 None => work.extend(n.kids.iter()),
                 Some(b) => {
@@ -1565,6 +1572,10 @@ impl Flow {
         // What takes up room in a box that scrolls can be seen with the margins
         // around it, and with the padding of the box after that.
         let mut filled: HashMap<Id, [f32; 4]> = HashMap::new();
+        // A page that goes to the left shows what is out there, and nothing
+        // that lies beyond its right edge.
+        let page_back = self.root.map_or([false; 2], |r| self.goes_back(r));
+        let page_end = self.view;
         fn join(t: &mut [f32; 4], r: [f32; 4]) {
             t[0] = t[0].min(r[0]);
             t[1] = t[1].min(r[1]);
@@ -1619,6 +1630,16 @@ impl Flow {
                     join(filled.entry(p.holder).or_insert(r), r);
                 }
             };
+            // How far down its lines and blocks come a block has kept by itself:
+            // letters may be higher than their line, and margins fall together.
+            let kept = match p.holder {
+                PAGE => None,
+                h => Some(&self.node(h).look).filter(|h| {
+                    let d = h.display;
+                    h.columns.is_none() && !(d.is_flex() || d.is_grid() || d.is_table())
+                }),
+            };
+            let kept = kept.map(|h| (h.mode.block(), h.mode.vertical && h.mode.from_right));
             if self.is_in_lines(i) {
                 for f in &p.fragments {
                     let mut r = [f.at[0], f.at[1], f.at[0] + f.size[0], f.at[1] + f.size[1]];
@@ -1634,6 +1655,11 @@ impl Flow {
                         }
                     }
                     join(&mut all[to], r);
+                    match kept {
+                        Some((b, true)) => r[b] = r[b + 2],
+                        Some((b, false)) => r[b + 2] = r[b],
+                        None => {}
+                    }
                     fill(r);
                 }
                 continue;
@@ -1646,12 +1672,21 @@ impl Flow {
                 [p.at[0], p.at[1], p.at[0] + p.size[0], p.at[1] + p.size[1]]
             };
             if !n.look.is_out() {
+                let mut margin = p.margin;
+                if let Some((b, back)) = kept.filter(|_| !n.look.floats() && !self.is_inline(i)) {
+                    let end = match (b, back) {
+                        (0, true) => 3,
+                        (0, false) => 1,
+                        _ => 2,
+                    };
+                    margin[end] = margin[end].min(0.0);
+                }
                 // Where it would be if it had not been moved.
                 let r = [
-                    own[0] - p.moved[0] - p.margin[3],
-                    own[1] - p.moved[1] - p.margin[0],
-                    own[2] - p.moved[0] + p.margin[1],
-                    own[3] - p.moved[1] + p.margin[2],
+                    own[0] - p.moved[0] - margin[3],
+                    own[1] - p.moved[1] - margin[0],
+                    own[2] - p.moved[0] + margin[1],
+                    own[3] - p.moved[1] + margin[2],
                 ];
                 if r[0] <= r[2] && r[1] <= r[3] {
                     fill(r);
@@ -1678,7 +1713,7 @@ impl Flow {
             // Nor does one that is shown where nothing can be scrolled to.
             let is_lost = scrolls && {
                 let (back, end, border) = match p.holder {
-                    PAGE => ([false; 2], [f32::MAX; 2], [0.0; 4]),
+                    PAGE => (page_back, page_end, [0.0; 4]),
                     h => (self.goes_back(h), self.place(h).size, self.place(h).border),
                 };
                 let first = [border[3], border[0]];

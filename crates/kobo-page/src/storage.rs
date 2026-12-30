@@ -240,10 +240,10 @@ fn tell(
     url: &str,
     what: [Option<&Text>; 3],
 ) {
-    let others: Vec<_> = crate::frame::windows(page(vm))
-        .into_iter()
-        .filter(|&r| Some(r) != but)
-        .collect();
+    // A page that is only kept hears of nothing until it is shown again.
+    let p = page(vm);
+    let mut others = crate::frame::windows(p);
+    others.retain(|&r| Some(r) != but && crate::frame::is_live(p, r));
     for r in others {
         let p = page(vm);
         let own = p.origin_of(r).map(|o| o.text().to_string());
@@ -307,6 +307,24 @@ pub fn forget(vm: &mut Vm) {
     let mut gone = Vec::new();
     for a in &mut page(vm).part::<Areas>().0 {
         if !a.items.is_empty() {
+            a.clear();
+            gone.push((a.origin.clone(), a.session, a.window));
+        }
+    }
+    let url = crate::handler::page_url(vm);
+    for of in gone {
+        tell(vm, &of, None, &url, [None; 3]);
+    }
+}
+/// The server of a site has asked that all of it be forgotten, also what no
+/// window here has looked at.
+pub fn forget_site(vm: &mut Vm, origin: &str) {
+    for session in [false, true] {
+        shell(vm).store(session, origin, None, None);
+    }
+    let mut gone = Vec::new();
+    for a in &mut page(vm).part::<Areas>().0 {
+        if a.origin == origin && !a.items.is_empty() {
             a.clear();
             gone.push((a.origin.clone(), a.session, a.window));
         }

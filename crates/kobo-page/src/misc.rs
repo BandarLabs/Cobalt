@@ -89,6 +89,7 @@ fn random_values(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         _ => return Err(vm.type_error("The value is not a view of a buffer.")),
     };
+    crate::isolation::own_bytes_only(vm, o.into())?;
     let n = vm.buffer_bytes(o).map_or(0, <[u8]>::len);
     if n > 65536 {
         let why = "At most 65536 bytes can be asked for at once.";

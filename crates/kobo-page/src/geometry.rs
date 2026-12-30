@@ -671,7 +671,8 @@ fn among_shapes(p: &Page, all: &mut Vec<NodeId>, svg: usize, parts: Vec<NodeId>)
     boxes.reverse();
     let mut sorted = Vec::with_capacity(boxes.len() + parts.len());
     // What reaches out of the one it is in has no place among the shapes there.
-    let (inside, beyond): (Vec<_>, Vec<_>) = boxes.iter().partition(|b| parts.contains(&b.0));
+    let (inside, beyond): (Vec<(NodeId, NodeId)>, Vec<(NodeId, NodeId)>) =
+        boxes.iter().partition(|b| parts.contains(&b.0));
     sorted.extend(beyond.iter().map(|b| b.1));
     for n in parts {
         let own = inside.iter().filter(|b| b.0 == n).map(|b| b.1);
@@ -727,7 +728,7 @@ fn lying(vm: &mut Vm, doc: NodeId, (x, y): (f64, f64), texts: bool) -> Vec<NodeI
     if layout::own(p).is_some() {
         let mut found = ask(vm, |b, p| b.at(p, doc, (x, y), texts)).unwrap_or_default();
         let mut shapes = crate::boxes::shapes::Shapes::default();
-        found.retain(|f| shapes.leave(vm, f.node, (x, y)));
+        found.retain(|f| f.part.is_some() || shapes.leave(vm, f.node, (x, y)));
         let mut all: Vec<NodeId> = found.iter().map(|f| f.node).collect();
         // Drawings that let touches through themselves, but maybe not what is
         // in them.

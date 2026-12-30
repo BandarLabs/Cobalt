@@ -154,7 +154,7 @@ impl Counters {
         self.walls.push((depth, self.quotes));
     }
     /// All elements at this depth within one other are done.
-    fn end(&mut self, depth: usize) {
+    pub(super) fn end(&mut self, depth: usize) {
         while let Some(&(_, quotes)) = self.walls.last().filter(|w| w.0 + 1 >= depth) {
             self.quotes = quotes;
             self.walls.pop();
@@ -235,6 +235,8 @@ pub(super) enum Count {
 pub(super) enum Step {
     Enter(NodeId, usize),
     After(NodeId, usize),
+    /// The buttons and marks that stand after an element and scroll it.
+    Beside(NodeId, usize),
     End(usize),
 }
 impl Work<'_> {
@@ -275,8 +277,13 @@ impl Work<'_> {
                     self.say(&mut c, (n, 4, named[4]), depth, &all);
                     self.say(&mut c, (n, 1, named[1]), depth, &all);
                 }
+                Step::Beside(n, depth) => self.say_beside(&mut c, n, depth, false, &all),
                 Step::Enter(n, depth) => {
                     let Some(shows) = self.shows(n) else { continue };
+                    if self.b.parts.contains_key(&n) {
+                        self.say_beside(&mut c, n, depth, true, &all);
+                        work.push(Step::Beside(n, depth));
+                    }
                     if shows == Shows::Contents {
                         // It has no box, and only what is in it counts, as if
                         // that stood in its place.
@@ -451,9 +458,21 @@ impl Work<'_> {
         let Some(id) = self.b.rec(n).and_then(|r| r.made()[i]) else {
             return;
         };
+        self.say_in(c, (n, i as u8), (id, which), depth, all);
+    }
+    /// Writes the text of any box that styles make for an element.
+    pub(super) fn say_in(
+        &mut self,
+        c: &mut Counters,
+        at: (NodeId, u8),
+        (id, which): (kobo_flow::Id, u16),
+        depth: usize,
+        all: &QuickMap<(NodeId, u8), Rc<Dress>>,
+    ) {
+        let n = at.0;
         let k = (n, which);
         self.step(c, k, depth);
-        let Some(dress) = all.get(&(n, i as u8)) else {
+        let Some(dress) = all.get(&at) else {
             return;
         };
         // A long rule can match thousands of boxes. Bound the content

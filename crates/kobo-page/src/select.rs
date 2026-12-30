@@ -120,7 +120,11 @@ fn closest(vm: &mut Vm, c: &Call) -> Res<Value> {
 pub type Knower = fn(&Page, NodeId, State) -> Option<bool>;
 /// The modules that know more about a state than the attributes tell. The
 /// first answer counts.
-static KNOWERS: &[Knower] = &[crate::ui::knows, crate::validity::knows];
+static KNOWERS: &[Knower] = &[
+    crate::ui::knows,
+    crate::validity::knows,
+    crate::boxes::markers::knows,
+];
 
 impl States for Page {
     fn state(&self, _: &Dom, n: NodeId, s: State) -> bool {

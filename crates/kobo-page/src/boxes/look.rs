@@ -70,6 +70,13 @@ pub enum Trade {
     /// Shown over the page.
     Top,
     Pseudo,
+    /// A mark that leads somewhere in what is scrolled, or the group of them.
+    Mark,
+    /// The same in a box whose children are items.
+    MarkItem,
+    /// A button that scrolls what is beside it, and one that is an item.
+    Pusher,
+    PusherItem,
     /// In a document that is read as in old times: its body, a cell, and what
     /// has margins by itself that those do not show at their start, or neither
     /// at their start nor at their end.
@@ -105,11 +112,19 @@ impl Trade {
             (Trade::Legend, Display::InlineGrid) => Display::Grid,
             (Trade::Legend, Display::InlineTable) => Display::Table,
             (Trade::Legend, d) if is_part || d.is_inline() => Display::Block,
-            (Trade::Button, Display::Inline | Display::InlineTable) => Display::InlineBlock,
-            (Trade::Button, Display::Table | Display::ListItem) => Display::FlowRoot,
+            (
+                Trade::Button | Trade::Pusher | Trade::PusherItem,
+                Display::Inline | Display::InlineTable,
+            ) => Display::InlineBlock,
+            (
+                Trade::Button | Trade::Pusher | Trade::PusherItem,
+                Display::Table | Display::ListItem,
+            ) => Display::FlowRoot,
             // It is no part of a table, whatever it is called: search fields
             // often have the look of a cell.
-            (Trade::Button, _) if is_part => Display::InlineBlock,
+            (Trade::Button | Trade::Pusher | Trade::PusherItem, _) if is_part => {
+                Display::InlineBlock
+            }
             (t, _) if is_part && t.is_one_thing() => Display::InlineBlock,
             // With a title it can only be a block around that.
             (Trade::Fieldset, Display::Inline | Display::InlineTable) => Display::InlineBlock,
@@ -263,6 +278,8 @@ pub struct Dress {
     pub is_auto: bool,
     /// The place in the page is not kept by where this is.
     pub no_anchor: bool,
+    /// What scrolls around it begins there.
+    pub begins: bool,
     pub visible: bool,
     /// The pointer finds it.
     pub touched: bool,
@@ -273,6 +290,8 @@ pub struct Dress {
     pub shaped: Option<Rc<Shaped>>,
     /// `overflow` as it was before the window took it over.
     pub overflow: [Overflow; 2],
+    /// Where what is in it is cut off, if that is not at its padding.
+    pub clip_margin: Option<(super::clips::Edge, f32)>,
     pub list: ListStyle,
     pub case: Case,
     /// Small kana are shown as large as the others.
@@ -688,6 +707,7 @@ fn make(
         skips: false,
         is_auto: false,
         no_anchor: false,
+        begins: false,
         visible: up.is_none_or(|u| u.visible),
         touched: up.is_none_or(|u| u.touched),
         faint: false,
@@ -695,6 +715,7 @@ fn make(
         turn: None,
         shaped: None,
         overflow: [Overflow::Visible; 2],
+        clip_margin: None,
         list: up.map_or_else(
             || ListStyle {
                 kind: "disc".into(),
@@ -782,10 +803,11 @@ fn make(
     // Whether a size is told for when what is in it does not count.
     let mut told = [false; 2];
     let mut no_anchor = false;
+    let mut begins = false;
     let mut keeps = Keeps::default();
     // Nothing in it has to do with how things around it are laid out.
     let mut alone = false;
-    let mut clamp = None;
+    let mut clamps = false;
     let mut on_line = false;
     let mut folds = false;
     let mut lines = grew;
@@ -907,6 +929,7 @@ fn make(
                 s.trims = [whole || &*t == "block-start", whole || &*t == "block-end"];
             }
             "overflow-anchor" => no_anchor = &*c.text(name) == "none",
+            "scroll-initial-target" => begins = &*c.text(name) == "nearest",
             "content-visibility" => {
                 let t = c.text(name);
                 d.is_auto = &*t == "auto" && k.1 == 0 && page(c.vm).options.glides;
@@ -939,6 +962,7 @@ fn make(
                     _ => Overflow::Scroll,
                 };
             }
+            "overflow-clip-margin" => d.clip_margin = Some(super::clips::margin(&c.text(name))),
             "font-family" => {
                 let mark = marked(&font.family).to_string();
                 font.family = (c.text(name).to_ascii_lowercase() + &mark).into();
@@ -1043,7 +1067,7 @@ fn make(
                     (both || &*trim == "trim-end").then_some(under),
                 ];
             }
-            "line-clamp" => clamp = c.text(name).parse().ok().filter(|n| *n > 0),
+            "max-lines" | "block-ellipsis" | "continue" => clamps = true,
             "text-indent" => {
                 let t = c.text(name);
                 // The words may come before the length and after it.
@@ -1460,9 +1484,17 @@ fn make(
         d.container = Kind::of(&names, &t, &m, is_free).map(Rc::new);
     }
     // What it is in may make a block of it.
-    let is_item = up.is_some_and(|u| u.items);
-    if display || is_item || trade == Trade::Root {
-        let t = c.text("display");
+    let is_item = match trade {
+        // These are not in the box that they take their styles from.
+        Trade::Mark | Trade::Pusher => false,
+        Trade::MarkItem | Trade::PusherItem => true,
+        _ => up.is_some_and(|u| u.items),
+    };
+    if display || is_item || matches!(trade, Trade::Root | Trade::Pusher) {
+        let mut t = c.text("display");
+        if matches!(trade, Trade::MarkItem | Trade::PusherItem) {
+            t = crate::css::compute::as_block(&t).into();
+        }
         show(&t, &mut c, &mut s, &mut d);
         s.display = trade.fit(s.display);
         if s.is_out() {
@@ -1470,8 +1502,6 @@ fn make(
             let t = cascade::given(c.vm, c.k, id);
             s.was_inline = t.contains("inline") || t.starts_with("ruby");
         }
-        // Only the old way to put boxes below each other ends after so many
-        // lines.
         if is_old_box(c.vm, c.k) {
             if trade == Trade::Fieldset && s.display.is_flex() {
                 // The one with a title never was such a box.
@@ -1497,9 +1527,10 @@ fn make(
                     Some(AlignContent::End) => Some(AlignContent::FlexEnd),
                     other => other,
                 };
-            } else {
-                s.clamp = clamp;
             }
+        }
+        if clamps {
+            s.clamp = clamped(&mut c, s.display);
         }
         // Among those what may grow may also get as small as there is room, and
         // nothing else gets any smaller.
@@ -1569,6 +1600,7 @@ fn make(
         o => [!o.is_table_part() && !o.is_table(); 2].into(),
     };
     d.no_anchor = no_anchor;
+    d.begins = begins && k.1 == 0;
     d.skips = s.skips_contents && skippable && k.1 == 0;
     d.is_auto &= skippable;
     if d.is_auto {
@@ -1638,11 +1670,10 @@ fn make(
     d.items = s.display.is_flex()
         || s.display.is_grid()
         || (d.shows == Shows::Contents && up.is_some_and(|u| u.items));
-    // What scrolls one way is cut off the other way too.
+    // What scrolls one way does so the other way too, unless it is cut off there.
     if s.overflow.iter().any(|o| o.scrolls()) {
         s.overflow = s.overflow.map(|o| match o {
             Overflow::Visible => Overflow::Scroll,
-            Overflow::Clip => Overflow::Hidden,
             o => o,
         });
     }
@@ -1662,7 +1693,7 @@ fn make(
         {
             s.overflow = [Overflow::Visible; 2];
         }
-        Trade::Button => {
+        Trade::Button | Trade::Pusher | Trade::PusherItem => {
             let t = tracks!();
             t.align_content = t.align_content.or(Some(AlignContent::Center));
             s.stands = Stands::Middle;
@@ -1806,7 +1837,7 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
         // ends after so many lines, if it is to.
         "-webkit-box" | "-webkit-inline-box" => {
             let down = matches!(&*c.text("-webkit-box-orient"), "vertical" | "block-axis");
-            let ends = down && &*c.text("line-clamp") != "none";
+            let ends = down && &*c.text("continue") != "normal";
             match (ends, t == "-webkit-box") {
                 (true, true) => Display::FlowRoot,
                 (true, false) => Display::InlineBlock,
@@ -1838,6 +1869,51 @@ fn show(t: &str, c: &mut Maker, s: &mut Style, d: &mut Dress) {
     if matches!(s.display, Display::ColumnGroup | Display::Column) {
         s.overflow = [Overflow::Visible; 2];
     }
+}
+/// Where a block that shows only a part of what is in it ends. The old words for
+/// it count only among the old ones for boxes below each other.
+fn clamped(c: &mut Maker, display: Display) -> Option<Rc<Clamp>> {
+    let how = c.text("continue");
+    let is_old = &*how == "-webkit-legacy";
+    let holds_lines = matches!(
+        display,
+        Display::Block | Display::FlowRoot | Display::InlineBlock | Display::ListItem
+    );
+    if &*how == "normal" || !holds_lines || (is_old && !is_old_box(c.vm, c.k)) {
+        return None;
+    }
+    let most = c.text("max-lines");
+    let mark: Option<String> = match &*c.text("block-ellipsis") {
+        "ellipsis" => Some("\u{2026}".into()),
+        "no-ellipsis" => None,
+        t => tokens(t).iter().find_map(|t| match &t.t {
+            Token::Str(s) => Some(s.to_string()),
+            _ => None,
+        }),
+    };
+    // It is on one line, whatever is in it.
+    let is_break = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let mark = mark.map(|m| {
+        let mut out = String::new();
+        for c in m.chars() {
+            match is_break(c) {
+                true if out.ends_with(' ') => {}
+                true => out.push(' '),
+                false => out.push(c),
+            }
+        }
+        Rc::from(out)
+    });
+    Some(Rc::new(Clamp {
+        lines: most
+            .split(' ')
+            .find_map(|n| n.parse().ok())
+            .filter(|n| *n > 0),
+        fits: most.contains("auto"),
+        mark,
+        cuts: is_old || &*c.text("text-overflow") != "clip",
+        is_old,
+    }))
 }
 fn ratio(t: &str) -> Option<(f32, bool)> {
     let first = t.contains("auto");

@@ -176,6 +176,7 @@
   });
   inner.get_computed_label = (element) => act("label", element);
   inner.get_computed_role = (element) => act("role", element);
+  inner.generate_test_report = (message) => act("report", message);
   inner.click = driver.click;
   inner.send_keys = driver.send_keys;
   inner.action_sequence = inTurn(actionSequence);

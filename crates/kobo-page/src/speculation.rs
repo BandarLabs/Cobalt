@@ -11,15 +11,14 @@
 //! [`speculation`](crate::live::Options::speculation). Elsewhere scripts hear
 //! that there is no such thing.
 
-mod fields;
 mod rules;
 pub mod varies;
 
 use crate::net::{Arrival, Head, Rank, Request, Site};
 use crate::page::{page, Page, Part};
+use crate::structured::Member;
 use crate::url::Url;
 use crate::windows::realm_around;
-use fields::{Item, Member};
 use kobo_dom::{local_name, Change, NodeId};
 use kobo_js::{Res, Value, Vm};
 use rules::{Eagerness, Rule, Source};
@@ -49,6 +48,8 @@ struct Early {
     /// What the request says.
     said: &'static str,
     referrer: String,
+    /// The server was told who the reader is.
+    is_known: bool,
     hint: Option<Varies>,
     began: Instant,
     got: Vec<Arrival>,
@@ -140,17 +141,17 @@ pub fn of_headers(vm: &mut Vm, url: &str, headers: &[(String, String)]) {
     if !is_on(p) || !is_front(p) {
         return;
     }
-    let own = headers.iter();
-    let own = own.filter(|h| h.0.eq_ignore_ascii_case("speculation-rules"));
-    let all: Vec<&str> = own.map(|h| &*h.1).collect();
-    if all.is_empty() {
+    let Some(all) = crate::structured::joined(headers, "speculation-rules") else {
         return;
-    }
-    for m in fields::list(&all.join(", ")).unwrap_or_default() {
-        let Member::One(Item::Text(name)) = m else {
-            continue;
+    };
+    for m in crate::structured::list(&all).unwrap_or_default() {
+        // One that stands in brackets is no address.
+        let name = match &m {
+            Member::One(i) => i.bare.text(),
+            Member::Many(..) => None,
         };
-        let to = crate::url::resolve(url, &name);
+        let Some(name) = name else { continue };
+        let to = crate::url::resolve(url, name);
         let Some(to) = to.filter(|to| to.starts_with("http")) else {
             continue;
         };
@@ -495,12 +496,10 @@ fn fetch(vm: &mut Vm, w: Wish) {
     if is_known || all.len() >= MOST || bytes >= MOST_BYTES {
         return;
     }
-    let mut request = Request::get(&w.url.without_fragment());
-    request.rank = Rank::Later;
-    let mut say = |name: &str, what: String| request.headers.push((name.into(), what));
-    say("Sec-Purpose", "prefetch".into());
+    let mut request = crate::preload::ahead(&w.url.without_fragment());
     if site != Site::Foreign {
-        say("Sec-Speculation-Tags", tags(w.tags));
+        let tags = ("Sec-Speculation-Tags".into(), tags(w.tags));
+        request.headers.push(tags);
     }
     request.policy = said;
     if site == Site::Foreign {
@@ -519,11 +518,28 @@ fn fetch(vm: &mut Vm, w: Wish) {
         policy: w.policy,
         said,
         referrer,
+        is_known: site != Site::Foreign,
         hint: w.hint,
         began: kobo_js::clock::now(),
         got: Vec::new(),
         bytes: 0,
     });
+}
+/// Whether all of a page has been fetched for the running window, and nobody
+/// has gone there yet.
+pub fn has(vm: &mut Vm, url: &str) -> bool {
+    let Some(own) = page(vm).part_ref::<Speculations>() else {
+        return false;
+    };
+    let Some(url) = Url::parse(url, None) else {
+        return false;
+    };
+    let now = kobo_js::clock::now();
+    own.early.iter().any(|e| {
+        let is_whole = e.id.is_some() && matches!(e.got.last(), Some(Arrival::Done));
+        let is_new = now.saturating_duration_since(e.began) < LASTS;
+        is_whole && is_new && is_same_page(&e.url, &url)
+    })
 }
 /// The names of rules as a server gets them: each once and in order, those
 /// without one first.
@@ -564,13 +580,45 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         Arrival::Failed(_) => false,
     };
     if is_good {
-        e.got.push(what.clone());
+        let mut what = what.clone();
+        if let Arrival::Head(h) = &mut what {
+            // A server that knew who asked has been obeyed just now. What its
+            // site keeps from here on is not what was meant.
+            if e.is_known {
+                let is_done = |name: &str| name.eq_ignore_ascii_case("clear-site-data");
+                h.headers.retain(|x| !is_done(&x.0));
+            }
+        }
+        e.got.push(what);
         return true;
     }
     (e.id, e.bytes) = (None, 0);
     e.got.clear();
     page(vm).wire.borrow_mut().cancel(id);
     true
+}
+/// Lets go of all that the pages of a site have had fetched, as its server has
+/// asked for. `key` is the name that things are kept under for them. They may
+/// ask for it anew.
+pub fn forget_site(vm: &mut Vm, key: &str) {
+    if !page(vm).speculates {
+        return;
+    }
+    for r in crate::frame::windows(page(vm)) {
+        let p = page(vm);
+        let own = crate::asker::origin(p, r);
+        if own.is_empty() || crate::asker::kept_for(p, r, own) != key {
+            continue;
+        }
+        let Some(own) = p.part_of::<Speculations>(r) else {
+            continue;
+        };
+        let ids: Vec<u64> = own.early.iter().filter_map(|e| e.id).collect();
+        vm.in_realm(r, |vm| part(vm).early.clear());
+        for id in ids {
+            page(vm).wire.borrow_mut().cancel(id);
+        }
+    }
 }
 /// Whether an answer is one that a reader can be shown later.
 pub fn is_page_there(h: &Head) -> bool {

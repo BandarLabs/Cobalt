@@ -1,7 +1,7 @@
 //! `No-Vary-Search`: which parts of a query make no difference to a page, so
 //! that an answer to one address will do for another.
 
-use super::fields::{dictionary, Item, Member};
+use crate::structured::{dictionary, joined, Bare, Item, Member};
 use crate::url::{parse_form, percent_decode, Url};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,34 +32,36 @@ impl Varies {
         dictionary(text).and_then(Varies::of).unwrap_or_default()
     }
     pub fn of_headers(headers: &[(String, String)]) -> Varies {
-        let own = headers.iter();
-        let own = own.filter(|h| h.0.eq_ignore_ascii_case("no-vary-search"));
-        let all: Vec<&str> = own.map(|h| &*h.1).collect();
-        Varies::read(&all.join(", "))
+        joined(headers, "no-vary-search").map_or_else(Varies::default, |all| Varies::read(&all))
     }
     fn of(all: Vec<(String, Member)>) -> Option<Varies> {
         let mut out = Varies::default();
         let get = |name: &str| all.iter().find(|m| m.0 == name).map(|m| &m.1);
-        match get("key-order") {
-            None => {}
-            Some(Member::One(Item::Bool(is_free))) => out.is_ordered = !is_free,
-            Some(_) => return None,
+        // Yes or no, if that is what it says.
+        let truth = |m: &Member| match m {
+            Member::One(i) => match i.bare {
+                Bare::Truth(is) => Some(is),
+                _ => None,
+            },
+            Member::Many(..) => None,
+        };
+        if let Some(m) = get("key-order") {
+            out.is_ordered = !truth(m)?;
         }
         let is_none = match get("params") {
-            None | Some(Member::One(Item::Bool(false))) => false,
-            Some(Member::One(Item::Bool(true))) => {
-                out.matter = Matter::Only(Vec::new());
-                true
-            }
-            Some(Member::Several(names)) => {
+            None => false,
+            Some(Member::Many(names, _)) => {
                 out.matter = Matter::Except(keys(names)?);
                 false
             }
-            Some(_) => return None,
+            Some(m) => truth(m)?,
         };
+        if is_none {
+            out.matter = Matter::Only(Vec::new());
+        }
         match get("except") {
             None => {}
-            Some(Member::Several(names)) if is_none => out.matter = Matter::Only(keys(names)?),
+            Some(Member::Many(names, _)) if is_none => out.matter = Matter::Only(keys(names)?),
             // Exceptions are to a rule for all.
             Some(_) => return None,
         }
@@ -96,12 +98,9 @@ impl Varies {
 }
 /// Names as they are in a query, where a space can be a plus.
 fn keys(all: &[Item]) -> Option<Vec<String>> {
-    let read = |i: &Item| match i {
-        Item::Text(t) => {
-            let bytes = percent_decode(t.replace('+', " ").as_bytes());
-            Some(String::from_utf8_lossy(&bytes).into_owned())
-        }
-        _ => None,
+    let read = |i: &Item| {
+        let bytes = percent_decode(i.bare.text()?.replace('+', " ").as_bytes());
+        Some(String::from_utf8_lossy(&bytes).into_owned())
     };
     all.iter().map(read).collect()
 }

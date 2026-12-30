@@ -416,6 +416,12 @@ fn tidy(i: u16, text: String) -> String {
             grid_line(text)
         }
         "scroll-snap-type" => text.trim_end_matches(" proximity").into(),
+        "scroll-marker-group" | "scroll-target-group" => {
+            if text != "none" {
+                super::steers::begin();
+            }
+            text
+        }
         _ if text == "first baseline" => "baseline".into(),
         _ => text,
     }
@@ -1036,9 +1042,68 @@ fn expand(s: u16, toks: &[Tok]) -> Option<Given> {
             let out = whole(g, toks)?;
             Some(given(&out))
         }
+        How::Clamp(is_old) => clamp(is_old, longs, toks),
         // Only the words that every property takes.
         How::All => None,
     }
+}
+/// How many lines are shown: so many, as many as there is room for, or both.
+fn clamp(is_old: bool, longs: &[u16], toks: &[Tok]) -> Option<Given> {
+    let three = |most: &str, mark: &str, how: &str| -> Given {
+        let all = [most, mark, how].map(String::from);
+        longs.iter().copied().zip(all).collect()
+    };
+    if matches!(toks, [t] if t.t.is_ident("none")) {
+        return Some(three("auto", "no-ellipsis", "normal"));
+    }
+    if is_old {
+        let said = whole("<integer1>", toks)?;
+        return Some(three(said.words.first()?, "ellipsis", "-webkit-legacy"));
+    }
+    let g = "<integer1> || auto || [ no-ellipsis | ellipsis | <string> ] || -webkit-legacy";
+    let said = whole(g, toks)?;
+    let (mut count, mut fits, mut mark, mut how) = (None, false, None, "collapse");
+    for w in &said.words {
+        match w.as_str() {
+            "auto" => fits = true,
+            "-webkit-legacy" => how = "-webkit-legacy",
+            w if w.ends_with("ellipsis") || w.starts_with(['"', '\'']) => mark = Some(w),
+            w => count = Some(w),
+        }
+    }
+    let most = match (count, fits) {
+        (Some(n), true) => format!("{n} auto"),
+        (Some(n), false) => n.to_string(),
+        (None, true) => "auto".into(),
+        (None, false) if mark.is_some() => "auto".into(),
+        _ => return None,
+    };
+    Some(three(&most, mark.unwrap_or("ellipsis"), how))
+}
+/// The other way round. Empty where the property has no words for it.
+fn clamp_text(is_old: bool, [most, mark, how]: [&str; 3]) -> String {
+    if (most, mark, how) == ("auto", "no-ellipsis", "normal") {
+        return "none".into();
+    }
+    if is_old {
+        let is_plain = mark == "ellipsis" && how == "-webkit-legacy" && !most.contains("auto");
+        return if is_plain { most.into() } else { String::new() };
+    }
+    let is_legacy = how == "-webkit-legacy";
+    if !is_legacy && how != "collapse" {
+        return String::new();
+    }
+    let mut out = Vec::new();
+    if !(is_legacy && most == "auto" && mark != "ellipsis") {
+        out.push(most);
+    }
+    if mark != "ellipsis" {
+        out.push(mark);
+    }
+    if is_legacy {
+        out.push(how);
+    }
+    out.join(" ")
 }
 /// How wide columns are and how many there are, in any order: `auto` may be
 /// meant for either. How high they are comes after a slash.
@@ -1811,6 +1876,7 @@ pub fn put_together(s: u16, vals: &[&Val]) -> String {
                 }
             }
         }
+        How::Clamp(is_old) => clamp_text(is_old, [v[0], v[1], v[2]]),
         How::All => String::new(),
     }
 }

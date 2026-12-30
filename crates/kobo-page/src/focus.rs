@@ -683,7 +683,8 @@ pub fn fix_up(vm: &mut Vm) -> Res<()> {
     let Some(at) = focused(page(vm)) else {
         return Ok(());
     };
-    if page(vm).part::<Focus>().checked == Some(as_it_is(vm, at)) {
+    let now = as_it_is(vm, at);
+    if page(vm).part::<Focus>().checked == Some(now) {
         return Ok(());
     }
     // As long as some rules are not known yet nobody can say what they hide.

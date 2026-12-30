@@ -251,7 +251,7 @@ events! {
         ("violatedDirective", Ty::Text), ("effectiveDirective", Ty::Text),
         ("originalPolicy", Ty::Text), ("sourceFile", Ty::Usv), ("sample", Ty::Text),
         ("disposition", Ty::Force), ("statusCode", Ty::UShort), ("lineNumber", Ty::ULong),
-        ("columnNumber", Ty::ULong),
+        ("columnNumber", Ty::ULong), ("urlHash", Ty::Text), ("evalHash", Ty::Text),
     ]
     SUBMIT_EVENT "SubmitEvent": EVENT NEW [("submitter", Ty::Of("HTMLElement"))]
     FORM_DATA_EVENT "FormDataEvent": EVENT NEW_WITH [("formData", Ty::Must("FormData"))]
@@ -357,7 +357,7 @@ fn side(vm: &mut Vm, c: &Call) -> Res<Value> {
     let leaves = leaves.any(|name| vm.heap.atoms.is_named(e.kind, name));
     // The target is on one side, and what the event also tells of on the other.
     if leaves == (c.data == 0) {
-        return Ok(e.target);
+        return Ok(e.target());
     }
     let related = e.related;
     Ok(related.map_or(Value::NULL, |t| t.value(vm)))

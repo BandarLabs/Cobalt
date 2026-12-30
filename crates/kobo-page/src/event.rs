@@ -105,6 +105,10 @@ impl Event {
     pub fn time(&self) -> f64 {
         self.time
     }
+    /// What `event.target` is on this step.
+    pub fn target(&self) -> Value {
+        self.target
+    }
 }
 impl HostData for Event {
     fn as_any(&self) -> &dyn Any {
@@ -1189,7 +1193,9 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
         mouse && vm.heap.atoms.is_named(kind, "click")
     };
     let mut activation = None;
-    if is_click {
+    // A click on a mark of a link goes where the mark leads.
+    let is_own = data(vm, e).trusted && crate::boxes::markers::is_pressed(page(vm));
+    if is_click && !is_own {
         let bubbles = data(vm, e).bubbles;
         let p = page(vm);
         let mut all = path
@@ -1454,6 +1460,15 @@ fn is_on(vm: &mut Vm, o: Obj) -> bool {
     let r = vm.realm_of(of);
     crate::frame::is_live(page(vm), r)
 }
+/// Whether the window that a listener was written in is still shown. The script
+/// of a page that has gone runs no more, whatever it listens to.
+fn runs_still(vm: &mut Vm, callback: Value) -> bool {
+    let Some(f) = callback.as_object().filter(|_| callback.is_object()) else {
+        return true;
+    };
+    let r = vm.function_realm(f).unwrap_or(vm.realm_of(f));
+    r == windows::MAIN || crate::frame::is_live(page(vm), r)
+}
 fn tell(
     vm: &mut Vm,
     ours: bool,
@@ -1469,6 +1484,9 @@ fn tell(
         }
         if !is_on(vm, o) {
             break;
+        }
+        if !runs_still(vm, l.callback) {
+            continue;
         }
         if l.once {
             let gone = l.removed.clone();

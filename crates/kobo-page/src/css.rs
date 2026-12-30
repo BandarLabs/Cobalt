@@ -34,6 +34,7 @@ pub mod sheets;
 mod shorter;
 pub mod sized;
 pub mod speaks;
+pub mod steers;
 pub mod style;
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,7 @@ pub mod typed;
 pub mod value;
 pub mod views;
 pub mod watch;
+pub mod whence;
 pub mod will;
 
 use crate::conv;

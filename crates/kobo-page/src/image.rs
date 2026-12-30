@@ -1165,6 +1165,7 @@ fn load(vm: &mut Vm, n: NodeId, picked: Option<(String, f64)>) -> Res<()> {
     if let Some(how) = p.dom.attr(n, &local_name!("crossorigin")) {
         request.across(&how.to_str());
     }
+    request.strayed = Some(Default::default());
     let is_in_picture = |n| p.dom.is_html(n, &local_name!("picture"));
     let parent = p.dom.node(n).parent;
     request.is_choice =
@@ -1240,8 +1241,11 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
             return true;
         }
     }
-    let i = images(vm);
     if let Arrival::Head(h) = what {
+        // One that another site has had a hand in is not the page's own any
+        // more, wherever it has come from in the end.
+        let has_strayed = page(vm).wire.borrow().has_strayed(id);
+        let i = images(vm);
         let Some(Coming { url, .. }) = i.coming.get(&id) else {
             return false;
         };
@@ -1249,7 +1253,8 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
             i.heads.clear();
         }
         let allowed = h.header("access-control-allow-origin");
-        let from = (h.url.clone(), allowed.map(|a| a.trim().to_string()));
+        let last = if has_strayed { "" } else { &*h.url };
+        let from = (last.to_string(), allowed.map(|a| a.trim().to_string()));
         i.heads.insert((url.clone(), how), from);
         #[cfg(feature = "offline")]
         if url.starts_with(OURS) {

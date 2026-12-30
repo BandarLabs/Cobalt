@@ -18,7 +18,7 @@ use crate::idl::{
     construct, illegal_this, members, need, new_object, op, ro, Interface, INTERFACE,
 };
 use crate::messaging;
-use crate::modules::{self, For, Found, Known};
+use crate::modules::{self, Asker, For, Found, How, Known};
 use crate::page::{page, Page, Part};
 use crate::streams::host_data;
 use crate::task;
@@ -237,7 +237,15 @@ fn add_module(vm: &mut Vm, c: &Call) -> Res<Value> {
     s.jobs.insert(job, p);
     vm.in_realm(r, |vm| {
         let kind = modules::Type::JavaScript;
-        modules::fetch(vm, &url, kind, "", For::Worklet(job, known));
+        let how = How {
+            known,
+            ..How::default()
+        };
+        let by = Asker {
+            how,
+            ..Asker::default()
+        };
+        modules::fetch(vm, (&url, kind), "", &by, For::Worklet(job));
     });
     Ok(p.into())
 }
@@ -318,6 +326,7 @@ fn open(vm: &mut Vm, id: u32, worklet: Value) -> Res<RealmId> {
     if let Some(from) = page(vm).doc_of(owner) {
         crate::csp::inherit(page(vm), doc, from);
     }
+    let is_apart = crate::isolation::of_worker(vm, doc, Some(owner));
     let other = vm.host_data_mut::<Worklet>(worklet);
     let other = other.and_then(|w| w.other.take());
     let (r, (global, port)) = vm.new_realm(|vm| {
@@ -329,6 +338,7 @@ fn open(vm: &mut Vm, id: u32, worklet: Value) -> Res<RealmId> {
             d.realm = r;
         }
         p.part::<Own>().0 = id;
+        crate::isolation::set(p, is_apart);
         install_scope(vm);
         let port = other.and_then(|o| messaging::unpack(vm, &o).ok());
         (global, port)
@@ -400,7 +410,7 @@ fn install_scope(vm: &mut Vm) {
         }),
     ];
     members(vm, g, &attrs, &[op("registerProcessor", 2, register)]);
-    crate::live::hide_shared_memory(vm);
+    crate::isolation::hide(vm);
 }
 fn register(vm: &mut Vm, c: &Call) -> Res<Value> {
     need(vm, c, 2)?;

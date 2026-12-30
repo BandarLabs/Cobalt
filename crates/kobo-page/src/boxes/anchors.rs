@@ -629,7 +629,7 @@ impl Boxes {
         if i == 0 {
             return r.id.zip(r.dress.clone());
         }
-        let id = r.made()[usize::from(i) - 1]?;
+        let id = self.own_id((n, i))?;
         let doc = self.docs.get(&p.dom.node(n).doc)?;
         Some((id, doc.made.get(&id)?.clone()))
     }
@@ -637,7 +637,8 @@ impl Boxes {
         let r = self.rec(n)?;
         match i {
             0 => r.id,
-            i => r.made()[usize::from(i) - 1],
+            i if i >= super::markers::GROUP => self.part_id((n, i)),
+            i => *r.made().get(usize::from(i) - 1)?,
         }
     }
     /// Whether an element has its place before a box is placed by it. It has to
@@ -1073,6 +1074,7 @@ impl Work<'_> {
     fn key_of(&mut self, (n, i): One) -> Key {
         match i {
             0 => (n, 0),
+            i if i >= super::markers::GROUP => (n, self.part_number((n, i))),
             i => (n, super::beside(self.vm, usize::from(i) - 1)),
         }
     }

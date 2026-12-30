@@ -19,7 +19,6 @@ use std::collections::HashMap;
 static COOKIE_STORE: Interface = Interface {
     name: "CookieStore",
     parent: Some(&EVENT_TARGET),
-    attrs: &[on("onchange")],
     methods: &[
         op("get", 0, |vm, c| {
             with_all(vm, c, true, |vm, all| match all.into_iter().next() {
@@ -98,7 +97,7 @@ pub fn moves(vm: &mut Vm, from: &str) {
     first.get_or_insert_with(|| from.into());
 }
 
-fn item(vm: &mut Vm, name: &str, value: Option<&str>) -> Obj {
+pub fn item(vm: &mut Vm, name: &str, value: Option<&str>) -> Obj {
     let name = vm.new_str(name);
     vm.root(name);
     let value = value.map_or(Value::UNDEFINED, |v| vm.new_str(v));
@@ -117,7 +116,8 @@ pub fn copied(vm: &mut Vm, v: Value) -> Res<Value> {
     let (name, value) = (of("name")?.unwrap_or_default(), of("value")?);
     Ok(item(vm, &name, value.as_deref()).into())
 }
-fn all_at(vm: &mut Vm, url: &str) -> Vec<(String, String)> {
+/// What a script of a page at an address can see of its cookies.
+pub fn all_at(vm: &mut Vm, url: &str) -> Vec<(String, String)> {
     let all = shell(vm).cookies(url);
     let parts = all.split("; ").filter(|p| !p.is_empty());
     let pair = |p: &str| {
@@ -321,6 +321,8 @@ fn write(vm: &mut Vm, line: &str) -> Res<()> {
 /// know who listen for it.
 pub fn set(vm: &mut Vm, url: &str, line: &str) {
     shell(vm).set_cookie(url, line);
+    #[cfg(feature = "offline")]
+    crate::offline::cookies::look(vm);
     if crate::workers::is_worker(vm) {
         // Only windows are told by their store of what changes.
         let tell = |vm: &mut Vm, _: Value| {
@@ -346,6 +348,8 @@ pub fn set(vm: &mut Vm, url: &str, line: &str) {
 /// Tells those who listen what has changed since the last look, which a server
 /// may have done with an answer.
 pub fn look(vm: &mut Vm) {
+    #[cfg(feature = "offline")]
+    crate::offline::cookies::look(vm);
     if asked_for(vm, &COOKIE_STORE).is_some() {
         look_for(vm, None);
     }
@@ -399,8 +403,10 @@ pub fn install(vm: &mut Vm) {
     if !crate::window::is_secure(vm) {
         return;
     }
-    crate::idl::install(vm, &COOKIE_STORE);
+    let proto = crate::idl::install(vm, &COOKIE_STORE);
+    // A worker is told in another way, for which see its registration.
     if !crate::workers::is_worker(vm) {
+        members(vm, proto, &[on("onchange")], &[]);
         crate::idl::install(vm, &crate::event::COOKIE_CHANGE_EVENT);
     }
     let g = vm.global;

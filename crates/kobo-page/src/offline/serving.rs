@@ -4,7 +4,8 @@
 use super::cache;
 use super::events::{self, Sort, What, FETCH};
 use super::registry::{self, registry};
-use super::shelf::Asked;
+use super::router::{self, Goes};
+use super::shelf::{Asked, Bytes};
 use crate::error::dom_error;
 use crate::event::{self, CANCELABLE};
 use crate::fetch::body::Body;
@@ -37,8 +38,10 @@ pub fn look(vm: &mut Vm) {
     for id in new {
         let version = wire.borrow().caught(id).map(|c| c.by.version);
         let Some(version) = version else { continue };
-        if !events::send(vm, version, What::Fetch(id)) {
-            wire.borrow_mut().pass_on(id);
+        match router::way(vm, version, id) {
+            Goes::Worker { races } if events::send(vm, version, What::Fetch(id, races)) => {}
+            Goes::Kept(answer, body) => give_kept(vm, id, &answer, body),
+            _ => wire.borrow_mut().pass_on(id),
         }
     }
     for id in gone {
@@ -175,6 +178,11 @@ fn ahead(vm: &mut Vm, asked: &Asked) -> Res<Option<Value>> {
     let mut asked = asked.clone();
     let name = "Service-Worker-Navigation-Preload".to_string();
     asked.headers.push((name, header));
+    // As with every page, its server may know a safe address for it.
+    let name = "Upgrade-Insecure-Requests";
+    if !crate::fetch::headers::has(&asked.headers, name) {
+        asked.headers.push((name.into(), "1".into()));
+    }
     asked.cause.is_ahead = true;
     let request = cache::request_with(vm, &asked, "GET".into(), Body::default())?;
     vm.root(request.into());
@@ -234,6 +242,136 @@ pub fn event(vm: &mut Vm, wire: u64, handled: Obj) -> Res<Obj> {
     Ok(event::trusted(vm, &FETCH, "fetch", CANCELABLE, &fields))
 }
 
+/// Asks the network for the same as the worker. It is the worker's realm that
+/// asks, as when the worker itself would, and whoever answers well first is
+/// heard.
+pub fn race(vm: &mut Vm, id: u32, wire: u64) -> Res<()> {
+    let on_wire = page(vm).wire.clone();
+    let found = on_wire.borrow().caught(wire).map(|c| {
+        let r = &c.request;
+        let post = !matches!(&*r.method, "GET" | "HEAD") && !r.body.is_empty();
+        let body = Body {
+            some: post,
+            data: post.then(|| r.body.clone()),
+            ..Body::default()
+        };
+        (about(c), r.method.clone(), body, r.step != Step::No)
+    });
+    let Some((mut asked, method, body, is_page)) = found else {
+        return Ok(());
+    };
+    asked.cause.is_ahead = is_page;
+    let request = cache::request_with(vm, &asked, method, body)?;
+    vm.root(request.into());
+    let p = match crate::fetch::get(vm, request.into(), Value::UNDEFINED) {
+        Ok(p) => vm.root(p).as_object(),
+        Err(t) if t.is_stopped() => return Err(t),
+        // Then it is the worker's alone.
+        Err(_) => None,
+    };
+    let Some(p) = p else { return Ok(()) };
+    if let Some(e) = events::event(page(vm), id) {
+        e.race = Some(events::Race::default());
+    }
+    react(
+        vm,
+        p,
+        Some(network_came),
+        Some(network_failed),
+        Value::from_u32(id),
+    );
+    Ok(())
+}
+/// Whether a server has given what was asked for, though a script may not know.
+fn is_good(vm: &mut Vm, response: Obj) -> bool {
+    let (answer, _) = cache::answer_of(vm, response);
+    let status = answer.behind.as_deref().map_or(answer.status, |b| b.status);
+    (200..300).contains(&status)
+}
+fn network_came(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let (id, v) = (vm.captured(c, 0), c.arg(vm, 0));
+    let id = vm.to_uint32(id)?;
+    let Some(response) = is::<Response>(vm, v) else {
+        return Ok(Value::UNDEFINED);
+    };
+    let is_good = is_good(vm, response);
+    let e = events::event(page(vm), id);
+    let Some(race) = e.and_then(|e| e.race.as_mut()) else {
+        // The worker was faster, and is done.
+        return Ok(Value::UNDEFINED);
+    };
+    race.is_over = true;
+    if !is_good && !race.is_last {
+        race.answer = Some(response);
+        return Ok(Value::UNDEFINED);
+    }
+    let is_last = race.is_last;
+    let is_open = match wire_of(vm, id) {
+        Some(wire) => page(vm).wire.borrow().caught(wire).is_some(),
+        None => false,
+    };
+    let goes_on = is_open && answer(vm, id, v)?;
+    if goes_on {
+        if let Some(e) = events::event(page(vm), id) {
+            e.is_open = true;
+        }
+    } else if is_last {
+        events::answered(vm, id);
+    }
+    Ok(Value::UNDEFINED)
+}
+fn network_failed(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let id = vm.captured(c, 0);
+    let id = vm.to_uint32(id)?;
+    let e = events::event(page(vm), id);
+    let Some(race) = e.and_then(|e| e.race.as_mut()) else {
+        return Ok(Value::UNDEFINED);
+    };
+    race.is_over = true;
+    if race.is_last {
+        refuse(vm, id, "neither it nor the network has one");
+        events::answered(vm, id);
+    }
+    Ok(Value::UNDEFINED)
+}
+/// The worker has nothing to say to a request that the network was asked for as
+/// well. It is not sent a second time.
+pub fn leave_to_network(vm: &mut Vm, id: u32) {
+    let e = events::event(page(vm), id);
+    let Some(race) = e.and_then(|e| e.race.as_mut()) else {
+        return;
+    };
+    race.is_last = true;
+    let (is_over, given) = (race.is_over, race.answer.take());
+    let is_open = match wire_of(vm, id) {
+        Some(wire) => page(vm).wire.borrow().caught(wire).is_some(),
+        None => false,
+    };
+    if !is_open {
+        return events::handled(vm, id);
+    }
+    if let Some(e) = events::event(page(vm), id) {
+        e.is_open = true;
+    }
+    if !is_over {
+        return;
+    }
+    let goes_on = match given {
+        Some(o) => {
+            vm.root(o.into());
+            answer(vm, id, o.into()).unwrap_or(false)
+        }
+        None => {
+            refuse(vm, id, "neither it nor the network has one");
+            false
+        }
+    };
+    if let Some(e) = events::event(page(vm), id).filter(|_| !goes_on) {
+        // Whoever has called this looks next whether the event is over.
+        e.is_open = false;
+    }
+}
+
 // ---- The answer ----
 
 /// `respondWith`
@@ -264,6 +402,9 @@ fn wire_of(vm: &mut Vm, id: u32) -> Option<u64> {
 fn failed(vm: &mut Vm, c: &Call) -> Res<Value> {
     let id = vm.captured(c, 0);
     let id = vm.to_uint32(id)?;
+    if network_gives(vm, id) {
+        return Ok(Value::UNDEFINED);
+    }
     refuse(vm, id, "the promise for the answer was rejected");
     events::answered(vm, id);
     Ok(Value::UNDEFINED)
@@ -272,17 +413,53 @@ fn refuse(vm: &mut Vm, id: u32, why: &str) {
     if let Some(wire) = wire_of(vm, id) {
         let line = format!("A service worker's answer was no good: {why}.");
         page(vm).console.push(line);
-        page(vm).wire.borrow_mut().refuse(wire, why);
+        let is_race = events::event(page(vm), id).is_some_and(|e| e.race.is_some());
+        let on_wire = page(vm).wire.clone();
+        let mut on_wire = on_wire.borrow_mut();
+        // The network may have answered all of it before.
+        if !is_race || on_wire.caught(wire).is_some() {
+            on_wire.refuse(wire, why);
+        }
     }
     events::not_handled(vm, id);
 }
 fn came(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (id, v) = (vm.captured(c, 0), c.arg(vm, 0));
     let id = vm.to_uint32(id)?;
-    if !answer(vm, id, v)? {
+    let race = events::event(page(vm), id).and_then(|e| e.race.as_ref());
+    if race.is_some_and(|r| !r.is_over) {
+        // What the network has said while the worker was busy is still to be
+        // heard, and was there first.
+        let job = vm.new_array(vec![Value::from_u32(id), v]);
+        task::after(vm, TURN, came_after, job.into());
+        return Ok(Value::UNDEFINED);
+    }
+    settle(vm, id, v)?;
+    Ok(Value::UNDEFINED)
+}
+/// So many milliseconds the network has to say what has come.
+const TURN: f64 = 2.0;
+fn came_after(vm: &mut Vm, job: Value) -> Res<()> {
+    let v = vm.collect(job)?;
+    let (Some(&id), Some(&v)) = (v.first(), v.get(1)) else {
+        return Ok(());
+    };
+    let id = vm.to_uint32(id)?;
+    settle(vm, id, v)
+}
+/// Takes what the worker has answered, unless the network was faster.
+fn settle(vm: &mut Vm, id: u32, v: Value) -> Res<()> {
+    if !network_gives(vm, id) && !answer(vm, id, v)? {
         events::answered(vm, id);
     }
-    Ok(Value::UNDEFINED)
+    Ok(())
+}
+/// Whether the network's answer is on its way to the page through an event of
+/// the worker, which lasts until all of it is there.
+fn network_gives(vm: &mut Vm, id: u32) -> bool {
+    let is_race = events::event(page(vm), id).is_some_and(|e| e.race.is_some());
+    let wire = wire_of(vm, id).filter(|_| is_race);
+    wire.is_some_and(|w| registry(page(vm)).feeds.iter().any(|f| f.0 == w))
 }
 /// What an answer says that sends whoever gets it elsewhere, be it one that a
 /// server has given to the worker or one that the worker has made up.
@@ -326,25 +503,14 @@ fn answer(vm: &mut Vm, id: u32, v: Value) -> Res<bool> {
     }
     cache::mark_used(vm, response);
     events::handled(vm, id);
-    if let Some(head) = sends_on(&answer).filter(|_| !is_own) {
-        // One that is made up has no address that another could start from.
-        let to = crate::fetch::headers::get(&head.headers, "location");
-        let is_whole = to.is_some_and(|to| crate::url::resolve("", &to).is_some());
-        if head.url.is_empty() && !is_whole {
-            refuse(vm, id, "it leads nowhere");
+    match begin(vm, wire, &answer, (asked, is_own)) {
+        Err(why) => {
+            refuse(vm, id, why);
             return Ok(false);
         }
-        let head = Head {
-            url: match head.url.is_empty() {
-                true => asked.url,
-                false => head.url,
-            },
-            ..head
-        };
-        lead_on(vm, wire, &head);
-        return Ok(false);
+        Ok(false) => return Ok(false),
+        Ok(true) => {}
     }
-    on_wire.borrow_mut().answer(wire, &answer);
     if let Some(stream) = body.stream {
         let reader = readable::acquire(vm, stream, false)?;
         let feed = Feed {
@@ -359,12 +525,63 @@ fn answer(vm: &mut Vm, id: u32, v: Value) -> Res<bool> {
         more(vm, feed.into())?;
         return Ok(true);
     }
+    give_whole(vm, wire, body.data);
+    Ok(false)
+}
+fn give_whole(vm: &mut Vm, wire: u64, body: Option<Bytes>) {
+    let on_wire = page(vm).wire.clone();
     let mut on_wire = on_wire.borrow_mut();
-    if let Some(data) = body.data.filter(|d| !d.is_empty()) {
+    if let Some(data) = body.filter(|d| !d.is_empty()) {
         on_wire.feed(wire, Arrival::Data(data.to_vec()));
     }
     on_wire.feed(wire, Arrival::Done);
-    Ok(false)
+}
+/// Answers a request with what is in a cache, without the worker.
+fn give_kept(vm: &mut Vm, wire: u64, answer: &Answer, body: Option<Bytes>) {
+    let on_wire = page(vm).wire.clone();
+    let known = { on_wire.borrow().caught(wire) }.map(|c| (about(c), c.request.is_own_affair));
+    let Some((asked, is_own)) = known else { return };
+    let begun = match mismatch(&asked, answer) {
+        Some(why) => Err(why),
+        None => begin(vm, wire, answer, (asked, is_own)),
+    };
+    match begun {
+        Ok(true) => give_whole(vm, wire, body),
+        Ok(false) => {}
+        Err(why) => {
+            let line = format!("What is kept for a request is no good: {why}.");
+            page(vm).console.push(line);
+            on_wire.borrow_mut().refuse(wire, why);
+        }
+    }
+}
+/// Gives the beginning of an answer to whoever waits for it, or goes on where
+/// it leads. True when its body is still to follow.
+fn begin(
+    vm: &mut Vm,
+    wire: u64,
+    answer: &Answer,
+    (asked, is_own): (Asked, bool),
+) -> Result<bool, &'static str> {
+    if let Some(head) = sends_on(answer).filter(|_| !is_own) {
+        // One that is made up has no address that another could start from.
+        let to = crate::fetch::headers::get(&head.headers, "location");
+        let is_whole = to.is_some_and(|to| crate::url::resolve("", &to).is_some());
+        if head.url.is_empty() && !is_whole {
+            return Err("it leads nowhere");
+        }
+        let head = Head {
+            url: match head.url.is_empty() {
+                true => asked.url,
+                false => head.url,
+            },
+            ..head
+        };
+        lead_on(vm, wire, &head);
+        return Ok(false);
+    }
+    page(vm).wire.borrow_mut().answer(wire, answer);
+    Ok(true)
 }
 /// Reads the next part of a body. Each has a turn of its own, so that a stream
 /// without end does not fill the memory before anybody has seen any of it.

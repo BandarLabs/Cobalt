@@ -12,7 +12,7 @@ use crate::conv;
 use crate::css::cascade::{self, Key};
 use crate::idl::{illegal_this, new_object, op, ro, Interface, INTERFACE};
 use crate::intersection::root_rect;
-use crate::page::{page, wrap_or_null, Page, Part};
+use crate::page::{page, wrap_or_null, Part};
 use crate::rect::{self, Rect};
 use crate::scene::read;
 use kobo_dom::{ns, Data, NodeId};

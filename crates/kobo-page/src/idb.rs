@@ -23,7 +23,6 @@ use crate::shell::{shell, Change, Kept};
 use crate::streams::{host_data, is, of};
 use crate::task::queue_for;
 use crate::windows::MAIN;
-pub(crate) use data::QUOTA;
 use data::{Database, Source, Undo};
 use key::{Key, Path, Range};
 use kobo_dom::Text;
@@ -196,7 +195,12 @@ pub(crate) fn know(vm: &mut Vm, origin: &str) {
 pub(crate) fn used(vm: &mut Vm, origin: &str) -> usize {
     know(vm, origin);
     let all = idb(vm).all.iter().filter(|d| d.origin == origin);
-    all.map(|d| d.data.used).sum()
+    // One without a version is not there, or not yet.
+    let plan = |d: &Db| match d.data.version > 0.0 {
+        true => 300 + d.name.bytes() + d.data.stores.len() * 100,
+        false => 0,
+    };
+    all.map(|d| d.data.used + plan(d)).sum()
 }
 fn load(vm: &mut Vm, i: usize) {
     let d = db(vm, i);
@@ -1202,7 +1206,8 @@ fn finish(vm: &mut Vm, v: Value) -> Res<()> {
     if mode != Mode::ReadOnly && !keep(vm, i, &log, mode == Mode::Upgrade) {
         of::<Tx>(vm, o).log = log;
         let message = "There is no room to keep what the page has stored.";
-        let error = quota_error(vm, message, QUOTA as f64, f64::NAN).value();
+        let quota = quota(vm) as f64;
+        let error = quota_error(vm, message, quota, f64::NAN).value();
         vm.root(error);
         abort(vm, o, error);
         return Ok(());
@@ -1344,6 +1349,29 @@ fn aborted(vm: &mut Vm, v: Value) -> Res<()> {
     Ok(())
 }
 
+/// Takes away all databases of an origin. Whoever has one open loses it.
+pub fn forget_site(vm: &mut Vm, origin: &str) {
+    know(vm, origin);
+    for i in 0..idb(vm).all.len() {
+        if db(vm, i).origin != origin {
+            continue;
+        }
+        for o in db(vm, i).txs.clone() {
+            let e = exception(vm, "AbortError", "The site's data was cleared.");
+            vm.root(e);
+            abort(vm, o, e);
+        }
+        for o in db(vm, i).conns.clone() {
+            of::<Conn>(vm, o).closing = true;
+        }
+        let d = db(vm, i);
+        let name = d.name.clone();
+        (d.data, d.loaded) = (Database::default(), true);
+        shell(vm).keep(origin, &name, &[Change::Gone]);
+        settle(vm, i);
+    }
+}
+
 // ---- The end of a window ----
 
 /// Whether some window has a database open.
@@ -1392,10 +1420,17 @@ fn leave(vm: &mut Vm, _: Value) -> Res<()> {
     Ok(())
 }
 
+/// How much one origin may keep here in all.
+pub(crate) fn quota(vm: &mut Vm) -> usize {
+    match page(vm).options.heap >= data::LARGE_HEAP {
+        true => data::LARGE_QUOTA,
+        false => data::QUOTA,
+    }
+}
 /// What one origin may still put into its databases, given what it has.
 fn room(vm: &mut Vm, i: usize) -> usize {
     let own = db(vm, i).origin.clone();
-    QUOTA.saturating_sub(all_used(vm, &own))
+    quota(vm).saturating_sub(all_used(vm, &own))
 }
 /// What the site of the running window has in its databases, files and caches.
 pub fn usage(vm: &mut Vm) -> usize {

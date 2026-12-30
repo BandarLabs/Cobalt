@@ -191,6 +191,8 @@ pub struct Styles {
     pub(super) trees: QuickMap<NodeId, Tree>,
     pub(super) usual: Option<Rc<Index>>,
     pub(super) in_quirks: Option<Rc<Index>>,
+    /// Those for the buttons and marks that scroll something.
+    pub(super) steering: Option<Rc<Index>>,
     /// Rules for single sites, by their numbers in [`crate::mending`].
     pub(super) mended: Vec<(usize, Rc<Index>)>,
     /// What is known of the elements that are in a document.
@@ -1152,7 +1154,11 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
                 go_back(all, &word);
             }
             _ => {
-                let base = starts_from(vm, k, &f.source);
+                let home = home_of(&f.source);
+                if let Some(s) = &home {
+                    super::whence::note(vm, s, &t);
+                }
+                let base = starts_from(vm, k, home);
                 return Raw::Given(t, base);
             }
         }
@@ -1163,14 +1169,17 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
         _ => usual_of_part(vm, k, p).map_or(missing, |t| Raw::Given(t.into(), "".into())),
     }
 }
-/// Where addresses start from in what is said about an element: at the sheet
-/// that says it, or at the document.
-fn starts_from(vm: &mut Vm, k: Key, source: &Source) -> Rc<str> {
-    let home = match source {
+/// The sheet that something is said in, if it is in one.
+fn home_of(source: &Source) -> Option<Rc<Sheet>> {
+    match source {
         Source::Rule(ix, e) => ix.entries[*e as usize].rule.home(),
         Source::Frame(r, _) => r.home(),
         Source::Inline(_) => None,
-    };
+    }
+}
+/// Where addresses start from in what is said about an element: at the sheet
+/// that says it, or at the document.
+fn starts_from(vm: &mut Vm, k: Key, home: Option<Rc<Sheet>>) -> Rc<str> {
     home.map(|s| s.base.clone()).unwrap_or_else(|| {
         let doc = page(vm).dom.node(k.0).doc;
         crate::document::base_url(vm, doc).into()
@@ -2186,7 +2195,7 @@ fn own_customs(
                             let Some(source) = said.map(|f| f.source.clone()) else {
                                 return t.into();
                             };
-                            let from = starts_from(vm, k, &source);
+                            let from = starts_from(vm, k, home_of(&source));
                             compute::addresses(&t, &from).into()
                         }),
                         None => Some(t),

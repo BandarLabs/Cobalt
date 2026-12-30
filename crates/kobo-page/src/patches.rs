@@ -14,7 +14,7 @@ use crate::sanitizer::Rules;
 use crate::streams::react;
 use crate::url::Url;
 use encoding_rs::{Decoder, Encoding, UTF_8};
-use kobo_dom::{local_name, ns, Data, LocalName, NodeId, Text};
+use kobo_dom::{local_name, ns, Data, LocalName, NodeId};
 use kobo_js::{Call, Marker, Obj, RealmId, Res, Value, Vm};
 use std::any::Any;
 

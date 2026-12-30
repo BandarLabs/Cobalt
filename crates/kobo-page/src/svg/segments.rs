@@ -8,7 +8,7 @@ use crate::conv;
 use crate::idl::{need, op, Method};
 use crate::page::page;
 use kobo_dom::{LocalName, NodeId};
-use kobo_js::{Call, Res, Value, Vm};
+use kobo_js::{Res, Value, Vm};
 
 pub const METHODS: &[Method] = &[
     op("getPathData", 0, |vm, c| {

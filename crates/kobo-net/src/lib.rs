@@ -43,6 +43,12 @@ mod shared;
 pub mod sockets;
 mod upload;
 mod way;
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::precedence
+)]
+pub mod zstd;
 
 pub use exchanged::{Asking, Exchange, Exchanged, SignIn, Verb};
 pub use lines::{LineStreamAction, LineStreamOwner, LineStreams, MAX_RETAINED_STREAMS};
@@ -532,6 +538,8 @@ enum Coding {
     Identity,
     Gzip,
     Brotli,
+    /// This one is not offered, and still comes from some.
+    Zstd,
 }
 
 impl Coding {
@@ -546,6 +554,7 @@ impl Coding {
             Some(encoding) if gzip::is_identity(encoding) => Ok(Self::Identity),
             Some(encoding) if gzip::is_gzip(encoding) => Ok(Self::Gzip),
             Some(encoding) if brotli::is_brotli(encoding) => Ok(Self::Brotli),
+            Some(encoding) if zstd::is_zstd(encoding) => Ok(Self::Zstd),
             Some(_) => Err(TaskError::Unreachable),
         }
     }
@@ -555,6 +564,10 @@ impl Coding {
             Self::Identity => Ok(body.to_vec()),
             Self::Gzip => gzip::expand(body, max_bytes),
             Self::Brotli => brotli::expand(body, max_bytes),
+            Self::Zstd => zstd::expand(body, max_bytes as usize).map_err(|wrong| match wrong {
+                zstd::Wrong::TooLarge => TaskError::TooLarge,
+                zstd::Wrong::Broken => TaskError::Unreachable,
+            }),
         }
     }
 }

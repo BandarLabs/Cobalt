@@ -144,8 +144,13 @@ pub fn act(vm: &mut Vm, c: &Call) -> Res<Value> {
             let Some(promise) = job[0].as_object() else {
                 return Ok(());
             };
-            // A person sees the whole window, whichever page in it is meant.
-            let done = vm.in_realm(kobo_page::windows::MAIN, |vm| perform(vm, &job[1..]));
+            // A person sees the whole window, whichever page in it is meant. A
+            // report is of the page that asks for one.
+            let what = job.get(1).copied().unwrap_or(Value::UNDEFINED);
+            let done = match &*vm.to_text(what)? {
+                "report" => perform(vm, &job[1..]),
+                _ => vm.in_realm(kobo_page::windows::MAIN, |vm| perform(vm, &job[1..])),
+            };
             match done {
                 Ok(v) => vm.resolve_promise(promise, v),
                 Err(t) if t.is_stopped() => return Err(t),
@@ -230,6 +235,10 @@ fn perform(vm: &mut Vm, job: &[Value]) -> Res<Value> {
             let at = place(vm, Some(n), at);
             let n = hit(vm, Some(n), at).unwrap_or(n);
             ui::click(vm, n, at)?;
+        }
+        "report" => {
+            let message = vm.to_text(arg(1))?;
+            kobo_page::reporting::make_one(vm, &message);
         }
         "label" | "role" => {
             let n = conv::element(vm, arg(1))?;

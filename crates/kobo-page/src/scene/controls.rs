@@ -2,12 +2,16 @@
 //! and what is written in them either way.
 
 use super::boxes::{self, plain, Frame};
+use super::cuts::short_line;
 use super::pictures::Of;
 use super::read::Shadow;
 use super::skin::{id as number_of, Area, Skin, P};
 use super::Painter;
+use crate::boxes::markers;
 use crate::boxes::sizes::file_button;
+use crate::boxes::typed;
 use crate::css::{cascade, compute, props};
+use crate::flow::Source;
 use crate::forms::{self, Type};
 use crate::listed::{What, INDENT};
 use crate::page::page;
@@ -141,7 +145,9 @@ impl Painter<'_, '_> {
     /// Whether a control looks as it does by itself. One whose edges or ground
     /// a page has styled is a box like any other.
     fn is_plain(&mut self, n: NodeId, kind: Kind) -> bool {
-        let k = (n, 0);
+        self.is_plain_one((n, 0), kind)
+    }
+    fn is_plain_one(&mut self, k: cascade::Key, kind: Kind) -> bool {
         let how = super::skin::get(self.vm, k, P::Appearance);
         let own = matches!(
             kind,
@@ -175,16 +181,29 @@ impl Painter<'_, '_> {
     }
     /// The ground and edge of a control. False when it is a box like others.
     pub(super) fn control_back(&mut self, id: Id, skin: &Skin) -> bool {
-        let Some(n) = self.element(id) else {
-            return false;
+        let (kind, off) = match self.d.source(id) {
+            Some(Source::Element(n)) => {
+                let Some(kind) = kind(page(self.vm), n) else {
+                    return false;
+                };
+                if !self.is_plain(n, kind) {
+                    return false;
+                }
+                (kind, forms::is_disabled(&page(self.vm).dom, n))
+            }
+            // A button that scrolls something looks like any other one.
+            Some(Source::Part(n, i)) => {
+                let Some(off) = markers::is_shut(page(self.vm), n, i) else {
+                    return false;
+                };
+                let k = self.d.key(self.vm, id);
+                if !k.is_some_and(|k| self.is_plain_one(k, Kind::Button)) {
+                    return false;
+                }
+                (Kind::Button, off)
+            }
+            _ => return false,
         };
-        let Some(kind) = kind(page(self.vm), n) else {
-            return false;
-        };
-        if !self.is_plain(n, kind) {
-            return false;
-        }
-        let off = forms::is_disabled(&page(self.vm).dom, n);
         let edge = if off { FAINT } else { EDGE };
         let f = self.frame(id);
         let r = f.border;
@@ -365,6 +384,52 @@ impl Painter<'_, '_> {
         let font = self.font(id);
         self.written_in(id, &font, text, room, color, align);
     }
+    /// The same for one that is too long and says what stands for the rest.
+    /// False if nothing was written.
+    fn written_short(&mut self, id: Id, text: &str, room: Rect, color: Color) -> bool {
+        let Some(ends) = self.line_ends(id) else {
+            return false;
+        };
+        let font = self.font(id);
+        let (line, base) = self.line_of(id);
+        let y = room.at[1] + (room.size[1] - line) / 2.0 + base;
+        let back = self.d.look(id).mode.reversed;
+        self.short_at(
+            &font,
+            text,
+            [room.at[0], y],
+            room.size[0],
+            color,
+            &ends,
+            back,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn short_at(
+        &mut self,
+        font: &Font,
+        text: &str,
+        [x, y]: [f32; 2],
+        room: f32,
+        color: Color,
+        ends: &[Option<Rc<str>>; 2],
+        back: bool,
+    ) -> bool {
+        let Some((shown, at, mark, end)) = short_line(self.fonts, font, text, room, ends, back)
+        else {
+            return false;
+        };
+        let shown = text.get(shown).unwrap_or("");
+        let runs = self
+            .fonts
+            .runs_along(font, shown, [x + at, y], color, Some(back));
+        self.text_items(runs);
+        let runs = self
+            .fonts
+            .runs_along(font, &mark, [x + end, y], color, None);
+        self.text_items(runs);
+        true
+    }
     fn written_in(
         &mut self,
         id: Id,
@@ -489,7 +554,9 @@ impl Painter<'_, '_> {
                     return;
                 }
             }
-            self.written(id, &text, room, color, align);
+            if caret.is_some() || !self.written_short(id, &text, room, color) {
+                self.written(id, &text, room, color, align);
+            }
             return;
         }
         self.area(
@@ -566,54 +633,58 @@ impl Painter<'_, '_> {
     ) {
         let font = self.font(id);
         let (line, base) = self.line_of(id);
-        let down = self.d.scrolled(n)[1];
+        let [along, down] = self.d.scrolled(n);
         self.push(Item::layer(Layer {
             clip: Some(plain(inner)),
             ..Layer::default()
         }));
-        // What an empty field asks for is written like the text of the page.
-        let is_hint = forms::value_of(page(self.vm), n).is_empty();
-        let on = is_hint && &*cascade::named(self.vm, (n, 0), "text-wrap-mode") == "nowrap";
-        let width = if on { f32::MAX } else { room.size[0] };
-        let lines = self.wrapped(&font, text, width);
         let look = self.d.look(id);
-        let is_back = look.mode.reversed;
+        let (wraps, is_back) = (look.space.wrap, look.mode.reversed);
         // Each line may go its own way.
         let way = (look.bidi != kobo_flow::style::Bidi::Plaintext).then_some(is_back);
-        let share = crate::boxes::typed::share_before(look.align, is_back);
         let lit = self.lights.typed.take();
+        let lines = match wraps {
+            true => self.wrapped(&font, text, room.size[0]),
+            false => self.wrapped(&font, text, f32::INFINITY),
+        };
+        // While somebody writes, or has moved it, all of a line is there.
+        let ends = match caret.is_none() && lit.is_none() && along == 0.0 {
+            true => self.line_ends(id).filter(|_| !is_back),
+            false => None,
+        };
+        let left = room.at[0] - along;
         let mut y = room.at[1] - down;
         let mut at = None;
         for (from, to) in &lines {
             if y > inner.at[1] + inner.size[1] {
                 break;
             }
-            let start = match share > 0.0 {
-                true => {
-                    let free = room.size[0] - self.fonts.width(&font, &text[*from..*to]);
-                    room.at[0] + free.max(0.0) * share
-                }
-                false => room.at[0],
-            };
+            let free = room.size[0] - self.fonts.width(&font, &text[*from..*to]);
+            let start = left + typed::start(look, free);
             if let Some(c) = caret.filter(|c| c.len() >= *from && c.len() <= *to) {
                 let x = start + self.fonts.width(&font, &c[*from..]);
                 at = Some([x, y]);
             }
             if y + line > inner.at[1] {
                 let text = &text[*from..*to];
-                let mut runs = self
-                    .fonts
-                    .runs_along(&font, text, [start, y + base], color, way);
-                if let Some(l) = &lit {
-                    let at = rect(start, y, 0.0, line);
-                    runs = self.shine_typed(l, &font, text, *from, at, color, runs);
+                let is_short = ends.as_ref().is_some_and(|e| {
+                    let at = [start, y + base];
+                    self.short_at(&font, text, at, room.size[0], color, e, false)
+                });
+                if !is_short {
+                    let at = [start, y + base];
+                    let mut runs = self.fonts.runs_along(&font, text, at, color, way);
+                    if let Some(l) = &lit {
+                        let at = rect(start, y, 0.0, line);
+                        runs = self.shine_typed(l, &font, text, *from, at, color, runs);
+                    }
+                    self.text_items(runs);
                 }
-                self.text_items(runs);
             }
             y += line;
         }
         if caret.is_some() && lines.is_empty() {
-            at = Some([room.at[0], room.at[1]]);
+            at = Some([left + typed::start(look, room.size[0]), room.at[1]]);
         }
         if let Some([x, y]) = at {
             let ink = self.caret_color(n, ink);
@@ -623,7 +694,7 @@ impl Painter<'_, '_> {
     }
     /// The lines of a text that keeps its spaces and breaks.
     pub(super) fn wrapped(&self, font: &Font, text: &str, room: f32) -> Vec<(usize, usize)> {
-        crate::boxes::typed::wrapped(self.fonts, font, text, room)
+        typed::wrapped(self.fonts, font, text, room)
     }
 
     // ---- Choices ----

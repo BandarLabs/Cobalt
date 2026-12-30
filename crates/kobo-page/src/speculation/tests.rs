@@ -170,3 +170,42 @@ fn a_link_that_asks_for_a_press_waits_for_one() {
     settle(&mut p);
     assert_eq!(paths(&asked), ["/next early"]);
 }
+
+#[test]
+fn a_server_can_have_what_was_fetched_early_thrown_away() {
+    let text = rules(r#"{"prefetch": [{"urls": ["/next"]}]}"#);
+    for (from, times) in [("https://a.example/", 2), ("https://b.example/", 1)] {
+        let (mut p, asked) = shown(true, &text);
+        p.act(|vm| {
+            let head = Head {
+                url: from.into(),
+                headers: vec![("Clear-Site-Data".into(), "\"prefetchCache\"".into())],
+                ..Head::default()
+            };
+            crate::clearing::came(vm, crate::windows::MAIN, "", &head, true);
+            Ok(())
+        });
+        p.eval("open('/next'); ''").expect("a window");
+        settle(&mut p);
+        assert_eq!(paths(&asked).len(), times, "{from}");
+    }
+}
+
+#[test]
+fn a_link_to_a_page_that_the_rules_have_fetched_asks_for_nothing_more() {
+    let text = rules(r#"{"prefetch": [{"urls": ["/next"]}]}"#);
+    let (mut p, asked) = shown(true, &text);
+    p.act(|vm| {
+        page(vm).options.preloads = true;
+        Ok(())
+    });
+    p.eval(
+        "said = []; for (const to of ['/next', '/other']) {
+            const l = document.createElement('link'); l.rel = 'prefetch'; l.href = to;
+            l.onload = () => said.push(to); document.head.append(l) } ''",
+    )
+    .expect("two links");
+    settle(&mut p);
+    assert_eq!(paths(&asked), ["/next early", "/other early"]);
+    assert_eq!(p.eval("said.sort().join()").expect("both"), "/next,/other");
+}

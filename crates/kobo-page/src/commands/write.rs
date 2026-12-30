@@ -213,7 +213,7 @@ impl Work<'_> {
     }
     /// Whether a place in a text is where one of its lines begins, in a text
     /// whose line ends are kept.
-    fn begins_line(&mut self, (n, i): Point) -> bool {
+    fn begins_kept_line(&mut self, (n, i): Point) -> bool {
         if !self.dom().is_text(n) {
             return false;
         }
@@ -235,7 +235,7 @@ impl Work<'_> {
     /// Takes away what is marked.
     pub fn erase(&mut self, how: Erase) {
         let start = self.start();
-        let whole_lines = self.begins_line(start);
+        let whole_lines = self.begins_kept_line(start);
         self.even_spaces(start, true);
         let end = self.end();
         self.even_spaces(end, true);

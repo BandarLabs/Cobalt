@@ -5,10 +5,12 @@ pub mod data;
 pub mod files;
 pub mod form_data;
 pub mod headers;
+pub mod later;
 pub mod load;
 pub mod mime;
 pub mod policy;
 pub mod request;
+pub mod required;
 pub mod response;
 pub mod sha;
 #[cfg(test)]
@@ -29,6 +31,7 @@ pub fn install(vm: &mut Vm) {
     crate::idl::install(vm, &form_data::FORM_DATA);
     let global = vm.global;
     crate::idl::members(vm, global, &[], &[op("fetch", 1, fetch)]);
+    later::install(vm);
 }
 
 /// One call of `fetch`.
@@ -51,7 +54,7 @@ host_data!(Job, |s, m| {
     s.stream.iter().for_each(|&o| m.object(o));
 });
 
-fn fetch(vm: &mut Vm, c: &Call) -> Res<Value> {
+pub fn fetch(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::promised(vm, |vm| {
         need(vm, c, 1)?;
         let (input, init) = (c.arg(vm, 0), c.arg(vm, 1));
@@ -80,10 +83,12 @@ pub fn get(vm: &mut Vm, input: Value, init: Value) -> Res<Value> {
         aborted(vm, job.into(), reason)?;
         return Ok(promise.into());
     }
-    if r.body.some && r.body.data.is_none() {
+    if r.body.some && r.body.data.is_none() && &*r.url.scheme != "data" {
         // Bodies of unknown length need a newer protocol than the one
-        // there may be, and nobody here can tell which it is.
-        fail(vm, job, "a stream cannot be sent")?;
+        // there may be, and nobody here can tell which it is. The script still
+        // has its turn to call the request off for a reason of its own.
+        on_abort(vm, signal, Then::Run(aborted, job.into()));
+        crate::task::queue(vm, refuse, job.into());
         return Ok(promise.into());
     }
     let ask = request::ask(vm, &r);
@@ -91,6 +96,15 @@ pub fn get(vm: &mut Vm, input: Value, init: Value) -> Res<Value> {
     of::<Job>(vm, job).load = id;
     on_abort(vm, signal, Then::Run(aborted, job.into()));
     Ok(promise.into())
+}
+/// Says that a stream cannot be sent, unless nobody waits for it any more.
+fn refuse(vm: &mut Vm, job: Value) -> Res<()> {
+    let o = job.as_object().expect("a job");
+    let promise = of::<Job>(vm, o).promise;
+    if !streams::is_pending(vm, promise) {
+        return Ok(());
+    }
+    fail(vm, o, "a stream cannot be sent")
 }
 fn aborted(vm: &mut Vm, job: Value, reason: Value) -> Res<()> {
     let o = job.as_object().expect("a job");
@@ -138,7 +152,8 @@ fn tell(vm: &mut Vm, owner: Value, news: News) -> Res<()> {
         }
         News::Head(answer, has_body) => {
             let j = of::<Job>(vm, job);
-            if !j.integrity.is_empty() {
+            let is_told = !answer.is_hidden() && sha::is_described(&answer.headers);
+            if is_told || sha::names_any(&j.integrity) {
                 if answer.is_hidden() {
                     let id = j.load;
                     load::cancel(vm, id);
@@ -178,7 +193,7 @@ fn tell(vm: &mut Vm, owner: Value, news: News) -> Res<()> {
             finished(vm, job);
             let j = of::<Job>(vm, job);
             if let Some(h) = j.held.take() {
-                let fits = sha::matches(&h.1, &j.integrity);
+                let fits = sha::matches(&h.1, &j.integrity) && sha::is_as_sent(&h.0.headers, &h.1);
                 if !fits {
                     return fail(vm, job, "the digest of the answer is another");
                 }

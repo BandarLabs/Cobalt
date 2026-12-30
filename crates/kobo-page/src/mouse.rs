@@ -847,7 +847,8 @@ fn drop(vm: &mut Vm, s: Shot) -> Res<()> {
 /// away from its `source` if it has moved.
 fn let_fall(vm: &mut Vm, n: NodeId, at: At, t: &Text, source: Option<Source>) -> Res<()> {
     let p = page(vm);
-    if let Some(field) = flat_ancestors(p, n).find(|&a| crate::field::is_field(p, a)) {
+    let field = flat_ancestors(p, n).find(|&a| crate::field::is_field(p, a));
+    if let Some(field) = field {
         return fall_into_field(vm, field, at, t, source);
     }
     in_realm_of(vm, n, |vm| {

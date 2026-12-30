@@ -169,6 +169,20 @@ pub enum Justify {
     Letters,
 }
 
+/// Where a box ends that does not show all that is in it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Clamp {
+    /// After so many lines.
+    pub lines: Option<u16>,
+    /// Where it is as high as it may be.
+    pub fits: bool,
+    /// What stands at the end of the last line then.
+    pub mark: Option<Rc<str>>,
+    /// A word that has no room beside the mark may be cut.
+    pub cuts: bool,
+    /// By the old rules any word may be, and margins at the end do not count.
+    pub is_old: bool,
+}
 /// Which way lines follow each other and letters go.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Mode {
@@ -819,8 +833,8 @@ pub struct Style {
     pub parting: Option<Rc<Parting>>,
     /// Sizes that are worked out from those that the other fields name.
     pub resize: Option<Rc<Resize>>,
-    /// So many lines are shown, and what comes after them is not.
-    pub clamp: Option<u16>,
+    /// Only a part of it is shown, and what comes after that is not.
+    pub clamp: Option<Rc<Clamp>>,
     pub breaks: Breaks,
     pub strict: Strict,
     /// A word that is too long for a line may be cut anywhere. The second is
