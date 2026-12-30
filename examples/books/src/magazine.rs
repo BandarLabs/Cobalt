@@ -224,6 +224,23 @@ fn colour_of(picture: &Picture) -> Option<[u8; 3]> {
     Some(sum.map(|sum| u8::try_from(sum / weight).unwrap_or(u8::MAX)))
 }
 
+/// From where to where across a shared page a tap opens this article. Beyond
+/// that, a tap turns the page.
+///
+/// The strip down each side is a fifth of the page held upright, about where
+/// a thumb rests. With a tenth, a thumb a little further in opened an article
+/// and marked it read when it meant to turn, which costs more than a turn
+/// that meant to open. Held sideways a page can have a column no wider than
+/// the strip, so an article always keeps the inner half of its width.
+fn opens_across(page: (u32, u32), area: StoryArea) -> (u32, u32) {
+    let edge = page.0.min(page.1) / 5;
+    let (start, end) = (area.x, area.x + area.width);
+    let half = area.width / 2;
+    let left = start.max(edge.min(start + half));
+    let right = end.min((page.0 - edge).max(end - half));
+    (left, right)
+}
+
 /// Room at the foot of a page several articles share, for one line.
 fn foot(size: (u32, u32)) -> u32 {
     size.0.min(size.1) * 66 / 1000
@@ -430,8 +447,8 @@ impl Books {
     }
 
     /// What a finger finds on a page: a hold anywhere on it, and on one
-    /// several articles share, each article where it is. The panel's edges
-    /// are left to turn the page, because the articles cover all the rest.
+    /// several articles share, each article where it is. A strip down each side
+    /// is left to turn the page, because the articles cover all the rest.
     ///
     /// The strip along the top is left alone too. It brings the bar back, and
     /// the runtime drops a link that reaches into it whole: the article at the
@@ -439,14 +456,12 @@ impl Books {
     fn touches(&self, page: (u32, u32), ids: &[String], areas: &[StoryArea]) -> Vec<PictureLink> {
         let mut links = Vec::new();
         if ids.len() > 1 {
-            let edge = page.0 / 10;
             let strip = page.1 / 16;
             for (id, area) in ids.iter().zip(areas) {
                 let Some(row) = self.row_of(Some(id)) else {
                     continue;
                 };
-                let left = area.x.max(edge);
-                let right = (area.x + area.width).min(page.0 - edge);
+                let (left, right) = opens_across(page, *area);
                 links.push(PictureLink {
                     action: action_id(&format!("article-{row}")),
                     x: left,
@@ -753,5 +768,39 @@ pub(crate) fn list_controls(screen: ScreenBuilder, articles: bool) -> ScreenBuil
         screen.top_bar_glyph(PAGES, "Magazine view", Glyph::Grid)
     } else {
         screen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tap_within_a_fifth_of_either_side_turns_a_shared_page_held_upright() {
+        for page in [(1072, 1448), (1264, 1680), (1404, 1872)] {
+            for areas in spread::every_way(page, foot(page)) {
+                if areas.len() < 2 {
+                    continue;
+                }
+                for area in areas {
+                    let (left, right) = opens_across(page, area);
+                    assert!(left >= page.0 / 5, "{page:?} {area:?}");
+                    assert!(right <= page.0 - page.0 / 5, "{page:?} {area:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_article_keeps_at_least_half_its_width_to_be_opened_from() {
+        for page in [(1072, 1448), (1448, 1072), (1264, 1680), (1680, 1264)] {
+            for areas in spread::every_way(page, foot(page)) {
+                for area in areas {
+                    let (left, right) = opens_across(page, area);
+                    assert!(right - left >= area.width / 2, "{page:?} {area:?}");
+                    assert!(left >= area.x && right <= area.x + area.width);
+                }
+            }
+        }
     }
 }

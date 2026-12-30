@@ -7288,6 +7288,34 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_near_either_side_of_a_shared_page_turns_it_and_opens_nothing() {
+        let mut books = with_articles();
+        books
+            .documents
+            .extend((0..9).map(|n| article(&format!("more{n}"), &format!("One more, number {n}"))));
+        let (mut runner, mut screen) = a_magazine(books, false, true);
+        let mut shared = 0;
+        for _ in 0..12 {
+            if runner.app().on_panel.len() > 1 {
+                shared += 1;
+                let layout = screen.layout_for(&CLARA_BW_METRICS);
+                for y in (200..1400).step_by(100) {
+                    for x in [20, 120, 210] {
+                        let at = |x| layout.hit_test(x, y).or_else(|| layout.hit_page_turn(x, y));
+                        assert_eq!(at(x), Some(action_id("previous")), "{x},{y}");
+                        assert_eq!(at(1071 - x), Some(action_id("next")), "{x},{y}");
+                    }
+                }
+            }
+            let turned = runner.action(action_id("next"));
+            if turned.iter().any(|c| matches!(c, Command::SetScreen(_))) {
+                screen = turn_the_pages(&mut runner, turned, true);
+            }
+        }
+        assert!(shared > 0, "no page was shared");
+    }
+
+    #[test]
     fn the_archive_is_the_last_row_of_the_list_once_something_is_in_it() {
         let mut books = with_articles();
         books.view = View::Shelf(Shelf::Articles);
