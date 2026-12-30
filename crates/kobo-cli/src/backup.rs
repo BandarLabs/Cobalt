@@ -592,7 +592,7 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     options.open(path)
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = private_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()
@@ -600,7 +600,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Makes the backup's own folder, which must not exist yet, readable by this
 /// computer's user alone.
-fn new_folder(folder: &Path) -> Result<(), String> {
+pub(crate) fn new_folder(folder: &Path) -> Result<(), String> {
     new_folder_kept_private(folder, keep_private)
 }
 
