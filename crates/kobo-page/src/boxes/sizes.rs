@@ -110,7 +110,7 @@ fn with_level_lines(
     if e.name.ns == ns!(svg) {
         return match &*tag {
             "svg" => {
-                let kind = drawing(vm, n, d.look.style.font.size);
+                let kind = drawing(vm, n);
                 let inside = match super::foreign::is_around_some(&page(vm).dom, n) {
                     true => Inside::Kids,
                     false => Inside::Nothing,
@@ -177,7 +177,7 @@ fn with_level_lines(
             }
             match (shown, root) {
                 // It is as large as the drawing that it shows, like a picture.
-                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r, 16.0),
+                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r),
                 (Some(_), _) if has("data") => fixed(300.0, 150.0),
                 // One that names nothing stands for nothing.
                 _ if &*tag == "embed" && !has("src") && !has("type") => fixed(0.0, 0.0),
@@ -518,20 +518,19 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
         }),
     }
 }
-fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
+fn drawing(vm: &mut Vm, n: NodeId) -> Kind {
     let attr = |vm: &mut Vm, name: &str| {
         let own = page(vm).dom.attr(n, &LocalName::from(name));
         own.map(|t| t.to_str().to_string())
     };
     let mut one = |name: &str| {
         let t = attr(vm, name)?;
-        let (x, unit) = crate::svg::shape::number(&t)?;
-        let each = match unit.trim() {
-            "%" => return None,
-            "em" => f64::from(em),
-            unit => crate::svg::shape::dots(vm, Some(n), unit, 0.0)?,
-        };
-        Some((x * each) as f32)
+        // What hangs on a font or a room only counts as what a style says.
+        let t = t.trim_ascii().to_ascii_lowercase();
+        let (x, unit) = crate::svg::shape::number(&t).filter(|(x, _)| *x >= 0.0)?;
+        let is_whole = matches!(unit, "" | "px" | "in" | "cm" | "mm" | "q" | "pt" | "pc");
+        let each = is_whole.then(|| crate::svg::shape::dots(vm, None, unit, 0.0));
+        Some((x * each??) as f32)
     };
     let (w, h) = (one("width"), one("height"));
     let frame = attr(vm, "viewBox").map(|t| crate::svg::numbers(&t));

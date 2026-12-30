@@ -456,7 +456,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
         })
     };
     let size = matches!(name, "width" | "height" | "inline-size" | "block-size");
-    let size = size || matches!(name, "grid-template-columns" | "grid-template-rows");
+    let size = size || name == "grid" || name.starts_with("grid-template");
     match size || is_placed || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
         true => {
             wait_for(vm, What::Boxes)?;
@@ -576,7 +576,8 @@ pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Strin
         Property::Short(i) => {
             let longs = props::longs_of(i).iter();
             let moves = super::moving::is_any(vm);
-            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e));
+            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e))
+                || matches!(name, "grid" | "grid-template");
             let by = cascade::zoom(vm, k);
             let mut one = |l: u16| {
                 let l = if moves { physical_of(vm, k, l) } else { l };
