@@ -696,13 +696,9 @@ impl Flow {
         // It may be turned another way, which changes nothing else here.
         self.reach.take();
         if !is_same {
-            if old.columns.is_some() && (look.columns.is_none() || old.display != look.display) {
-                for &kid in self.node(id).kids.clone().iter() {
-                    let child = self.node_mut(kid);
-                    if child.parent == id {
-                        child.leave_columns();
-                    }
-                }
+            let was_set = old.columns.is_some() && look.columns.is_none();
+            if was_set || old.display != look.display {
+                self.leave_columns_in(id);
             }
             self.drop_pieces(id);
             self.unmake_around(id);
@@ -721,6 +717,25 @@ impl Flow {
         self.node_mut(id).look = look;
         if hands_down {
             self.forget_shares_of(id, has_turned);
+        }
+    }
+    /// What is in a box may stand in other columns from now on, or in none. A
+    /// block within a box of a line stands in what is around that.
+    fn leave_columns_in(&mut self, id: Id) {
+        let mut work = vec![id];
+        while let Some(at) = work.pop() {
+            for &kid in self.node(at).kids.clone().iter() {
+                let child = self.node_mut(kid);
+                if child.parent != at {
+                    continue;
+                }
+                child.leave_columns();
+                let is_passed = matches!(child.kind, Kind::Anonymous)
+                    || (matches!(child.kind, Kind::Box) && child.look.display == Display::Inline);
+                if is_passed {
+                    work.push(kid);
+                }
+            }
         }
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
