@@ -1,7 +1,8 @@
 //! Match app-owned captions and formatted messages before measuring the screen.
 //! Captured values are opaque. They can include filenames, user names or numbers.
-use kobo_ui::language::Language;
-use std::collections::HashMap;
+use kobo_ui::language::{carried, Language};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 type Word = &'static str;
@@ -13,17 +14,50 @@ struct Entry {
 }
 
 struct Pattern {
-    source: Word,
-    parts: Vec<Word>,
-    text: Word,
+    source: Cow<'static, str>,
+    parts: Vec<Cow<'static, str>>,
+    /// Which slots were written `{#0}` and take nothing but a number.
+    numbers: [bool; 6],
+    text: Cow<'static, str>,
 }
 
 impl Pattern {
     fn new(source: Word, text: Word) -> Option<Self> {
+        let (parts, numbers) = Self::split(source)?;
+        Some(Self {
+            source: Cow::Borrowed(source),
+            parts: parts.into_iter().map(Cow::Borrowed).collect(),
+            numbers,
+            text: Cow::Borrowed(text),
+        })
+    }
+
+    /// One an application brought. Its table goes when the application does,
+    /// so nothing here may point into it.
+    fn brought(source: &str, text: &str) -> Option<Self> {
+        let (parts, numbers) = Self::split(source)?;
+        Some(Self {
+            source: Cow::Owned(source.to_owned()),
+            parts: parts
+                .into_iter()
+                .map(|part| Cow::Owned(part.to_owned()))
+                .collect(),
+            numbers,
+            text: Cow::Owned(text.replace("{#", "{")),
+        })
+    }
+
+    fn split(source: &str) -> Option<(Vec<&str>, [bool; 6])> {
         let mut parts = Vec::new();
+        let mut numbers = [false; 6];
         let mut rest = source;
-        for slot in ["{0}", "{1}", "{2}", "{3}", "{4}", "{5}"] {
-            let Some((literal, after)) = rest.split_once(slot) else {
+        for (index, number) in numbers.iter_mut().enumerate() {
+            let slot = format!("{{{index}}}");
+            let counted = format!("{{#{index}}}");
+            let found = rest.split_once(slot.as_str());
+            *number = found.is_none();
+            let Some((literal, after)) = found.or_else(|| rest.split_once(counted.as_str())) else {
+                *number = false;
                 break;
             };
             if !parts.is_empty() && literal.is_empty() {
@@ -36,11 +70,15 @@ impl Pattern {
             return None;
         }
         parts.push(rest);
-        Some(Self {
-            source,
-            parts,
-            text,
-        })
+        Some((parts, numbers))
+    }
+
+    /// Longer wording first, so that a short pattern never takes a message
+    /// that a more particular one was written for.
+    fn longest_first(patterns: &mut [Self]) {
+        patterns.sort_by_cached_key(|pattern| {
+            std::cmp::Reverse(pattern.parts.iter().map(|part| part.len()).sum::<usize>())
+        });
     }
 
     fn apply(
@@ -51,20 +89,24 @@ impl Pattern {
         // Anchor both ends and scan in one direction. No regex or repeated
         // substitutions, even when the captured text itself contains "{0}".
         let mut rest = input
-            .strip_prefix(self.parts[0])?
-            .strip_suffix(*self.parts.last()?)?;
+            .strip_prefix(&*self.parts[0])?
+            .strip_suffix(&**self.parts.last()?)?;
         let mut fields = [""; 6];
         let n = self.parts.len() - 1;
         for (index, sep) in self.parts[1..n].iter().enumerate() {
-            (fields[index], rest) = rest.split_once(*sep)?;
+            (fields[index], rest) = rest.split_once(&**sep)?;
         }
         fields[n - 1] = rest;
         if fields[..n].iter().any(|s| s.is_empty()) {
             return None;
         }
+        let mut counted = fields.iter().zip(self.numbers);
+        if counted.any(|(field, number)| number && field.parse::<u64>().is_err()) {
+            return None;
+        }
         // Short counter templates must never match prose, titles or names.
         if matches!(
-            self.source,
+            &*self.source,
             "{0} squares"
                 | "{0} note"
                 | "{0} score"
@@ -106,7 +148,7 @@ impl Pattern {
             return None;
         }
         let mut rendered = String::with_capacity(input.len());
-        let mut text = self.text;
+        let mut text = &*self.text;
         while let Some((before, tail)) = text.split_once('{') {
             let (index, after) = tail.split_once('}')?;
             let field = fields.get(..n)?.get(index.parse::<usize>().ok()?)?;
@@ -123,11 +165,75 @@ impl Pattern {
     }
 }
 
-pub(super) struct Catalog {
+/// The words of Cobalt itself, and of the applications whose releases were
+/// published before they could bring their own.
+pub(super) struct Shared {
     language: Language,
     contextual: HashMap<Word, HashMap<Word, Word>>,
     exact: HashMap<Word, Entry>,
     patterns: HashMap<Word, Vec<Pattern>>,
+    /// Every application these words were written for.
+    apps: HashSet<Word>,
+}
+
+/// A table, the language it was read in, and what was in it.
+type Read = (Arc<str>, Language, Arc<Brought>);
+
+/// The words one application brought, in the language of the reader.
+struct Brought {
+    exact: HashMap<Box<str>, Box<str>>,
+    patterns: Vec<Pattern>,
+}
+
+impl Brought {
+    fn read(table: &str, column: usize) -> Self {
+        let mut exact = HashMap::new();
+        let mut patterns = Vec::new();
+        for (key, text) in carried::rows(table, column) {
+            if let Some(pattern) = Pattern::brought(key, text) {
+                patterns.push(pattern);
+            } else {
+                exact.insert(key.into(), text.into());
+            }
+        }
+        Pattern::longest_first(&mut patterns);
+        Self { exact, patterns }
+    }
+
+    /// The table in `language`, or nothing when the application has none of
+    /// it. Read again only for another table or another language: a screen is
+    /// put into words each time it is drawn.
+    fn of(table: &Arc<str>, language: Language) -> Option<Arc<Self>> {
+        static LAST: Mutex<Option<Read>> = Mutex::new(None);
+        let column = carried::column(table, language)?;
+        let mut last = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((known, spoken, words)) = &*last {
+            if Arc::ptr_eq(known, table) && *spoken == language {
+                return Some(Arc::clone(words));
+            }
+        }
+        let words = Arc::new(Self::read(table, column));
+        *last = Some((Arc::clone(table), language, Arc::clone(&words)));
+        Some(words)
+    }
+}
+
+/// What a screen is translated with: the words its application brought, if
+/// any, in front of the shared ones.
+#[derive(Clone)]
+pub(super) struct Catalog {
+    shared: Arc<Shared>,
+    brought: Option<Arc<Brought>>,
+}
+
+impl std::ops::Deref for Catalog {
+    type Target = Shared;
+
+    fn deref(&self) -> &Shared {
+        &self.shared
+    }
 }
 
 const READER: &str = include_str!("../../../../locales/reader.tsv");
@@ -141,10 +247,10 @@ const PERMISSIONS: [&str; 2] = ["Can {0}.", "Together these apps can {0}."];
 /// Apps in the starter sets that are called the same everywhere.
 const SAME_NAME: [&str; 5] = ["Sudoku", "Inkling", "Lichess", "Backgammon", "Tailscale"];
 
-impl Catalog {
-    pub(super) fn for_language(language: Language) -> Arc<Self> {
+impl Shared {
+    fn for_language(language: Language) -> Arc<Self> {
         // A reader has limited RAM. Retain just the current language between frames.
-        static CURRENT: Mutex<Option<(Language, Arc<Catalog>)>> = Mutex::new(None);
+        static CURRENT: Mutex<Option<(Language, Arc<Shared>)>> = Mutex::new(None);
         let mut current = CURRENT
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -186,9 +292,7 @@ impl Catalog {
             }
         }
         for list in patterns.values_mut() {
-            list.sort_by_cached_key(|p| {
-                std::cmp::Reverse(p.parts.iter().map(|s| s.len()).sum::<usize>())
-            });
+            Pattern::longest_first(list);
         }
         let mut contextual: HashMap<_, HashMap<_, _>> = HashMap::new();
         for row in include_str!("../../../../locales/reader-overrides.tsv").lines() {
@@ -202,7 +306,27 @@ impl Catalog {
             contextual,
             exact,
             patterns,
+            apps: sources.values().flat_map(|apps| apps.split(',')).collect(),
         }
+    }
+}
+
+impl Catalog {
+    pub(super) fn for_language(language: Language) -> Self {
+        Self {
+            shared: Shared::for_language(language),
+            brought: None,
+        }
+    }
+
+    /// The words for `app`, or nothing when it has none in this language. It
+    /// is then shown in English throughout: its buttons are words of ours
+    /// that every application shares, and translating only those would leave
+    /// a screen in two languages.
+    pub(super) fn for_app(language: Language, app: &str, table: Option<&Arc<str>>) -> Option<Self> {
+        let shared = Shared::for_language(language);
+        let brought = table.and_then(|table| Brought::of(table, language));
+        (brought.is_some() || shared.apps.contains(app)).then_some(Self { shared, brought })
     }
 
     pub(super) fn literal(&self, key: &str) -> Option<Word> {
@@ -210,6 +334,9 @@ impl Catalog {
     }
 
     fn lookup(&self, input: &str, app: &str, control: bool) -> Option<String> {
+        if let Some(text) = self.brought.as_ref().and_then(|own| own.exact.get(input)) {
+            return Some(text.to_string());
+        }
         if let Some(text) = self.contextual.get(app).and_then(|words| words.get(input)) {
             return Some((*text).to_owned());
         }
@@ -225,7 +352,11 @@ impl Catalog {
             }
         }
         if let Some(entry) = self.exact.get(input) {
-            if control || entry.scope.split(',').any(|s| s == app) {
+            // A button of an application these words were not written for may
+            // use one of its own that only looks like another application's.
+            let shared = control && self.apps.contains(app);
+            let mut scopes = entry.scope.split(',');
+            if shared || scopes.any(|s| s == app || control && s == "@shell") {
                 return Some(entry.text.to_owned());
             }
         }
@@ -263,10 +394,10 @@ impl Catalog {
                 }
             }
         }
-        self.patterns
-            .get(app)
-            .into_iter()
-            .flatten()
+        self.brought
+            .iter()
+            .flat_map(|own| &own.patterns)
+            .chain(self.patterns.get(app).into_iter().flatten())
             .chain(
                 self.patterns
                     .get("@shell")
@@ -274,7 +405,7 @@ impl Catalog {
                     .flatten()
                     .filter(|_| control),
             )
-            .filter(|p| !PERMISSIONS.contains(&p.source))
+            .filter(|p| !PERMISSIONS.contains(&&*p.source))
             .find_map(|p| {
                 p.apply(input, |field| match app {
                     "backgammon" => self.backgammon_field(field),
@@ -287,7 +418,7 @@ impl Catalog {
                     {
                         self.lookup(field, "tailscale", false)
                     }
-                    "launcher" | "settings" => self.composed_field(p.source, field, app),
+                    "launcher" | "settings" => self.composed_field(&p.source, field, app),
                     _ => None,
                 })
             })
@@ -568,6 +699,16 @@ mod tests {
     }
 
     #[test]
+    fn a_value_written_as_a_number_takes_nothing_else() {
+        let rows = Pattern::brought("{#0} rows in {1}", "{1}: {#0} Reihen").unwrap();
+        assert_eq!(
+            rows.apply("12 rows in Scarf", |_| None).as_deref(),
+            Some("Scarf: 12 Reihen")
+        );
+        assert!(rows.apply("Some rows in Scarf", |_| None).is_none());
+    }
+
+    #[test]
     fn parameters_are_opaque_and_may_change_order() {
         let message = Pattern::new("Send {0} to {1}", "{1} erhält {0}").unwrap();
         assert_eq!(
@@ -751,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    fn contextual_captions_and_help_cover_all_languages() {
+    fn contextual_captions_cover_all_languages() {
         let mut keys = std::collections::HashSet::new();
         for row in include_str!("../../../../locales/reader-overrides.tsv").lines() {
             let (app, caption) = row.split_once('\t').unwrap();
@@ -759,29 +900,6 @@ mod tests {
             assert!(keys.insert((app, key)), "duplicate {app}: {key}");
             assert_eq!(caption.split('\t').count(), Language::all().count());
             assert!(caption.split('\t').all(|word| !word.trim().is_empty()));
-        }
-        for help in [
-            include_str!("../../../../apps/backgammon/src/help.tsv"),
-            include_str!("../../../../apps/crossword/src/help.tsv"),
-            include_str!("../../../../apps/grimoire/src/help.tsv"),
-            include_str!("../../../../apps/sudoku/src/help.tsv"),
-        ] {
-            assert!(!help.is_empty());
-            for paragraph in help.lines() {
-                let (source, words) = paragraph.split_once('\t').unwrap();
-                assert_eq!(words.split('\t').count(), Language::all().count() - 1);
-                for localized in words.split('\t') {
-                    assert!(!localized.trim().is_empty());
-                    assert_ne!(source, localized);
-                    for marker in ["{0}", "{1}", "{2}", "{3}", "{4}", "{5}"] {
-                        assert_eq!(
-                            source.matches(marker).count(),
-                            localized.matches(marker).count(),
-                            "{marker}: {source}"
-                        );
-                    }
-                }
-            }
         }
     }
 }

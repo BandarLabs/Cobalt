@@ -2888,7 +2888,7 @@ fn show_battery_empty(display: &DisplaySession, whole_screen: Rect) -> Result<()
     let metrics = metrics_for(&Screen::new(0, Vec::new()));
     let language = startup_language();
     let mut screen = kobod::battery::empty_screen(&metrics);
-    kobod::language::translate(language, &mut screen, "@shell");
+    kobod::language::translate(language, &mut screen, "@shell", None);
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
@@ -3091,7 +3091,7 @@ fn ask_consent(
 ) -> crate::consent::Decision {
     let language = startup_language();
     let mut screen = consent_screen(notice);
-    kobod::language::translate(language, &mut screen, "@shell");
+    kobod::language::translate(language, &mut screen, "@shell", None);
     let chrome = Chrome::with_back(false)
         .with_language(language)
         .with_appearance(appearance_of(display))
@@ -3212,7 +3212,7 @@ fn calibration_surface(
     });
     let language = startup_language();
     let mut screen = Screen::new(0, nodes);
-    kobod::language::translate(language, &mut screen, "@shell");
+    kobod::language::translate(language, &mut screen, "@shell", None);
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
@@ -3512,6 +3512,9 @@ struct Hosted {
     /// applications are removed from the middle when they end.
     id: u64,
     name: String,
+    /// The translations found in its program. See
+    /// [`kobo_ui::language::carried`].
+    words: Option<Arc<str>>,
     protocol: u8,
     path: PathBuf,
     /// Root-owned filesystem visible to this application on the device.
@@ -10095,7 +10098,7 @@ fn switch_to(
 /// the same screen it was drawn from or it is laid out against a fiction.
 fn shown_screen(app: &Hosted, screen: Screen, chrome: &Chrome) -> Screen {
     let mut shown = kobo_ui::ensure_way_back_revealed(screen, chrome, &app.name, app.top_bar);
-    kobod::language::translate(chrome.language, &mut shown, &app.name);
+    kobod::language::translate(chrome.language, &mut shown, &app.name, app.words.as_ref());
     shown
 }
 
@@ -10222,7 +10225,7 @@ fn switcher_page(
         |index| (apps[index].orientation, apps[index].landscape_turn),
     );
     let mut screen = open.screen(&crate::device_metrics().oriented(orientation));
-    kobod::language::translate(status.language, &mut screen, "@shell");
+    kobod::language::translate(status.language, &mut screen, "@shell", None);
     let chrome = Chrome::for_screen(&screen, true, Some(status.get().clone()))
         .with_language(status.language)
         .with_appearance(appearance_of(display))
@@ -10914,6 +10917,12 @@ fn start_application(
     let identity_slot =
         identity_slot_for(apps.iter().filter_map(|app| app.identity_slot), *next_id);
     let launch = AppLaunch::prepare(path, verified.as_deref(), *next_id, identity_slot)?;
+    // Only a Store app brings its own words. The rest are part of this release,
+    // and so are theirs.
+    let words = verified
+        .as_deref()
+        .and_then(kobo_ui::language::carried::find)
+        .map(Arc::from);
     // The jail has its own copy now. Several megabytes for a large
     // application, and held until it had said hello they were held at the
     // very moment it was reading itself into memory.
@@ -11131,6 +11140,7 @@ fn start_application(
         listening: false,
         watching_hold: false,
         label,
+        words,
         preview: None,
         redrawn: false,
     });

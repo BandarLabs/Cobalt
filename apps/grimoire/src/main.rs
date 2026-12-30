@@ -486,10 +486,7 @@ impl Grimoire {
     /// claimed. A reference that overstates its own contents sends somebody
     /// looking through filters for a spell that was never in the file.
     fn about(&self, s: ScreenBuilder, context: &Context) -> Screen {
-        let pages = context.paginate(
-            &kobo_sdk::language::help(&self.about_text(), include_str!("help.tsv")),
-            true,
-        );
+        let pages = context.paginate(&kobo_sdk::language::say(&self.about_text()), true);
         let page = self.detail_page.min(pages.len().saturating_sub(1));
         let mut s = s;
         for paragraph in pages.get(page).into_iter().flatten() {
@@ -1697,10 +1694,7 @@ impl KoboApp for Grimoire {
             match self.view {
                 View::About => {
                     let last = c
-                        .paginate(
-                            &kobo_sdk::language::help(&self.about_text(), include_str!("help.tsv")),
-                            true,
-                        )
+                        .paginate(&kobo_sdk::language::say(&self.about_text()), true)
                         .len()
                         .saturating_sub(1);
                     self.detail_page = (self.detail_page + 1).min(last);
@@ -1891,6 +1885,7 @@ impl KoboApp for Grimoire {
     }
 }
 fn main() -> ExitCode {
+    kobo_sdk::language::carry(kobo_sdk::words!("../words.tsv"));
     kobo_sdk::run("grimoire", Grimoire::default()).map_or_else(
         |e| {
             eprintln!("grimoire: {e}");

@@ -1951,6 +1951,7 @@ fn base64(bytes: &[u8]) -> String {
     text
 }
 fn main() -> ExitCode {
+    kobo_sdk::language::carry(kobo_sdk::words!("../words.tsv"));
     kobo_sdk::run("paperterm", Paperterm::default()).map_or_else(
         |error| {
             eprintln!("paperterm: {error}");

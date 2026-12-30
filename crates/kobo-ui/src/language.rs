@@ -1,6 +1,8 @@
 //! The language chooser is part of the platform, including when offline.
 //! Keep the identifiers and native names in the same order across clients.
 
+pub mod carried;
+
 /// Language preferences belong to the reader, independent of any book.
 pub const KEY: &str = "interface-language";
 pub const VARIABLE: &str = "COBALT_LANGUAGE";

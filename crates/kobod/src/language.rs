@@ -52,16 +52,33 @@ pub fn shell_message(language: Language, text: &mut String) {
 
 /// Translate the temporary display copy. The app and the retained screen keep
 /// their original values, so returning to an app after a language change is safe.
-pub fn translate(language: Language, screen: &mut kobo_ui::Screen, app: &str) {
+///
+/// `brought` is the table the app carries in its program, if it carries one.
+/// See [`kobo_ui::language::carried`].
+pub fn translate(
+    language: Language,
+    screen: &mut kobo_ui::Screen,
+    app: &str,
+    brought: Option<&std::sync::Arc<str>>,
+) {
     if language == Language::default()
         || screen.id == kobo_ui::ActionId::from_name("cobalt-language").0
     {
         return;
     }
     let keyboard = screen.id == kobo_ui::ActionId::from_name("cobalt.keyboard").0;
-    let words = Captions {
-        catalog: Catalog::for_language(language),
-        app: if keyboard { "@shell" } else { app },
+    let own = Catalog::for_app(language, app, brought);
+    let words = if keyboard {
+        // The keys belong to the shell, whoever asked for them.
+        Captions {
+            catalog: Catalog::for_language(language),
+            app: "@shell",
+        }
+    } else {
+        let Some(catalog) = own.clone() else {
+            return;
+        };
+        Captions { catalog, app }
     };
     if let Some(bar) = &mut screen.top_bar {
         if keyboard {
@@ -93,7 +110,9 @@ pub fn translate(language: Language, screen: &mut kobo_ui::Screen, app: &str) {
         for node in &mut screen.nodes {
             match node {
                 kobo_ui::Node::Heading { text, .. } | kobo_ui::Node::Secondary { text, .. } => {
-                    words.catalog.replace(text, app, true);
+                    if let Some(own) = &own {
+                        own.replace(text, app, true);
+                    }
                 }
                 kobo_ui::Node::Text { .. } => {}
                 _ => words.nodes(std::slice::from_mut(node), false, false),
@@ -115,7 +134,7 @@ pub fn translate(language: Language, screen: &mut kobo_ui::Screen, app: &str) {
 }
 
 struct Captions<'a> {
-    catalog: std::sync::Arc<Catalog>,
+    catalog: Catalog,
     app: &'a str,
 }
 
@@ -543,9 +562,9 @@ mod tests {
         screen.id = kobo_ui::ActionId::from_name("settings").0;
         let source = screen.clone();
         let german = Language::find("de").unwrap();
-        translate(german, &mut screen, "books");
+        translate(german, &mut screen, "books", None);
         assert_eq!(source, screen);
-        translate(german, &mut screen, "settings");
+        translate(german, &mut screen, "settings", None);
         assert!(matches!(&screen.nodes[0],Node::Secondary{text,..} if text=="Sprache"));
     }
     #[test]
@@ -560,7 +579,7 @@ mod tests {
                     summary: summary.into(),
                 }],
             );
-            translate(Language::find("pt-PT").unwrap(), &mut screen, app);
+            translate(Language::find("pt-PT").unwrap(), &mut screen, app, None);
             match screen.nodes.remove(0) {
                 Node::Splash { summary, .. } => summary,
                 _ => unreachable!(),
@@ -609,7 +628,7 @@ mod tests {
                     )],
                 }],
             );
-            translate(language, &mut screen, app);
+            translate(language, &mut screen, app, None);
             match screen.nodes.remove(0) {
                 Node::Rows { mut rows, .. } => rows.remove(0).summary,
                 _ => unreachable!(),
@@ -690,7 +709,7 @@ mod tests {
                 turn(2, kobo_ui::QuoteRole::Body, "You"),
             ],
         );
-        translate(Language::find("pt-PT").unwrap(), &mut screen, "chat");
+        translate(Language::find("pt-PT").unwrap(), &mut screen, "chat", None);
         let said = |node: &Node| match node {
             Node::Quote { text, .. } => text.clone(),
             _ => unreachable!(),
@@ -801,7 +820,7 @@ mod tests {
                         cells,
                     }],
                 );
-                translate(language, &mut screen, app);
+                translate(language, &mut screen, app, None);
                 let chrome = Chrome::for_screen(&screen, false, None).with_language(language);
                 let layout = screen.layout_with(&DisplayMetrics::default(), &chrome);
                 let has = |kind: fn(&LayoutKind) -> bool| {
@@ -825,6 +844,114 @@ mod tests {
                     kind,
                     LayoutKind::Cell(ActionId(101), _, _)
                 )));
+            }
+        }
+    }
+
+    const TABLE: &str = "en\tde\nSow {0}\t{0} säen\nSeeds\tSamen\nSave\tAufheben\n";
+
+    /// What a button and a line of text from `app` say in `tag`.
+    fn said(app: &str, tag: &str, table: Option<&str>, words: [&str; 2]) -> [String; 2] {
+        let [button, line] = words.map(str::to_owned);
+        let mut screen = Screen::new(
+            1,
+            vec![
+                Node::Button {
+                    id: NodeId(1),
+                    action: kobo_ui::ActionId(1),
+                    label: button,
+                    state: kobo_ui::ControlState::Enabled,
+                    emphasis: kobo_ui::Emphasis::default(),
+                },
+                Node::Secondary {
+                    id: NodeId(2),
+                    text: line,
+                },
+            ],
+        );
+        let table = table.map(std::sync::Arc::from);
+        let language = Language::find(tag).unwrap();
+        translate(language, &mut screen, app, table.as_ref());
+        match <[Node; 2]>::try_from(screen.nodes) {
+            Ok([Node::Button { label, .. }, Node::Secondary { text, .. }]) => [label, text],
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn an_app_is_shown_in_the_words_it_brings() {
+        let table = Some(TABLE);
+        assert_eq!(
+            said("garden", "de", table, ["Seeds", "Sow Beans"]),
+            ["Samen", "Beans säen"]
+        );
+        // Its own word for a button stands before the one every app shares,
+        // and a shared one it did not translate is still there for it.
+        assert_eq!(
+            said("garden", "de", table, ["Save", "Unknown"]),
+            ["Aufheben", "Unknown"]
+        );
+        let cancel = said("garden", "de", table, ["Cancel", "Seeds"]);
+        assert_eq!(cancel, ["Abbrechen", "Samen"]);
+    }
+
+    #[test]
+    fn an_app_without_the_language_is_in_english_throughout() {
+        let words = ["Cancel", "Seeds"];
+        for tag in ["fr", "tr"] {
+            assert_eq!(said("garden", tag, Some(TABLE), words), words);
+        }
+        for table in [None, Some("en\n")] {
+            assert_eq!(said("garden", "de", table, words), words);
+        }
+    }
+
+    #[test]
+    fn an_app_published_before_it_could_bring_words_keeps_its_translations() {
+        let words = ["New game", "Paused"];
+        let earlier = said("sudoku", "de", None, words);
+        assert_ne!(earlier[0], words[0]);
+        // A later version that brings one language does not lose the others.
+        assert_eq!(said("sudoku", "de", Some("en\tfr\n"), words), earlier);
+        assert_eq!(said("sudoku", "de", Some(TABLE), words), earlier);
+    }
+
+    #[test]
+    fn the_tables_the_apps_bring_say_what_their_earlier_versions_said() {
+        for (app, table) in [
+            (
+                "backgammon",
+                include_str!("../../../apps/backgammon/words.tsv"),
+            ),
+            (
+                "crossword",
+                include_str!("../../../apps/crossword/words.tsv"),
+            ),
+            ("grimoire", include_str!("../../../apps/grimoire/words.tsv")),
+            (
+                "paperterm",
+                include_str!("../../../apps/paperterm/words.tsv"),
+            ),
+            ("sudoku", include_str!("../../../apps/sudoku/words.tsv")),
+        ] {
+            for language in Language::all().skip(1) {
+                let tag = language.tag();
+                for row in table.lines().skip(1) {
+                    let key = row.split('\t').next().unwrap();
+                    let mut line = key.to_owned();
+                    for (slot, value) in ["3", "4", "5", "6", "2", "1"].iter().enumerate() {
+                        line = line
+                            .replace(&format!("{{{slot}}}"), value)
+                            .replace(&format!("{{#{slot}}}"), value);
+                    }
+                    let earlier = said(app, tag, None, [&line, &line]);
+                    let now = said(app, tag, Some(table), [&line, &line]);
+                    // The rules of a game were only ever in the app itself.
+                    if earlier[1] != line {
+                        assert_eq!(now, earlier, "{app}, {tag}: {line}");
+                    }
+                    assert!(!now[1].contains('{'), "{app}, {tag}: {}", now[1]);
+                }
             }
         }
     }

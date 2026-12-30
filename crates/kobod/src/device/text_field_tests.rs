@@ -34,6 +34,7 @@ pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, Pat
         id: 1,
         protocol: kobo_protocol::TEXT_ENTRY_VERSION,
         name: name.into(),
+        words: None,
         path: root.join(name),
         jail: None,
         identity_slot: None,

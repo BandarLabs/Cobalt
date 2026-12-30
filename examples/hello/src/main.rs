@@ -85,6 +85,9 @@ impl KoboApp for Hello {
 }
 
 fn main() -> ExitCode {
+    // Other languages are columns in words.tsv, beside this program's own
+    // Cargo.toml. With only English there, the application is in English.
+    kobo_sdk::language::carry(kobo_sdk::words!("../words.tsv"));
     match kobo_sdk::run("hello", Hello::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

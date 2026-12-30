@@ -1,10 +1,66 @@
 //! Shared first-run and Settings picker. A selection previews the wording.
 //! The owner can back out before saving. Only the host confirms persistence.
 use crate::{action_id, ActionId, Context, Screen, ScreenBuilder, StoreResult};
-pub use kobo_ui::language::{Language, FIRST_RUN, KEY, VARIABLE};
+pub use kobo_ui::language::{carried, Language, FIRST_RUN, KEY, VARIABLE};
+use std::sync::OnceLock;
+
+/// The application's own translations, once [`carry`] has been told of them.
+static CARRIED: OnceLock<&'static str> = OnceLock::new();
+
+/// Puts a table of translations into the program and hands it back as text.
+///
+/// The path is taken from the file that says it, as with `include_str!`. The
+/// first line of the table names its languages, starting with `en`; every
+/// other line is one message in each of them, with tabs between.
+///
+/// ```ignore
+/// fn main() {
+///     kobo_sdk::language::carry(kobo_sdk::words!("../words.tsv"));
+///     let _ = kobo_sdk::run("example", Example::default());
+/// }
+/// ```
+#[macro_export]
+macro_rules! words {
+    ($file:literal) => {{
+        #[used]
+        static WORDS: $crate::language::carried::Carried<{ include_bytes!($file).len() }> =
+            $crate::language::carried::Carried::new(include_bytes!($file));
+        WORDS.table()
+    }};
+}
+
+/// Names the translations this application brings, before it runs.
+///
+/// The runtime finds them in the program and puts what the application draws
+/// into the language of the reader, so nothing else is needed for a screen.
+/// An application that brings none is shown in English, whatever the reader is
+/// set to, and so is one whose table lacks that language.
+pub fn carry(words: &'static str) {
+    let _ = CARRIED.set(words);
+}
+
+/// A message in the language of the reader, for the few places the runtime
+/// cannot reach: text the application paints into a picture, or breaks into
+/// pages itself. Paragraphs are looked up one by one, and a message the table
+/// lacks comes back as it was. `{0}` stands for a number here.
+#[must_use]
+pub fn say(text: &str) -> String {
+    let tag = std::env::var(VARIABLE).unwrap_or_default();
+    CARRIED
+        .get()
+        .zip(Language::find(&tag).filter(|language| *language != Language::ENGLISH))
+        .and_then(|(table, language)| Some((table, carried::column(table, language)?)))
+        .map_or_else(
+            || text.to_owned(),
+            |(table, column)| localize_paragraphs(text, table, column),
+        )
+}
 
 /// Localize built-in help before line wrapping and pagination. Each app embeds
 /// only its own paragraphs. Numeric arguments come from the app, never a book.
+///
+/// For the applications that belong to Cobalt itself. One from the Store
+/// brings its translations with [`carry`] and asks [`say`].
 #[must_use]
 pub fn help(text: &str, table: &str) -> String {
     let tag = std::env::var(VARIABLE).unwrap_or_default();
@@ -21,10 +77,10 @@ fn localize_paragraphs(text: &str, table: &str, column: usize) -> String {
             table
                 .lines()
                 .find_map(|line| {
-                    let key = line.split_once('\t')?.0;
+                    let key = line.split_once('\t')?.0.replace("{#", "{");
                     let mut rendered = line.split('\t').nth(column)?.to_owned();
                     let mut rest = paragraph;
-                    let mut pattern = key;
+                    let mut pattern = key.as_str();
                     for slot in ["{0}", "{1}", "{2}", "{3}", "{4}", "{5}"] {
                         let Some((prefix, tail)) = pattern.split_once(slot) else {
                             break;
@@ -229,8 +285,18 @@ mod tests {
     }
 
     #[test]
+    fn the_runtime_finds_the_words_in_a_program_that_carries_them() {
+        // This test is such a program, built and linked like any other.
+        super::carry(crate::words!("../../../apps/sudoku/words.tsv"));
+        let carried = super::CARRIED.get().copied();
+        assert!(carried.is_some_and(|table| table.starts_with("en\t")));
+        let program = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert_eq!(super::carried::find(&program), carried);
+    }
+
+    #[test]
     fn help_translates_complete_paragraphs_before_pagination() {
-        let table = "Open\tObre\n{0} of {1}\t{1} / {0}";
+        let table = "Open\tObre\n{#0} of {#1}\t{1} / {0}";
         let text = "Open\n\n3 of 8\n\nNone of them\n\nA book called Open";
         assert_eq!(
             super::localize_paragraphs(text, table, 1),

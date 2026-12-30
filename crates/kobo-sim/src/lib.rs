@@ -686,6 +686,8 @@ pub struct AppServer {
     socket_path: PathBuf,
     socket_identity: channel::SocketIdentity,
     manifest: Option<kobo_catalog::App>,
+    /// The translations in the one program this server previews.
+    words: Option<Arc<str>>,
     capture_source: CaptureSource,
     time: clock::Time,
     runtime_navigation: bool,
@@ -747,6 +749,7 @@ impl AppServer {
             socket_path,
             socket_identity: identity,
             manifest: None,
+            words: None,
             capture_source: CaptureSource::default(),
             time,
             runtime_navigation: false,
@@ -761,6 +764,16 @@ impl AppServer {
     pub fn with_runtime_navigation(mut self) -> Self {
         self.runtime_navigation = true;
         self
+    }
+
+    /// Shows the application in the words its own program carries, as the
+    /// reader does.
+    ///
+    /// # Errors
+    /// Returns an error when the program cannot be read.
+    pub fn with_program(mut self, program: &Path) -> io::Result<Self> {
+        self.words = carried_words(program)?;
+        Ok(self)
     }
 
     /// Uses the local publishing manifest, including its capability declaration.
@@ -907,6 +920,7 @@ impl AppServer {
             matches!(std::env::var("KOBO_MAGNET").as_deref(), Ok("1" | "present"));
         initial.observe_hardware();
         initial.app_name.clone_from(&name);
+        initial.words.clone_from(&self.words);
         // A simulator session may opt into the same offline labels as the reader.
         initial.language = std::env::var(kobo_ui::language::VARIABLE)
             .ok()
@@ -1238,6 +1252,8 @@ struct AppState {
     /// Whether an auto-hiding top bar is currently showing.
     top_bar: kobo_ui::TopBarState,
     app_name: String,
+    /// The translations found in its program, as the reader finds them.
+    words: Option<Arc<str>>,
     language: kobo_ui::language::Language,
     capture_source: CaptureSource,
     time: clock::Time,
@@ -1401,6 +1417,7 @@ impl AppState {
             drawn_screen: Screen::new(0, Vec::new()),
             top_bar: kobo_ui::TopBarState::Hidden,
             app_name: "app".into(),
+            words: None,
             language: kobo_ui::language::Language::default(),
             capture_source: CaptureSource::default(),
             time,
@@ -2121,7 +2138,7 @@ impl AppState {
         } else {
             &self.app_name
         };
-        kobod::language::translate(self.language, &mut self.screen, name);
+        kobod::language::translate(self.language, &mut self.screen, name, self.words.as_ref());
     }
 
     /// Draws the text field again, or the application's screen once it
@@ -5583,6 +5600,11 @@ fn numeric_offset_minutes(text: &str) -> Option<i16> {
     let minutes = digits[2..].parse::<i16>().ok()?;
     let total = sign * (hours * 60 + minutes);
     (-840..=840).contains(&total).then_some(total)
+}
+
+fn carried_words(program: &Path) -> io::Result<Option<Arc<str>>> {
+    let program = std::fs::read(program)?;
+    Ok(kobo_ui::language::carried::find(&program).map(Arc::from))
 }
 
 fn valid_app_name(name: &str) -> bool {
