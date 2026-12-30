@@ -262,6 +262,31 @@ pub fn can_be(dom: &Dom, n: NodeId, s: State) -> bool {
     }
 }
 
+/// Whether what is in a control may have a say in a state.
+pub fn is_of_controls(s: State) -> bool {
+    use State::{
+        Active, Buffering, Focus, FocusVisible, FocusWithin, Fullscreen, HasSlotted, Hover, Modal,
+        Muted, Paused, PictureInPicture, Playing, PopoverOpen, Seeking, Stalled, Target,
+        TargetAfter, TargetBefore, TargetCurrent, VolumeLocked,
+    };
+    let by_people = matches!(s, Active | Focus | FocusVisible | FocusWithin | Hover);
+    let by_media = matches!(s, Buffering | Muted | Paused | Playing | Seeking | Stalled);
+    let is_other = matches!(
+        s,
+        Fullscreen
+            | HasSlotted
+            | Modal
+            | PictureInPicture
+            | PopoverOpen
+            | Target
+            | TargetAfter
+            | TargetBefore
+            | TargetCurrent
+            | VolumeLocked
+    );
+    !(by_people || by_media || is_other)
+}
+
 /// What the attributes and the tree say about a state.
 fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
     let html = |local: &LocalName| dom.is_html(n, local);

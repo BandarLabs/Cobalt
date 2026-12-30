@@ -187,6 +187,8 @@ pub struct Styles {
     lots: std::hash::RandomState,
     /// The tree, the states, the sheets and the window these are for.
     pub(super) of: (u64, u64, u64, u32, u32),
+    /// [`Page::ticks`] at that time.
+    pub(super) ticks: [u64; 2],
     /// See [`sheets::Sheets::whole`].
     pub(super) whole: u64,
     /// The rules of each document and shadow tree.

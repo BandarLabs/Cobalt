@@ -317,7 +317,7 @@ fn choose_only(p: &mut Page, select: NodeId, option: Option<NodeId>) {
 }
 /// The tree is as it was, but questions about it have new answers.
 fn moved(p: &mut Page, select: NodeId, chosen: Option<NodeId>) {
-    p.dom.version += 1;
+    crate::forms::turned(p);
     let version = p.dom.version;
     if let Some(m) = p.part::<Choices>().menus.get_mut(&select) {
         m.version = version;
@@ -332,7 +332,7 @@ fn set_selected(p: &mut Page, option: NodeId, on: bool) {
     };
     let Some(select) = select_of(&p.dom, option) else {
         p.part::<Choices>().options.insert(option, new);
-        p.dom.version += 1;
+        crate::forms::turned(p);
         return;
     };
     if is_multiple(&p.dom, select) {
@@ -350,7 +350,7 @@ fn set_selected(p: &mut Page, option: NodeId, on: bool) {
 /// Takes a `select` as if it had never been asked about.
 fn start_over(p: &mut Page, select: NodeId) {
     p.part::<Choices>().menus.remove(&select);
-    p.dom.version += 1;
+    crate::forms::turned(p);
     crate::boxes::refilled(p, select);
 }
 /// What a person does to an option: chooses it, or switches it in a list of
@@ -418,7 +418,7 @@ pub fn kind_changed(p: &mut Page, select: NodeId, one_now: bool) {
     if !known && !one_now {
         return;
     }
-    p.dom.version += 1;
+    crate::forms::turned(p);
     if is_multiple(&p.dom, select) {
         return;
     }
