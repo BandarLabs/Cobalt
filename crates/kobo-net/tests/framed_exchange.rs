@@ -536,8 +536,8 @@ fn a_request_that_asks_how_it_went_is_told_of_the_connection_only_if_it_opened_o
         let told = Exchanged::told(&answer, sent).unwrap();
         assert_eq!(told.line.is_some(), is_first);
         assert_eq!(told.early.is_some(), is_first);
-        // The test server has no name that was looked up.
-        assert_eq!((told.named, told.packed), (None, None));
+        assert_eq!(told.named.is_some(), is_first);
+        assert_eq!(told.packed, None);
         assert_eq!(told.speaks, Some("http/1.1"));
         let (asked, first) = (told.asked.unwrap(), told.first.unwrap());
         let last = told.last.unwrap();

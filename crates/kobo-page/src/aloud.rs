@@ -823,8 +823,8 @@ mod tests {
     #[test]
     fn a_label_that_names_a_host_is_that_of_the_element_inside() {
         is(
-            "<b id=h><template shadowrootmode=open shadowrootreferencetarget=x>no \
-             <i id=x>yes</i></template></b><button ask aria-labelledby=h>Go</button>",
+            "<span id=h><template shadowrootmode=open shadowrootreferencetarget=x>no \
+             <i id=x>yes</i></template></span><button ask aria-labelledby=h>Go</button>",
             "button",
             "yes",
         );

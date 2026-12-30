@@ -2614,8 +2614,12 @@ fn connect_socket(
 ) -> Result<(TcpStream, way::Connected), TaskError> {
     let began = Cell::new(Instant::now());
     let deadline = began.get() + CONNECT_TIMEOUT;
+    let bare = address.host.trim_start_matches('[').trim_end_matches(']');
+    let is_name = bare.parse::<IpAddr>().is_err();
     let opened = |named: Option<Instant>, from: Instant| {
         let now = Instant::now();
+        // What is an address already is not looked up.
+        let named = named.filter(|_| is_name);
         way::Connected {
             named: named.map(|named| (named, from)),
             from,
