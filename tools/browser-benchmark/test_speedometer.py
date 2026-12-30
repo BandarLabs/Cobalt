@@ -57,6 +57,20 @@ class PairedTests(unittest.TestCase):
         self.assertIn('Target 64.00', paired.report([fast]))
         self.assertIn('Target 48.00', paired.report([self.run_folder(), fast]))
 
+    def test_linux_target_uses_recorded_platform(self):
+        linux = self.run_folder(change=lambda r: r.update(platform='linux'))
+        self.assertIn('Target 32.00 (80% of Chrome on Linux)', paired.report([linux]))
+        mac = self.run_folder(2, change=lambda r: r.update(platform='darwin'))
+        self.assertIn('Target 40.00', paired.report([mac]))
+        with self.assertRaisesRegex(ValueError, 'platform'):
+            paired.report([linux, mac])
+
+    def test_chrome_and_smalt_must_share_platform(self):
+        def tag(row):
+            row['platform'] = 'linux' if row['engine'] == 'C' else 'darwin'
+        with self.assertRaisesRegex(ValueError, 'mixed platforms'):
+            paired.report([self.run_folder(change=tag)])
+
     def test_reject_mixed_runs_and_repeated_launches(self):
         original = self.run_folder()
         for other in [self.run_folder(), self.run_folder(2, order='ABBABAAB'),

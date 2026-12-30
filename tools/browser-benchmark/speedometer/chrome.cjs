@@ -19,7 +19,10 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
     assert(['timing', 'audit', 'tooltip'].includes(mode));
     const untimed = mode !== 'timing';
     const rounds = mode === 'timing' ? 3 : 1;
-    const browser = await chromium.launch({channel:'chrome', headless:true, chromiumSandbox:true});
+    const executable = process.env.CHROME_BIN
+        ? {executablePath:process.env.CHROME_BIN}
+        : {channel:'chrome'};
+    const browser = await chromium.launch({...executable, headless:true, chromiumSandbox:true});
     try {
         const ctx = await browser.newContext({viewport:{width:1280,height:900},deviceScaleFactor:2,serviceWorkers:'block'});
         const page = await ctx.newPage();
@@ -47,7 +50,7 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
             return title.startsWith('RESULT ') && title;
         }, null, {timeout:90000});
         const result = JSON.parse((await captured.jsonValue()).slice(7));
-        const row = {date,engine:browser.version(),manifest:hash(manifest),mode,rounds,absent:[...absent],errors,result};
+        const row = {date,platform:process.platform,engine:browser.version(),manifest:hash(manifest),mode,rounds,absent:[...absent],errors,result};
         if (mode === 'timing') row.score=result.reduce((s,r) => s+r.score,0)/rounds;
         if (untimed) row.tooltip = audit.tooltipReport(result, row.manifest);
         console.log(JSON.stringify(row));

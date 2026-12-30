@@ -11,14 +11,14 @@ import assert from 'node:assert/strict';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const [binary, mode = 'timing', count = '3'] = process.argv.slice(2);
-assert(binary && existsSync(binary), 'node run.mjs ENGINE [timing|audit|tooltip|style] [iterations]');
-assert(['timing', 'audit', 'tooltip', 'style'].includes(mode));
+assert(binary && existsSync(binary), 'node run.mjs ENGINE [timing|audit|tooltip|style|invalidation] [iterations]');
+assert(['timing', 'audit', 'tooltip', 'style', 'invalidation'].includes(mode));
 const rounds = mode === 'timing' ? Number(count) : 1;
 assert(Number.isInteger(rounds) && rounds > 0);
 const read = file => readFileSync(join(dir, file), 'utf8');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const manifest = read('manifest.json');
-const meta = { date: new Date(), mode, rounds, engine: hash(readFileSync(binary)), manifest: hash(manifest) };
+const meta = { date: new Date(), platform: process.platform, mode, rounds, engine: hash(readFileSync(binary)), manifest: hash(manifest) };
 meta.driver = hash(['run.mjs', 'messages.mjs', 'report.js'].map(read).join('\0'));
 meta.pipe = { bytes: 0, messages: 0, decodedBytes: 0 };
 const untimed = mode === 'audit' || mode === 'tooltip';
@@ -32,10 +32,11 @@ for (const [url, [sha, mime]] of Object.entries(JSON.parse(manifest))) {
 }
 
 const home = 'https://browserbench.org/Speedometer3.1/';
-const url = mode === 'style' ? 'https://example.test/' :
+const local = mode === 'style' || mode === 'invalidation';
+const url = local ? 'https://example.test/' :
     home + '?iterationCount=' + rounds + '&startAutomatically=true' + (mode === 'tooltip' ? '&suite=Charts-chartjs' : '');
 const hook = '<script>' + (untimed ? read('audit.js') : '') + read('report.js') + '</script>';
-const html = mode === 'style' ? read('style.html') : files.get(home)[0].toString().replace('</body>',hook+'</body>');
+const html = local ? read(mode+'.html') : files.get(home)[0].toString().replace('</body>',hook+'</body>');
 const page = spawn(resolve(binary), ['page','3'], {stdio:['pipe','pipe','ignore','pipe'], env:{}});
 const gpu = spawn(resolve(binary), ['gpu'], {stdio:[page.stdio[3],page.stdio[3],'ignore']});
 let failure, result, lastStats;
@@ -68,7 +69,7 @@ function receive(msg) {
         const [id,,request] = args;
         // The synthetic page has no icon. Its optional browser request can
         // race the final title update. Never relax the Speedometer manifest.
-        if (mode === 'style' && request === 'https://example.test/favicon.ico')
+        if (local && request === 'https://example.test/favicon.ico')
             return send('H', id, 204, request, Buffer.alloc(0));
         const data = files.get(request.split(/[?#]/)[0]);
         if (!data) throw Error('Resource outside manifest ' + request);

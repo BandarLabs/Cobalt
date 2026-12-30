@@ -14,7 +14,7 @@ def positive(value):
 def load(folder):
     """Verify the launch order before pairing equal indices of A and B."""
     manifests, names, dates, engines, runs = set(), set(), [], {}, {}
-    drivers = set()
+    drivers, platforms = set(), set()
     chrome = any(folder.glob('C.*.jsonl'))
     for key in 'ABC' if chrome else 'AB':
         path = folder / f'{key}.timing.jsonl'
@@ -29,6 +29,7 @@ def load(folder):
                     or stats.get('cuts') or row['mode'] != 'timing' or row['rounds'] != 3
                     or len(row['result']) != 3 or not row['engine'] or not row['manifest']):
                 raise ValueError(f'{path} failed or incomplete launch')
+            platforms.add(row.get('platform'))
             manifests.add(row['manifest'])
             if key in ('A', 'B'):
                 drivers.add(row.get('driver', 'legacy'))
@@ -54,7 +55,9 @@ def load(folder):
         raise ValueError(f'{folder} needs different builds and one manifest')
     if len(drivers) != 1:
         raise ValueError(f'{folder} mixed page drivers')
-    return (engines, manifests.pop(), names.pop(), drivers.pop()), runs
+    if len(platforms) != 1:
+        raise ValueError(f'{folder} mixed platforms')
+    return (engines, manifests.pop(), names.pop(), drivers.pop(), platforms.pop()), runs
 
 
 def spread(values):
@@ -70,9 +73,9 @@ def report(folders):
     for folder in folders:
         info, runs = load(folder)
         if identity and identity != info:
-            raise ValueError(f'{folder} changed engines, control, manifest, suites or driver')
+            raise ValueError(f'{folder} changed engines, control, manifest, suites, driver or platform')
         identity = info
-        engines, manifest, names, driver = info
+        engines, manifest, names, driver, platform = info
         stamps = {t for rows in runs.values() for t, _, _ in rows}
         if stamps & seen:
             raise ValueError(f'{folder} repeats launches')
@@ -93,9 +96,15 @@ def report(folders):
     lines.insert(0, f'Engines {engines}\nManifest {manifest}\nPage driver {driver}')
     if chrome:
         candidate, control = median(candidates), median(chrome)
-        target = max(40, 0.8 * control)
+        # Old logs have no platform. Keep their original target even if a
+        # report is regenerated on a different machine.
+        target = 0.8 * control
+        goal = '80% of Chrome on Linux'
+        if platform != 'linux':
+            target = max(40, target)
+            goal = '40 or 80% of Chrome, whichever is higher'
         lines.append(f'Timing only. B {candidate:.2f} is {100 * candidate / control:.1f}% of Chrome {control:.2f}. '
-                     f'Target {target:.2f} (40 or 80% of Chrome, whichever is higher).')
+                     f'Target {target:.2f} ({goal}).')
         lines.append('Check the interaction and tooltip audits separately.')
     lines.append('Paired changes in percent, median  MAD  [min, max]')
     lines.append('Score (higher is better)  ' + spread([r[0] for r in pairs]))
