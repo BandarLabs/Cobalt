@@ -99,6 +99,9 @@ pub struct Ui {
     pub mods: Mods,
     /// The last press: where, when, with which button, and how many in a row.
     last: Option<(NodeId, Instant, i32, i32)>,
+    /// The place in the window where that was, until the pointer is drawn away
+    /// from there while it presses.
+    last_at: Option<(f64, f64)>,
     pub scroll: (f64, f64),
     scroll_told: bool,
     size_told: bool,
@@ -143,6 +146,7 @@ impl Default for Ui {
             next_pointer: 2,
             mods: Mods::default(),
             last: None,
+            last_at: None,
             scroll: (0.0, 0.0),
             scroll_told: true,
             size_told: true,
@@ -862,6 +866,11 @@ pub fn pointer_move(vm: &mut Vm, id: i32, under: Option<NodeId>, at: (f64, f64))
     ui.last = ui
         .last
         .filter(|l| kind != PointerKind::Mouse || Some(l.0) == under);
+    if down {
+        // What is drawn over the page is no click that another could follow.
+        let is_near = |a: &(f64, f64)| (place.0 - a.0).hypot(place.1 - a.1) <= crate::mouse::SHAKES;
+        ui.last_at = ui.last_at.filter(is_near);
+    }
     let Some(p) = find(vm, id) else { return Ok(()) };
     let (quiet, s) = (p.quiet, Shot::of(p));
     if let (Some(n), false) = (target, quiet) {
@@ -983,18 +992,23 @@ fn bit(button: i32) -> u16 {
     }
 }
 /// Which click in a row a press on `n` is.
-fn count_press(vm: &mut Vm, n: NodeId, button: i32) -> i32 {
+fn count_press(vm: &mut Vm, id: i32, n: NodeId, button: i32) -> i32 {
     let now = page(vm).tasks.now();
+    let place = find(vm, id).map(|p| p.place);
     let ui = ui(vm);
     let count = match ui.last {
         Some((at, when, which, count))
-            if at == n && which == button && now.saturating_duration_since(when) < DOUBLE =>
+            if at == n
+                && which == button
+                && ui.last_at.is_some()
+                && now.saturating_duration_since(when) < DOUBLE =>
         {
             count + 1
         }
         _ => 1,
     };
     ui.last = Some((n, now, button, count));
+    ui.last_at = place;
     count
 }
 
@@ -1083,7 +1097,7 @@ pub fn pointer_down(vm: &mut Vm, id: i32, button: i32) -> Res<()> {
     }
     if find(vm, id).is_some_and(|p| p.quiet) {
         // Without its mouse event a press still moves the focus nowhere.
-        count_press(vm, n, button);
+        count_press(vm, id, n, button);
         return ask_for_menu(vm, id, button, n);
     }
     let by_hand = kind == PointerKind::Mouse && locked(vm, id).is_none();
@@ -1095,7 +1109,7 @@ fn mouse_down(vm: &mut Vm, id: i32, button: i32, by_hand: bool) -> Res<()> {
     let Some(n) = arrive_mouse(vm, id)? else {
         return Ok(());
     };
-    let count = count_press(vm, n, button);
+    let count = count_press(vm, id, n, button);
     let Some(p) = find(vm, id) else { return Ok(()) };
     p.pressed = Some(n);
     page(vm).states += 1;
@@ -1108,8 +1122,7 @@ fn mouse_down(vm: &mut Vm, id: i32, button: i32, by_hand: bool) -> Res<()> {
     if send(vm, &MOUSE_EVENT, "mousedown", n, s)? && connected(vm, Some(n)).is_some() {
         let hand = (by_hand && button == 0).then_some(s);
         crate::windows::in_realm_of(vm, n, |vm| {
-            let by_mouse = s.kind == Some(PointerKind::Mouse);
-            if button == 0 && crate::picker::pressed(vm, n, s.at, by_mouse)? {
+            if button == 0 && crate::picker::pressed(vm, n, s.at, by_hand)? {
                 return Ok(());
             }
             press(vm, n, hand)
@@ -1323,7 +1336,7 @@ fn finger_up(vm: &mut Vm, id: i32, captured: Option<NodeId>) -> Res<()> {
         let mut pressed = connected(vm, under);
         if quiet {
             if let Some(n) = pressed {
-                count_press(vm, n, 0);
+                count_press(vm, mouse, n, 0);
             }
         } else if let Some(n) = arrive_mouse(vm, mouse)? {
             send(vm, &MOUSE_EVENT, "mousemove", n, s)?;
