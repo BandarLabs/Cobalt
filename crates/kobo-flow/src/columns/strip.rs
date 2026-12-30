@@ -9,6 +9,7 @@
 
 use super::seats::{Row, Seat, Seats};
 use super::{Axes, Part, Run};
+use crate::gaps::moved;
 use crate::style::{Display, FlexDirection, Mode, Overflow};
 use crate::{Flow, Id, Kind};
 
@@ -254,6 +255,7 @@ struct Mark {
     again: usize,
     over: usize,
     rows: usize,
+    lanes: usize,
 }
 #[derive(Clone)]
 struct State {
@@ -282,6 +284,8 @@ struct Strip<'f> {
     /// How far the start and the end of each row was moved, for boxes with lines
     /// in their gaps.
     rows: Vec<(usize, Vec<[f32; 2]>)>,
+    /// The same of what is in each lane.
+    lanes: Vec<(usize, Vec<moved::Lane>)>,
     /// Boxes that go to the next column so that what comes after the one around
     /// them has something to stay with.
     early: Vec<Id>,
@@ -481,14 +485,25 @@ impl Flow {
             lines,
             again,
             rows,
+            lanes,
             ..
         } = strip;
         let mode = run.mode;
         let long = |r: &(usize, Vec<[f32; 2]>)| self.node(cuts[r.0].id).place.size[mode.block()];
         let was: Vec<f32> = rows.iter().map(long).collect();
+        let long = |i: usize| self.node(cuts[i].id).place.size[mode.block()];
+        let was_long: Vec<f32> = lanes.iter().map(|l| long(l.0)).collect();
         let (parts, repeated, stirred) = self.settle_strip(mode, &cuts, &lines);
         for ((i, by), was) in rows.iter().zip(was) {
             self.move_gaps(mode, &cuts[*i], by, was);
+        }
+        let is_back = mode.vertical && mode.from_right;
+        for ((i, lanes), was) in lanes.iter().zip(was_long) {
+            let long = [was, cuts[*i].size];
+            let back = if is_back { long } else { [0.0; 2] };
+            if let Some(rare) = &mut self.node_mut(cuts[*i].id).rare {
+                moved::follow_lanes(&mut rare.gaps, lanes, mode.block(), [back, long]);
+            }
         }
         Some(Strips {
             parts,
@@ -544,7 +559,6 @@ impl Flow {
     /// Takes the gaps of a box that lines are drawn in along with its rows.
     /// `was` is how long the box was.
     fn move_gaps(&mut self, mode: Mode, cut: &Cut, by: &[[f32; 2]], was: f32) {
-        use crate::gaps::moved;
         let Some(rare) = &mut self.node_mut(cut.id).rare else {
             return;
         };
@@ -657,6 +671,7 @@ impl<'f> Strip<'f> {
             again: Vec::new(),
             over: Vec::new(),
             rows: Vec::new(),
+            lanes: Vec::new(),
             early: Vec::new(),
             steps,
             deep: 0,
@@ -788,6 +803,7 @@ impl<'f> Strip<'f> {
             again: self.again.len(),
             over: self.over.len(),
             rows: self.rows.len(),
+            lanes: self.lanes.len(),
         }
     }
     fn back_to(&mut self, m: Mark) {
@@ -796,6 +812,7 @@ impl<'f> Strip<'f> {
         self.again.truncate(m.again);
         self.over.truncate(m.over);
         self.rows.truncate(m.rows);
+        self.lanes.truncate(m.lanes);
     }
     fn axes(&self, up: Option<usize>) -> Axes {
         up.map_or_else(Axes::default, |i| {
@@ -1628,7 +1645,10 @@ impl<'f> Strip<'f> {
                     flowed
                 }
                 // The gaps in each lane would have to be found anew.
-                _ if look.has_lines && self.may_move(at, n.place.size[self.block], room) => {
+                _ if look.has_lines
+                    && !look.display.is_flex()
+                    && self.may_move(at, n.place.size[self.block], room) =>
+                {
                     self.failed = true;
                     return None;
                 }
@@ -1849,6 +1869,8 @@ impl<'f> Strip<'f> {
             lanes[s.from].push(s.id);
         }
         let mut is_first = true;
+        let has_lines = self.flow.node(self.cuts[i].id).look.has_lines;
+        let mut moved = Vec::new();
         let stays = std::mem::take(&mut self.stays);
         for ids in lanes.iter().filter(|l| !l.is_empty()) {
             self.stays = stays;
@@ -1864,9 +1886,28 @@ impl<'f> Strip<'f> {
                 p.in_lane = true;
             }
             let flowed = self.sequence(Some(i), y, &kids, None, can_push)?;
+            if has_lines {
+                let l = 1 - self.block;
+                let across = ids.iter().map(|&id| {
+                    let p = &self.flow.node(id).place;
+                    [p.at[l], p.at[l] + p.size[l]]
+                });
+                let far = [f32::INFINITY, f32::NEG_INFINITY];
+                let row = |(p, by): (&Piece, &[f32; 2])| moved::Row {
+                    was: [p.from, p.to],
+                    is: [p.from + by[0], p.to + by[1]],
+                };
+                moved.push(moved::Lane {
+                    across: across.fold(far, |a, b| [a[0].min(b[0]), a[1].max(b[1])]),
+                    rows: kids.pieces.iter().zip(&flowed.by).map(row).collect(),
+                });
+            }
             if let Some(natural) = flowed.natural {
                 add(natural + flowed.after, flowed.end + flowed.after);
             }
+        }
+        if has_lines {
+            self.lanes.push((i, moved));
         }
         Some(out)
     }
