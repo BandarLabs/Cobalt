@@ -17,6 +17,9 @@ on:
       seconds:
         description: Seconds for each target, in place of the nightly time
         type: number
+      webassembly:
+        description: The branch to take WebAssembly from
+        default: desktop/browse-macos
 
 permissions:
   contents: read
@@ -165,37 +168,20 @@ jobs:
           retention-days: 30
 
   # WebAssembly is only in the browser for the Mac, whose branch never goes to
-  # beta. A run on request skips it on a branch that does not have it. The
-  # nightly run names the branch that does, and fails if it is gone from there.
+  # beta, so this one is checked out by name.
   webassembly:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'schedule' && 'desktop/browse-macos' || github.ref }}
-      - name: See whether this branch has WebAssembly
-        id: has
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ -f crates/kobo-wasm/fuzz/Cargo.toml ]; then
-            echo "wasm=true" >> "$GITHUB_OUTPUT"
-          elif [ "$EVENT" = schedule ]; then
-            echo "::error::crates/kobo-wasm/fuzz is not on desktop/browse-macos"
-            exit 1
-          else
-            echo "::notice::This branch has no WebAssembly to try"
-          fi
+          ref: ${{ inputs.webassembly || 'desktop/browse-macos' }}
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        if: steps.has.outputs.wasm
         with:
           toolchain: nightly-2026-04-11
       - name: Install cargo-fuzz
-        if: steps.has.outputs.wasm
         run: cargo "+$NIGHTLY" install cargo-fuzz --version 0.13.2 --locked
       - name: Run every WebAssembly target for a bounded time
-        if: steps.has.outputs.wasm
         working-directory: crates/kobo-wasm/fuzz
         run: |
           set -eu
