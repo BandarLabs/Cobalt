@@ -43,6 +43,15 @@ struct Wish {
     /// Of a header. An element has its own.
     nonce: String,
 }
+impl Wish {
+    /// Whether nothing has to be fetched for this one after the other. For the
+    /// page that comes next, only another address is another file: how it is
+    /// asked for is up to that page.
+    fn is_met_by(&self, old: &Wish) -> bool {
+        let is_later = self.how == How::Prefetch && old.how == How::Prefetch;
+        self == old || is_later && self.url == old.url
+    }
+}
 struct Waiting {
     n: NodeId,
     integrity: String,
@@ -112,7 +121,12 @@ pub fn link(vm: &mut Vm, n: NodeId) {
             Some(w) => part(vm).last.insert(n, w.clone()),
             None => part(vm).last.remove(&n),
         };
-        if old == wish {
+        let is_same = match (&old, &wish) {
+            (Some(old), Some(new)) => new.is_met_by(old),
+            (None, None) => true,
+            _ => false,
+        };
+        if is_same {
             return;
         }
         give_up(vm, n);
@@ -335,6 +349,10 @@ fn start(vm: &mut Vm, wish: Wish, n: Option<NodeId>) {
     request.policy = wish.policy;
     let request = page(vm).sign(request);
     if wish.how == How::Prefetch {
+        if wish.across.is_none() && crate::speculation::has(vm, &wish.url) {
+            // It lies here already, and whoever goes there is given that.
+            return later(vm, n, true);
+        }
         let id = page(vm).wire.borrow_mut().start(request);
         page(vm).wire.borrow_mut().stands_apart(id);
         part(vm).later.insert(id);
@@ -367,6 +385,15 @@ fn hold(vm: &mut Vm, more: bool) {
         crate::reader::hold_load(vm, more);
     }
 }
+/// Asks for something that nobody needs so far, be it that a link names it or
+/// the rules of [`crate::speculation`]. Its server is told so.
+pub fn ahead(url: &str) -> Request {
+    let mut request = Request::get(url);
+    request.rank = Rank::Later;
+    let why = ("Sec-Purpose".into(), "prefetch".into());
+    request.headers.push(why);
+    request
+}
 /// The very request that whatever uses the file is going to make. `None` when
 /// the page's own rules are against it.
 fn request(vm: &mut Vm, wish: &Wish, n: Option<NodeId>) -> Option<Request> {
@@ -384,11 +411,7 @@ fn request(vm: &mut Vm, wish: &Wish, n: Option<NodeId>) -> Option<Request> {
         return None;
     }
     if wish.how == How::Prefetch {
-        let mut request = Request::get(&wish.url);
-        request.rank = Rank::Later;
-        request
-            .headers
-            .push(("Sec-Purpose".into(), "prefetch".into()));
+        let mut request = ahead(&wish.url);
         if let Some(how) = across {
             request.across(how);
         }
@@ -446,7 +469,11 @@ fn module(vm: &mut Vm, wish: &Wish, n: Option<NodeId>) {
     if !may(vm, wish, n, what) {
         return later(vm, n, false);
     }
-    match crate::modules::early(vm, &wish.url, kind, &wish.integrity) {
+    let how = crate::modules::How {
+        known: crate::modules::Known::of(wish.across.as_deref()),
+        policy: wish.policy,
+    };
+    match crate::modules::early(vm, &wish.url, kind, &wish.integrity, how) {
         Some(is_good) => later(vm, n, is_good),
         None => {
             if let Some(n) = n {
@@ -526,7 +553,7 @@ fn over(vm: &mut Vm, id: u64, is_good: bool) {
     };
     for w in all {
         let mut is_good = is_good;
-        if is_good && !w.integrity.is_empty() {
+        if is_good && crate::fetch::sha::names_any(&w.integrity) {
             let file = page(vm).wire.borrow().lying_here(id);
             // Of what another site has not lent to the page it may not find out
             // what is in it, not even by guessing.

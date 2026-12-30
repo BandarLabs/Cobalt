@@ -13,34 +13,44 @@ pub struct Initial {
 /// marks around it as well, and white space before it. The second number is
 /// where that white space ends.
 fn first_letter(t: &str) -> Option<(usize, usize)> {
-    let from = t.len() - t.trim_start().len();
-    let is_mark = |c: char| {
-        !c.is_alphanumeric()
-            && (c.is_ascii_punctuation()
-                || matches!(
-                    c,
-                    '\u{a1}' | '\u{a7}' | '\u{ab}' | '\u{b6}' | '\u{b7}' | '\u{bb}' | '\u{bf}'
-                )
-                || matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}')
-                || matches!(c, '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}')
-                || matches!(c, '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}' | '\u{ff3b}'..='\u{ff65}'))
-            && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
-    };
-    let joins = |c: char| matches!(c, '\u{300}'..='\u{36f}' | '\u{fe00}'..='\u{fe0f}' | '\u{200d}');
-    let mut to = from;
+    use unicode_properties::{GeneralCategory as C, UnicodeGeneralCategory};
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let from = t.len()
+        - t.trim_start_matches(|c: char| c.is_ascii_whitespace())
+            .len();
+    let (mut to, mut at) = (from, from);
     let mut has_letter = false;
-    for c in t[from..].chars() {
-        let goes_on = match has_letter {
-            false => {
-                has_letter = !is_mark(c);
-                !c.is_whitespace()
+    for cluster in t[from..].graphemes(true) {
+        let first = cluster.chars().next()?;
+        // CSS takes adjacent punctuation along with the first typographic
+        // character. Keep its entire grapheme together. After the letter there
+        // are neither dashes nor what opens a bracket.
+        let belongs = match first.general_category() {
+            C::ClosePunctuation
+            | C::InitialPunctuation
+            | C::FinalPunctuation
+            | C::ConnectorPunctuation
+            | C::OtherPunctuation => true,
+            C::OpenPunctuation | C::DashPunctuation => !has_letter,
+            _ if has_letter => false,
+            // Spaces between the marks and the letter go with them.
+            C::SpaceSeparator if first != '\u{3000}' => to > from,
+            _ if first.is_whitespace() => false,
+            _ => {
+                has_letter = true;
+                true
             }
-            true => is_mark(c) || joins(c),
         };
-        if !goes_on {
-            break;
+        at += cluster.len();
+        let is_between = first.general_category() == C::SpaceSeparator
+            && !matches!(first, ' ' | '\u{a0}' | '\u{3000}');
+        match belongs {
+            true => to = at,
+            // These only do if another mark comes after them.
+            false if has_letter && is_between => {}
+            false => break,
         }
-        to += c.len_utf8();
     }
     (to > from).then_some((to, from))
 }
@@ -139,6 +149,32 @@ impl Work<'_> {
         }
         Some((Look::new(look), Look::new(of(&own.text.style))))
     }
+    /// The letter of a word that is set in bold, or large, is as well, where the
+    /// rule for the letter does not speak of that.
+    fn as_around(&mut self, k: cascade::Key, own: Rc<Dress>, around: Option<&Dress>) -> Rc<Dress> {
+        let Some(around) = around else { return own };
+        let names = cascade::names(self.vm, k);
+        let mut font = (*own.look.font).clone();
+        if !names.has(crate::css::props::id("font-size")) {
+            font.size = around.text.font.size;
+        }
+        if !names.has(crate::css::props::id("font-weight")) {
+            font.weight = around.text.font.weight;
+        }
+        if font == *own.look.font {
+            return own;
+        }
+        let font = Rc::new(font);
+        let of = |l: &Look| {
+            Look::new(Style {
+                font: font.clone(),
+                ..l.style.clone()
+            })
+        };
+        let mut new = (*own).clone();
+        (new.look, new.text) = (of(&own.look), of(&own.text));
+        Rc::new(new)
+    }
     fn set_apart(
         &mut self,
         d: &mut Doc,
@@ -159,6 +195,7 @@ impl Work<'_> {
         let which = cascade::pseudo(self.vm, &Rc::new(which));
         let rules = cascade::moving(self.vm, (n, which));
         let outer = self.b.rec(n)?.dress.clone()?;
+        let d_around = d.around(&self.b, up);
         let dress = look::dress(
             self.vm,
             &mut d.wardrobe,
@@ -166,9 +203,10 @@ impl Work<'_> {
             (n, which),
             Trade::Pseudo,
             &rules,
-            Some(&outer),
+            Some(d_around.as_ref().unwrap_or(&outer)),
             None,
         );
+        let dress = self.as_around((n, which), dress, d_around.as_deref());
         let sunk = self.sunk((n, which), &outer, &dress);
         let (look, inner) = sunk.unwrap_or((dress.look.clone(), dress.text.clone()));
         let had = old.made.filter(|m| m[1] == text).map(|m| m[0]);
@@ -179,7 +217,7 @@ impl Work<'_> {
             }
             None => d.add(Kind::Box, look, (n, 4)),
         };
-        let letters = dress.case.of(&letters).into_owned();
+        let letters = dress.cased(&letters, false).into_owned();
         match d.flow.kids(letter).first().copied() {
             Some(k) => {
                 d.flow.set_kind(k, Kind::Text(letters.into()));
@@ -200,6 +238,16 @@ impl Work<'_> {
     }
 }
 impl Doc {
+    /// The looks of a box that runs along lines around a first letter.
+    fn around(&self, b: &Boxes, up: Id) -> Option<Rc<Dress>> {
+        if !self.flow.look(up).display.is_inline() {
+            return None;
+        }
+        match self.of(up)? {
+            (n, 0) => b.rec(n)?.dress.clone(),
+            _ => self.made.get(&up).cloned(),
+        }
+    }
     /// The text on the first line of a block that has a letter in it, with the
     /// box it is in.
     fn first_text(&self, block: Id) -> Option<(Id, Id)> {
@@ -215,6 +263,11 @@ impl Doc {
             }
             match self.flow.kind(k) {
                 Kind::Text(t) => {
+                    // A first line with nothing on it has no letter either.
+                    let start = t.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                    if look.space.keep_breaks && t[..t.len() - start.len()].contains('\n') {
+                        return None;
+                    }
                     if !t.trim().is_empty() {
                         return Some((up, k));
                     }
@@ -264,7 +317,19 @@ mod tests {
         assert_eq!(first_letter(" \n\u{201c}Once\u{201d}"), Some((6, 2)));
         assert_eq!(first_letter("a). b"), Some((3, 0)));
         assert_eq!(first_letter("e\u{301}t"), Some((3, 0)));
+        assert_eq!(first_letter("᜵T᜵est"), Some((7, 0)));
+        assert_eq!(first_letter("A—B"), Some((1, 0)));
+        // Of the marks after it only dashes and those that open stay out.
+        assert_eq!(first_letter("A_B"), Some((2, 0)));
+        assert_eq!(first_letter("🇵🇭!abc"), Some((9, 0)));
         assert_eq!(first_letter("$5"), Some((1, 0)));
         assert_eq!(first_letter("  "), None);
+        assert_eq!(first_letter("_T_est"), Some((3, 0)));
+        assert_eq!(first_letter("\u{2013}T\u{2013}est"), Some((4, 0)));
+        assert_eq!(first_letter("T(est"), Some((1, 0)));
+        assert_eq!(first_letter("\"  Test"), Some((4, 0)));
+        assert_eq!(first_letter("\u{ab}\u{a0}T\u{a0}\u{bb}est"), Some((5, 0)));
+        assert_eq!(first_letter("T\u{2003}.est"), Some((5, 0)));
+        assert_eq!(first_letter("T.\u{2003}est"), Some((2, 0)));
     }
 }

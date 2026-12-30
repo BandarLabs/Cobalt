@@ -1,9 +1,9 @@
 //! Computed values, which are text, as the numbers a painter wants.
 
-use crate::css::color::{Around, Color as Written, Space, BLACK};
+use crate::css::color::{self, Around, Color as Written, Rgba, Space, BLACK};
 use crate::css::compute;
 use crate::css::value::{self as v, tokens, Cur, Env};
-use kobo_dom::token::Token;
+use kobo_dom::token::{Num, Tok, Token};
 use kobo_paint::scene::{Brush, Color, Rect};
 use std::rc::Rc;
 
@@ -122,24 +122,77 @@ fn written(toks: &[kobo_dom::token::Tok]) -> String {
 }
 
 pub fn read_color(c: &mut Cur) -> Option<Color> {
+    read_rgba(c).map(|c| shown(&c))
+}
+/// A color with all that was said about it.
+fn read_rgba(c: &mut Cur) -> Option<Rgba> {
     let around = Around {
         current: BLACK,
         dark: false,
     };
     let at = c.at;
-    let Some(rgba) = Written::read(c).and_then(|w| w.resolve(&around)) else {
+    let rgba = Written::read(c).and_then(|w| w.resolve(&around));
+    if rgba.is_none() {
         c.at = at;
-        return None;
-    };
+    }
+    rgba
+}
+/// A color as a screen shows it.
+fn shown(rgba: &Rgba) -> Color {
     let rgb = rgba.to(Space::Rgb);
     let byte = |x: Option<f64>, by: f64| (x.unwrap_or(0.0) * by).round().clamp(0.0, 255.0) as u8;
-    Some(Color([
+    Color([
         byte(rgb.parts[0], 1.0),
         byte(rgb.parts[1], 1.0),
         byte(rgb.parts[2], 1.0),
         byte(rgb.alpha, 255.0),
-    ]))
+    ])
 }
+/// Assign rule colors to the gaps. Reserve fixed values on both sides of
+/// an auto repeat. Never expand a CSS repeat beyond the actual gap count.
+pub fn rule_colors(text: &str, count: usize, fallback: Color) -> Vec<Color> {
+    use crate::css::decl::commas;
+    let mut fixed = Vec::with_capacity(count);
+    let mut auto = None;
+    for entry in commas(text) {
+        if fixed.len() == count {
+            break;
+        }
+        let Some(args) = entry
+            .strip_prefix("repeat(")
+            .and_then(|s| s.strip_suffix(')'))
+        else {
+            fixed.push(color(entry).unwrap_or(fallback));
+            continue;
+        };
+        let fields = commas(args);
+        let values: Vec<_> = fields[1..]
+            .iter()
+            .map(|s| color(s).unwrap_or(fallback))
+            .collect();
+        if fields[0] == "auto" {
+            auto = Some((fixed.len(), values));
+        } else {
+            let copies = fields[0].parse::<usize>().unwrap_or(count);
+            let n = copies.saturating_mul(values.len()).min(count - fixed.len());
+            fixed.extend(values.into_iter().cycle().take(n));
+        }
+    }
+    if let Some((at, values)) = auto {
+        let n = count - fixed.len();
+        fixed.splice(at..at, values.into_iter().cycle().take(n));
+    }
+    let period = fixed.len();
+    for i in period..count {
+        fixed.push(if period == 0 {
+            fallback
+        } else {
+            fixed[i % period]
+        });
+    }
+    fixed
+}
+
 pub fn color(t: &str) -> Option<Color> {
     // The spelling nearly all of them have.
     if let Some(inner) = t.strip_prefix("rgb(").and_then(|t| t.strip_suffix(')')) {
@@ -193,33 +246,67 @@ pub struct Shadow {
     pub color: Color,
     pub inset: bool,
 }
+/// The same for text of a color of its own. `given` is what a style says,
+/// maybe one further out: where that names no color, or only the color of the
+/// text, it is that of this one.
+pub fn shadows_of(t: &str, given: &str, own: Color) -> Vec<Shadow> {
+    let toks = tokens(given);
+    let has_color = |c: &Cur| {
+        c.toks.iter().any(|t| match &t.t {
+            Token::Hash(..) => true,
+            Token::Ident(w) => {
+                !w.eq_ignore_ascii_case("inset") && !w.eq_ignore_ascii_case("currentcolor")
+            }
+            Token::Function(f) => !v::is_math(&f.to_ascii_lowercase()),
+            _ => false,
+        })
+    };
+    let told: Vec<bool> = parts(&toks).iter().map(has_color).collect();
+    if told.iter().all(|t| *t) {
+        return shadows(t);
+    }
+    let toks = tokens(t);
+    let all = parts(&toks);
+    if all.len() != told.len() {
+        return shadows(t);
+    }
+    let one = |(c, is_told): (Cur, bool)| {
+        read_shadow(c).map(|s| match is_told {
+            true => s,
+            false => Shadow { color: own, ..s },
+        })
+    };
+    let all = all.into_iter().zip(told).filter_map(one);
+    all.filter(|s| !is_clear(s.color)).collect()
+}
 /// Shadows, the uppermost first.
 pub fn shadows(t: &str) -> Vec<Shadow> {
     if t == "none" {
         return Vec::new();
     }
     let toks = tokens(t);
-    let one = |mut c: Cur| {
-        let (mut color, mut inset, mut n) = (Color([0, 0, 0, 255]), false, Vec::new());
-        while !c.done() {
-            if c.take_word("inset") {
-                inset = true;
-            } else if let Some(s) = read_size(&mut c) {
-                n.push(s.of(0.0));
-            } else {
-                color = read_color(&mut c)?;
-            }
+    let all = parts(&toks).into_iter().filter_map(read_shadow);
+    all.filter(|s| !is_clear(s.color)).collect()
+}
+fn read_shadow(mut c: Cur) -> Option<Shadow> {
+    let (mut color, mut inset, mut n) = (Color([0, 0, 0, 255]), false, Vec::new());
+    while !c.done() {
+        if c.take_word("inset") {
+            inset = true;
+        } else if let Some(s) = read_size(&mut c) {
+            n.push(s.of(0.0));
+        } else {
+            color = read_color(&mut c)?;
         }
-        let at = |i: usize| n.get(i).copied().unwrap_or(0.0);
-        (n.len() >= 2 && !is_clear(color)).then(|| Shadow {
-            offset: [at(0), at(1)],
-            blur: at(2).max(0.0),
-            spread: at(3),
-            color,
-            inset,
-        })
-    };
-    parts(&toks).into_iter().filter_map(one).collect()
+    }
+    let at = |i: usize| n.get(i).copied().unwrap_or(0.0);
+    (n.len() >= 2).then(|| Shadow {
+        offset: [at(0), at(1)],
+        blur: at(2).max(0.0),
+        spread: at(3),
+        color,
+        inset,
+    })
 }
 
 // ---- Pictures that are worked out ----
@@ -251,7 +338,7 @@ enum Shape {
 #[derive(Clone, Debug, PartialEq)]
 struct Stop {
     /// `None` for a mark between two colors that says where the middle is.
-    color: Option<Color>,
+    color: Option<Rgba>,
     at: Option<Size>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -259,6 +346,9 @@ pub struct Gradient {
     shape: Shape,
     stops: Vec<Stop>,
     repeats: bool,
+    /// The space colors are mixed in and the way round its hues, where that is
+    /// not the plain way from one red, green and blue to the next.
+    way: Option<(Space, &'static str)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,7 +384,19 @@ pub fn read_picture(c: &mut Cur, density: f32) -> Option<Picture> {
             _ => None,
         },
         "image-set" => image_set(inner, density),
-        "image" => read_picture(&mut inner, density),
+        // One color is a gradient that stays the same all the way.
+        "image" => match read_rgba(&mut inner) {
+            Some(c) => Some(Picture::Gradient(Rc::new(Gradient {
+                shape: Shape::Along(180.0),
+                stops: vec![Stop {
+                    color: Some(c),
+                    at: None,
+                }],
+                repeats: false,
+                way: None,
+            }))),
+            None => read_picture(&mut inner, density),
+        },
         "cross-fade" => {
             let all = parts(inner.toks);
             let last = all
@@ -453,23 +555,25 @@ fn gradient(name: &str, inner: Cur) -> Option<Gradient> {
         },
         _ => return None,
     };
+    let mut way = None;
     if !is_color {
-        read_shape(head, &mut shape)?;
+        read_shape(head, &mut shape, &mut way)?;
         all.remove(0);
     }
     let conic = matches!(shape, Shape::Around { .. });
     let mut stops = Vec::new();
     for mut c in all {
-        let color = read_color(&mut c);
+        let color = read_rgba(&mut c);
+        let turned = if conic {
+            in_turns(&c.toks[c.at..])
+        } else {
+            None
+        };
+        if let Some(t) = &turned {
+            c = Cur::new(t);
+        }
         let mut places = Vec::new();
         while !c.done() {
-            if conic {
-                if let Some(a) = c.peek().and_then(angle) {
-                    c.at += 1;
-                    places.push(Size::Sum(0.0, a / 360.0));
-                    continue;
-                }
-            }
             match read_size(&mut c) {
                 Some(s) => places.push(s),
                 None => return None,
@@ -483,27 +587,56 @@ fn gradient(name: &str, inner: Cur) -> Option<Gradient> {
             stops.push(Stop { color, at: Some(p) });
         }
     }
+    // Colors that are not told in the old ways are mixed as the eye sees them.
+    let is_new = |s: &Stop| s.color.is_some_and(|c| c.space != Space::Rgb);
+    if way.is_none() && stops.iter().any(is_new) {
+        way = Some((Space::Oklab, "shorter"));
+    }
+    let way = way.filter(|w| w.0 != Space::Srgb && w.0 != Space::Rgb);
     (stops.len() >= 2 || stops.first().is_some_and(|s| s.color.is_some())).then_some(Gradient {
         shape,
         stops,
         repeats,
+        way,
     })
 }
-fn read_shape(c: &mut Cur, shape: &mut Shape) -> Option<()> {
+/// The same with shares of a whole turn for angles, if there are any.
+fn in_turns<'a>(toks: &[Tok<'a>]) -> Option<Vec<Tok<'a>>> {
+    let is_angle = |t: &Tok| matches!(&t.t, Token::Dimension(..)) && angle(&t.t).is_some();
+    if !toks.iter().any(is_angle) {
+        return None;
+    }
+    let mut out = toks.to_vec();
+    for t in &mut out {
+        let part = match &t.t {
+            Token::Dimension(n, _) => angle(&t.t).map(|a| (*n, f64::from(a) / 3.6)),
+            _ => None,
+        };
+        if let Some((n, value)) = part {
+            t.t = Token::Percent(Num { value, ..n });
+        }
+    }
+    Some(out)
+}
+fn read_shape(
+    c: &mut Cur,
+    shape: &mut Shape,
+    way: &mut Option<(Space, &'static str)>,
+) -> Option<()> {
     let mut sizes = Vec::new();
     while !c.done() {
         let word = c.word();
         match (word.as_deref(), &mut *shape) {
             (Some("in"), _) => {
-                // Which way colors are mixed makes little of a difference in
-                // grey.
-                c.at += 2;
-                while matches!(
-                    c.word().as_deref(),
-                    Some("hue" | "shorter" | "longer" | "increasing" | "decreasing")
-                ) {
-                    c.at += 1;
+                c.at += 1;
+                let space = color::space_named(&c.word()?)?;
+                c.at += 1;
+                let all = ["shorter", "longer", "increasing", "decreasing"];
+                let hue = all.into_iter().find(|h| c.take_word(h));
+                if hue.is_some() {
+                    c.take_word("hue");
                 }
+                *way = Some((space, hue.unwrap_or("shorter")));
             }
             (Some("to"), Shape::Along(_) | Shape::Towards(..)) => {
                 c.at += 1;
@@ -683,28 +816,21 @@ impl Gradient {
         }
         let at: Vec<f32> = at.into_iter().map(|a| a.unwrap_or(0.0)).collect();
         let mut out: Vec<(f32, Color)> = Vec::new();
-        for (i, s) in self.stops.iter().enumerate() {
-            if let Some(c) = s.color {
-                out.push((at[i], c));
-                continue;
-            }
-            // Halfway between its neighbors in color, though not in place.
-            let Some((a, from)) = out.last().copied() else {
-                continue;
-            };
-            let Some((b, to)) = self.stops[i + 1..]
-                .iter()
-                .zip(&at[i + 1..])
-                .find_map(|(s, at)| Some((*at, s.color?)))
-            else {
+        // The last color, and a mark after it that says where the middle is.
+        let mut last: Option<(f32, Rgba)> = None;
+        let mut mark = None;
+        for (s, &at) in self.stops.iter().zip(&at) {
+            let Some(c) = s.color else {
+                mark = Some(at);
                 continue;
             };
-            let middle = ((at[i] - a) / (b - a)).clamp(0.001, 0.999);
-            let power = 0.5f32.ln() / middle.ln();
-            for k in 1..8 {
-                let t = k as f32 / 8.0;
-                out.push((a + (b - a) * t, mix(from, to, t.powf(power))));
+            match last {
+                Some((a, from)) if self.way.is_some() || mark.is_some() => {
+                    self.bend(&mut out, (a, from), (at, c), mark);
+                }
+                _ => out.push((at, shown(&c))),
             }
+            (last, mark) = (Some((at, c)), None);
         }
         if out.is_empty() {
             return (vec![(0.0, CLEAR), (1.0, CLEAR)], 0.0, 1.0);
@@ -726,6 +852,58 @@ impl Gradient {
         }
         let scaled = out.iter().map(|s| ((s.0 - a) / (b - a), s.1)).collect();
         (scaled, a, b)
+    }
+    /// The way from one color to the next where it is not a straight one: as
+    /// many colors between them as it takes for nobody to see a difference.
+    fn bend(
+        &self,
+        out: &mut Vec<(f32, Color)>,
+        (a, from): (f32, Rgba),
+        (b, to): (f32, Rgba),
+        mark: Option<f32>,
+    ) {
+        let long = b - a;
+        // Halfway in color need not be halfway in place.
+        let power = mark.filter(|_| long > 0.0).map(|m| {
+            let middle = ((m - a) / long).clamp(0.001, 0.999);
+            0.5f64.ln() / f64::from(middle).ln()
+        });
+        let at = |t: f64| {
+            let t = power.map_or(t, |p| t.powf(p));
+            shown(&color::along(
+                from,
+                to,
+                t,
+                self.way.unwrap_or((Space::Rgb, "shorter")),
+            ))
+        };
+        let (first, end) = (at(0.0), at(1.0));
+        // A part that a color leaves open is that of its neighbor, and there
+        // may be another on each side.
+        if out.last().map(|s| s.1) != Some(first) {
+            out.push((a, first));
+        }
+        // A page with very many colors has them close together anyway.
+        let deep = if self.stops.len() > 64 { 2 } else { 6 };
+        let mut open = vec![(1.0, end, deep)];
+        let (mut t, mut c) = (0.0, first);
+        while let Some(&(next, there, deep)) = open.last() {
+            let is_straight = [0.25, 0.5, 0.75].iter().all(|&k| {
+                let (is, straight) = (at(t + (next - t) * k), mix(c, there, k as f32));
+                is.0.iter().zip(straight.0).all(|(x, y)| x.abs_diff(y) <= 1)
+            });
+            if deep > 0 && long > 0.0 && !is_straight {
+                let middle = t + (next - t) / 2.0;
+                if let Some(o) = open.last_mut() {
+                    o.2 = deep - 1;
+                }
+                open.push((middle, at(middle), deep - 1));
+                continue;
+            }
+            open.pop();
+            out.push((a + long * next as f32, there));
+            (t, c) = (next, there);
+        }
     }
 }
 /// The two radii that reach a side or a corner.
@@ -776,7 +954,9 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 /// What is not seen has no color of its own, or the way there from white
 /// would go through grey.
 fn without_dark_edges(all: Vec<(f32, Color)>) -> Vec<(f32, Color)> {
-    if all.iter().all(|s| s.1 .0[3] != 0) {
+    // A single transparent stop has no neighbors to borrow a color from.
+    // It still paints the whole gradient.
+    if all.len() < 2 || all.iter().all(|s| s.1 .0[3] != 0) {
         return all;
     }
     let mut out = Vec::with_capacity(all.len() + 2);
@@ -833,6 +1013,14 @@ mod tests {
         assert_eq!(stops[1], (0.5, BLUE));
     }
     #[test]
+    fn a_gradient_with_only_a_transparent_stop_stays_clear() {
+        let Brush::Linear { stops, .. } = brush("linear-gradient(transparent)", 10.0, 50.0) else {
+            panic!("not linear")
+        };
+        assert!(stops.len() >= 2);
+        assert!(stops.iter().all(|stop| stop.1 == CLEAR));
+    }
+    #[test]
     fn white_fades_to_nothing_without_a_shade_of_grey() {
         let Brush::Linear { stops, .. } = brush(
             "linear-gradient(rgb(255, 255, 255), rgba(0, 0, 0, 0))",
@@ -842,6 +1030,42 @@ mod tests {
             panic!("not linear")
         };
         assert_eq!(stops[1].1, Color([255, 255, 255, 0]));
+    }
+    #[test]
+    fn a_picture_of_one_color_has_it_everywhere() {
+        let Brush::Linear { stops, .. } = brush("image(rgb(255, 0, 0))", 10.0, 10.0) else {
+            panic!("not linear")
+        };
+        assert!(stops.iter().all(|s| s.1 == RED));
+    }
+    #[test]
+    fn colors_go_the_long_way_round_when_asked_to() {
+        let stops = |t: &str| match brush(t, 100.0, 10.0) {
+            Brush::Linear { stops, .. } => stops,
+            _ => panic!("not linear"),
+        };
+        let long = stops("linear-gradient(to right in hsl longer hue, red, blue)");
+        let near = |t: f32| long.iter().find(|s| (s.0 - t).abs() < 0.001).map(|s| s.1);
+        assert_eq!(near(0.25), Some(Color([255, 255, 0, 255])));
+        assert_eq!(near(0.5), Some(Color([0, 255, 0, 255])));
+        // The way there does not hang on how many colors it is told with.
+        let parted = "linear-gradient(to right in hsl, red, rgb(0, 255, 0), blue)";
+        assert_eq!(stops(parted), long);
+        // As the eye sees it, the middle is not that of the numbers.
+        let seen = stops("linear-gradient(in oklab, red, blue)");
+        assert!(seen.len() > 3 && seen.len() <= 65, "{}", seen.len());
+    }
+    #[test]
+    fn angles_and_shares_of_a_turn_add_up() {
+        let Brush::Conic { stops, .. } = brush(
+            "conic-gradient(red calc(12.5% + 45deg), blue 90deg)",
+            10.0,
+            10.0,
+        ) else {
+            panic!("not conic")
+        };
+        let at = stops.iter().position(|s| s.1 == BLUE).map(|i| stops[i].0);
+        assert!((at.unwrap_or(0.0) - 0.25).abs() < 0.001, "{stops:?}");
     }
     #[test]
     fn a_repeating_cone_goes_all_the_way_round() {

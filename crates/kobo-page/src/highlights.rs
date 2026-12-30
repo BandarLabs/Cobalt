@@ -11,6 +11,7 @@ use crate::conv;
 use crate::idl::{construct, illegal_this, op, ro, rw, single, Interface, INTERFACE};
 use crate::page::{page, Page, Part};
 use crate::range::any_ends;
+use crate::value_range;
 use kobo_dom::range::Point;
 use kobo_dom::{token, Dom, NodeId};
 use kobo_js::atom::sym;
@@ -276,9 +277,9 @@ fn registered(vm: &mut Vm, c: &Call) -> Res<Obj> {
 }
 fn range_arg(vm: &mut Vm, c: &Call, i: usize) -> Res<Value> {
     let v = c.arg(vm, i);
-    match any_ends(vm, v) {
-        Some(_) => Ok(v),
-        None => Err(vm.type_error("The value is not of type 'AbstractRange'.")),
+    match any_ends(vm, v).is_some() || value_range::offsets(vm, v).is_some() {
+        true => Ok(v),
+        false => Err(vm.type_error("The value is not of type 'AbstractRange'.")),
     }
 }
 fn name_arg(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -330,9 +331,16 @@ fn in_order(vm: &mut Vm) -> Vec<(Value, Value)> {
     out.sort_by_cached_key(|(_, v)| priority(v));
     out
 }
+/// What a range goes over.
+#[derive(Clone, Copy)]
+enum Over {
+    Nodes(Point, Point),
+    /// So much of what is typed in a field.
+    Typed(NodeId, u32, u32),
+}
 /// The ranges of a highlight, as they are now, that begin in a document: a
 /// static one may have been left behind by a change.
-fn ranges(vm: &mut Vm, highlight: Value, doc: NodeId) -> Vec<(Value, (Point, Point))> {
+fn ranges(vm: &mut Vm, highlight: Value, doc: NodeId) -> Vec<(Value, Over)> {
     let Some(set) = vm.host_data::<Highlight>(highlight).map(|h| h.ranges) else {
         return Vec::new();
     };
@@ -340,6 +348,12 @@ fn ranges(vm: &mut Vm, highlight: Value, doc: NodeId) -> Vec<(Value, (Point, Poi
     let mut at = sets::Cursor::default();
     while let Some((v, _)) = sets::map_step(vm, set, &mut at) {
         let Some((start, end)) = any_ends(vm, v) else {
+            if let Some((n, from, to)) = value_range::stretch(vm, v) {
+                let node = page(vm).dom.node(n);
+                if from < to && node.connected && node.doc == doc {
+                    out.push((v, Over::Typed(n, from, to)));
+                }
+            }
             continue;
         };
         let dom = &page(vm).dom;
@@ -350,7 +364,7 @@ fn ranges(vm: &mut Vm, highlight: Value, doc: NodeId) -> Vec<(Value, (Point, Poi
         if crate::range::ends_of(vm, v).is_none() && !is_valid(&page(vm).dom, start, end) {
             continue;
         }
-        out.push((v, (start, end)));
+        out.push((v, Over::Nodes(start, end)));
     }
     out
 }
@@ -385,18 +399,24 @@ fn from_point(vm: &mut Vm, c: &Call) -> Res<Value> {
     if crate::geometry::is_in_view(page(vm), doc, (x, y)) {
         for (_, h) in in_order(vm).into_iter().rev() {
             let mut hit = Vec::new();
-            for (v, ends) in ranges(vm, h, doc) {
+            for (v, over) in ranges(vm, h, doc) {
                 let dom = &page(vm).dom;
-                if !open.contains(&dom.root(ends.0 .0)) {
+                let (Over::Nodes((n, _), _) | Over::Typed(n, ..)) = over;
+                if !open.contains(&dom.root(n)) {
                     continue;
                 }
                 let holds = |r: &crate::rect::Rect| {
                     (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
                 };
-                if crate::geometry::range_rects(vm, ends, true)
-                    .iter()
-                    .any(holds)
-                {
+                let all = match over {
+                    Over::Nodes(start, end) => crate::geometry::range_rects(vm, (start, end), true),
+                    // Of a long text only what the field shows can be touched.
+                    Over::Typed(n, ..) => match crate::geometry::box_of(vm, n) {
+                        Some(b) if holds(&b) => value_range::rects_of(vm, v),
+                        _ => Vec::new(),
+                    },
+                };
+                if all.iter().any(holds) {
                     hit.push(v);
                 }
             }
@@ -433,6 +453,7 @@ pub struct Stretch {
 pub struct Marked {
     /// The names as a selector has them, the topmost last.
     pub names: Vec<Rc<str>>,
+    /// By the text, or by the field for what is typed in one.
     pub texts: HashMap<NodeId, Vec<Stretch>>,
 }
 /// So many highlights are painted at most, and so many pieces of text looked
@@ -458,7 +479,17 @@ fn marked_here(vm: &mut Vm, doc: NodeId) -> Option<Marked> {
     for (i, (name, h)) in all.into_iter().enumerate() {
         let name = conv::text(vm, name).map(|t| t.to_str().to_string());
         names.push(token::ident(&name.unwrap_or_default()).into());
-        for (_, (start, end)) in ranges(vm, h, doc) {
+        for (_, over) in ranges(vm, h, doc) {
+            let (start, end) = match over {
+                Over::Nodes(start, end) => (start, end),
+                Over::Typed(n, from, to) => {
+                    left = left.saturating_sub(1);
+                    if left > 0 {
+                        parts.entry(n).or_default().push((from, to, i as u16));
+                    }
+                    continue;
+                }
+            };
             let dom = &page(vm).dom;
             let (mut at, behind) = crate::geometry::ends_of_walk(dom, start, end);
             let root = dom.root(start.0);
@@ -476,9 +507,12 @@ fn marked_here(vm: &mut Vm, doc: NodeId) -> Option<Marked> {
         }
     }
     vm.release(mark);
-    let dom = &page(vm).dom;
+    let p = page(vm);
     let texts = parts.into_iter().filter_map(|(n, parts)| {
-        let text = dom.char_data(n)?.to_str();
+        let text = match p.dom.is_element(n) {
+            true => crate::forms::value_of(p, n).to_str(),
+            false => p.dom.char_data(n)?.to_str(),
+        };
         Some((n, stretches(&text, parts, &mut left)))
     });
     let texts: HashMap<_, _> = texts.collect();

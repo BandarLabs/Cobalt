@@ -6,8 +6,15 @@ rust-version = "1.85"
 publish = false
 description = "Runs web pages and the web-platform-tests in the page engine behind Browse."
 
-# What a program with a large screen has beside what a reader has.
+# Build the same visual renderer with the optimized, checked engine.
+[[example]]
+name = "browse_visual"
+path = "../../apps/browser/examples/browse_visual.rs"
+
 [features]
+# Keep this out of the standard WPT run. See tools/browser-benchmark/wasm_memory.py.
+wasm-memory = ["kobo-page/wasm-memory"]
+# What a program with a large screen has beside what a reader has.
 large = ["kobo-page/wasm", "kobo-page/movement", "kobo-page/large", "kobo-page/gl", "kobo-page/streams"]
 
 [dependencies]
@@ -22,7 +29,7 @@ kobo-flow = { path = "../../crates/kobo-flow" }
 kobo-dom = { path = "../../crates/kobo-dom" }
 kobo-js = { path = "../../crates/kobo-js" }
 kobo-paint = { path = "../../crates/kobo-paint", features = ["drawings", "files", "compare"] }
-kobo-page = { path = "../../crates/kobo-page", features = ["offline", "rare-keys"] }
+kobo-page = { path = "../../crates/kobo-page", features = ["offline", "rare-keys", "sound"] }
 
 [lints.rust]
 unsafe_code = "forbid"

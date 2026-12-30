@@ -8,6 +8,8 @@ publish = false
 description = "Runs a web page's own scripts against a live document."
 
 [features]
+# Diagnostics only. Exposes wasm32 linear memory without a module interpreter.
+wasm-memory = []
 # Threads that decode pictures beside the page, for a computer with more than
 # one processor. A reader has one, and its build has nothing of them.
 helpers = []
@@ -27,6 +29,9 @@ gl = []
 # `caches` and service workers, for a program that can afford a page more
 # scripts than those it shows. Without this a page finds neither.
 offline = []
+# `AudioContext` and all that goes with it, for a program that has something to
+# play it with. Without this a page finds nothing of it.
+sound = []
 # Ciphers and digests of `crypto.subtle` that few pages ask for yet.
 rare-keys = ["dep:chacha20", "dep:keccak"]
 
@@ -42,6 +47,8 @@ kobo-js = { path = "../kobo-js" }
 kobo-wasm = { path = "../kobo-wasm", optional = true }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 unicode-normalization = "0.1"
+unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
+unicode-segmentation = "1.13.3"
 # What `crypto.subtle` needs, all pure Rust and with no more of each than is
 # used. `getrandom` asks the system, as keys are made with it. The generation is
 # the newest that this compiler builds.

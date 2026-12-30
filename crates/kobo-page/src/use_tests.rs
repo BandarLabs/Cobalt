@@ -235,6 +235,51 @@ fn a_text_that_is_entered_at_once_comes_with_a_key() {
     );
 }
 #[test]
+fn a_change_listener_adds_an_item_only_when_the_reader_presses_return() {
+    let mut p = page(
+        "<input id=task><ul id=items></ul><script>
+         task.onchange = () => {
+           const item = document.createElement('li');
+           item.textContent = task.value;
+           item.onclick = () => { item.remove(); task.focus() };
+           items.append(item);
+           task.value = '';
+         };</script>",
+    );
+    let task = node(&mut p, "task");
+    assert!(p.fill(task, &Entry::Text("browse test".into())));
+    assert_eq!(p.typed_in(), Some(task));
+    assert_eq!(
+        says(&mut p, "task.value + items.children.length"),
+        "browse test0"
+    );
+    assert!(p.send(task));
+    assert_eq!(says(&mut p, "task.value + items.children.length"), "1");
+    assert_eq!(says(&mut p, "items.innerText.trim()"), "browse test");
+    says(&mut p, "items.firstChild.click()");
+    assert_eq!(says(&mut p, "items.children.length"), "0");
+    assert_eq!(p.typed_in(), Some(task));
+}
+
+#[test]
+fn a_field_commits_only_the_net_edit_once_even_if_an_input_listener_blurs_it() {
+    let mut p = page(
+        "<textarea id=a>one</textarea><script>var changes = [];
+         a.onchange = () => changes.push(a.value);</script>",
+    );
+    let a = node(&mut p, "a");
+    p.fill(a, &Entry::Text("two".into()));
+    p.fill(a, &Entry::Text("one".into()));
+    says(&mut p, "a.blur()");
+    assert_eq!(says(&mut p, "changes.length"), "0");
+    p.fill(a, &Entry::Text("two".into()));
+    assert_eq!(says(&mut p, "changes.length"), "0");
+    says(&mut p, "a.oninput = () => a.blur()");
+    p.fill(a, &Entry::Text("three".into()));
+    assert_eq!(says(&mut p, "changes.join()"), "three");
+}
+
+#[test]
 fn a_page_copies_through_a_field_that_it_selects() {
     let mut p = page(
         "<button id=a onclick=\"const t = document.createElement('textarea');
@@ -395,6 +440,34 @@ fn what_stands_in_an_object_has_no_box_once_the_page_of_the_object_is_there() {
     assert_eq!(says(&mut p, boxes), "0,0");
     says(&mut p, "o.data = ''");
     assert_eq!(says(&mut p, boxes), "1,1");
+}
+
+#[test]
+fn an_object_shows_a_picture_as_large_as_it_is_and_nothing_that_stands_in_it() {
+    let gif = "data:image/gif;base64,R0lGODlhBwADAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    let mut p = page("<object id=o><b id=b>nothing</b></object><embed id=e>");
+    assert_eq!(says(&mut p, "e.offsetWidth"), "0");
+    says(&mut p, &format!("o.data = e.src = '{gif}'"));
+    p.run(std::time::Duration::from_millis(100));
+    let sizes = "[o, e].map(x => [x.offsetWidth, x.offsetHeight]).join()";
+    assert_eq!(says(&mut p, sizes), "7,3,7,3");
+    assert_eq!(says(&mut p, "b.getClientRects().length"), "0");
+    says(&mut p, "o.data = 'data:image/png,none'");
+    p.run(std::time::Duration::from_millis(100));
+    assert_eq!(says(&mut p, "b.getClientRects().length"), "1");
+}
+#[test]
+fn what_stands_in_an_object_is_loaded_only_when_the_object_has_nothing_to_show() {
+    let inner = "<object id=i data='data:text/html,in'></object>";
+    for (data, loads) in [("text/html,out", false), ("x/unheard-of,out", true)] {
+        let mut p = page(&format!("<object id=o data='data:{data}'>{inner}</object>"));
+        p.run(std::time::Duration::from_millis(100));
+        let has_page = says(&mut p, "i.contentWindow != null");
+        assert_eq!(has_page, loads.to_string(), "{data}");
+        says(&mut p, "o.data = ''");
+        p.run(std::time::Duration::from_millis(100));
+        assert_eq!(says(&mut p, "i.contentWindow != null"), "true", "{data}");
+    }
 }
 
 /// A page that is still being read, with fonts to lay it out by.
@@ -691,4 +764,63 @@ fn colours_are_the_first_paint_and_only_what_can_be_seen_is_content() {
         assert_eq!(after(&mut p, "0"), "first-paint", "{way}");
         assert_eq!(after(&mut p, way), both, "{way}");
     }
+}
+
+#[test]
+fn a_link_intercepted_from_a_script_added_on_click_creates_one_back_step() {
+    let mut p = page(
+        r#"<button id=go>Go</button><script>
+        var log = [], last;
+        navigation.addEventListener("navigate", e => {
+          last = e;
+          log.push(e.navigationType, e.destination.url);
+          e.intercept({ handler: () => log.push(location.search) });
+        });
+        go.onclick = () => {
+          const script = document.createElement("script");
+          script.textContent = 'location.href = "?foo"';
+          document.body.append(script);
+        };
+        </script>"#,
+    );
+    let go = node(&mut p, "go");
+    p.tap(go);
+    assert_eq!(
+        says(&mut p, "log.join()"),
+        "push,https://a.test/page?foo,?foo"
+    );
+    assert_eq!(
+        says(&mut p, "[history.length,navigation.canGoBack].join()"),
+        "2,true"
+    );
+    assert!(!p.asks().iter().any(|a| matches!(a, Ask::Go(_))));
+    assert_eq!(
+        says(&mut p, "try { last.intercept() } catch(e) { e.name }"),
+        "InvalidStateError"
+    );
+    assert_eq!(p.act(|vm| crate::location::travel(vm, -1)), Some(0));
+    assert_eq!(
+        says(&mut p, "[location.href,navigation.canGoForward].join()"),
+        "https://a.test/page,true"
+    );
+}
+
+#[test]
+fn a_navigation_cannot_claim_another_sites_url() {
+    let mut p = page(
+        r#"<a id=away href="https://b.test/away">Go</a><script>
+        var result;
+        navigation.addEventListener("navigate", e => {
+          try { e.intercept() } catch (x) { result = [e.canIntercept, x.name].join() }
+        });
+        </script>"#,
+    );
+    let away = node(&mut p, "away");
+    p.tap(away);
+    assert_eq!(says(&mut p, "result"), "false,SecurityError");
+    assert_eq!(says(&mut p, "location.href"), "https://a.test/page");
+    assert!(p
+        .asks()
+        .iter()
+        .any(|a| matches!(a, Ask::Go(nav) if nav.url == "https://b.test/away")));
 }

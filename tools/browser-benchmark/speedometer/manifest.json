@@ -1,0 +1,678 @@
+{
+  "https://browserbench.org/Speedometer3.1/": [
+    "f18968054ed41002a1e62c554d35805c34796157a63f5cc4c7eece50ce7b7c14",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/benchmark-runner.mjs": [
+    "7ecb671f8c5bd749e63e3495f525b97a1fe44edffec297ca6445cb0315476fe3",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/charts/dist/assets/chartjs-7fd89fd7.js": [
+    "d2c9c00256eb5bcaea3ae65b02d4def70cb0377aa5dc18e46a96ad33dcdfb981",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/charts/dist/assets/flights-airports-9a9e6422.js": [
+    "9b13599a20447d2e145bd0849a46df79cf46430c3f4322c8a4c5f673863b178b",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/charts/dist/assets/plot-562fbdb6.js": [
+    "3b47630b4a956e3ad5be39fb11c9f52f8d12549bab44cfd1c2a2ffc7babe9101",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/charts/dist/chartjs.html": [
+    "22ab4ebf5e65bf73ce5c98001ad613ef19934ce7be91be7f748c1f552e051696",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/charts/dist/observable-plot.html": [
+    "491d2143fee4885a556950fa2516bd661e6c0305e2a3f33523f280865696461d",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/developer-mode.mjs": [
+    "c3b933cef65bf7ef3b0d919d40771bb4c7b08d0814e4a5061b531acc2d8060ba",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/editors/dist/assets/codemirror-521de7ab.js": [
+    "dc1032adeab7a7fd2aa79b5062784cb53f9bb1d8eb239ceacf8d7612a0bf2af0",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/editors/dist/assets/index-2feebe42.css": [
+    "2feebe42a03b528cc4e756a5a47b5b4d832b574ca3cb4567fac1e78da9b86250",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/editors/dist/assets/index.es-02a92ebc.js": [
+    "21d7f8a5cc36f7467c911398d195267f74cc8392d8e4d66b2a4f81039621af62",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/editors/dist/assets/tiptap-95a40ba8.js": [
+    "64d9d36c08e0d7f7aa6be6d6612a6008b29a40f0277ac4e7f725ed304ebf8e6a",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/editors/dist/codemirror.html": [
+    "424a9a90ef673ff31c192fde23a5271c3f3ccade3ec0ef9facc8b76f8f189c57",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/editors/dist/tiptap.html": [
+    "103c8523f1464c3b7506325266c7718e578d71f12ddecdc169062e825e6cf8c2",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/favicon.png": [
+    "0b80ff8ee97a4d22a63de090d170215b1d6bcb4fa8933e370c0b25e7c43cc38d",
+    "image/png"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/gauge@2x.png": [
+    "3b8ad048c37e9760cee9c46e7792e764ee4eb719007adcbc40114b5fdae1e224",
+    "image/png"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/logo@2x.png": [
+    "373c61471061ce16948d8d53e8164b5ad8f1c27f5d8153cb51599e140c2422ec",
+    "image/png"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/main.css": [
+    "0d37e0d5d630ab9772ba787838e3882afe7b5678ac6c29e51bddd8ba688f6f14",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/main.mjs": [
+    "7421d1a3ce18431dc5846e6a55bb448f1c9f164ba052fa3f3e1a4f851fede5cc",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/metric-ui.mjs": [
+    "b9d889919701f2e12ceb10f3ac1bcce1b7be862dbe5a9d63194e68c50f3fd744",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/metric.mjs": [
+    "0f14a6598e335c8c2b4bfc4939cfb881a0ec2cb055b828f6b6f933490847b151",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/5v6xiLKzLrBzD4hPqXwOj/_buildManifest.js": [
+    "a74e62e35f841d154a507c4d7e11ddc21df8b98d1d3599c5e3a22e6c62dd3d10",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/5v6xiLKzLrBzD4hPqXwOj/_ssgManifest.js": [
+    "6f5b4aa00d2f8d6aed9935b471806bf7acef464d0c1d390260e5fe27f800c67e",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/chunks/743-fd706aeabb7828e3.js": [
+    "cef43eec5d5958fb899f17ae40e6773c4623a366545e0423c697953c2a5bf080",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/chunks/framework-2c79e2a64abdb08b.js": [
+    "f2ae26ff518d9519afd2a3dc277d84e098458e6b6b85fa9548cda2bed24435e7",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/chunks/main-2ba37e62325cc71b.js": [
+    "9ed9786a194f1bb2b5a5e50804602ba61d307ab151876e2a5df721b06deb9e88",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/chunks/pages/_app-77983e68be50f72a.js": [
+    "056bd22ec6bb16471bd024074928310904623131a5fccb02714ee835bedb9d27",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/chunks/pages/index-61e648f02ae686f6.js": [
+    "aa77d4f18f67f9e3333372ca3161cc8a523679b57f2823b7cd151ea157864f1e",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/chunks/webpack-e50e9853db18b759.js": [
+    "5f04feab7b3cebdf5df27acaee10e80c21c634a031a694f7de025a371ed46580",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/css/2cf5163b53bb0adb.css": [
+    "7b7bfc870a62f585c4bc1c22156f199c540b2ec8a202930162af893c4dce5cdd",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/_next/static/css/a0dca1379a01e5cf.css": [
+    "b71d53b30ea06519da0baba81f1acce07b82e6bd4f84dc44ea0c3eed71cfd799",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/index.html": [
+    "8ebd3620fab9857da860f2456c3cb1327924ffd050d057c53a3a16cc8f1ab6cb",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-next/dist/placeholder_light.jpg": [
+    "16fecd32746b07b466b5035f377ccae8e766c1f5c6854ab82e231c085d323ff4",
+    "image/jpeg"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-nuxt/dist/_nuxt/entry.30f4d106.js": [
+    "6e61935c778ad40775d019f3ed9ef66e9b752267391c2d27dcf9ca218e4c09cd",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-nuxt/dist/_nuxt/entry.4163a698.css": [
+    "4163a698f612eb40a1ff0fc4b5b3e91eaba3b1713e669e948340a1ecab527ff8",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-nuxt/dist/_nuxt/error-component.1bc5c237.js": [
+    "5fa707eb7f77d9f64d3a8816c0ca1070f342deae8acef156e829756235f2bba3",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-nuxt/dist/index.html": [
+    "47631a1f4c1ed50e4b2eca191ec5df55a2d4bd40cf1f90b87cbe14edc6a38fff",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/newssite/news-nuxt/dist/placeholder_light.jpg": [
+    "16fecd32746b07b466b5035f377ccae8e766c1f5c6854ab82e231c085d323ff4",
+    "image/jpeg"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/params.mjs": [
+    "d8aea653dc34b50706f0d23af91273cbabe6b1841bdcea1cee11a97422d66eaa",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/api/analysis-tasks-platform=55-metric=1407": [
+    "cf1d2e525517f446a263884449c85f02a1251da18c8dc38f84a22155284d3004",
+    ""
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/api/analysis-tasks-platform=55-metric=1648": [
+    "cf1d2e525517f446a263884449c85f02a1251da18c8dc38f84a22155284d3004",
+    ""
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/api/analysis-tasks-platform=55-metric=1649": [
+    "cf1d2e525517f446a263884449c85f02a1251da18c8dc38f84a22155284d3004",
+    ""
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/api/analysis-tasks-platform=55-metric=1974": [
+    "cf1d2e525517f446a263884449c85f02a1251da18c8dc38f84a22155284d3004",
+    ""
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/data/manifest.json": [
+    "9264e7fd653009e23bc1cae3bee826952d38757b3b8aeed7b2f17e102e2cd51d",
+    "application/json"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/data/measurement-set-55-1407-1682812800000.json": [
+    "df194b8721de67ed29e4acdd4d4bae6a7575d8601a2ecb3979f94c695c03355a",
+    "application/json"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/data/measurement-set-55-1407.json": [
+    "5191fccab73e1b928365641836d76deaeaeff17a167b02cf4686502d71202377",
+    "application/json"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/data/measurement-set-55-1648-1682812800000.json": [
+    "264450f5dfbbcd200363315f96dca4c6a45239d186079b7fc8b3f7c7d9de4204",
+    "application/json"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/data/measurement-set-55-1648.json": [
+    "1921406bd2ba19614779ec28ba7e6abda4781476b3f4608217a5edd9ab94caf0",
+    "application/json"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/data/measurement-set-55-1649-1682812800000.json": [
+    "893ae71eea08ed2dca74263cba7a094c26f8145dfcc22f3f63ad5d5c7c9a9678",
+    "application/json"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/data/measurement-set-55-1649.json": [
+    "3d26395018cee009d3f798fb19c9c8b0d137989089f6c2c1b8e540221d46a9a1",
+    "application/json"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/data/measurement-set-55-1974-1682812800000.json": [
+    "ba8c75aa9488625bcea0853da66db985a403609a575052ae0dfebda4d2dd4188",
+    "application/json"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/data/measurement-set-55-1974.json": [
+    "ff42c9543b95d448506d04c3b70a5795eae2bceae96726d32a07d2f0b28c45d3",
+    "application/json"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/v3/": [
+    "c7aba0fd661b342905c577c9dc41de3e2294d0f4a939aa1a950165b25b947d22",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/perf.webkit.org/public/v3/bundled-scripts.js": [
+    "66a697c9ca15222ef19395c6e3cf4bb4de927aeef0b3aac7767572e2400cebfc",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/react-stockcharts/build/index.html": [
+    "047e696e086bcd048867833450da86659071dd92542022ab6342b0543a24e185",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/react-stockcharts/build/static/js/2.8e539c84.chunk.js": [
+    "f0673098a50cbecda9825761a729db55d7e7c178f85108c3568a1fee21447116",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/react-stockcharts/build/static/js/main.d5117271.chunk.js": [
+    "9dd24b3518960a4e9cd007bb57c1892ec61a414b4814390059030317ffd2c26a",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/statistics.mjs": [
+    "9c7b410bcd7f20c5ad3d7f16ebc75f38123d16a1b871b88c7eb604254295a028",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/tests.mjs": [
+    "9b428b0b339a4592fe36368305774b7398ef29dcd96e7ab13167a29a6de18d6a",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/angular-complex/dist/big-dom-with-stacking-context-scrollable.css": [
+    "985c87072de1c5228a0513c51e30c650e1d300da9dce818a52fe78340f7b7336",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/angular-complex/dist/index.html": [
+    "9bfe3f72c5d6992cf5939fac1927b6b79af98e4214695852b47850fb269005c4",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/angular-complex/dist/logo.png": [
+    "e9780226175942917d975409cfe52f8c09ccf9b96cc2c0f86b335dbf32ea3dbb",
+    "image/png"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/angular-complex/dist/main.db97198c6e808d8a.js": [
+    "c4e85ea9240f1540515a8b3aea8d6de8fbdc5f051536cf357165294fc8b5f1fc",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/angular-complex/dist/polyfills.35f89f9aebee2e5c.js": [
+    "5bf30e73402301b03d6e5b97853272068fd56e310e9f3e2a9992ed27769ea1e8",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/angular-complex/dist/runtime.557aa15b5f22cb0a.js": [
+    "8e44ee7cbfe1b7de11b39671a4c85ea37704ac082becb7cb100040bf0e4fc93d",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/angular-complex/dist/styles.746a93d9fd4de753.css": [
+    "e29b67c4430c2bcb7011ef78f062c866edb609ef5828817764a66cc191beb179",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/app.js": [
+    "12b148a98d666e8bd265a68d03a1c4e6d447bba69c2dfff6b44432b8d8ada897",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/backbone-min.js": [
+    "f1874da7bd6de3604f6db0afbb5bec704d9a8a0010f4da5de70c08131c30543e",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/base.css": [
+    "5c67ddc771b558bc07b58695c9c4b7f663d2ba813edb4810341799c47ba0822d",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/collections/todos.js": [
+    "d9be2040894576de9d678ee43d5087585384b128aa61cd6194da67ed6b9c0a43",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/index.css": [
+    "9744ab180420e503eaa7e0c69c2a9a283ef68d99f9678cbb8167a7476aa2f04a",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/index.html": [
+    "93af2a7ad1301f44a852d5da72f6ea6d42828161f866b1b5ae7c526382fe275e",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/jquery.min.js": [
+    "a0fe8723dcf55da64d06b25446d0a8513e52527c45afcb37073465f9c6f352af",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/models/todo.js": [
+    "13e1251ae73a34ac231d4e04ab57594f51438be7c0ee3d0f25d9e83b9fdcfa5a",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/routers/router.js": [
+    "dc8f54150ffb67cde92efb98f7ec9f50bb192d382e91b1b1b5a5cfbe89eeaf9c",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/sync/backbone.sync.js": [
+    "bab5bc687e16e76c0c801066f64c614cde3c59e774d38e9ad3466a2ef044258e",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/underscore-min.js": [
+    "25f436e933246f279adc4967725a4d915e0fc7a6419d3b956a945bb5782dc6e5",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/views/app-view.js": [
+    "91f15970ceefc80b0ab701026bc9f0e5bd1f4c851350be5b3bab770d1e7a28b9",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/backbone/dist/views/todo-view.js": [
+    "021c0009cb59c6c84f0eb63f986e277c5740241221457388308d8403754ee254",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/jquery/dist/app.css": [
+    "a67e10348af6df9f56d01976223b4ebf50901abed59da095c06125c1e1659800",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/jquery/dist/app.js": [
+    "8cc04b99e782890d0b5c75830d1c272c2659b2c1c66df49b9bfff7c8c88398f1",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/jquery/dist/base.css": [
+    "5c67ddc771b558bc07b58695c9c4b7f663d2ba813edb4810341799c47ba0822d",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/jquery/dist/director.min.js": [
+    "d3c65d732442699329e80915f13f8f5bead4d89f6b1707e10686c21e97e955b2",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/jquery/dist/handlebars.min.js": [
+    "d4edc1b4ec273f2c91cceb332ba3fe82a691a171d5e895e3f079236663d88422",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/jquery/dist/index.css": [
+    "9744ab180420e503eaa7e0c69c2a9a283ef68d99f9678cbb8167a7476aa2f04a",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/jquery/dist/index.html": [
+    "7890cdfe4d4ac0c5653e489af42f7d599bb246bf7f79b42b1d83cb410dd856b8",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/jquery/dist/jquery.min.js": [
+    "a0fe8723dcf55da64d06b25446d0a8513e52527c45afcb37073465f9c6f352af",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit/dist/index.html": [
+    "9733effbe439b0b6633e5990cd166b81c732ec41d65d7343c2799265f1a8c6dc",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit/dist/index.js": [
+    "af4c7e3c316b1f34b5df3a0805997aaba6bc41178bd07be3c1c7f1dc545d3178",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit-complex/dist/app.css": [
+    "0bfe8916f0c3bb0404d5b5f24b9b06df81af89d6f39bd3b2fa4cf89ca3f6fbec",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit-complex/dist/big-dom-with-stacking-context-scrollable.css": [
+    "985c87072de1c5228a0513c51e30c650e1d300da9dce818a52fe78340f7b7336",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit-complex/dist/default-variables.css": [
+    "dfe9305b2dd444786f0318b982885597e104de848720b6959267bb9c0c85312a",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit-complex/dist/index.html": [
+    "fb2ec5d550d43cf95515383d1a633b90079110e6889b5c2ac0f9a1218b3a5f55",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit-complex/dist/index.js": [
+    "af4c7e3c316b1f34b5df3a0805997aaba6bc41178bd07be3c1c7f1dc545d3178",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit-complex/dist/logo.png": [
+    "e9780226175942917d975409cfe52f8c09ccf9b96cc2c0f86b335dbf32ea3dbb",
+    "image/png"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit-complex/dist/todo-item-extra-css.js": [
+    "ec313f4f296dee2c5220cdc19f0c03619264306bb6ec3721d02b255446413700",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/lit-complex/dist/todo-list-extra-css.js": [
+    "c7fee0ea77ae8563d380288dd8d928fdd08167168d48844336a45c6d3029380f",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/preact/dist/app.css": [
+    "034507a2fd5d7b666329adab696ff8f3ab52af5ef8952ebe6ba7a12c7f36566b",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/preact/dist/app.js": [
+    "dd5f85b3e94461f02ee7903502259e417f1559ed0802bb2b7f9b77b8892a1166",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/preact/dist/index.html": [
+    "593f9e2c758ef834c1ed27cfeb2891e0c26bda097b0da992e2c0b3aea9d0cd62",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/preact-complex/dist/app.css": [
+    "e29b67c4430c2bcb7011ef78f062c866edb609ef5828817764a66cc191beb179",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/preact-complex/dist/app.js": [
+    "dd5f85b3e94461f02ee7903502259e417f1559ed0802bb2b7f9b77b8892a1166",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/preact-complex/dist/big-dom-with-stacking-context-scrollable.css": [
+    "985c87072de1c5228a0513c51e30c650e1d300da9dce818a52fe78340f7b7336",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/preact-complex/dist/index.html": [
+    "b68376a484fc2c958dd85e5584c93259728882a90a8c5dda028b7a6f4814354e",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/preact-complex/dist/logo.png": [
+    "e9780226175942917d975409cfe52f8c09ccf9b96cc2c0f86b335dbf32ea3dbb",
+    "image/png"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react/dist/app.bundle.js": [
+    "80c43f227da4583ffe8ebf73dfb29ae9dd9fa4a3717749b11ae18d5e89b5cb32",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react/dist/app.css": [
+    "33f6ebcd3f68577bc4395f0d08ea969eede90f1b4ead89ff6d3bccf62d0b6a87",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react/dist/index.html": [
+    "bf556a809527f060d6cdd8360dbaf1dfcb9df878b0c7d31a61cd6cc7e9d84676",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react-complex/dist/app.bundle.js": [
+    "80c43f227da4583ffe8ebf73dfb29ae9dd9fa4a3717749b11ae18d5e89b5cb32",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react-complex/dist/app.css": [
+    "e29b67c4430c2bcb7011ef78f062c866edb609ef5828817764a66cc191beb179",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react-complex/dist/big-dom.css": [
+    "4e1714457c2b1b1ab582be0a08499b919fb7ac940c0e143c491bedf40d08a2b7",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react-complex/dist/index.html": [
+    "7dec50c0f150f42cefe76c5557c27d1eb5d5d32ed34cd8b5f3ecab163b0c5db0",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react-complex/dist/logo.png": [
+    "e9780226175942917d975409cfe52f8c09ccf9b96cc2c0f86b335dbf32ea3dbb",
+    "image/png"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react-redux/dist/app.bundle.js": [
+    "0ec164cc1a9da28c1c34cae1f66481d0a72b0f60458e5be48e01edeccffefe6e",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react-redux/dist/app.css": [
+    "33f6ebcd3f68577bc4395f0d08ea969eede90f1b4ead89ff6d3bccf62d0b6a87",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/react-redux/dist/index.html": [
+    "325c3124d192f93f509ce968c03f080bc9147a59286d0a1c3289e940944ff6b3",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/svelte/dist/app.css": [
+    "922e70bdf60a1c8bef0471761ba700dda3307513d78156771fdbbdfc7a3e82f0",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/svelte/dist/app.js": [
+    "39b8b14f84d76db17a96b024fc915711ef5591081a16177d64ed0567c6e2edd1",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/svelte/dist/index.html": [
+    "08c7a45ff46776a93622e37a25e6efb13299a5ef0a0bda5a395646eb6433f71e",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/svelte-complex/dist/app.css": [
+    "e29b67c4430c2bcb7011ef78f062c866edb609ef5828817764a66cc191beb179",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/svelte-complex/dist/app.js": [
+    "39b8b14f84d76db17a96b024fc915711ef5591081a16177d64ed0567c6e2edd1",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/svelte-complex/dist/big-dom-with-stacking-context-scrollable.css": [
+    "985c87072de1c5228a0513c51e30c650e1d300da9dce818a52fe78340f7b7336",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/svelte-complex/dist/index.html": [
+    "933e2615a73969350d58c03c36aec686e8c1e50ea9cc5ab06f440b40127f7c95",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/svelte-complex/dist/logo.png": [
+    "e9780226175942917d975409cfe52f8c09ccf9b96cc2c0f86b335dbf32ea3dbb",
+    "image/png"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/vue/dist/css/app.319576e1.css": [
+    "044cf0127f5e8df29b8a4751e4d15289a1af153cd3b8649f53a4e9e19d94a320",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/vue/dist/index.html": [
+    "0bfdda5c144e55687e5606f881e64cba6baea6ed930eb3d5ca46e82b16ab1787",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/vue/dist/js/app.ad36df07.js": [
+    "452be7f1e0368a850befdade9dfda12e73cdd9933ea45e9bcc9c325c19f93ced",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/architecture-examples/vue/dist/js/chunk-vendors.b4ac9361.js": [
+    "5a6341a5c1eef0dc8a8bcdd7e706d0892e16a67293cc201daa933452a98451e0",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/app.js": [
+    "9290627e7bdfee646075b232f400a297676ebbcdb7de5dfe315e42d5668fec26",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/base.css": [
+    "5c67ddc771b558bc07b58695c9c4b7f663d2ba813edb4810341799c47ba0822d",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/controller.js": [
+    "96ee4d40995a3fb3d1928eb1d25ab3f66dca64036609bc9f44d9c4f973c205f6",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/helpers.js": [
+    "34db108cf9cc1399c83add4c09bd5e51f9978626e7a486d76b98097c59fcc1c8",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/index.css": [
+    "9744ab180420e503eaa7e0c69c2a9a283ef68d99f9678cbb8167a7476aa2f04a",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/index.html": [
+    "6a0171e80c35049c69964dc0ab7b5fab228239e826769f7718b08a1b92beadc4",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/model.js": [
+    "7f3dd8368e8b1aded3c004a8fe86b7594d43495aec2fa4f0a5b3933f98654ff1",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/store.js": [
+    "0bc9d37949d094d104a5a0050f68a0b20d2a2b536d5c31fac70c95185ff08303",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/template.js": [
+    "ede16df2dea3d9c97135f99dadee65270ca5f9c0a3b21a88ce592e4c82700a9d",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es5/dist/view.js": [
+    "0d731d4ef1f4af7a570f82418fd698f26aba516d52c40dc0ca2a6a47dd81a977",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es6-webpack-complex/dist/app.bundle.js": [
+    "1c2ea7015ec450489deb115c61a3a2b08ab040e24d9edf285c23752693eec110",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es6-webpack-complex/dist/app.css": [
+    "e29b67c4430c2bcb7011ef78f062c866edb609ef5828817764a66cc191beb179",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es6-webpack-complex/dist/big-dom.css": [
+    "4e1714457c2b1b1ab582be0a08499b919fb7ac940c0e143c491bedf40d08a2b7",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es6-webpack-complex/dist/index.html": [
+    "b25fdf45241493ec0e5e6d51e1f596c351b12495dfb7079f25f54c9d07d9714d",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-es6-webpack-complex/dist/logo.png": [
+    "e9780226175942917d975409cfe52f8c09ccf9b96cc2c0f86b335dbf32ea3dbb",
+    "image/png"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-app/todo-app.component.js": [
+    "e302b637ad63212318b14fe33e3b1cf3d15929f14d20715c5357c854726fac9e",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-app/todo-app.template.js": [
+    "3b88895b8b92559b51ad776d6d885a21418ba9a793eeb2db36ac19720fad9343",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-bottombar/todo-bottombar.component.js": [
+    "fee34d0b94935c663376243d60fb17d657597e66ee2208cb2dbcbad28c88a8df",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-bottombar/todo-bottombar.template.js": [
+    "6812b37e42159a50fb01b1d01fed48364e1582f8d746d8bf18eed0dc62735217",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-item/todo-item.component.js": [
+    "11a4a7675b74facee2e9b16a457ff6634159323d148ac173bc80ed6e997806d6",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-item/todo-item.template.js": [
+    "2e3916b650b756b46c3fd83f764fd85c183d826fecbb4df2de6300773b5a8f65",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-list/todo-list.component.js": [
+    "b612b7ef58a25e5932432f3f2d719404af85ea57328f396eafcc03b3c00efe66",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-list/todo-list.template.js": [
+    "2f771217c30a3de4bf10ea27758b9c394477ad55a1b4f60f58792c954735ea9b",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-topbar/todo-topbar.component.js": [
+    "076cf6e67b212252b2a571a3336e8123337ebcd18d6d9afb9ed29bec8ab3e5e5",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/components/todo-topbar/todo-topbar.template.js": [
+    "c99a3ecb11e06270a3565e5c25a64aa035bca9b71e88ee2e16a93d2237ceaf35",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/hooks/useDoubleClick.js": [
+    "b4c5eb32cd5f36b9582912560c4832ed1e75c1abdb129c6fb65d28aa39bc3d0d",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/hooks/useKeyListener.js": [
+    "88d32ecbf44232e2516524e6bef9543bf6713cf3dca96cf0108283c46c737693",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/hooks/useRouter.js": [
+    "52c0c0373f162656698443fc608199161863214ed71d12dfc549a02f7785ae2a",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/index.html": [
+    "588142046134b87350a4dca4e65f8d2e03af355934d13f0fc075f11272558d18",
+    "text/html; charset=UTF-8"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/app.constructable.js": [
+    "21cd29850c0f1d1b6ce95506e1f37fa0d5c247e0bc970d0209c09991ca1b9825",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/bottombar.constructable.js": [
+    "476b2b56a0b87b1a48617aeb1692c586252e88d47e7d48877430668dc96d6185",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/footer.css": [
+    "356d25135f3c561a4907e9ee69c5aa4ef3cb74a17c265b210801298a3883ce7d",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/global.constructable.js": [
+    "088b7e92c6ef055edb1f675591d2a789db39fc848246462ec1518ae137ecde2b",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/global.css": [
+    "af3b819bf1032240a48d570e46777103df23937ff7b028c557548809f16f2390",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/header.css": [
+    "54fdd489210f18b02a30fb1eed2f7f2f7d33381f6b783a460f9cdc02f12035e3",
+    "text/css"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/main.constructable.js": [
+    "892df1418f90d9dd05f64851d98a1fcdfdc5ebf923a54151d4e1e72995f20ae8",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/todo-item.constructable.js": [
+    "622074a2c124f2322414f511bc2a3c76913becb4529f2f331c3bc43266b6ad5e",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/todo-list.constructable.js": [
+    "7fb220370ab0d1dd262d13589081ab371f3510aa1c334754c55171e24a59d45a",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/styles/topbar.constructable.js": [
+    "d1ed7d9b2df6d2dae1c04c27b0cd9f2db16eba57c259f5af25fc1020d805fcf2",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/todomvc/vanilla-examples/javascript-web-components/dist/utils/nanoid.js": [
+    "55ae257777f7cd746597b025c8f6eaec6aa2a2c87fc13f2100bc75b8fd7922b6",
+    "text/javascript"
+  ],
+  "https://browserbench.org/Speedometer3.1/resources/translations.mjs": [
+    "c5f6e78daa91e388123795d4e33792d9225a98f7f30bba9295e4490826825f86",
+    "text/javascript"
+  ]
+}

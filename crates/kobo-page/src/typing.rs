@@ -209,21 +209,29 @@ pub fn key_down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<()> {
 pub fn press(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
     let mut is_left = false;
     in_focus(vm, |vm| {
-        is_left = down(vm, key, repeat)?;
+        is_left = down(vm, key, repeat, None)?;
         Ok(())
     })?;
     Ok(is_left)
 }
-fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
+/// An explicit action on the soft keyboard may send a multiline query.
+/// Keep normal key events so the page can consume Enter or move focus.
+pub(crate) fn send_query(vm: &mut Vm, key: &Key, field: NodeId) -> Res<()> {
+    in_focus(vm, |vm| down(vm, key, false, Some(field)).map(|_| ()))
+}
+fn down(vm: &mut Vm, key: &Key, repeat: bool, query: Option<NodeId>) -> Res<bool> {
     set_mod(vm, key, true);
     if !matches!(&*key.key, "Shift" | "Control" | "Alt" | "Meta") {
         crate::focus::by_keys(page(vm));
+        // Who types between two presses does not mean them as one, and what
+        // was typed is not to be marked and written over by what comes next.
+        page(vm).part::<Ui>().last = None;
     }
     if key.key != "Escape" {
         crate::ui::touch_now(vm);
     }
     // No page may keep this from anybody.
-    if key.key == "Escape" && crate::whole::leave_all(vm) {
+    if key.key == "Escape" && (crate::pointer_lock::leave(vm) || crate::whole::leave_all(vm)) {
         return Ok(false);
     }
     let n = listener(page(vm));
@@ -245,6 +253,10 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
             return command(vm, c).map(|()| false);
         }
     }
+    // What this chooses or opens does not wait for the letter that comes of it.
+    if query.is_none() && crate::picker::key(vm, key)? {
+        return Ok(false);
+    }
     let types = match &*key.key {
         "Enter" => Some(13),
         _ => key.text().and_then(|t| t.chars().next()).map(|c| c as u32),
@@ -253,6 +265,19 @@ fn down(vm: &mut Vm, key: &Key, repeat: bool) -> Res<bool> {
         if !m.alt && !send(vm, "keypress", n, key, code, repeat)? {
             return Ok(false);
         }
+    }
+    if let Some(field) = query {
+        if first == field && listener(page(vm)) == field {
+            field::commit(vm, field)?;
+            if listener(page(vm)) == field {
+                crate::submit::submit_by_return(vm, field)?;
+            }
+        }
+        return Ok(false);
+    }
+    let is_plain = !(m.ctrl || m.alt || m.meta || m.shift);
+    if is_plain && focus::group::go(vm, &key.key)? {
+        return Ok(false);
     }
     let is_taken = takes(vm, key);
     if matches!(&*key.key, " " | "ArrowDown" | "ArrowUp") && !m.ctrl && !m.meta {
@@ -322,10 +347,15 @@ fn up(vm: &mut Vm, key: &Key) -> Res<()> {
     set_mod(vm, key, false);
     let n = listener(page(vm));
     let go = send(vm, "keyup", n, key, key.number(), false)?;
-    let space = page(vm).part::<Ui>().space_on.take();
-    page(vm).states += u64::from(space.is_some());
-    if go && key.key == " " && space == Some(n) {
-        synthetic_click(vm, n, true)?;
+    if key.key == " " {
+        let p = page(vm);
+        let space = p.part::<Ui>().space_on.take();
+        if space.is_some() {
+            p.states += 1;
+        }
+        if go && space == Some(n) {
+            synthetic_click(vm, n, true)?;
+        }
     }
     Ok(())
 }
@@ -360,6 +390,17 @@ fn access(vm: &mut Vm, c: &str) -> Res<()> {
     let Some(n) = found else { return Ok(()) };
     if focus::is_disabled(p, n) {
         return Ok(());
+    }
+    // An option is chosen by its key, which its list has the focus for.
+    let is_option = p.dom.is_html(n, &local_name!("option"));
+    let list = crate::choice::select_of(&p.dom, n).filter(|_| is_option);
+    if let Some(select) = list {
+        let is_multiple = p.dom.has_attr(select, &local_name!("multiple"));
+        focus::focus(vm, select, true)?;
+        return match is_multiple {
+            true => crate::forms::choose_by_user(vm, n),
+            false => crate::forms::choose_alone_by_user(vm, n),
+        };
     }
     focus::focus(vm, n, true)?;
     synthetic_click(vm, n, true)?;

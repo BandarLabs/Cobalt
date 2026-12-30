@@ -33,6 +33,7 @@ pub fn install(vm: &mut Vm) {
 pub fn screen(vm: &mut Vm) -> Screen {
     let whole = crate::whole::is_on(page(vm));
     let moves = super::motion::is_on(page(vm));
+    let letters = super::cascade::first_letters(vm);
     let o = &page(vm).options;
     Screen {
         whole,
@@ -45,6 +46,8 @@ pub fn screen(vm: &mut Vm) -> Screen {
         grey: o.grey,
         desk: o.desk,
         moves,
+        glides: o.glides,
+        letters,
     }
 }
 /// The same for a document, which may be in a frame.
@@ -67,6 +70,15 @@ pub fn screen_of(vm: &mut Vm, doc: NodeId) -> Screen {
             ..whole
         };
     }
+    let has_boxes = crate::boxes::is_on(page(vm));
+    if has_boxes && !super::cascade::is_shown(vm, n) && !super::cascade::would_show(vm, n) {
+        // Nothing of it is seen, however large it says it is.
+        return Screen {
+            width: 0.0,
+            height: 0.0,
+            ..whole
+        };
+    }
     // The sizes a frame has when nothing is said of them.
     let mut size = |name: &str, usual: f64, outer: f64| {
         let v = super::cascade::named(vm, (n, 0), name);
@@ -76,9 +88,14 @@ pub fn screen_of(vm: &mut Vm, doc: NodeId) -> Screen {
             _ => usual,
         }
     };
+    let width = size("width", 300.0, whole.width);
+    let height = size("height", 150.0, whole.height);
+    if has_boxes {
+        crate::boxes::guess_view(page(vm), doc, [width, height]);
+    }
     Screen {
-        width: size("width", 300.0, whole.width),
-        height: size("height", 150.0, whole.height),
+        width,
+        height,
         ..whole
     }
 }

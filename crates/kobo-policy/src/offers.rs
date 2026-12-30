@@ -40,6 +40,9 @@ pub struct Offers {
     /// Whether a name and a password that the owner has typed may go with a
     /// framed request.
     pub sign_in: bool,
+    /// Whether a framed request may ask when each step of it was taken. A
+    /// runtime that does not say so refuses one that does.
+    pub way: bool,
 }
 
 /// What every runtime does, also one that offers nothing.
@@ -54,6 +57,7 @@ impl Default for Offers {
             sockets: 0,
             body: 0,
             sign_in: false,
+            way: false,
         }
     }
 }
@@ -73,6 +77,7 @@ impl Offers {
         sockets: MAX_SOCKETS,
         body: MAX_PIECED_BODY,
         sign_in: true,
+        way: true,
     };
 
     /// What this runtime does for the application called `name`.
@@ -88,7 +93,7 @@ impl Offers {
     #[must_use]
     pub fn to_words(self) -> String {
         format!(
-            "tasks={} timers={} answer={} address={} sites={} sockets={} body={} signin={}",
+            "tasks={} timers={} answer={} address={} sites={} sockets={} body={} signin={} way={}",
             self.tasks,
             self.timers,
             self.answer,
@@ -96,7 +101,8 @@ impl Offers {
             u8::from(self.sites),
             self.sockets,
             self.body,
-            u8::from(self.sign_in)
+            u8::from(self.sign_in),
+            u8::from(self.way)
         )
     }
 
@@ -123,6 +129,7 @@ impl Offers {
                 "sockets" => offers.sockets = count.min(Self::HERE.sockets),
                 "body" => offers.body = value.min(Self::HERE.body),
                 "signin" => offers.sign_in = value != 0,
+                "way" => offers.way = value != 0,
                 _ => {}
             }
         }
@@ -174,7 +181,7 @@ mod tests {
     fn an_offer_is_kept_between_what_every_runtime_does_and_what_is_understood_here() {
         let offers = Offers::from_words(
             "later=1 tasks=900 timers=900 answer=4000000000 address=99999 sites=1 \
-             sockets=900 body=4000000000 signin=1",
+             sockets=900 body=4000000000 signin=1 way=1",
         );
         assert_eq!(offers, Offers::HERE);
         assert_eq!(

@@ -139,10 +139,15 @@ pub fn is_candidate(p: &Page, n: NodeId) -> bool {
         Some("object" | "output" | "fieldset") => false,
         _ => crate::forms::is_form_associated(dom, n),
     };
-    takes
-        && !is_disabled(dom, n)
-        && !(is_read_only(dom, n) || is_input(dom, n) && dom.has_attr(n, &local_name!("readonly")))
-        && dom.nearest(Near::DataList, n).is_none()
+    let is_kept = || {
+        // Elements of a page's own are left alone for the attribute as well.
+        let is_known = matches!(
+            dom.local(n).map(|l| &**l),
+            Some("button" | "select" | "textarea")
+        );
+        is_read_only(dom, n) || !is_known && dom.has_attr(n, &local_name!("readonly"))
+    };
+    takes && !is_disabled(dom, n) && !is_kept() && dom.nearest(Near::DataList, n).is_none()
 }
 
 /// Everything that is wrong with a control, as bits.
@@ -281,6 +286,9 @@ pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
     // The sheet that all pages have asks these of every element, so they come
     // before all that only controls need.
     match s {
+        State::Open if crate::choice::is_select(dom, n) => {
+            return Some(crate::picker::is_open(p, n));
+        }
         State::PopoverOpen => return Some(crate::popover::is_open(p, n)),
         // What fills the screen keeps the rest of the page out of reach too.
         State::Modal => {
@@ -288,6 +296,8 @@ pub fn knows(p: &Page, n: NodeId, s: State) -> Option<bool> {
             return Some(is_whole || crate::dialog::is_modal(p, n));
         }
         State::Muted => return Some(crate::media::is_silent(p, n)),
+        State::Paused => return Some(crate::media::is_paused(p, n) == Some(true)),
+        State::Playing => return Some(crate::media::is_paused(p, n) == Some(false)),
         State::Fullscreen => return Some(crate::whole::is_shown_whole(p, n)),
         _ => {}
     }

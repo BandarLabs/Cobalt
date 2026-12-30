@@ -254,6 +254,28 @@ fn a_page_that_is_left_in_the_middle_of_a_turn_leaves_nothing_behind() {
     assert_eq!(Rc::strong_count(&kept), 1);
 }
 #[test]
+fn repeated_native_list_searches_stop_and_leave_the_next_turn_usable() {
+    let options = Options {
+        patience: Duration::from_millis(120),
+        ..in_pieces()
+    };
+    let html = format!(
+        "{}<script>
+             const items = document.querySelectorAll('i');
+             const absent = document.createElement('i');
+             log.push(Array.prototype.indexOf.call(items, absent));
+         </script>
+         <script>for (;;) Array.prototype.indexOf.call(items, absent);</script>
+         <script>log.push(items.length);</script>",
+        "<i></i>".repeat(2048)
+    );
+    let mut p = page(options, &html);
+    finish(&mut p);
+    assert!(matches!(p.news()[..], [crate::Cut::TooLong(_)]));
+    assert_eq!(log_of(&mut p), "-1 2048");
+}
+
+#[test]
 fn a_script_without_end_is_ended_after_its_time_and_the_others_still_run() {
     let options = Options {
         patience: Duration::from_millis(60),

@@ -63,8 +63,9 @@ const LONGEST: Duration = Duration::from_secs(10);
 const SLICE: Duration = Duration::from_millis(30);
 /// Time between two frames that nobody asked for while a page loads.
 const LOADING: Duration = Duration::from_millis(100);
-/// Scripts that are due go before the painter for no longer than this.
-const HOLDS: Duration = Duration::from_millis(4);
+/// Scripts that are due go before the painter for no longer than this, which is
+/// half a frame. The layout of a large change takes some of it.
+const HOLDS: Duration = Duration::from_millis(8);
 const MOVING: Duration = Duration::from_micros(16_667);
 /// Memory in which nothing is seen of a page that is said nothing about.
 const LOOKS: Duration = Duration::from_millis(500);
@@ -90,6 +91,10 @@ struct Desk {
     failed: Vec<String>,
 }
 impl Desk {
+    /// No more of the page comes, and none of it is left here.
+    fn is_all_read(&self) -> bool {
+        self.is_whole && self.text.is_empty()
+    }
     fn take(&mut self, m: Msg) {
         match m.kind {
             b'H' => {
@@ -570,7 +575,9 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         for bytes in more {
             v.p.read_bytes(&bytes);
         }
-        if !is_read && v.desk.borrow().is_whole {
+        // A script in what was just read may have waited for something, and the
+        // rest of the page has come meanwhile. That is read before it ends.
+        if !is_read && v.desk.borrow().is_all_read() {
             is_read = true;
             v.p.end();
         }
@@ -1088,7 +1095,7 @@ impl View {
             .num(pixels.0)
             .num(pixels.1)
             .num(self.scale);
-        say(&m.with(pixels.2));
+        mouth::frame(&m, pixels.2);
     }
     fn pixels(&mut self, scene: &Scene, top: f32, high: u32, fixed: bool) -> (u32, u32, Vec<u8>) {
         let dots = |css: u32| (css as f32 * self.scale).round() as u32;
@@ -1140,7 +1147,7 @@ impl View {
         self.photos.forget();
         self.marks.clear();
         let (w, h, data) = self.pixels(&scene, top, high, true);
-        say(&Msg::new(b'E', 0).with(number).num(w).num(h).with(data));
+        mouth::frame(&Msg::new(b'E', 0).with(number).num(w).num(h), data);
     }
     fn tell_numbers(&mut self, number: &[u8]) {
         let usage = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF);
@@ -1243,4 +1250,31 @@ fn what_the_window_hands_a_form_reaches_it_and_not_the_cookies() {
     assert_eq!(desk.ui.len(), 2);
     desk.take(Msg::new(b'@', 1).with(""));
     assert_eq!(desk.ui.len(), 2);
+}
+#[cfg(test)]
+#[test]
+fn a_page_does_not_end_before_the_pieces_that_came_while_a_script_waited_are_read() {
+    let (to, from) = std::sync::mpsc::channel();
+    let mut desk = Desk {
+        from,
+        came: VecDeque::new(),
+        text: VecDeque::new(),
+        is_whole: false,
+        ui: VecDeque::new(),
+        open: HashSet::new(),
+        jar: Jar::new(),
+        reply: None,
+        parts: VecDeque::new(),
+        asked: 0,
+        failed: Vec::new(),
+    };
+    to.send(Msg::new(crate::fetch::MORE, 0).with("the rest"))
+        .unwrap();
+    to.send(Msg::new(crate::fetch::END, 0)).unwrap();
+    // This is what a script that waits for an answer does.
+    desk.wait(Duration::ZERO);
+    desk.look();
+    assert!(desk.is_whole && !desk.is_all_read());
+    assert_eq!(desk.text.pop_front().as_deref(), Some(&b"the rest"[..]));
+    assert!(desk.is_all_read());
 }

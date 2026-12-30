@@ -329,8 +329,13 @@ fn perform(vm: &mut Vm, s: Obj, chunk: Value) -> Res<Obj> {
         Transformer::Native {
             state, transform, ..
         } => {
-            let r = transform(vm, state, chunk, controller).map(|()| Value::UNDEFINED);
-            super::as_promise(vm, r)?
+            // What it makes is of the window that the stream is from, whoever
+            // writes to it.
+            let own = vm.realm_of(controller);
+            vm.in_realm(own, |vm| {
+                let r = transform(vm, state, chunk, controller).map(|()| Value::UNDEFINED);
+                super::as_promise(vm, r)
+            })?
         }
     };
     Ok(react_then(
@@ -453,8 +458,11 @@ fn sink_close(vm: &mut Vm, s: Value, _: Value) -> Res<Obj> {
                 call_for_promise(vm, flush, this, &[controller.into()])?
             }
             Transformer::Native { state, flush, .. } => {
-                let r = flush(vm, state, controller).map(|()| Value::UNDEFINED);
-                super::as_promise(vm, r)?
+                let own = vm.realm_of(controller);
+                vm.in_realm(own, |vm| {
+                    let r = flush(vm, state, controller).map(|()| Value::UNDEFINED);
+                    super::as_promise(vm, r)
+                })?
             }
         };
         forget_transformer(vm, s);

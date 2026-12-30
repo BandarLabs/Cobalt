@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-js"
-version = "0.3.93"
+version = "0.3.95"
 dependencies = [
  "libm",
  "miniz_oxide 0.9.1",
@@ -911,6 +911,8 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "unicode-normalization",
+ "unicode-properties",
+ "unicode-segmentation",
 ]
 
 [[package]]

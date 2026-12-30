@@ -79,6 +79,7 @@ final class PageView: NSView, NSTextInputClient {
     /// The films of a page that comes back later are kept.
     func isOther(from top: Double? = nil, keeps: Bool = false) {
         isPast = true
+        wheelPoint = nil
         back = top.flatMap { $0 > 0 ? ($0, CACurrentMediaTime() + 6) : nil }
         next = []
         if !keeps { films.stop() }
@@ -385,6 +386,7 @@ final class PageView: NSView, NSTextInputClient {
     /// until it rests, or a page would take it over in passing.
     private var isForPage = false
     private var wheeledAt = 0.0
+    private var wheelPoint: NSPoint?
     /// What has been scrolled since the page was last asked. One question at a
     /// time, or a page that paints slowly would fall ever further behind.
     private var owed = CGSize.zero
@@ -395,8 +397,13 @@ final class PageView: NSView, NSTextInputClient {
     fileprivate func takes(_ e: NSEvent) -> Bool {
         guard let plan, !isPast else { return true }
         back = nil
-        let isPause = e.timestamp - wheeledAt > 0.25 && e.momentumPhase.isEmpty
-        if e.phase.contains(.began) || e.phase.contains(.mayBegin) || (e.phase.isEmpty && isPause) {
+        // A mouse wheel has no phases. Keep its target while the content
+        // moves under it, but hit-test again when the user moves the pointer.
+        // A trackpad gesture keeps its target through momentum.
+        let unphased = e.phase.isEmpty && e.momentumPhase.isEmpty
+        let newTurn = unphased && (wheelPoint != e.locationInWindow || e.timestamp - wheeledAt > 0.25)
+        wheelPoint = unphased ? e.locationInWindow : nil
+        if e.phase.contains(.began) || e.phase.contains(.mayBegin) || newTurn {
             isForPage = isMeantForPage(e, plan)
             if !isForPage, swipes(e) { return true }
         }

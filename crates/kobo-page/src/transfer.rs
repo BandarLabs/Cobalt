@@ -87,6 +87,10 @@ fn make_touch(vm: &mut Vm, c: &Call) -> Res<Value> {
     for &(name, ty) in TOUCH_FIELDS {
         let v = conv::member(vm, init, name)?;
         let v = match (name, v) {
+            // It is one of the page's own objects, but nothing listens there.
+            ("target", Some(v)) if conv::is_a(vm, v, "Location") => {
+                return Err(vm.type_error("That is no target of events."))
+            }
             ("identifier" | "target", None) => {
                 return Err(vm.type_error("A touch needs an identifier and a target."))
             }
@@ -618,12 +622,16 @@ fn clear_data(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let t = transfer(vm, o);
     if t.is_open() {
+        let had = t.items.len();
         t.items.retain(|i| match (&i.data, &f) {
             (What::File(_), _) => true,
             (What::Text(_), Some(f)) => i.kind != *f,
             (What::Text(_), None) => false,
         });
-        changed(vm, o)?;
+        // A script may compare the list of types with the one it had.
+        if t.items.len() != had {
+            changed(vm, o)?;
+        }
     }
     Ok(Value::UNDEFINED)
 }

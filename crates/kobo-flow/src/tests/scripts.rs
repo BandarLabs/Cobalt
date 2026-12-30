@@ -36,6 +36,37 @@ fn lines_end_between_words_of_languages_without_spaces() {
 }
 
 #[test]
+fn words_that_may_be_parted_anywhere_keep_their_signs() {
+    let all = |t: &str| parts(&t.replace('|', ""), Breaks::All);
+    for text in ["a|a\u{2010}|a", "あ|い）|あ|（い", "በ፡|በ፡|በ"] {
+        assert_eq!(all(text), text);
+    }
+    assert_eq!(parts("a)", Breaks::Anywhere), "a|)");
+}
+#[test]
+fn phrases_of_japanese_end_after_the_endings_of_words() {
+    let style = Style {
+        breaks: Breaks::Phrases,
+        parting: Some(Rc::new(Parting {
+            language: "ja".into(),
+            ..Parting::default()
+        })),
+        ..along()
+    };
+    let count = |t: &str| {
+        let all = text::split(&Square, &style, t, usize::MAX);
+        all.iter().filter(|p| p.splits).count()
+    };
+    assert_eq!(count("東京へ行きましょう。"), 1);
+    assert_eq!(count("東京へ\u{a0}行きましょう。"), 0);
+}
+#[test]
+fn javanese_ends_after_any_syllable() {
+    let text = "\u{a9b1}|\u{a9a7}\u{a9bc}|\u{a9a4}\u{a9c0}\u{a9b2}";
+    assert_eq!(parts(&text.replace('|', ""), Breaks::Usual), text);
+}
+
+#[test]
 fn korean_ends_at_any_syllable_or_only_at_spaces() {
     let text = "모든인간은 자유 abc한글";
     assert_eq!(parts(text, Breaks::Usual), "모|든|인|간|은 자|유 abc|한|글");
@@ -67,6 +98,128 @@ fn pictures_stand_alone_and_are_not_taken_apart() {
         let all = parts(&text.replace('|', ""), Breaks::All);
         assert_eq!(all.matches(family).count(), text.matches(family).count());
     }
+}
+
+#[test]
+fn bidi_controls_belong_to_the_logical_text_and_do_not_take_space() {
+    let logical = "ab\u{202e}cd\u{202c}\u{2066}e\u{2069}";
+    let font = Font {
+        letter: 1.0,
+        ..Font::default()
+    };
+    assert_eq!(text::shown(logical, true), "abcde");
+    assert_eq!(
+        text::width(&Square, &font, logical),
+        text::width(&Square, &font, "abcde")
+    );
+    assert_eq!(logical.chars().count(), 9);
+}
+
+#[test]
+fn a_reversed_pair_kerns_across_text_nodes_only_when_adjacent() {
+    #[derive(Debug)]
+    struct Kerning;
+    impl Fonts for Kerning {
+        fn metrics(&self, font: &Font) -> Metrics {
+            Square.metrics(font)
+        }
+        fn width(&self, font: &Font, text: &str) -> f32 {
+            Square.width(font, text) - 2.0 * text.matches("AV").count() as f32
+        }
+    }
+    let mut p = Page::new(block());
+    p.flow.fonts = Rc::new(Kerning);
+    let span = p.add(p.root, along());
+    p.text(span, "X\u{202e}BV");
+    p.text(p.root, "A\u{202c}Y");
+    let end = p.text(p.root, "Z");
+    // The result is X A V B Y Z, with the V two pixels closer to A.
+    assert_eq!(p.lines(end)[0][0], 48.0);
+
+    let mut p = Page::new(block());
+    p.flow.fonts = Rc::new(Kerning);
+    p.text(p.root, "\u{202e}");
+    let mut style = along();
+    style.padding[3] = Len::Px(3.0);
+    let span = p.add(p.root, style);
+    let v = p.text(span, "V");
+    p.text(p.root, "A\u{202c}");
+    assert_eq!(p.lines(v)[0][0], 13.0);
+}
+
+#[test]
+fn fullwidth_marks_share_space_on_the_correct_side_of_a_range() {
+    #[derive(Debug)]
+    struct Spaced;
+    impl Fonts for Spaced {
+        fn metrics(&self, font: &Font) -> Metrics {
+            Square.metrics(font)
+        }
+        fn width(&self, font: &Font, s: &str) -> f32 {
+            let width = Square.width(font, s);
+            if font.keeps_halves() {
+                return width;
+            }
+            let pairs = s.chars().zip(s.chars().skip(1));
+            let n = pairs.filter(|&(a, b)| text::draw_near(a, b)).count();
+            width - font.size * 0.5 * n as f32
+        }
+    }
+    let advances = |s: &str, keep: bool, shaped: bool| {
+        let mut p = Page::new(block());
+        if shaped {
+            p.flow.fonts = Rc::new(Spaced);
+        }
+        let mut style = along();
+        if keep {
+            Rc::make_mut(&mut style.font).details = Some(Rc::new(FontDetails {
+                keeps_halves: true,
+                ..FontDetails::default()
+            }));
+        }
+        let id = p.put(p.root, Kind::Text(s.into()), style);
+        p.flow.lay_out();
+        s.char_indices()
+            .map(|(i, c)| {
+                let a = i as u32;
+                let b = a + c.len_utf8() as u32;
+                p.flow.text_boxes(id, a, b)[0].size[0]
+            })
+            .collect::<Vec<_>>()
+    };
+    for s in ["》」", "〟：", "〙・", "｠；", "、。"] {
+        assert_eq!(advances(s, false, true), [5.0, 10.0], "{s}");
+    }
+    for s in ["」「", "《《", "・「", "：〘"] {
+        assert_eq!(advances(s, false, true), [10.0, 5.0], "{s}");
+    }
+    assert_eq!(advances("「」", false, true), [10.0, 10.0]);
+    assert_eq!(advances("A》》」", false, true), [10.0, 5.0, 5.0, 10.0]);
+    assert_eq!(advances("》」", true, true), [10.0, 10.0]);
+    let across = |a: &str, b: &str, keep_left: bool| {
+        let mut p = Page::new(block());
+        p.flow.fonts = Rc::new(Spaced);
+        let mut keep = along();
+        Rc::make_mut(&mut keep.font).details = Some(Rc::new(FontDetails {
+            keeps_halves: true,
+            ..FontDetails::default()
+        }));
+        let (left, right) = if keep_left {
+            (keep, along())
+        } else {
+            (along(), keep)
+        };
+        p.put(p.root, Kind::Text(a.into()), left);
+        let last = p.put(p.root, Kind::Text(b.into()), right);
+        p.lines(last)[0][0]
+    };
+    assert_eq!(across("）", "）", false), 5.0);
+    assert_eq!(across("）", "）", true), 10.0);
+    assert_eq!(across("（", "（", true), 5.0);
+    assert_eq!(across("（", "（", false), 10.0);
+    assert_eq!(across("A", "V", true), 10.0);
+    // A font without contextual adjustments must keep both widths.
+    assert_eq!(advances("》」", false, false), [10.0, 10.0]);
 }
 
 #[test]

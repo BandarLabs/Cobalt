@@ -42,6 +42,7 @@ use super::{
 };
 use crate::exchanged::Verb;
 use crate::moment::Moment;
+use crate::way::Connected;
 use bytes::Bytes;
 use h2::client::{self, SendRequest};
 use h2::{Ping, PingPong, Reason, RecvStream, SendStream};
@@ -133,7 +134,8 @@ pub(crate) enum Lost {
 
 /// How to reach a host.
 pub(crate) enum Way {
-    Shared(Arc<Line>),
+    /// With how it was opened, for the one request that this was done for.
+    Shared(Arc<Line>, Option<Connected>),
     /// Over HTTP/1.1, and on this connection if finding that out opened one.
     Alone(Option<Box<Held>>),
 }
@@ -277,7 +279,7 @@ pub(crate) fn way(
                 return Ok(Way::Alone(None));
             }
             let opening = match hosts.find(address, reach) {
-                Some(Link::Open(line)) => return Ok(Way::Shared(Arc::clone(line))),
+                Some(Link::Open(line)) => return Ok(Way::Shared(Arc::clone(line), None)),
                 Some(Link::Opening(opening)) => Arc::clone(opening),
                 None => {
                     let opening = Arc::new(OnceLock::new());
@@ -300,9 +302,9 @@ pub(crate) fn way(
         }
     };
     match open(address, reach, cancelled) {
-        Ok(Opened::Shared(line)) => {
+        Ok(Opened::Shared(line, opened)) => {
             hosts().settle(&place.0, Some(&line));
-            Ok(Way::Shared(line))
+            Ok(Way::Shared(line, Some(opened)))
         }
         Ok(Opened::Alone(held)) => {
             hosts().set_old(address);
@@ -325,7 +327,7 @@ fn give_up_on(address: &Address) {
 }
 
 enum Opened {
-    Shared(Arc<Line>),
+    Shared(Arc<Line>, Connected),
     Alone(Option<Box<Held>>),
 }
 
@@ -352,7 +354,10 @@ fn open(
     if held.connection.alpn_protocol() != Some(OFFERED[0]) {
         return Ok(Opened::Alone(Some(Box::new(held))));
     }
-    Ok(Line::start(held).map_or(Opened::Alone(None), |line| Opened::Shared(Arc::new(line))))
+    let opened = held.opened;
+    Ok(Line::start(held).map_or(Opened::Alone(None), |line| {
+        Opened::Shared(Arc::new(line), opened)
+    }))
 }
 
 /// The encrypted side of a connection.
@@ -616,9 +621,15 @@ impl Line {
             progress: Instant::now(),
         };
         let repeats = method.repeats();
-        let answered = errand.send(request, method.body(), repeats)?;
+        let answered = errand.send(request, method, repeats)?;
+        let first = errand.progress;
         let limit = (max_bytes as usize).saturating_add(MAX_HEADER_BYTES);
-        errand.receive(answered, method, limit)
+        let answer = errand.receive(answered, method, limit)?;
+        method.note(|steps| {
+            (steps.first, steps.last) = (Some(first), Some(errand.progress));
+            steps.speaks = Some("h2");
+        });
+        Ok(answer)
     }
 }
 
@@ -763,9 +774,10 @@ impl<'a> Errand<'a> {
     fn send(
         &mut self,
         request: http::Request<()>,
-        body: Option<&[u8]>,
+        method: &Method<'_>,
         repeats: bool,
     ) -> Result<(http::Response<RecvStream>, Option<SendStream<Bytes>>), Lost> {
+        let body = method.body();
         let mut inner = self.line.inner();
         inner.catch_up(&self.line.socket);
         if inner.heard.elapsed() >= JUST_USED {
@@ -792,6 +804,8 @@ impl<'a> Errand<'a> {
             self.line.close();
             return Err(Lost::Again);
         }
+        // It may have waited for a sign that the server is still there.
+        method.note(|steps| steps.asked = Some(Instant::now()));
         // What the crate itself refuses never left. The connection was good a
         // moment ago, so it is the request that is not.
         let Ok((mut coming, mut sending)) = sender.send_request(request, body.is_none()) else {

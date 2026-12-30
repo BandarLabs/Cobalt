@@ -1,10 +1,9 @@
 //! `script` elements: which run, when, and what becomes of their errors.
 
 use crate::conv;
-use crate::csp::What;
 use crate::event::{fire, Target, ERROR_EVENT, PROMISE_REJECTION_EVENT, QUIET};
 use crate::idl::{op, rw, Attr, Method};
-use crate::modules::{Found, Type};
+use crate::modules::{Asker, Found, How, Type};
 use crate::net::{Arrival, Head, Rank, Request};
 use crate::page::page;
 use crate::rest;
@@ -55,6 +54,20 @@ fn this_script(vm: &mut Vm, c: &Call) -> Res<NodeId> {
     }
     crate::idl::illegal_this(vm)
 }
+/// The same for one that may stand in a drawing.
+fn this_runner(vm: &mut Vm, c: &Call) -> Res<NodeId> {
+    let n = conv::this_element(vm, c)?;
+    if is_script(page(vm), n) {
+        return Ok(n);
+    }
+    crate::idl::illegal_this(vm)
+}
+/// What scripts of drawings have as well.
+pub static OF_DRAWINGS: &[Attr] = &[
+    rw("type", string, set_string).with(0),
+    rw("async", is_async, set_async),
+    rw("defer", flag, set_flag_attr).with(5),
+];
 fn text(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = this_script(vm, c)?;
     let t = page(vm).dom.child_text(n);
@@ -87,13 +100,13 @@ fn set_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn is_async(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     let forced = flags(vm, n) & script_flag::NOT_ASYNC == 0;
     let has = page(vm).dom.has_attr(n, &local_name!("async"));
     Ok(Value::bool(forced || has))
 }
 fn set_async(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     set_flag(vm, n, script_flag::NOT_ASYNC, true);
     write_flag(vm, c, n, local_name!("async"))
 }
@@ -110,17 +123,17 @@ fn write_flag(vm: &mut Vm, c: &Call, n: NodeId, name: LocalName) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 fn flag(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     Ok(Value::bool(
         page(vm).dom.has_attr(n, &NAMES[c.data as usize]),
     ))
 }
 fn set_flag_attr(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     write_flag(vm, c, n, NAMES[c.data as usize].clone())
 }
 fn string(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     let t = page(vm).dom.attr(n, &NAMES[c.data as usize]).cloned();
     Ok(conv::value(vm, &t.unwrap_or_default()))
 }
@@ -132,7 +145,7 @@ fn write_string(vm: &mut Vm, c: &Call, n: NodeId, name: LocalName) -> Res<Value>
     Ok(Value::UNDEFINED)
 }
 fn set_string(vm: &mut Vm, c: &Call) -> Res<Value> {
-    let n = this_script(vm, c)?;
+    let n = this_runner(vm, c)?;
     write_string(vm, c, n, NAMES[c.data as usize].clone())
 }
 fn src(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -160,10 +173,11 @@ fn supports(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::idl::need(vm, c, 1)?;
     let v = c.arg(vm, 0);
     let t = conv::text(vm, v)?.to_str();
-    Ok(Value::bool(matches!(
-        &*t,
-        "classic" | "module" | "importmap"
-    )))
+    Ok(Value::bool(match &*t {
+        "classic" | "module" | "importmap" => true,
+        "speculationrules" => crate::speculation::is_on(page(vm)),
+        _ => false,
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,6 +185,8 @@ enum Sort {
     Classic,
     Module,
     ImportMap,
+    /// Rules for what is fetched before anybody goes there.
+    Speculation,
 }
 /// What there is to run, once it is there.
 enum Made {
@@ -195,6 +211,8 @@ struct Job {
     integrity: String,
     /// The address of its file, before a server sends it on.
     asked: String,
+    /// How it and all that it imports are asked for.
+    how: How,
     made: Option<Made>,
     /// Another script has put it there.
     is_added: bool,
@@ -227,6 +245,8 @@ struct Loading {
     what: Coming,
     head: Head,
     body: Vec<u8>,
+    /// It has been with another site on its way.
+    strayed: bool,
 }
 
 #[derive(Default)]
@@ -311,6 +331,7 @@ impl Scripts {
                 what,
                 head: Head::default(),
                 body: Vec::new(),
+                strayed: false,
             },
         );
     }
@@ -418,6 +439,7 @@ fn sort_of(t: Option<&Text>, language: Option<&Text>) -> Option<Sort> {
     match t.as_str() {
         "module" => Some(Sort::Module),
         "importmap" => Some(Sort::ImportMap),
+        "speculationrules" => Some(Sort::Speculation),
         t => known(t.trim_ascii()),
     }
 }
@@ -451,6 +473,15 @@ pub fn revive(vm: &mut Vm, fragment: NodeId) {
             }
         }
     }
+    // Whoever let the markup in with its scripts has let their texts in too.
+    if crate::csp::is_ruled(vm, fragment) {
+        let p = page(vm);
+        let all = p.dom.composed_subtree(fragment);
+        let all: Vec<NodeId> = all.filter(|&n| is_script(p, n)).collect();
+        for n in all {
+            crate::trusted::vouch(vm, n);
+        }
+    }
 }
 
 /// A script came into a document, or got its text or address there.
@@ -460,8 +491,8 @@ pub fn prepare(vm: &mut Vm, n: NodeId) -> Res<()> {
     }
     start(vm, n, None, None)
 }
-/// What a change of an attribute means to a script: only an address where there
-/// was none lets it start.
+/// What a change of an attribute means to a script: an address lets it start,
+/// if it has not. In SVG that has to be one where there was none.
 pub fn attribute_changed(
     vm: &mut Vm,
     n: NodeId,
@@ -481,7 +512,7 @@ pub fn attribute_changed(
         true => local_name!("src"),
         false => local_name!("href"),
     };
-    if is_new && *name == where_text_is && page(vm).dom.node(n).connected {
+    if (is_new || html) && *name == where_text_is && page(vm).dom.node(n).connected {
         return prepare(vm, n);
     }
     Ok(())
@@ -500,6 +531,7 @@ pub fn from_stream(vm: &mut Vm, n: NodeId, line: u32, stream: u32) -> Res<()> {
     if flags(vm, n) & script_flag::STARTED != 0 {
         return Ok(());
     }
+    crate::trusted::vouch(vm, n);
     start(vm, n, Some(line), Some(stream))
 }
 /// Keeps a script from running, now and later.
@@ -526,8 +558,9 @@ pub fn request(url: &str, across: Option<&str>) -> Request {
     let mut request = Request::get(url);
     request.initiator = "script";
     request.dest = "script";
-    if let Some(how) = across {
-        request.across(how);
+    match across {
+        Some(how) => request.across(how),
+        None => request.strayed = Some(Default::default()),
     }
     request
 }
@@ -557,9 +590,15 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         return Ok(());
     }
     let a = |name: &LocalName| p.dom.attr(n, name);
-    let Some(sort) = sort_of(a(&local_name!("type")), a(&local_name!("language"))) else {
+    // Drawings have scripts that were never said to be in a language that way.
+    let is_html = p.dom.is_html(n, &local_name!("script"));
+    let language = a(&local_name!("language")).filter(|_| is_html);
+    let Some(sort) = sort_of(a(&local_name!("type")), language) else {
         return Ok(());
     };
+    if sort == Sort::Speculation && !crate::speculation::is_on(page(vm)) {
+        return Ok(());
+    }
     let is_async = has_async || flags(vm, n) & script_flag::NOT_ASYNC == 0 && parsed.is_none();
     if parsed.is_some() {
         set_flag(vm, n, script_flag::NOT_ASYNC, true);
@@ -583,6 +622,7 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         .unwrap_or_default();
     let integrity = p.dom.attr(n, &local_name!("integrity")).map(Text::to_str);
     let integrity = integrity.unwrap_or_default();
+    let how = How::of_element(p, n);
     p.scripts.last += 1;
     let id = p.scripts.last;
     let mut job = Job {
@@ -596,13 +636,15 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         charset,
         integrity: integrity.clone(),
         asked: String::new(),
+        how,
         made: None,
     };
     let base = crate::document::base_url(vm, doc);
     let Some(src) = src else {
         let text = source.to_str();
         let allowed = match parsed {
-            Some(_) => crate::csp::may_run(vm, Some(n), What::Script, &text),
+            _ if sort == Sort::Speculation => crate::csp::may_add_rules(vm, n, &text, parsed),
+            Some(line) => crate::csp::may_run_at(vm, n, &text, line),
             None => crate::csp::may_run_added(vm, n, &text),
         };
         if !allowed {
@@ -622,19 +664,22 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
                 name: &name,
                 base: Some(&base),
                 start: (parsed.unwrap_or(0), 0),
+                by: how.number(),
             };
             return crate::modules::inline(vm, script, crate::modules::For::Script(id));
         }
         let name = crate::handler::page_url(vm);
         job.made = Some(Made::Text(source.to_str(), name, base));
-        let of_page = parsed.is_some() && stream.is_none();
+        // Rules for links do not ask what the page looks like yet.
+        let of_page = parsed.is_some() && stream.is_none() && sort != Sort::Speculation;
         if of_page && page(vm).scripts.sheets > 0 && !crate::reader::is_nested(vm, doc) {
             page(vm).scripts.blocking = Some(job);
             return Ok(());
         }
         return execute(vm, job);
     };
-    let url = (!src.is_empty() && sort != Sort::ImportMap)
+    let is_file = !matches!(sort, Sort::ImportMap | Sort::Speculation);
+    let url = (!src.is_empty() && is_file)
         .then(|| crate::url::resolve(&base, src.trimmed().to_str().as_str()))
         .flatten();
     let Some(url) = url else {
@@ -643,7 +688,9 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
         return Ok(());
     };
     job.asked.clone_from(&url);
-    if !crate::csp::may_bring(vm, n, (&url, None), parsed.is_some()) {
+    if !crate::csp::may_bring(vm, n, (&url, None), parsed.is_some())
+        || !is_described(vm, n, &url, &integrity, sort == Sort::Module)
+    {
         let v = crate::page::wrap(vm, n);
         crate::task::queue(vm, |vm, v| fire_at(vm, v, "error"), v);
         return Ok(());
@@ -665,7 +712,12 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     }
     if sort == Sort::Module {
         let whose = crate::modules::For::Script(id);
-        crate::modules::fetch(vm, &url, Type::JavaScript, &integrity, whose);
+        let by = Asker {
+            how,
+            ..Asker::default()
+        };
+        let file = (&*url, Type::JavaScript);
+        crate::modules::fetch(vm, file, &integrity, &by, whose);
         return Ok(());
     }
     let across = page(vm).dom.attr(n, &local_name!("crossorigin"));
@@ -677,10 +729,26 @@ fn start(vm: &mut Vm, n: NodeId, parsed: Option<u32>, stream: Option<u32>) -> Re
     };
     let p = page(vm);
     request.policy = crate::fetch::policy::of_element(p, n);
+    let blocks = crate::held::would_hold(p, n, is_waited_for);
     let request = p.sign(request);
     let request = p.wire.borrow_mut().start(request);
+    if blocks {
+        p.wire.borrow_mut().holds_paint(request);
+    }
     p.scripts.expect(request, Coming::Script(id));
     Ok(())
+}
+/// Whether a script says of its file what the page wants said of all of them.
+fn is_described(vm: &mut Vm, n: NodeId, url: &str, integrity: &str, is_module: bool) -> bool {
+    let mapped = match is_module && integrity.is_empty() {
+        true => crate::modules::mapped_sums(vm, url),
+        false => None,
+    };
+    let sums = mapped.as_deref().unwrap_or(integrity);
+    let p = page(vm);
+    let doc = p.dom.node(n).doc;
+    let is_lent = is_module || p.dom.has_attr(n, &local_name!("crossorigin"));
+    crate::fetch::required::may_bring(vm, doc, "script", url, (sums, is_lent))
 }
 /// Where a script's text is: in SVG the address has the name it has for links.
 fn address(p: &crate::page::Page, n: NodeId) -> Option<Text> {
@@ -727,14 +795,15 @@ pub fn decode(body: &[u8], content_type: Option<&str>) -> String {
 
 /// Something arrived. True when it was for a script.
 pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
-    let scripts = &mut page(vm).scripts;
-    let Some(l) = scripts.loading.get_mut(&id) else {
+    let p = page(vm);
+    let Some(l) = p.scripts.loading.get_mut(&id) else {
         return Ok(false);
     };
     let failed = match what {
         Arrival::Sent(_) | Arrival::Picture(..) => return Ok(true),
         Arrival::Head(h) => {
             l.head = h.clone();
+            l.strayed = p.wire.borrow().has_strayed(id);
             return Ok(true);
         }
         Arrival::Data(d) => {
@@ -744,7 +813,8 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
         Arrival::Done => None,
         Arrival::Failed(why) => Some(why.clone()),
     };
-    let l = scripts.loading.remove(&id).expect("just seen");
+    let l = p.scripts.loading.remove(&id).expect("just seen");
+    let strayed = l.strayed;
     let got = match failed {
         None => Ok((l.head, l.body)),
         Some(why) => Err(why),
@@ -752,7 +822,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> Res<bool> {
     match l.what {
         Coming::Module(url, kind) => crate::modules::arrived(vm, (url, kind), got)?,
         Coming::Script(id) => {
-            let made = made(vm, id, got);
+            let made = made(vm, id, got, strayed);
             ready(vm, id, made);
         }
     }
@@ -770,7 +840,7 @@ pub fn says_nosniff(head: &Head) -> bool {
     let first = first.trim_matches([' ', '\t', '\r', '\n']);
     first.eq_ignore_ascii_case("nosniff")
 }
-fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
+fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>, strayed: bool) -> Made {
     let Ok((head, body)) = got else {
         return Made::Nothing;
     };
@@ -800,18 +870,32 @@ fn made(vm: &mut Vm, id: u64, got: Result<(Head, Vec<u8>), String>) -> Made {
         return Made::Nothing;
     }
     let own = crate::handler::page_origin(vm);
-    if head.is_foreign_to(&own) && !page(vm).dom.has_attr(n, &local_name!("crossorigin")) {
+    let is_foreign = strayed || head.is_foreign_to(&own);
+    let is_muted = is_foreign && !page(vm).dom.has_attr(n, &local_name!("crossorigin"));
+    if is_muted {
         // Nobody may find out what is in it by guessing.
-        if !integrity.is_empty() {
+        if crate::fetch::sha::names_any(&integrity) {
             return Made::Nothing;
         }
         page(vm).scripts.muted.insert(url.clone());
     }
-    if !crate::fetch::sha::matches(&body, &integrity) {
+    if !crate::fetch::sha::matches(&body, &integrity)
+        || !crate::fetch::sha::is_as_sent(&head.headers, &body)
+    {
         return Made::Nothing;
     }
+    let doc = page(vm).dom.node(n).doc;
+    if crate::csp::any_for(page(vm), doc) {
+        crate::csp::tell_of_script(vm, doc, &url, (!is_muted).then_some(&body[..]));
+    }
     let text = decode_as(&body, kind.as_deref(), &charset);
-    Made::Text(text, url.clone(), url)
+    // What it imports by a name that is no whole address would tell the page
+    // where the file is from.
+    let base = match is_muted {
+        true => "about:blank".into(),
+        false => url.clone(),
+    };
+    Made::Text(text, url, base)
 }
 /// A module script has all it needs, or never will.
 pub fn module_ready(vm: &mut Vm, id: u64, found: Found) {
@@ -945,7 +1029,20 @@ fn execute(vm: &mut Vm, job: Job) -> Res<()> {
     }
     let quiet = job.external || job.sort == Sort::Module;
     page(vm).scripts.quiet += u32::from(quiet);
+    let what = || {
+        // A script in the page goes by the address of that.
+        let name = match &made {
+            Made::Text(_, name, _) => name.clone(),
+            _ => job.asked.clone(),
+        };
+        crate::performance::What::Block(name, job.line, job.sort == Sort::Module)
+    };
+    let is_run = matches!(job.sort, Sort::Classic | Sort::Module);
+    let first = is_run && crate::performance::script_enters(vm, what);
     let run = |vm: &mut Vm| match made {
+        Made::Text(text, ..) if job.sort == Sort::Speculation => {
+            rest::nothing(add_rules(vm, job.node, &text))
+        }
         Made::Text(text, _, base) if job.sort == Sort::ImportMap => {
             rest::nothing(add_map(vm, &text, &base))
         }
@@ -955,6 +1052,7 @@ fn execute(vm: &mut Vm, job: Job) -> Res<()> {
                 name: &name,
                 base: Some(&base),
                 start: (job.line, 0),
+                by: job.how.number(),
             };
             run_classic(vm, job.node, script)
         }
@@ -963,6 +1061,7 @@ fn execute(vm: &mut Vm, job: Job) -> Res<()> {
     };
     let done = rest::then(vm, ours, &[v], run, move |vm, done, kept| {
         let ours = rest::takes(vm);
+        crate::performance::script_ends(vm, first);
         page(vm).scripts.quiet -= u32::from(quiet);
         if !job.external {
             return done;
@@ -1035,6 +1134,15 @@ pub fn run_module(vm: &mut Vm, m: Result<ModuleId, Value>) -> Res<()> {
         rest::nothing(rest::opened(vm, ours, checkpoint))
     });
     done.map(|_| ())
+}
+fn add_rules(vm: &mut Vm, n: NodeId, text: &str) -> Res<()> {
+    match crate::speculation::add(vm, n, text) {
+        Err(t) if !t.is_stopped() => {
+            report(vm, t.value())?;
+            checkpoint(vm)
+        }
+        done => done,
+    }
 }
 fn add_map(vm: &mut Vm, text: &str, base: &str) -> Res<()> {
     let mut complaints = Vec::new();
@@ -1191,6 +1299,12 @@ fn rejected(vm: &mut Vm, promise: Obj, handled: bool) {
         PromiseState::Rejected(v) => v,
         _ => Value::UNDEFINED,
     };
+    // Nobody hears of what a script of another site does, unless that site
+    // lets the page look into it.
+    let by = vm.running_script();
+    if by.is_some_and(|by| page(vm).scripts.muted.contains(&*by)) {
+        return;
+    }
     let p = page(vm);
     let s = &mut p.scripts;
     if !handled {

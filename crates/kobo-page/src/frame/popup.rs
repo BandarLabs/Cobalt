@@ -11,9 +11,8 @@
 
 use super::{ask_to_leave, begin_empty, ensure, frame, frame_at, frames, go, leave_all};
 use super::{may_open, remove, window_of};
-use super::{Frame, NodeId, Rules, MOST_WINDOWS};
+use super::{Frame, NodeId, Rules};
 use crate::ask::Navigation;
-use crate::event::{fire, Target, QUIET};
 use crate::focus::integer;
 use crate::page::{page, Page, Part};
 use crate::windows::{seen_from, Origin, MAIN};
@@ -28,6 +27,9 @@ pub struct Popup {
     pub(super) origin: Origin,
     pub(super) base: String,
     pub(super) address: String,
+    /// Whether an empty page in it has come as safely as the one that opened it
+    /// and all around that.
+    pub(super) safe: bool,
     pub(super) rules: Rules,
     /// Those of one group can find each other by name.
     pub(super) group: u32,
@@ -36,7 +38,12 @@ pub struct Popup {
     pub(super) maker: Option<NodeId>,
     /// What its page wants of those who know the window.
     pub(super) contact: super::contact::Contact,
+    /// The same before the answer for the page that is coming was there.
+    pub(super) before: Option<super::kept::Before>,
     pub place: Place,
+    /// Somebody has led it where it is about to go, or has led it before and
+    /// has not been brought to a passage by that so far.
+    pub(super) led: bool,
     /// It has gone as far as its scripts know, though its page is still there.
     closing: bool,
 }
@@ -157,6 +164,13 @@ impl Features {
 pub fn of(p: &Page, n: NodeId) -> Option<&Popup> {
     frame(p, n)?.popup.as_deref()
 }
+/// Whether the document is an empty page in a window that was opened by one that
+/// had not come safely.
+pub fn is_unsafe(p: &Page, doc: NodeId) -> bool {
+    let is_empty = |d: &kobo_dom::DocumentData| d.url.starts_with("about:");
+    let of = super::frame_of(p, doc).and_then(|n| of(p, n));
+    of.is_some_and(|w| !w.safe) && p.dom.document(doc).is_some_and(is_empty)
+}
 /// The same for the window of a realm.
 pub fn at(p: &Page, r: RealmId) -> Option<&Popup> {
     of(p, frame_at(p, r)?)
@@ -225,25 +239,27 @@ pub fn close_front(vm: &mut Vm) -> bool {
 
 /// Opens a window from the one of a realm. It goes to the address in `to`, or
 /// stays empty when there is none. Nothing opens when a sandbox forbids it or
-/// the program wants no other windows.
+/// the program wants no other windows. `by` is the window whose script sends it
+/// there, which need not be the one that it is opened from.
 pub fn open(
     vm: &mut Vm,
-    from: RealmId,
+    (from, by): (RealmId, RealmId),
     to: Option<Navigation>,
     name: &Text,
     features: &Features,
     alone: bool,
 ) -> Option<NodeId> {
     let p = page(vm);
-    if !p.options.popups || !may_open(p, from) || super::windows(p).len() > MOST_WINDOWS {
+    if !p.options.popups || !may_open(p, from) || super::windows(p).len() > p.options.most_windows {
         return None;
     }
     let shown = p.options.shows_windows;
     let own = frame_at(p, from);
-    let (base, address) = vm.in_realm(from, |vm| {
+    let (base, address, safe) = vm.in_realm(from, |vm| {
         let doc = page(vm).doc();
         let base = crate::document::base_url(vm, doc);
-        (base, crate::windows::address(vm))
+        let safe = crate::window::is_secure(vm);
+        (base, crate::windows::address(vm), safe)
     });
     let p = page(vm);
     let origin = p.origin_of(from)?.clone();
@@ -268,11 +284,14 @@ pub fn open(
         origin,
         base,
         address,
+        safe,
         rules,
         group,
         maker: own.filter(|_| !alone),
         contact,
+        before: None,
         place,
+        led: false,
         closing: false,
     };
     // An address like this names the page that is there anyway.
@@ -298,15 +317,27 @@ pub fn open(
     if !alone {
         crate::storage::copy_session(vm, own, n);
     }
+    let is_led = vm.in_realm(from, |vm| crate::ui::activation(page(vm)).1);
     crate::ui::consume_activation(page(vm));
     window_of(vm, n)?;
     crate::focus::windows::opened(vm, n);
-    if let Some(to) = to {
-        go(vm, n, to, Some(from));
+    if let Some(mut to) = to {
+        to.by_reader |= is_led;
+        go(vm, n, to, Some(by));
     }
     Some(n)
 }
 
+/// Whether the page that comes into a window may bring its reader to a passage.
+/// That uses up what the reader did to get there.
+pub(super) fn leads_to_passages(p: &mut Page, n: NodeId) -> bool {
+    let Some(f) = p.part::<super::Frames>().of.get_mut(&n) else {
+        return false;
+    };
+    let is_alone = f.opener.is_none();
+    let popup = f.popup.as_mut().filter(|_| is_alone);
+    popup.is_some_and(|w| std::mem::take(&mut w.led))
+}
 /// `window.opener` of the running window, as it may see it.
 pub fn opener(vm: &mut Vm) -> Value {
     let own = vm.realm();
@@ -358,7 +389,7 @@ pub fn set_place(vm: &mut Vm, what: impl FnOnce(&mut Place)) {
         // a frame gets another size.
         page(vm).states += 1;
         crate::layout::changed(page(vm));
-        let told = |vm: &mut Vm, _| fire(vm, Target::Obj(vm.global), "resize", QUIET).map(|_| ());
+        let told = |vm: &mut Vm, _| crate::geometry::tell_resized(vm);
         crate::task::queue(vm, told, Value::UNDEFINED);
     }
 }
@@ -394,7 +425,7 @@ fn gone(vm: &mut Vm, _: Value) -> Res<()> {
         return Ok(());
     };
     ask_to_leave(vm, n);
-    leave_all(vm, n, true);
+    leave_all(vm, n, false);
     remove(vm, n);
     crate::focus::windows::closed(vm, n);
     Ok(())

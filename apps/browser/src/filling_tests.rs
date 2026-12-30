@@ -45,6 +45,15 @@ fn over(did: Did) -> String {
 }
 
 #[test]
+fn revealing_a_password_never_copies_it_into_the_painted_page_preview() {
+    let mut f = open(control(Kind::Secret(Keys::Text)));
+    assert!(f.type_text("never in the picture"));
+    assert!(f.preview().is_none());
+    assert_eq!(press(&mut f, "fill-show"), Did::Changed);
+    assert!(f.preview().is_none());
+}
+
+#[test]
 fn a_password_is_seen_as_dots_but_for_the_letter_just_typed() {
     let mut f = open(control(Kind::Secret(Keys::Text)));
     type_keys(&mut f, 3);
@@ -263,4 +272,131 @@ fn nothing_is_suggested_for_a_password() {
     }];
     let f = open(field);
     assert_eq!(f.suggested().count(), 0);
+}
+
+#[test]
+fn the_action_on_return_agrees_with_its_label() {
+    for (kind, hint, next, label, expected) in [
+        (Kind::Lines, "search", Some(9), "Search", Then::Send),
+        (Kind::Lines, "next", Some(9), "Next", Then::Next(9)),
+        (Kind::Lines, "send", None, "Send", Then::Send),
+        (Kind::Line(Keys::Text), "done", Some(9), "Done", Then::Stay),
+        (Kind::Line(Keys::Text), "done", None, "Done", Then::Stay),
+        (Kind::Line(Keys::Email), "next", None, "Done", Then::Stay),
+        (Kind::Line(Keys::Text), "go", Some(9), "Go", Then::Send),
+        (Kind::Editor, "previous", None, "Done", Then::Stay),
+    ] {
+        let mut c = control(kind);
+        c.enter = Some(hint.into());
+        c.next = next;
+        let mut f = open(c);
+        assert_eq!(f.enter(), label);
+        assert!(f.type_text("tea"));
+        let entry = Entry::Text("tea".into());
+        assert_eq!(
+            press(&mut f, "kb.enter"),
+            Did::Over(vec![(7, entry)], expected)
+        );
+    }
+}
+
+#[test]
+fn editing_a_search_textarea_keeps_the_query_visible_until_done_or_cancelled() {
+    let mut c = control(Kind::Lines);
+    c.enter = Some("search".into());
+    c.value = "old query".into();
+    let mut f = open(c.clone());
+    let screen = |f: &Filling| {
+        let above = f.above_page(ScreenBuilder::new("test").reading(true));
+        f.below(above, true).build()
+    };
+    let with_clear = |f: &Filling| {
+        screen(f).nodes.iter().any(|n| {
+            matches!(
+                n,
+                kobo_sdk::Node::Field { clear: Some(id), .. }
+                    if *id == action_id("fill-clear")
+            )
+        })
+    };
+    assert!(kobo_web_layout::fits(
+        &screen(&f),
+        &kobo_ui::CLARA_BW_METRICS
+    ));
+    assert!(with_clear(&f));
+    assert_eq!(press(&mut f, "fill-clear"), Did::Changed);
+    assert!(!with_clear(&f));
+    assert_eq!(f.seen(), "");
+    assert!(f.type_text("new"));
+    assert_eq!(press(&mut f, "fill-cancel"), Did::Over(vec![], Then::Stay));
+    let mut f = open(c);
+    assert_eq!(press(&mut f, "fill-value"), Did::Changed);
+    type_keys(&mut f, 1);
+    assert_eq!(f.seen(), "q");
+    assert_eq!(
+        press(&mut f, "fill-close"),
+        Did::Over(vec![(7, Entry::Text("q".into()))], Then::Stay)
+    );
+}
+
+#[test]
+fn replacing_a_selection_counts_the_new_text_in_utf16_units() {
+    let mut c = control(Kind::Line(Keys::Text));
+    c.value = "AB".into();
+    c.longest = Some(2);
+    let mut f = open(c);
+    press(&mut f, "kb.select-all");
+    press(&mut f, "kb.select-all");
+    assert!(f.type_text("🌊a"));
+    assert_eq!(f.seen(), "AB");
+    assert!(!f.complaint().is_empty());
+    f.press(action_id("fill-paste"), "🌊");
+    assert_eq!(f.seen(), "🌊");
+    assert!(f.complaint().is_empty());
+    type_keys(&mut f, 1);
+    assert_eq!(f.seen(), "🌊");
+    press(&mut f, "kb.select-all");
+    press(&mut f, "kb.left");
+    press(&mut f, "kb.delete");
+    assert_eq!(f.seen(), "");
+    assert_eq!(press(&mut f, "kb.cancel"), Did::Over(vec![], Then::Stay));
+}
+
+#[test]
+fn a_refused_character_never_unmasks_an_existing_password_letter() {
+    let mut c = control(Kind::Secret(Keys::Text));
+    c.value = "AZ".into();
+    c.longest = Some(2);
+    let mut f = open(c);
+    type_keys(&mut f, 1);
+    assert_eq!(f.seen(), "••");
+    assert!(!f.shows_a_letter());
+    press(&mut f, "kb.select-all");
+    let sheet = f
+        .below(f.above_page(ScreenBuilder::new("test")), false)
+        .build();
+    assert!(sheet.nodes.iter().any(|node| {
+        matches!(node, kobo_sdk::Node::Field { value, .. }
+            if value.contains("••") && !value.contains("AZ"))
+    }));
+    type_keys(&mut f, 1);
+    assert!(f.shows_a_letter());
+    assert_eq!(press(&mut f, "elsewhere"), Did::Nothing);
+    assert!(f.shows_a_letter());
+    press(&mut f, "fill-show");
+    press(&mut f, "fill-show");
+    assert_eq!(f.seen(), "•");
+    press(&mut f, "fill-clear");
+    f.press(action_id("fill-paste"), "xy");
+    assert_eq!(f.seen(), "••");
+}
+
+#[test]
+fn literal_bars_in_later_lines_do_not_move_the_multiline_preview() {
+    let mut c = control(Kind::Lines);
+    c.value = "one\ntwo\nthree\nfour\n|five".into();
+    let mut f = open(c);
+    press(&mut f, "kb.home");
+    let What::Typed(t) = &f.what else { panic!() };
+    assert_eq!(t.last_lines(), "|one\ntwo\nthree");
 }

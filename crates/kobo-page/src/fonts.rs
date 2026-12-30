@@ -12,7 +12,7 @@ use crate::css::cascade;
 use crate::css::decl::Block;
 use crate::error::{dom_error, exception};
 use crate::event::{dispatch, trusted, Target, EVENT_TARGET, FONT_LOAD_EVENT, QUIET};
-use crate::fetch::load::{self, Ask, Credentials, News};
+use crate::fetch::load::{self, Ask, Credentials, News, Referrer};
 use crate::handler;
 use crate::idl::{construct, illegal_this, need, new_object, op, ro, rw, Interface, INTERFACE};
 use crate::net::Rank;
@@ -384,8 +384,15 @@ pub fn renew(vm: &mut Vm) {
                 };
                 let says = body.get().clone();
                 let sheet = r.sheet.borrow().upgrade();
-                let base = sheet.map_or("about:blank".into(), |s| s.base.clone());
+                let base = sheet.as_ref();
+                let base = base.map_or("about:blank".into(), |s| s.base.clone());
                 let mut f = Face::new(vm, says, base);
+                for source in &f.rule.sources {
+                    if let (Source::Url(url, ..), Some(sheet)) = (source, &sheet) {
+                        let address = url.split(read::HOW).next().unwrap_or(url);
+                        crate::css::whence::put(vm, sheet, address);
+                    }
+                }
                 f.of_sheet = true;
                 let v = new_object(vm, &FONT_FACE, f).into();
                 known(vm).waiting.push(v);
@@ -527,6 +534,12 @@ fn fetch_one(vm: &mut Vm, book: &FontBook, url: Rc<str>) {
     }
     if !is_worker(vm) {
         crate::reader::hold_load(vm, true);
+    }
+    if let Some((sheet, policy)) = crate::css::whence::of(vm, &ask.url.href()) {
+        ask.referrer = Referrer::Url(sheet.to_string());
+        if ask.policy.is_empty() {
+            ask.policy = policy;
+        }
     }
     ask.rank = Rank::Font;
     ask.initiator = "css";
@@ -734,6 +747,11 @@ fn is_watched(vm: &mut Vm) -> bool {
 pub fn look(vm: &mut Vm) {
     if is_watched(vm) {
         task::queue(vm, quiet, Value::NULL);
+    } else if !is_worker(vm) && !known(vm).of_sheets.is_empty() {
+        // Boxes ask for the fonts of their text, and drawings have none for
+        // theirs. Whoever measures one once the page has loaded expects it to
+        // be in its own font.
+        crate::svg::ask_fonts(vm);
     }
 }
 fn tell_all(vm: &mut Vm, kind: &str, faces: Vec<Value>) -> Res<()> {

@@ -52,12 +52,14 @@ BIG5 = [*range(0x40, 0x7F), *range(0xA1, 0xFF)]
 SIGNS_OF_ASIA = span((0x3100, 0x312F), (0x31A0, 0x31BF), (0x3200, 0x33FF), (0xFE10, 0xFE1F), (0xFE30, 0xFE4F))
 
 
-def chinese():
-    """The common traditional characters (first level of Big5) that Cobalt Han
-    lacks, with the sounds that stand beside them and units in one square."""
+def han_supplement():
+    """Common traditional characters and Japanese plane 1 kanji missing
+    from the primary font, plus phonetic signs and units in one square."""
     has = set(TTFont(HERE / "CobaltHan-Regular.ttf").getBestCmap())
     common = two_bytes("big5", 0xA4, 0xC6, BIG5)
-    return {c for c in common if c > 0x2E7F} - has | SIGNS_OF_ASIA
+    # The first plane of JIS X 0213 includes less common literary kanji.
+    common |= two_bytes("euc_jis_2004", 0xB0, 0xFE, range(0xA1, 0xFF))
+    return {c for c in common if 0x2E7F < c <= 0x9FFF} - has | SIGNS_OF_ASIA
 
 
 # Each face with its source and its characters. None is all of them.
@@ -88,7 +90,7 @@ FACES = {
         "NotoSansKR",
         span((0x1100, 0x11FF), (0x2460, 0x24FF), (0x3130, 0x318F), (0x3200, 0x321E), (0x3260, 0x327F), (0xAC00, 0xD7A3)),
     ),
-    "Hanzi": ("NotoSansTC", chinese),
+    "Hanzi": ("NotoSansTC", han_supplement),
     "Maths": (
         "NotoSansMath",
         span((0x2070, 0x209F), (0x20D0, 0x20FF), (0x2100, 0x23FF), (0x25A0, 0x25FF), (0x27C0, 0x27EF),

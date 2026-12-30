@@ -128,12 +128,53 @@ impl Vm {
     #[inline(always)]
     fn buf(&self, o: Obj) -> &BufferData {
         match &self.heap.head(o).kind {
-            Kind::Buffer(b) => b,
+            Kind::Buffer(b) => match b.of {
+                None => b,
+                Some(of) => self.memory_behind(of),
+            },
             _ => unreachable!("a view without a buffer"),
         }
     }
+    #[cold]
+    fn memory_behind(&self, of: Obj) -> &BufferData {
+        match &self.heap.head(of).kind {
+            Kind::Buffer(b) => b,
+            _ => unreachable!("memory that is no buffer"),
+        }
+    }
+    /// The buffer that has the bytes of this one: itself, but for one that shows
+    /// the memory of another.
+    #[inline(always)]
+    pub fn memory_of(&self, o: Obj) -> Obj {
+        match &self.heap.head(o).kind {
+            Kind::Buffer(b) => b.of.unwrap_or(o),
+            _ => o,
+        }
+    }
+    /// What there is to know of a buffer, with the bytes that it shows.
+    pub fn buffer_data(&self, o: Obj) -> Option<&BufferData> {
+        matches!(&self.heap.head(o).kind, Kind::Buffer(_)).then(|| self.buf(o))
+    }
+    /// Another `SharedArrayBuffer` over the same memory, for the running realm:
+    /// what a message leads to that carries one.
+    pub fn show_shared(&mut self, o: Obj) -> Option<Obj> {
+        let of = self.memory_of(o);
+        let max = match &self.heap.head(of).kind {
+            Kind::Buffer(b) if b.shared => b.max,
+            _ => return None,
+        };
+        let data = BufferData {
+            max,
+            shared: true,
+            of: Some(of),
+            ..BufferData::default()
+        };
+        self.root(of.into());
+        Some(self.make_buffer(self.intr.shared_buffer_proto, data))
+    }
     #[inline(always)]
     fn buf_mut(&mut self, o: Obj) -> &mut BufferData {
+        let o = self.memory_of(o);
         match &mut self.heap.obj_mut(o).kind {
             Kind::Buffer(b) => b,
             _ => unreachable!("a view without a buffer"),
@@ -357,13 +398,14 @@ impl Vm {
     /// covers.
     pub fn buffer_bytes(&self, o: Obj) -> Option<&[u8]> {
         match &self.heap.head(o).kind {
-            Kind::Buffer(b) => Some(&b.bytes),
+            Kind::Buffer(_) => Some(&self.buf(o).bytes),
             Kind::Typed(t) | Kind::DataView(t) => Some(self.view_bytes(t)),
             _ => None,
         }
     }
     /// Writes to the start of a buffer or a view of one, as much as fits.
     pub fn write_bytes(&mut self, o: Obj, bytes: &[u8]) {
+        let o = self.memory_of(o);
         let to = match &mut self.heap.obj_mut(o).kind {
             Kind::Buffer(b) if !b.immutable => &mut b.bytes[..],
             Kind::Typed(t) | Kind::DataView(t) => {

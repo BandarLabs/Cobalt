@@ -68,6 +68,24 @@ struct ReaderToolTests {
         #expect(PanelApp.exportSources(installed: ["draft", "fieldbook", "deck", "inkling", "stash"]) == ["books", "draft", "inkling"])
     }
 
+    @Test("Draft sync stays with its reader and passes the folder as one argument")
+    @MainActor func draftSync() async {
+        let session = ToolSession()
+        let folder = URL(fileURLWithPath: "/tmp/My writing")
+        session.chooseDraftFolder(folder, reader: "Clara")
+        await session.syncDrafts(reader: "Clara", executable: URL(fileURLWithPath: "/bin/echo"))
+        #expect(session.draftStatus["Clara"] == "draft sync --out /tmp/My writing --reader Clara")
+        #expect(session.automaticDrafts.isEmpty)
+        #expect(session.draftFolders["Libra"] == nil)
+        session.setAutomaticDrafts(true, reader: "Libra")
+        #expect(session.automaticDrafts.isEmpty)
+        session.setAutomaticDrafts(true, reader: "Clara")
+        #expect(session.automaticDrafts == ["Clara"])
+        session.chooseDraftFolder(URL(fileURLWithPath: "/tmp/Other"), reader: "Clara")
+        #expect(session.automaticDrafts.isEmpty)
+        #expect(session.draftStatus["Clara"] == nil)
+    }
+
     @Test("A new pad asks for confirmation and keeps a command in one argument")
     func pad() throws {
         var pad = PadDraft(page: "Desk", number: 1, key: nil)

@@ -276,3 +276,57 @@ fn a_panel_that_fails_is_drawn_whole_the_next_time() {
     );
     assert_eq!(*glass.pixels.borrow(), surface.pixels);
 }
+
+/// A panel showing the splash, and the home screen that comes after it: a
+/// logo in the middle gives way to icons in four corners.
+fn splash_then_home(colour: bool) -> (Glass, Painter, Surface) {
+    let fill = |surface: &mut Surface, area: kobo_ui::Rect| {
+        if colour {
+            for y in area.y..area.y + area.height {
+                for x in area.x..area.x + area.width {
+                    surface.blend_colour(x, y, [0x11, 0x44, 0xAA], 255);
+                }
+            }
+        } else {
+            surface.invert_rounded(area, 0);
+        }
+    };
+    let glass = Glass::default();
+    let mut splash = Surface::new(320, 240);
+    splash.clear(kobo_ui::tone::PAPER);
+    fill(&mut splash, at(136, 96, 48, 48));
+    let mut painter = Painter::new(320, 240);
+    painter.paint(&glass, WHOLE, &splash).unwrap();
+    glass.done();
+    glass.shown();
+    painter.hold_when_busy(Arc::new(|| {}));
+    let mut home = Surface::new(320, 240);
+    home.clear(kobo_ui::tone::PAPER);
+    for (x, y) in [(16, 16), (256, 16), (16, 176), (256, 176)] {
+        fill(&mut home, at(x, y, 48, 48));
+    }
+    (glass, painter, home)
+}
+
+#[test]
+fn in_colour_the_home_screen_replaces_the_splash_in_one_update() {
+    let (glass, mut painter, home) = splash_then_home(true);
+    painter.leave_splash(true);
+    painter.paint(&glass, WHOLE, &home).unwrap();
+    let shown = glass.shown();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].0, at(0, 0, 320, 240));
+    assert_eq!(*glass.pixels.borrow(), home.pixels);
+}
+
+#[test]
+fn a_grey_panel_goes_from_the_splash_to_the_home_screen_without_a_flash() {
+    let (glass, mut painter, home) = splash_then_home(false);
+    painter.leave_splash(false);
+    painter.paint(&glass, WHOLE, &home).unwrap();
+    let shown = glass.shown();
+    assert!(
+        shown.iter().all(|(area, _)| *area != at(0, 0, 320, 240)),
+        "{shown:?}"
+    );
+}

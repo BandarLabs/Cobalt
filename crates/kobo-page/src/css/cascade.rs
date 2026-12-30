@@ -18,6 +18,7 @@ use super::matching::{
     customs_in, fresh, groups, rules_of, Asks, Group, Hit, Kept, Owed, Question, Shared,
 };
 use super::matching::{Moves, Source, LAYS, LINES, OWN, SLOW};
+use super::motion::Going;
 use super::objects::SharedBlock;
 use super::props::{self, Prop};
 use super::registry::{Is, Registered};
@@ -28,7 +29,7 @@ use crate::page::{page, Page, Part};
 use crate::ui::Touched;
 use kobo_dom::select::PseudoElement;
 use kobo_dom::{local_name, ns, Dom, NodeId};
-use kobo_flow::style::Font;
+use kobo_flow::style::{Font, FontDetails, Letters as Kind};
 use kobo_flow::Fonts;
 use kobo_js::shape::{QuickMap, QuickSet};
 use kobo_js::Vm;
@@ -55,16 +56,37 @@ pub struct Base {
     pub weight: f64,
     /// How many times as large as usual all is, by `zoom` here and around it.
     pub zoom: f64,
-    /// So many times that of the font is the height of lines, and is so for
-    /// what is within too. `None` where it is a length.
-    lines: Option<f64>,
+    lines: LineHeight,
     family: Rc<str>,
     size: Size,
     /// How deep it stands in the scripts of a formula, and whether that has
     /// little room.
     pub depth: i32,
     pub compact: bool,
+    adjust: Adjust,
 }
+/// Which letters are to be how high, by `font-size-adjust`. Lengths that are
+/// told in letters are of those that are shown.
+type Adjust = Option<(Kind, f32)>;
+/// One that goes by the font itself changes nothing about its first face.
+fn adjust(t: &str) -> Adjust {
+    let (kind, share) = match t.split_once(' ') {
+        Some(("ex-height", share)) => (Kind::Small, share),
+        Some(("cap-height", share)) => (Kind::Capital, share),
+        Some(_) => return None,
+        None => (Kind::Small, t),
+    };
+    Some((kind, share.parse().ok()?))
+}
+/// Normal uses the font's own metrics, a number follows the element's
+/// font size, and a length is inherited at its computed size.
+#[derive(Clone, Copy, PartialEq)]
+enum LineHeight {
+    Normal,
+    Number(f64),
+    Length,
+}
+
 struct OwnFont {
     depth: i32,
     compact: bool,
@@ -72,6 +94,7 @@ struct OwnFont {
     weight: f64,
     size: Size,
     zoom: f64,
+    adjust: Adjust,
 }
 /// How the size of a font was told.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -92,6 +115,8 @@ pub struct Mode {
     /// Letters go from the bottom up.
     pub upward: bool,
     pub right_to_left: bool,
+    /// Letters in vertical lines are not turned, whatever their script.
+    pub upright: bool,
 }
 
 /// What the values of an element, or of a pseudo-element, come to, as far as
@@ -156,16 +181,22 @@ type OfAlike = (Rc<Group>, Option<Rc<Customs>>, Rc<Known>);
 /// See the fields; most of them are the business of [`super::matching`].
 #[derive(Default)]
 pub struct Styles {
+    /// See [`first_letters`].
+    first_letters: Option<Letters>,
     /// What is drawn by lot in this page, by what it is drawn for.
     lots: std::hash::RandomState,
     /// The tree, the states, the sheets and the window these are for.
     pub(super) of: (u64, u64, u64, u32, u32),
+    /// [`Page::ticks`] at that time.
+    pub(super) ticks: [u64; 2],
     /// See [`sheets::Sheets::whole`].
     pub(super) whole: u64,
     /// The rules of each document and shadow tree.
     pub(super) trees: QuickMap<NodeId, Tree>,
     pub(super) usual: Option<Rc<Index>>,
     pub(super) in_quirks: Option<Rc<Index>>,
+    /// Those for the buttons and marks that scroll something.
+    pub(super) steering: Option<Rc<Index>>,
     /// Rules for single sites, by their numbers in [`crate::mending`].
     pub(super) mended: Vec<(usize, Rc<Index>)>,
     /// What is known of the elements that are in a document.
@@ -173,6 +204,8 @@ pub struct Styles {
     /// The same of others, which any change forgets.
     pub(super) loose: QuickMap<NodeId, Kept>,
     pub(super) shared: Shared,
+    /// Controls to choose by that a page draws itself.
+    pub(super) based: super::based::Based,
     /// Blocks made of attributes, by what is in them.
     pub(super) hints: QuickMap<u64, Vec<SharedBlock>>,
     /// Elements whose direction hangs on the text in them, with what it was.
@@ -187,6 +220,10 @@ pub struct Styles {
     pub(super) asked_early: bool,
     /// An element may be a container, which only the layout tells for sure.
     contains: bool,
+    /// See [`has_met_told`].
+    met_told: bool,
+    /// Some sheets say from where elements come into view.
+    pub(super) has_starting: bool,
     /// The elements the person points at or that have the focus.
     pub(super) touched: Option<Rc<Touched>>,
     /// The same as it was when all answers that hang on it alone were given.
@@ -252,6 +289,7 @@ impl Part for Styles {
         self.questions = None;
         self.kept.retain(|n, _| !gone(*n));
         self.asks.retain(|n| !gone(n));
+        self.based.freed(gone);
         if let Some(o) = &mut self.owed {
             o.freed(gone);
         }
@@ -285,6 +323,7 @@ impl Styles {
         self.kept.clear();
         self.loose.clear();
         self.shared = Shared::default();
+        self.based.forget();
         self.hints.clear();
         self.by_text.clear();
         self.asking.clear();
@@ -601,6 +640,19 @@ pub fn font_features(vm: &mut Vm, doc: NodeId) -> Vec<Rc<Rule>> {
         .flat_map(|r| r.features.iter().cloned())
         .collect()
 }
+/// What a passing into another page or out of one is about, by the
+/// `@view-transition` rule that counts in a document. `None` where that does not
+/// ask for one.
+pub fn passes(vm: &mut Vm, doc: NodeId) -> Option<Vec<String>> {
+    fresh(vm);
+    let all = rules_of(vm, doc);
+    let rule = index::ruling(&all, |r| Some(&r.passing))?;
+    let What::ViewTransition(body) = &rule.what else {
+        return None;
+    };
+    let asks = body.get().value("navigation") == "auto";
+    asks.then(|| super::views::types_of(body))
+}
 /// The `@position-try` rule with a name that is in force in the first of some
 /// trees that has one.
 pub fn position_try(vm: &mut Vm, trees: &[NodeId], name: &str) -> Option<Rc<Rule>> {
@@ -633,6 +685,15 @@ pub fn said_in(vm: &mut Vm, k: Key, name: &str) -> Vec<NodeId> {
         _ => None,
     };
     super::matching::outward(vm, tree.unwrap_or(own))
+}
+/// The tree of the rule that has the last word on a longhand, as far as a rule
+/// of a tree has. It may be asked while rules are still being given out.
+pub(super) fn told_in(vm: &mut Vm, k: Key, name: &str) -> Option<NodeId> {
+    let names = same_side(vm, k, props::id(name));
+    match found(&group(vm, k).hits, &names).pop()?.source {
+        Source::Rule(run, _) => super::matching::tree_with(vm, k.0, &run),
+        _ => None,
+    }
 }
 /// Whether what a longhand is told from outside of all rules is not heard: it is
 /// said to be important, or something moves it.
@@ -690,20 +751,62 @@ pub fn forget_in(p: &mut Page, doc: NodeId) -> Vec<NodeId> {
 }
 /// Lengths in the size of letters go by these fonts.
 pub fn measure_by(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
-    p.part::<Styles>().fonts = fonts;
+    let s = p.part::<Styles>();
+    (s.fonts, s.first_letters) = (fonts, None);
     forget_values(p);
 }
-fn letters(vm: &mut Vm, family: &str, weight: f64) -> Option<Letters> {
-    let fonts = styles(vm).fonts.as_ref()?;
+/// Those of the font that a page has before it says anything of one, which is
+/// what queries about the window go by.
+pub(super) fn first_letters(vm: &mut Vm) -> Letters {
+    if let Some(known) = styles(vm).first_letters {
+        return known;
+    }
+    let family = props::long(props::id("font-family")).initial;
+    let (letters, _) = font_units(vm, family, 400.0, 16.0, None, false);
+    styles(vm).first_letters = Some(letters);
+    letters
+}
+fn font_units(
+    vm: &mut Vm,
+    family: &str,
+    weight: f64,
+    size: f64,
+    adjust: Adjust,
+    is_standing: bool,
+) -> (Letters, f64) {
+    let Some(fonts) = styles(vm).fonts.as_ref() else {
+        return (Letters::default(), size * USUAL);
+    };
     let font = Font {
         family: family.to_ascii_lowercase().into(),
         weight: weight as f32,
+        size: size as f32,
+        details: adjust.map(|(kind, share)| {
+            Rc::new(FontDetails {
+                adjust: Some((kind, Some(share))),
+                ..FontDetails::default()
+            })
+        }),
         ..Font::default()
     };
-    let [ex, ch, cap] = fonts
-        .letters(&font)?
-        .map(|x| (f64::from(x) * 1e6).round() / 1e6);
-    Some(Letters { ex, ch, cap })
+    let letters = fonts.letters(&font).map(|values| {
+        let [ex, ch, cap] = values.map(|x| (f64::from(x) * 1e6).round() / 1e6);
+        Letters { ex, ch, cap }
+    });
+    // Fonts that do not say how large their letters are can still measure one.
+    let mut letters = letters.unwrap_or_else(|| Letters {
+        ch: match size > 0.0 {
+            true => f64::from(fonts.width(&font, "0")) / size,
+            false => Letters::default().ch,
+        },
+        ..Letters::default()
+    });
+    let m = fonts.metrics(&font);
+    if is_standing && size > 0.0 {
+        // A zero that stands on a line takes as much of it as it is high.
+        letters.ch = f64::from(m.ascent + m.descent) / size;
+    }
+    (letters, f64::from(m.line))
 }
 /// The same, for when letters have another size.
 pub fn forget_values(p: &mut Page) {
@@ -822,7 +925,7 @@ pub fn names(vm: &mut Vm, k: Key) -> Names {
     group(vm, k).names()
 }
 impl Group {
-    fn names(&self) -> Names {
+    pub(super) fn names(&self) -> Names {
         *self.names.get_or_init(|| {
             let mut out = Names::default();
             for h in &self.hits {
@@ -866,22 +969,32 @@ pub fn zoom(vm: &mut Vm, k: Key) -> f64 {
         false => 1.0,
     }
 }
+/// Whether any styles were ever about `zoom`, for whoever has something to do
+/// for each element that only an enlarged one needs.
+pub fn is_any_zoomed() -> bool {
+    was_named(&[props::id("zoom")])
+}
 /// Whether a sheet or the `style` attribute of the page says something about
-/// one of these, which attributes such as `width` do not count as.
+/// one of these, which attributes such as `width` do not count as. What it has
+/// taken back with `revert` and its like is as if it had never been said.
 pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
     let names = names(vm, k);
     if !all.iter().any(|p| names.has(*p)) {
         return false;
     }
-    group(vm, k).hits.iter().any(|h| {
-        h.author
-            && (h.inline || h.depth != i8::MIN)
-            && h.source.with(|b| {
-                b.list.iter().any(|d| match d.name {
-                    Name::Long(p) => all.contains(&p),
-                    _ => false,
-                })
-            })
+    let group = group(vm, k);
+    all.iter().filter(|p| names.has(**p)).any(|p| {
+        let mut said = found(&group.hits, &[Name::Long(*p)]);
+        while let Some(word) = said.last().and_then(|f| match &f.val {
+            Val::Text(t) if matches!(&**t, "revert" | "revert-layer" | "revert-rule") => {
+                Some(t.clone())
+            }
+            _ => None,
+        }) {
+            go_back(&mut said, &word);
+        }
+        let is_of_page = |f: &Found| f.author && (f.inline || f.depth != i8::MIN);
+        said.iter().any(is_of_page)
     })
 }
 
@@ -921,6 +1034,13 @@ fn raw(vm: &mut Vm, k: Key, p: u16) -> Raw {
     }
     let names = same_side(vm, k, p);
     let mut all = found(&group.hits, &names);
+    if all.is_empty() && k.1 == 0 {
+        // A rule about one side of a shape says nothing of the other.
+        let own = super::hints::of_shape(page(vm), k.0, props::long(p).name);
+        if let Some(t) = own {
+            return Raw::Given(t, "".into());
+        }
+    }
     // Which side it is about, what stands in it and where an address starts
     // from are matters of the element.
     let is_far = |t: &str| t.contains("url(") || t.contains("image-set(");
@@ -996,7 +1116,6 @@ pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
                     | "text-underline-position"
                     | "text-underline-offset"
                     | "ruby-position"
-                    | "vertical-align"
                     | "baseline-shift"
                     | "baseline-source"
                     | "alignment-baseline"
@@ -1032,6 +1151,7 @@ pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
                         | "direction"
                         | "unicode-bidi"
                         | "text-combine-upright"
+                        | "text-orientation"
                         | "hyphens"
                         | "line-break"
                         | "overflow-wrap"
@@ -1073,18 +1193,11 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
                 go_back(all, &word);
             }
             _ => {
-                let base = match &f.source {
-                    Source::Rule(ix, e) => {
-                        let home = ix.entries[*e as usize].rule.home();
-                        home.map(|s| s.base.clone())
-                    }
-                    Source::Frame(r, _) => r.home().map(|s| s.base.clone()),
-                    Source::Inline(_) => None,
-                };
-                let base = base.unwrap_or_else(|| {
-                    let doc = page(vm).dom.node(k.0).doc;
-                    crate::document::base_url(vm, doc).into()
-                });
+                let home = home_of(&f.source);
+                if let Some(s) = &home {
+                    super::whence::note(vm, s, &t);
+                }
+                let base = starts_from(vm, k, home);
                 return Raw::Given(t, base);
             }
         }
@@ -1094,6 +1207,22 @@ fn raw_of(vm: &mut Vm, k: Key, p: u16, names: &[Name], all: &mut Vec<Found>) -> 
         0 => missing,
         _ => usual_of_part(vm, k, p).map_or(missing, |t| Raw::Given(t.into(), "".into())),
     }
+}
+/// The sheet that something is said in, if it is in one.
+fn home_of(source: &Source) -> Option<Rc<Sheet>> {
+    match source {
+        Source::Rule(ix, e) => ix.entries[*e as usize].rule.home(),
+        Source::Frame(r, _) => r.home(),
+        Source::Inline(_) => None,
+    }
+}
+/// Where addresses start from in what is said about an element: at the sheet
+/// that says it, or at the document.
+fn starts_from(vm: &mut Vm, k: Key, home: Option<Rc<Sheet>>) -> Rc<str> {
+    home.map(|s| s.base.clone()).unwrap_or_else(|| {
+        let doc = page(vm).dom.node(k.0).doc;
+        crate::document::base_url(vm, doc).into()
+    })
 }
 /// A longhand as the rules of an element have it, before anything is worked out
 /// from it.
@@ -1361,6 +1490,7 @@ impl Here<'_> {
                             | "zoom"
                             | "direction"
                             | "writing-mode"
+                            | "text-orientation"
                     );
                 match early {
                     true => outer_env(self.vm, self.k).1,
@@ -1420,7 +1550,9 @@ impl fill::Source for Here<'_> {
                 let (t, is) = r.read(text)?;
                 let t = with_places(self.vm, self.k, t);
                 let mut t = typed(&t, is, &env);
-                if t.contains("light-dark(") || t.contains("currentcolor") {
+                // The accent may hang on this very value, so whoever uses it
+                // finds that out.
+                if !super::color::is_fixed(&t) && !super::accent::is_in(&t) {
                     if let Some(b) = styles(self.vm).base_of(self.k) {
                         let around = Around {
                             current: b.color,
@@ -1555,7 +1687,8 @@ pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
     fresh(vm);
     let root = page(vm).dom.root(n);
     rules_of(vm, root);
-    if containers::matter(page(vm)) {
+    // So does which mark is that of what is seen, and which button leads on.
+    if containers::matter(page(vm)) || super::steers::is_any() {
         return true;
     }
     super::value::has_shares_of_containers() && {
@@ -2016,7 +2149,7 @@ fn own_customs(
                     map.look(x)
                 }
             };
-            let mut told = false;
+            let mut told = is_told_instead(hits, &n);
             let done = match all.last().map(|f| &f.val) {
                 _ if round.contains(&n) => Custom::Initial,
                 // Nothing is left once all that counted was reverted.
@@ -2035,7 +2168,7 @@ fn own_customs(
                 .fill(v.shown())
                 {
                     Ok(f) => {
-                        told = f.told;
+                        told |= f.told;
                         // What a function gives may end with white space.
                         let t = f.text.trim_start();
                         read_custom(t, || t.into())
@@ -2092,7 +2225,18 @@ fn own_customs(
                                 by_font.push((n.clone(), t.to_string()));
                             }
                             let t = with_places(vm, k, read);
-                            typed(&t, is, env).into()
+                            let t = typed(&t, is, env);
+                            // Whoever uses it does so from somewhere else.
+                            let is_named = matches!(is, Is::Text | Is::Picture);
+                            if !is_named || !t.contains("url(") {
+                                return t.into();
+                            }
+                            let said = open.get(&n).and_then(|all| all.last());
+                            let Some(source) = said.map(|f| f.source.clone()) else {
+                                return t.into();
+                            };
+                            let from = starts_from(vm, k, home_of(&source));
+                            compute::addresses(&t, &from).into()
                         }),
                         None => Some(t),
                     };
@@ -2110,6 +2254,13 @@ fn own_customs(
         }
     }
     (map.done(), by_font)
+}
+/// Whether this is what [`say_instead`] had to say, with text from an attribute
+/// in it.
+fn is_told_instead(hits: &[Hit], n: &Rc<str>) -> bool {
+    let is_it = |d: &Decl| matches!(&d.name, Name::Custom(x) if x == n);
+    let mut last = hits.iter().rev().take_while(|h| is_instead(h));
+    last.any(|h| h.steps == TOLD && h.source.with(|b| b.list.iter().any(is_it)))
 }
 enum Custom {
     Is(Rc<str>),
@@ -2135,6 +2286,15 @@ fn go_back(all: &mut Vec<Found>, word: &str) {
     let layer = |f: &Found| (f.author, f.inline, f.layer, f.depth);
     match word {
         "revert" => all.retain(|x| f.author && !x.author),
+        // The steps of a movement are above all layers.
+        "revert-layer" if matches!(f.source, Source::Frame(..)) => {
+            all.retain(|x| !matches!(x.source, Source::Frame(..)));
+        }
+        // What is important in a layer comes before all that later ones say,
+        // so those are gone back over with it.
+        "revert-layer" if f.weight.0 => all.retain(|x| {
+            (x.author, x.depth) != (f.author, f.depth) || (x.inline, x.layer) < (f.inline, f.layer)
+        }),
         "revert-layer" => all.retain(|x| layer(x) != layer(&f)),
         _ => all.retain(|x| match (&x.source, &f.source) {
             (Source::Rule(a, x), Source::Rule(b, y)) => {
@@ -2201,8 +2361,8 @@ fn typed(text: &str, is: Is, env: &Env) -> String {
         };
         return t.split(' ').map(whole).collect::<Vec<_>>().join(" ");
     }
-    // These are other ones where another color is around.
-    if t.contains("currentcolor") || t.contains("light-dark(") {
+    // These are other ones where another color is around, or in a dark scheme.
+    if !super::color::is_fixed(&t) {
         return t;
     }
     let around = Around {
@@ -2225,8 +2385,8 @@ pub fn custom_items(vm: &mut Vm, k: Key, name: &str, text: &str) -> Option<(Vec<
 /// The same as a script gets to see it, with all colors as they are here.
 pub fn custom_shown(vm: &mut Vm, k: Key, name: &str) -> String {
     let v = custom(vm, k, name).unwrap_or_default();
-    let has = |w: &str| v.contains(w);
-    if !(has("currentcolor") || has("light-dark(")) {
+    let is_accented = super::accent::is_in(&v);
+    if super::color::is_fixed(&v) {
         return v.to_string();
     }
     let known = registered(vm, k);
@@ -2238,6 +2398,10 @@ pub fn custom_shown(vm: &mut Vm, k: Key, name: &str) -> String {
         current: b.color,
         dark: b.dark,
     };
+    if is_accented {
+        let v = super::accent::filled(vm, k, name, &v);
+        return compute::colors(&v, &around);
+    }
     compute::colors(&v, &around)
 }
 /// The type of a custom property, where it has one.
@@ -2270,7 +2434,7 @@ pub fn custom_names(vm: &mut Vm, k: Key) -> Vec<Rc<str>> {
 /// is shown, through shadow trees and slots.
 pub fn above(vm: &mut Vm, k: Key) -> Option<Key> {
     if k.1 != 0 {
-        return Some((k.0, 0));
+        return Some((k.0, super::views::around(page(vm), k)));
     }
     let dom = &page(vm).dom;
     if let Some(s) = dom.assigned_slot(k.0) {
@@ -2328,26 +2492,38 @@ pub fn base(vm: &mut Vm, k: Key) -> Rc<Base> {
         None => Rc::new(own_base(vm, k)),
     }
 }
+/// Whether an element is a part of a drawing, and not the drawing itself.
+fn is_in_drawing(vm: &mut Vm, n: NodeId) -> bool {
+    let up = above(vm, (n, 0));
+    let dom = &page(vm).dom;
+    let is_svg = |n: NodeId| dom.element(n).is_some_and(|e| e.name.ns == ns!(svg));
+    is_svg(n) && up.is_some_and(|u| is_svg(u.0))
+}
 /// How high lines are that nobody has said anything about.
 const USUAL: f64 = 1.15;
 /// The lengths that hang on the font of an element, how many times that font
 /// its lines are high, and what else is known of the font.
-fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option<f64>, OwnFont) {
+fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHeight, OwnFont) {
     // These are about no side of the box, so nothing asks for its base.
+    let own = match raw(vm, k, props::id("zoom")) {
+        Raw::Given(t, _) => compute::zoom(&t),
+        _ => 1.0,
+    };
+    let around = up.map_or(1.0, |b| b.zoom);
+    let mut zoom = (own * around).clamp(0.01, 100.0);
+    if zoom != 1.0 && is_in_drawing(vm, k.0) {
+        // A drawing is enlarged as a whole, and with it all lengths in it.
+        zoom = 1.0;
+    }
     let mut given = |name: &str| match raw(vm, k, props::id(name)) {
         Raw::Given(t, _) => Some(Some(t)),
         Raw::Initial => Some(None),
         Raw::Inherit => None,
     };
-    let own = match given("zoom") {
-        Some(Some(t)) => compute::zoom(&t),
-        _ => 1.0,
-    };
-    let around = up.map_or(1.0, |b| b.zoom);
-    let zoom = (own * around).clamp(0.01, 100.0);
     // The size is worked out as if there were no zoom.
     let mut plain = *outer;
     plain.em /= around;
+    plain.lh /= around;
     let outer = &plain;
     let mut env = *outer;
     let family = match given("font-family") {
@@ -2415,22 +2591,27 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
         env.rem = env.em / zoom;
     }
     // Lines are as high as the font asks for unless it is said.
-    let mut length = outer.lh * own;
+    env.lh = outer.lh * zoom;
+    let mut length = env.lh;
     let lines = match given("line-height") {
-        // A number stays one, as a font without a size has no share of it.
-        Some(Some(t)) => compute::lines(&t, &env).or_else(|| {
-            let given = compute::line_height(&t, &env);
-            let by = if t.contains("px") { zoom } else { 1.0 };
-            length = given.unwrap_or(0.0) * by;
-            given.is_none().then_some(USUAL)
-        }),
-        Some(None) => Some(USUAL),
-        None => up.map_or(Some(USUAL), |b| b.lines),
+        Some(Some(t)) => {
+            // What hangs on the font has been enlarged with it.
+            let t = match zoom == 1.0 {
+                true => t,
+                false => compute::zoomed(&t, zoom).into(),
+            };
+            if let Some(n) = compute::lines(&t, &env) {
+                LineHeight::Number(n)
+            } else if let Some(n) = compute::line_height(&t, &env) {
+                length = n;
+                LineHeight::Length
+            } else {
+                LineHeight::Normal
+            }
+        }
+        Some(None) => LineHeight::Normal,
+        None => up.map_or(LineHeight::Normal, |b| b.lines),
     };
-    env.lh = lines.map_or(length, |n| n * env.em);
-    if up.is_none() {
-        env.rlh = env.lh / zoom;
-    }
     let weight = match given("font-weight") {
         Some(Some(t)) => {
             let t = super::grammar::resolve_math(&t, outer);
@@ -2439,10 +2620,40 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
         Some(None) => 400.0,
         None => up.map_or(400.0, |b| b.weight),
     };
-    if up.is_none_or(|b| b.family != family || b.weight != weight) {
-        env.letters = letters(vm, &family, weight).unwrap_or_default();
+    thread_local! {
+        static ADJUST: u16 = props::id("font-size-adjust");
     }
+    let adjust = match was_named(&[ADJUST.with(|p| *p)]) {
+        true => match given("font-size-adjust") {
+            Some(t) => t.and_then(|t| adjust(&super::grammar::resolve_math(&t, outer))),
+            None => up.and_then(|b| b.adjust),
+        },
+        false => None,
+    };
+    // A normal line has the same pixel-rounded metrics as the line box.
+    // Reuse the parent's measurement when neither face nor size changed.
+    let mut normal = env.lh;
+    let upright = match given("text-orientation") {
+        Some(t) => t.as_deref() == Some("upright"),
+        None => up.is_some_and(|b| b.mode.upright),
+    };
+    let is_standing = outer.vertical && upright;
+    if up.is_none_or(|b| {
+        b.family != family
+            || (b.mode.vertical && b.mode.upright) != is_standing
+            || b.weight != weight
+            || b.adjust != adjust
+            || (lines == LineHeight::Normal && (b.lines != lines || b.env.em != env.em))
+    }) {
+        (env.letters, normal) = font_units(vm, &family, weight, env.em, adjust, is_standing);
+    }
+    env.lh = match lines {
+        LineHeight::Normal => normal,
+        LineHeight::Length => length,
+        LineHeight::Number(n) => n * env.em,
+    };
     if up.is_none() {
+        env.rlh = env.lh / zoom;
         env.root_letters = env.letters;
     }
     let font = OwnFont {
@@ -2452,6 +2663,7 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, Option
         weight,
         size,
         zoom,
+        adjust,
     };
     (env, lines, font)
 }
@@ -2486,6 +2698,9 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
     if let Some(d) = word(vm, "direction") {
         mode.right_to_left = &*d == "rtl";
     }
+    if let Some(t) = word(vm, "text-orientation") {
+        mode.upright = &*t == "upright";
+    }
     outer.vertical = mode.vertical;
     let (env, lines, font) = own_font(vm, k, up.as_deref(), &outer);
     let prefers = super::watch::screen(vm).dark;
@@ -2512,7 +2727,16 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         current: up.as_ref().map_or(BLACK, |b| b.color),
         dark,
     };
-    let color = match given(vm, "color") {
+    let said = given(vm, "color");
+    let said = match said {
+        Some(Some(t)) if super::accent::is_in(&t) => {
+            let accent = given(vm, "accent-color");
+            let t = super::accent::in_color(vm, k, &t, accent, (&around, &env));
+            Some(Some(Rc::from(t)))
+        }
+        said => said,
+    };
+    let color = match said {
         Some(Some(t)) => color::parse_with(&t, &env)
             .and_then(|c| c.resolve(&around))
             .unwrap_or(around.current),
@@ -2533,6 +2757,7 @@ fn own_base(vm: &mut Vm, k: Key) -> Base {
         depth: font.depth,
         compact: font.compact,
         zoom: font.zoom,
+        adjust: font.adjust,
     }
 }
 
@@ -2611,8 +2836,17 @@ fn shape_value(vm: &mut Vm, k: Key, p: u16) -> Option<Rc<str>> {
         return None;
     }
     let e = page(vm).dom.element(k.0)?;
-    if e.name.ns != ns!(svg) || group(vm, k).names().has(p) {
+    if e.name.ns != ns!(svg) {
         return None;
+    }
+    let group = group(vm, k);
+    if group.names().has(p) {
+        // Height and width are looked for together, as either may be the one
+        // along the lines, but only one of them may be told.
+        let names = same_side(vm, k, p);
+        if props::group(p).is_none() || !found(&group.hits, &names).is_empty() {
+            return None;
+        }
     }
     let t = super::hints::of_shape(page(vm), k.0, props::long(p).name)?;
     let b = base(vm, k);
@@ -2703,10 +2937,11 @@ fn by_outer_font(vm: &mut Vm, k: Key, p: u16, t: Rc<str>, own: &Env) -> Rc<str> 
     let name = props::long(p).name;
     let env = match name {
         "line-height" if t.contains("lh") => {
-            let outer = outer_env(vm, k).1;
+            let (up, outer) = outer_env(vm, k);
             let is_root = above(vm, k).is_none();
             Env {
-                lh: outer.lh,
+                // It is enlarged with all other lengths after this.
+                lh: outer.lh / up.map_or(1.0, |b| b.zoom),
                 rlh: if is_root { outer.rlh } else { own.rlh },
                 ..*own
             }
@@ -2756,7 +2991,7 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
         }
         // What else moves here is where it is, see [`say_instead`].
         let is_other =
-            |h: &Hit| h.steps == INSTEAD && h.source.with(|b| b.list.iter().all(|d| d.name != *p));
+            |h: &Hit| is_instead(h) && h.source.with(|b| b.list.iter().all(|d| d.name != *p));
         let all = group.hits.iter();
         all.filter(|h| !h.moved || is_other(h)).cloned().collect()
     };
@@ -2775,6 +3010,7 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
             let (known, b) = (registered(vm, k), base(vm, k));
             let none = HashSet::new();
             let (all, _) = own_customs(vm, k, &hits, &known, up, &b.env, None, &none);
+            styles(vm).met_told |= all.is_told(n);
             return all.get(n).unwrap_or_default();
         }
     };
@@ -2799,6 +3035,21 @@ pub(super) fn as_if(vm: &mut Vm, k: Key, p: &Name, said: Option<(Val, Source)>) 
 pub(super) struct Aside(Vec<(Key, Rc<Done>)>);
 /// The mark of what is said instead for a moment, in [`Hit::steps`].
 const INSTEAD: u32 = u32::MAX;
+/// The same for a custom property with text from an attribute in it.
+const TOLD: u32 = INSTEAD - 1;
+/// Rules in a scope may have such numbers as well, for how near it begins.
+fn is_instead(h: &Hit) -> bool {
+    h.moved && h.steps >= TOLD
+}
+/// Whether a custom property that somebody asked for on the way to a value, as
+/// it is somewhere between others, had text from an attribute in it. It is
+/// asked once.
+pub(super) fn has_met_told(vm: &mut Vm) -> bool {
+    std::mem::take(&mut styles(vm).met_told)
+}
+pub(super) fn meet_told(vm: &mut Vm) {
+    styles(vm).met_told = true;
+}
 /// Has the values of these elements worked out anew when somebody asks for them,
 /// from the outermost one on. [`put_back`] has to follow.
 pub(super) fn put_aside(vm: &mut Vm, all: &[Key]) -> Aside {
@@ -2812,36 +3063,49 @@ pub(super) fn put_aside(vm: &mut Vm, all: &[Key]) -> Aside {
     }
     Aside(old)
 }
+/// Has an element be under these rules, until [`put_back`].
+pub(super) fn put_under(vm: &mut Vm, k: Key, group: Rc<Group>) -> Aside {
+    let old = Aside(vec![(k, done(vm, k))]);
+    let new = Done {
+        group,
+        ..Done::default()
+    };
+    set_done(vm, k, Rc::new(new));
+    old
+}
 pub(super) fn put_back(vm: &mut Vm, old: Aside) {
     for (k, d) in old.0 {
         set_done(vm, k, d);
     }
 }
 /// An element that was put aside says this too, above all else.
-pub(super) fn say_instead(vm: &mut Vm, k: Key, all: Vec<(Name, Rc<str>)>) {
+/// Each comes with whether text from an attribute is in it.
+pub(super) fn say_instead(vm: &mut Vm, k: Key, all: Vec<(Name, Rc<str>, bool)>) {
     let old = done(vm, k).group.clone();
     let mut group = Group::default();
-    let own = old.hits.iter().filter(|h| h.steps != INSTEAD);
+    let own = old.hits.iter().filter(|h| !is_instead(h));
     group.hits.extend(own.cloned());
-    group.hits.extend(all.into_iter().map(|(name, text)| {
-        let list = vec![Decl {
-            name,
-            val: Val::Text(text),
-            important: true,
-        }];
-        let block = decl::Block {
-            list,
-            ..decl::Block::default()
-        };
-        Hit {
-            source: Source::Inline(Rc::new(RefCell::new(block))),
-            author: true,
-            depth: 0,
-            inline: true,
-            moved: true,
-            steps: INSTEAD,
-        }
-    }));
+    group
+        .hits
+        .extend(all.into_iter().map(|(name, text, is_told)| {
+            let list = vec![Decl {
+                name,
+                val: Val::Text(text),
+                important: true,
+            }];
+            let block = decl::Block {
+                list,
+                ..decl::Block::default()
+            };
+            Hit {
+                source: Source::Inline(Rc::new(RefCell::new(block))),
+                author: true,
+                depth: 0,
+                inline: true,
+                moved: true,
+                steps: if is_told { TOLD } else { INSTEAD },
+            }
+        }));
     let new = Done {
         group: Rc::new(group),
         ..Done::default()
@@ -2857,26 +3121,34 @@ fn set_done(vm: &mut Vm, k: Key, new: Rc<Done>) {
 }
 /// The value of a longhand as a transition goes by it, and whether that is the
 /// color of the letters, whichever it is.
-pub(super) fn to_go_by(vm: &mut Vm, k: Key, p: &Name) -> (Rc<str>, bool) {
+pub(super) fn to_go_by(vm: &mut Vm, k: Key, p: &Name) -> Going {
     // What is seen on its way is laid over the rules.
     let is_seen = super::motion::is_on(page(vm));
+    let going = |text, by_letters| Going {
+        text,
+        by_letters,
+        is_told: false,
+    };
     let p = match p {
         Name::Long(p) => *p,
         Name::Custom(n) => {
             let by_letters = custom(vm, k, n).is_some_and(|t| &*t == "currentcolor");
-            let v = match is_seen {
+            let text = match is_seen {
                 true => apart(vm, k, &Name::Custom(n.clone())),
                 false => custom_shown(vm, k, n).into(),
             };
-            return (v, by_letters);
+            return Going {
+                is_told: customs(vm, k).is_told(n),
+                ..going(text, by_letters)
+            };
         }
     };
     let name = props::long(p).name;
     if name == "transform" {
-        return (as_if(vm, k, &Name::Long(p), None), false);
+        return going(as_if(vm, k, &Name::Long(p), None), false);
     }
     if name.starts_with("min-") && &*given(vm, k, p) == "auto" {
-        return ("auto".into(), false);
+        return going("auto".into(), false);
     }
     let by_letters = name.ends_with("-color") && {
         fresh(vm);
@@ -2892,10 +3164,11 @@ pub(super) fn to_go_by(vm: &mut Vm, k: Key, p: &Name) -> (Rc<str>, bool) {
         };
         matches!(said, Raw::Given(t, _) if t.eq_ignore_ascii_case("currentcolor"))
     };
-    match is_seen {
-        true => (apart(vm, k, &Name::Long(p)), by_letters),
-        false => (value(vm, k, p), by_letters),
-    }
+    let text = match is_seen {
+        true => apart(vm, k, &Name::Long(p)),
+        false => value(vm, k, p),
+    };
+    going(text, by_letters)
 }
 fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
     let name = props::long(p).name;
@@ -2913,7 +3186,9 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
         "font-size" => {
             // As in [`own_font`].
             let mut plain = outer;
-            plain.em /= up.map_or(1.0, |b| b.zoom);
+            let around = up.map_or(1.0, |b| b.zoom);
+            plain.em /= around;
+            plain.lh /= around;
             let size = compute::font_size(&t, &plain) * b.zoom;
             (super::value::number(size) + "px").into()
         }
@@ -2927,9 +3202,16 @@ fn come_to(vm: &mut Vm, k: Key, p: u16, said: Raw) -> Rc<str> {
                 current: up.map_or(super::color::Around::NOBODY.current, |b| b.color),
                 dark: b.dark,
             };
+            if super::accent::is_in(&t) {
+                let t = super::accent::filled(vm, k, name, &t);
+                return compute::colors(&t, &around).into();
+            }
             compute::colors(&t, &around).into()
         }
-        "transform" => super::grammar::resolve_math(&t, &b.env).into(),
+        "transform" => {
+            let t = compute::zoomed_moves(&t, b.zoom);
+            super::grammar::resolve_math(&t, &b.env).into()
+        }
         "display" | "math-depth" => t,
         _ => {
             let t = by_outer_font(vm, k, p, t, &b.env);
@@ -2960,7 +3242,8 @@ pub fn is_styled(vm: &mut Vm, n: NodeId) -> bool {
     }
     let mut at = n;
     let yes = loop {
-        if is_left_out(vm, at) {
+        // What closed details do not show has its styles all the same.
+        if is_beside_tree(&page(vm).dom, at) {
             break false;
         }
         match above(vm, (at, 0)) {
@@ -2978,6 +3261,11 @@ pub fn is_styled(vm: &mut Vm, n: NodeId) -> bool {
     yes
 }
 /// What a host has beside its shadow tree shows only through a slot.
+fn is_beside_tree(dom: &kobo_dom::Dom, n: NodeId) -> bool {
+    let up = dom.parent(n).and_then(|p| dom.element(p));
+    up.is_some_and(|e| e.shadow.is_some()) && dom.assigned_slot(n).is_none()
+}
+/// The same, and what closed details do not show.
 pub fn is_left_out(vm: &mut Vm, n: NodeId) -> bool {
     let dom = &page(vm).dom;
     let parent = dom.parent(n);
@@ -2991,8 +3279,7 @@ pub fn is_left_out(vm: &mut Vm, n: NodeId) -> bool {
         let before = std::iter::successors(dom.prev(n), |c| dom.prev(*c));
         return !is_summary(n) || before.into_iter().any(is_summary);
     }
-    let hosted = parent.is_some_and(|p| dom.element(p).is_some_and(|e| e.shadow.is_some()));
-    hosted && dom.assigned_slot(n).is_none()
+    is_beside_tree(dom, n)
 }
 /// Whether an element would be shown if no box around it left out its contents
 /// with `content-visibility`.
@@ -3085,6 +3372,57 @@ mod tests {
         assert_eq!(&*value(&mut p.vm, a, "border-top-width"), "6px");
         let told = p.eval("getComputedStyle(document.querySelector('b')).borderTopWidth");
         assert_eq!(told.expect("it is told"), "3px");
+    }
+    #[test]
+    fn a_transformation_moves_things_further_where_all_is_larger() {
+        let mut p = read(
+            "<b id=a style='zoom:2;transform:matrix(1,0,0,1,15,30)'>x</b>
+             <p style='transform:matrix(1,0,0,1,10,20)'>
+             <b id=b style='zoom:2;transform:inherit'>x</b></p>",
+        );
+        for (id, told) in [
+            ("a", "matrix(1, 0, 0, 1, 30, 60)"),
+            ("b", "matrix(1, 0, 0, 1, 20, 40)"),
+        ] {
+            let n = by_id(&mut p, id);
+            assert_eq!(&*value(&mut p.vm, n, "transform"), told);
+        }
+        let told = p.eval("getComputedStyle(document.querySelector('#a')).transform");
+        assert_eq!(told.expect("it is told"), "matrix(1, 0, 0, 1, 15, 30)");
+    }
+    #[test]
+    fn lines_told_in_those_around_them_are_enlarged_once() {
+        let mut p = read(
+            "<div style='line-height:20px;zoom:2'><b id=a style='line-height:2lh'>x</b></div>
+             <div style='line-height:20px'><b id=b style='line-height:2lh;zoom:2'>x</b></div>
+             <div style='line-height:20px;zoom:2'><b id=c style='font-size:1lh'>x</b></div>",
+        );
+        for (id, name, told) in [
+            ("a", "line-height", "80px"),
+            ("b", "line-height", "80px"),
+            ("c", "font-size", "40px"),
+        ] {
+            let n = by_id(&mut p, id);
+            assert_eq!(&*value(&mut p.vm, n, name), told, "{id}");
+        }
+    }
+    #[test]
+    fn lengths_in_a_drawing_are_not_enlarged_as_the_drawing_is_as_a_whole() {
+        let mut p = read(
+            "<svg id=a style='zoom:2;stroke-width:3px;font-size:10px'>\
+             <g id=b><rect id=c style='zoom:3;stroke-dasharray:4px;letter-spacing:1em'/></g></svg>",
+        );
+        for (id, name, wanted) in [
+            ("a", "stroke-width", "6px"),
+            ("a", "font-size", "20px"),
+            ("b", "stroke-width", "3px"),
+            ("c", "font-size", "10px"),
+            ("c", "letter-spacing", "10px"),
+            ("c", "stroke-dasharray", "4px"),
+        ] {
+            let n = by_id(&mut p, id);
+            assert_eq!(&*value(&mut p.vm, n, name), wanted, "{id} {name}");
+        }
     }
     #[test]
     fn a_length_from_further_out_grows_with_a_zoom_though_nothing_else_was_asked() {

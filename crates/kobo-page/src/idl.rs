@@ -417,6 +417,10 @@ fn for_window(vm: &mut Vm, c: &Call) -> Res<Value> {
     } else {
         match crate::windows::realm_behind(vm, c.this) {
             Some(r) => r,
+            // What gives a promise says so with one, whatever goes wrong.
+            None if run as usize == crate::fetch::fetch as usize => {
+                return promised(vm, illegal_this);
+            }
             None => return illegal_this(vm),
         }
     };

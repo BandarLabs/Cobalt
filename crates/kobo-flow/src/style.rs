@@ -169,6 +169,20 @@ pub enum Justify {
     Letters,
 }
 
+/// Where a box ends that does not show all that is in it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Clamp {
+    /// After so many lines.
+    pub lines: Option<u16>,
+    /// Where it is as high as it may be.
+    pub fits: bool,
+    /// What stands at the end of the last line then.
+    pub mark: Option<Rc<str>>,
+    /// A word that has no room beside the mark may be cut.
+    pub cuts: bool,
+    /// By the old rules any word may be, and margins at the end do not count.
+    pub is_old: bool,
+}
 /// Which way lines follow each other and letters go.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Mode {
@@ -186,6 +200,11 @@ impl Mode {
     }
     pub fn block(self) -> usize {
         usize::from(!self.vertical)
+    }
+    /// The side of a box that its first line is at, of top, right, bottom and
+    /// left.
+    pub fn side_before(self) -> usize {
+        self.sides([0, 1, 2, 3]).before
     }
     /// Something for the direction of the lines, and something for the other.
     pub fn of<T>(self, line: T, block: T) -> [T; 2] {
@@ -241,6 +260,9 @@ pub enum TextAlign {
     /// Room is left between letters of the scripts that have no spaces, and
     /// half as much at either end.
     Around,
+    /// The same, with nothing left at either end. A single letter stands in
+    /// the middle.
+    Between,
     #[default]
     Start,
     End,
@@ -265,6 +287,14 @@ pub enum VerticalAlign {
     /// Above the baseline, as a length or a share of the height of the line.
     Raise(Len),
 }
+/// How far an annotation can project beyond its base text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RubyOverhang {
+    #[default]
+    Auto,
+    None,
+    Spaces,
+}
 /// What becomes of white space.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Space {
@@ -272,6 +302,9 @@ pub struct Space {
     pub collapse: bool,
     /// Ends of lines in the text stay.
     pub keep_breaks: bool,
+    /// Each preserved space takes room, even at the end of a line, and
+    /// offers a break after it.
+    pub break_spaces: bool,
     pub wrap: bool,
 }
 impl Default for Space {
@@ -279,6 +312,7 @@ impl Default for Space {
         Space {
             collapse: true,
             keep_breaks: false,
+            break_spaces: false,
             wrap: true,
         }
     }
@@ -298,8 +332,12 @@ pub enum Strict {
 pub enum Breaks {
     #[default]
     Usual,
-    /// Between any two letters.
+    /// Between any two letters, but not where signs hold on to them.
     All,
+    /// Between any two letters and signs.
+    Anywhere,
+    /// Only between phrases, in the languages whose phrases can be told.
+    Phrases,
     /// Not even between letters that usually allow it.
     Keep,
 }
@@ -339,6 +377,37 @@ pub struct FontDetails {
     pub adjust: Option<(Letters, Option<f32>)>,
     /// How letters stand on lines that run downwards.
     pub turned: Turned,
+    /// `text-spacing-trim: space-all`: signs that fill only half of their room
+    /// keep the other half, whatever is beside them.
+    pub keeps_halves: bool,
+    /// `text-autospace`.
+    pub apart: Apart,
+    /// `font-variant-emoji`.
+    pub pictured: Pictured,
+    /// The language whose forms of the letters are wanted, empty for the usual
+    /// ones.
+    pub forms: &'static str,
+}
+/// Which of the signs that may be a letter or a picture are shown as pictures,
+/// where the text does not say so itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pictured {
+    /// Those that Unicode says are pictures by themselves.
+    #[default]
+    Usual,
+    Never,
+    Always,
+}
+/// What gets some room between it and letters of Chinese and Japanese.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Apart {
+    pub letters: bool,
+    pub numbers: bool,
+}
+impl Apart {
+    pub fn is_any(self) -> bool {
+        self.letters || self.numbers
+    }
 }
 /// `text-orientation` and `text-combine-upright`, for text that is written
 /// from top to bottom.
@@ -372,12 +441,22 @@ impl Default for FontDetails {
             fake_italic: true,
             adjust: None,
             turned: Turned::Mixed,
+            keeps_halves: false,
+            apart: Apart::default(),
+            pictured: Pictured::Usual,
+            forms: "",
         }
     }
 }
 impl Font {
     pub fn turned(&self) -> Turned {
         self.details.as_ref().map_or(Turned::Mixed, |d| d.turned)
+    }
+    pub fn keeps_halves(&self) -> bool {
+        self.details.as_ref().is_some_and(|d| d.keeps_halves)
+    }
+    pub fn apart(&self) -> Apart {
+        self.details.as_ref().map_or(Apart::default(), |d| d.apart)
     }
 }
 impl Default for Font {
@@ -423,6 +502,14 @@ impl AlignItems {
     pub(crate) fn of(own: Option<Self>, all: Option<Self>) -> Option<Self> {
         own.or(all).filter(|a| *a != AlignItems::Normal)
     }
+    /// The same where things go the other way than the lines and blocks do.
+    pub(crate) fn the_other_way(self) -> Self {
+        match self {
+            AlignItems::FlexStart => AlignItems::FlexEnd,
+            AlignItems::FlexEnd => AlignItems::FlexStart,
+            s => s,
+        }
+    }
     /// The same for one that has no others beside it which it could stand on a
     /// line with.
     pub(crate) fn alone(side: Option<Self>) -> Option<Self> {
@@ -447,6 +534,16 @@ pub enum AlignContent {
     SpaceBetween,
     SpaceEvenly,
     SpaceAround,
+}
+impl AlignContent {
+    /// The same where things go the other way than the lines and blocks do.
+    pub(crate) fn the_other_way(self) -> Self {
+        match self {
+            AlignContent::FlexStart => AlignContent::FlexEnd,
+            AlignContent::FlexEnd => AlignContent::FlexStart,
+            s => s,
+        }
+    }
 }
 /// Which of the ways to stand are `safe`: what is larger than its room begins
 /// where that does, and does not go out where nobody can scroll to. Along lines
@@ -571,6 +668,10 @@ pub struct Lanes {
     pub slack: Option<Len>,
     /// Later items may go back to where there is room.
     pub dense: bool,
+    /// The last lane is filled first, and then the one before it.
+    pub tracks_back: bool,
+    /// Items follow each other from the end of their lanes to the start.
+    pub fills_back: bool,
 }
 
 /// Which of its lines counts for where a box stands.
@@ -590,9 +691,16 @@ pub struct Tracks {
     pub lanes: Option<Lanes>,
     pub direction: FlexDirection,
     pub wrap: FlexWrap,
+    /// The lines of a flexible box are to be as long as each other, and there
+    /// are to be at least so many of them.
+    pub balances: bool,
+    pub line_count: u32,
     pub grow: f32,
     pub shrink: f32,
     pub basis: Len,
+    /// Whether that basis is what the box makes of itself, its shape included,
+    /// whatever size its style names.
+    pub by_content: bool,
     pub order: i32,
     pub align_items: Option<AlignItems>,
     pub align_self: Option<AlignItems>,
@@ -619,9 +727,12 @@ impl Default for Tracks {
             lanes: None,
             direction: FlexDirection::Row,
             wrap: FlexWrap::NoWrap,
+            balances: false,
+            line_count: 1,
             grow: 0.0,
             shrink: 1.0,
             basis: Len::Auto,
+            by_content: false,
             order: 0,
             align_items: None,
             align_self: None,
@@ -671,6 +782,8 @@ pub struct Style {
     pub holds_fixed: bool,
     /// Nothing outside stands on its lines.
     pub apart: bool,
+    /// Floats and margins in it do not reach out, nor those outside into it.
+    pub closed: bool,
     pub float: Float,
     pub clear: Clear,
     /// Width and height, `Auto` in the largest ones for `none`.
@@ -683,6 +796,9 @@ pub struct Style {
     pub ratio: Option<(f32, bool)>,
     /// Sides go top, right, bottom, left.
     pub margin: [Len; 4],
+    /// What comes first in it has no margin above, and what comes last none
+    /// below, as far as those touch its own edges.
+    pub trims: [bool; 2],
     pub padding: [Len; 4],
     pub border: [f32; 4],
     pub inset: [Len; 4],
@@ -697,14 +813,28 @@ pub struct Style {
     /// The same for lines that a paragraph or a break ends, if it is another.
     pub align_last: Option<TextAlign>,
     pub indent: Len,
+    /// It is for all lines but those it is for otherwise.
+    pub indent_hangs: bool,
+    /// Lines after a break count as first ones for it.
+    pub indent_each: bool,
     pub space: Space,
+    pub ruby_overhang: RubyOverhang,
+    /// Where small text stands above words that are wider, and those under
+    /// small text that is wider than they are.
+    pub ruby_align: TextAlign,
+    /// Small text stands below the words.
+    pub ruby_under: bool,
+    /// It holds the words that small text stands above.
+    pub ruby_base: bool,
     /// How far apart the stops of tabs are: so much, and so many spaces.
     pub tab: [f32; 2],
     pub ends: Ends,
     /// How words are parted at the end of a line, where that is not as usual.
     pub parting: Option<Rc<Parting>>,
-    /// So many lines are shown, and what comes after them is not.
-    pub clamp: Option<u16>,
+    /// Sizes that are worked out from those that the other fields name.
+    pub resize: Option<Rc<Resize>>,
+    /// Only a part of it is shown, and what comes after that is not.
+    pub clamp: Option<Rc<Clamp>>,
     pub breaks: Breaks,
     pub strict: Strict,
     /// A word that is too long for a line may be cut anywhere. The second is
@@ -717,6 +847,9 @@ pub struct Style {
     pub marks: [f32; 2],
     pub vertical_align: VerticalAlign,
     pub collapse_borders: bool,
+    /// Borders whose style is `hidden`: where cells share theirs, nothing is
+    /// there then, whatever the others ask for.
+    pub hushed: [bool; 4],
     /// A row or a column that is put away: it still counts for how large the
     /// others are, and then takes no room.
     pub folded: bool,
@@ -730,18 +863,26 @@ pub struct Style {
     pub column_span_all: bool,
     /// There are lines in the gaps between what is in it.
     pub has_lines: bool,
+    /// Forced column boundaries before and after the box.
+    pub column_breaks: [bool; 2],
+    /// Prefer using the room left in the preceding column to moving
+    /// the whole box to the next one.
+    pub avoid_column_before: bool,
+    /// The same for what comes after it.
+    pub avoid_column_after: bool,
     /// What lines go around in place of the box of a float.
     pub around: Option<Rc<Around>>,
     /// It is not divided between columns.
     pub unbroken: bool,
-    /// A column ends before it, or after it, whatever there is room for.
-    pub parts: [bool; 2],
     /// So many lines of a paragraph are at least at the end of a column, and at
     /// the start of the next. 0 is for what is said around it, which is 2 if
     /// nothing is.
     pub kept: [u16; 2],
     /// Columns of a height that is told are filled one after the other.
     pub fills: bool,
+    /// A definite height allows several rows of columns.
+    pub column_height: Option<f32>,
+    pub column_wrap: Option<bool>,
     /// Between rows, and between columns.
     pub gap: [Len; 2],
     pub tracks: Option<Rc<Tracks>>,
@@ -749,6 +890,9 @@ pub struct Style {
     pub ignores_contents: [bool; 2],
     /// How large what is in it is taken to be then.
     pub instead: [f32; 2],
+    /// Nothing is said of that, and it is a field which even then is as large
+    /// as an empty one.
+    pub keeps_natural: [bool; 2],
     /// What is in it is not laid out at all.
     pub skips_contents: bool,
     /// What is in it is laid out, but nobody sees it.
@@ -782,116 +926,90 @@ pub struct Around {
     /// and down, as shares of the box inside its border's outer edge or, of
     /// one that is set in, as shares of that which it is set into.
     pub round: Option<[[[f32; 2]; 2]; 4]>,
+    /// How the corners of the box itself are bent, where 1 is part of an
+    /// ellipse, 0 a straight line and what is less goes inwards.
+    pub bends: [f32; 4],
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum AroundShape {
     Box,
     /// So far from the top, the right, the bottom and the left.
     Inset([[f32; 2]; 4]),
-    /// The radii, `None` for as far as the nearest side, and the middle.
-    Ellipse([Option<[f32; 2]>; 2], [[f32; 2]; 2], bool),
+    /// The radii, the middle, and whether it is a circle.
+    Ellipse([Radius; 2], [[f32; 2]; 2], bool),
     Polygon(Vec<[[f32; 2]; 2]>),
+    /// A line with bends.
+    Line(Traced),
+    /// What is seen of a picture.
+    Rows(Traced),
 }
-impl Around {
-    /// Where its corners are for a box that is that large with its margin.
-    pub(crate) fn form(&self, whole: [f32; 2], edges: [[f32; 4]; 3]) -> crate::floats::Form {
-        let mut inner = [0.0; 4];
-        for e in &edges[..self.within.min(3)] {
-            for (i, x) in inner.iter_mut().enumerate() {
-                *x += e[i];
-            }
-        }
-        let [x, y] = [inner[3], inner[0]];
-        let w = (whole[0] - inner[1] - inner[3]).max(0.0);
-        let h = (whole[1] - inner[0] - inner[2]).max(0.0);
-        let of = |l: &[f32; 2], whole: f32| l[0] + l[1] * whole;
-        let is_box = self.shape == AroundShape::Box;
-        let square = |[t, r, b, l]: [f32; 4]| {
-            let (r, b) = ((w - r).max(l), (h - b).max(t));
-            let Some(round) = &self.round else {
-                return vec![[l, t], [r, t], [r, b], [l, b]];
+/// How round a corner is so far out from one of a box. Outside of a sharp one
+/// stands a sharp one.
+pub fn round_with(r: f32, more: f32) -> f32 {
+    match more > r {
+        true => r + more * (1.0 + (r / more - 1.0).powi(3)),
+        false => (r + more).max(0.0),
+    }
+}
+/// How far a circle or an ellipse goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Radius {
+    /// So many pixels and a share of the whole.
+    Is([f32; 2]),
+    /// To the nearest side or to the one that is furthest away.
+    Side {
+        far: bool,
+    },
+    Corner {
+        far: bool,
+    },
+}
+impl Radius {
+    pub const NEAR: Radius = Radius::Side { far: false };
+    /// Across and down, for one with its middle there in a box of some size.
+    pub fn both(r: &[Radius; 2], c: [f32; 2], size: [f32; 2], is_circle: bool) -> [f32; 2] {
+        let pick = |far: bool, a: f32, b: f32| if far { a.max(b) } else { a.min(b) };
+        let side = |far: bool, i: usize| pick(far, c[i].abs(), (size[i] - c[i]).abs());
+        if is_circle {
+            let across = size[0].hypot(size[1]) / std::f32::consts::SQRT_2;
+            let r = match r[0] {
+                Radius::Is([px, part]) => px + part * across,
+                Radius::Side { far } => pick(far, side(far, 0), side(far, 1)),
+                Radius::Corner { far } => side(far, 0).hypot(side(far, 1)),
             };
-            let m = &edges[0];
-            let size = match is_box {
-                true => [whole[0] - m[1] - m[3], whole[1] - m[0] - m[2]],
-                false => [r - l, b - t],
-            };
-            let share = if is_box { size } else { [w, h] };
-            let mut radii = round.map(|c| [0, 1].map(|i| of(&c[i], share[i]).max(0.0)));
-            // Those that do not go beside each other all shrink alike.
-            let beside = [(0, 1, 0), (1, 2, 1), (2, 3, 0), (3, 0, 1)];
-            let fits = |(a, b, i): (usize, usize, usize)| {
-                size[i].max(0.0) / (radii[a][i] + radii[b][i]).max(size[i]).max(0.001)
-            };
-            let by = beside.map(fits).into_iter().fold(1.0, f32::min);
-            let sides = [[3, 0], [1, 0], [1, 2], [3, 2]];
-            for (r, sides) in radii.iter_mut().zip(sides) {
-                for i in 0..2 {
-                    r[i] *= by;
-                    if !is_box {
-                        continue;
-                    }
-                    let more = m[sides[i]];
-                    r[i] = match self.within {
-                        // Outside of a sharp corner stands a sharp one.
-                        0 if r[i] >= more => r[i] + more,
-                        0 => r[i] + more * (1.0 + (r[i] / more - 1.0).powi(3)),
-                        _ => {
-                            let less = edges[1..self.within.min(3)].iter();
-                            (r[i] - less.map(|e| e[sides[i]]).sum::<f32>()).max(0.0)
-                        }
-                    };
-                }
-            }
-            // So many parts of a corner look round to lines of text.
-            const PARTS: usize = 8;
-            let turns = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
-            let ends = [[l, t], [r, t], [r, b], [l, b]];
-            let mut out = Vec::with_capacity(4 * PARTS + 4);
-            for i in 0..4 {
-                for n in 0..=PARTS {
-                    let a = n as f32 / PARTS as f32 * std::f32::consts::FRAC_PI_2;
-                    let a = if i % 2 == 0 {
-                        a
-                    } else {
-                        std::f32::consts::FRAC_PI_2 - a
-                    };
-                    let from = [1.0 - a.cos(), 1.0 - a.sin()];
-                    out.push([0, 1].map(|k| ends[i][k] + turns[i][k] * radii[i][k] * from[k]));
-                }
-            }
-            out
-        };
-        let mut corners = match &self.shape {
-            AroundShape::Box => square([0.0; 4]),
-            AroundShape::Inset(s) => {
-                square([of(&s[0], h), of(&s[1], w), of(&s[2], h), of(&s[3], w)])
-            }
-            AroundShape::Polygon(p) => p.iter().map(|p| [of(&p[0], w), of(&p[1], h)]).collect(),
-            AroundShape::Ellipse(radii, at, is_circle) => {
-                let c = [of(&at[0], w), of(&at[1], h)];
-                let near = [c[0].min(w - c[0]).abs(), c[1].min(h - c[1]).abs()];
-                let both = w.hypot(h) / std::f32::consts::SQRT_2;
-                let r: [f32; 2] = match is_circle {
-                    true => [radii[0].map_or(near[0].min(near[1]), |r| of(&r, both)); 2],
-                    false => [0, 1].map(|i| radii[i].map_or(near[i], |r| of(&r, [w, h][i]))),
-                };
-                // So many corners look round to lines of text.
-                const CORNERS: usize = 32;
-                let one = |i: usize| {
-                    let (s, k) = (i as f32 * std::f32::consts::TAU / CORNERS as f32).sin_cos();
-                    [c[0] + r[0] * k, c[1] + r[1] * s]
-                };
-                (0..CORNERS).map(one).collect()
-            }
-        };
-        for c in &mut corners {
-            *c = [c[0] + x, c[1] + y];
+            return [r.max(0.0); 2];
         }
-        crate::floats::Form {
-            corners,
-            margin: self.margin,
-        }
+        std::array::from_fn(|i| {
+            let r = match r[i] {
+                Radius::Is([px, part]) => px + part * size[i],
+                Radius::Side { far } => side(far, i),
+                // It keeps the shape it has with the sides.
+                Radius::Corner { far } => side(far, i) * std::f32::consts::SQRT_2,
+            };
+            r.max(0.0)
+        })
+    }
+}
+/// What whoever styles a page has to work out for a shape once the size of the
+/// box around it is known.
+pub trait Traces: std::fmt::Debug {
+    /// All it hangs on but the size. Two that say the same are the same.
+    fn said(&self) -> &str;
+    /// The corners of a line, one after another.
+    fn corners(&self, _size: [f32; 2]) -> Vec<[f32; 2]> {
+        Vec::new()
+    }
+    /// From where to where something is seen in each row of a picture, or in
+    /// each column of it, and how high such a row is.
+    fn rows(&self, _size: [f32; 2], _columns: bool) -> (Vec<Option<[f32; 2]>>, f32) {
+        (Vec::new(), 1.0)
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Traced(pub Rc<dyn Traces>);
+impl PartialEq for Traced {
+    fn eq(&self, other: &Traced) -> bool {
+        self.0.said() == other.0.said()
     }
 }
 /// Where lines end, among the places where they may.
@@ -931,6 +1049,7 @@ impl Default for Style {
             holds: false,
             holds_fixed: false,
             apart: false,
+            closed: false,
             float: Float::None,
             clear: Clear::default(),
             size: [Len::Auto; 2],
@@ -939,6 +1058,7 @@ impl Default for Style {
             border_box: false,
             ratio: None,
             margin: [Len::ZERO; 4],
+            trims: [false; 2],
             padding: [Len::ZERO; 4],
             border: [0.0; 4],
             inset: [Len::Auto; 4],
@@ -949,11 +1069,18 @@ impl Default for Style {
             align: TextAlign::Start,
             align_blocks: false,
             indent: Len::ZERO,
+            indent_hangs: false,
+            indent_each: false,
             align_last: None,
             space: Space::default(),
+            ruby_overhang: RubyOverhang::default(),
+            ruby_align: TextAlign::Around,
+            ruby_under: false,
+            ruby_base: false,
             tab: [0.0, 8.0],
             ends: Ends::default(),
             parting: None,
+            resize: None,
             clamp: None,
             breaks: Breaks::Usual,
             strict: Strict::Usual,
@@ -963,6 +1090,7 @@ impl Default for Style {
             marks: [0.0; 2],
             vertical_align: VerticalAlign::Baseline,
             collapse_borders: false,
+            hushed: [false; 4],
             folded: false,
             clones: false,
             spacing: [0.0; 2],
@@ -971,15 +1099,20 @@ impl Default for Style {
             columns: None,
             column_span_all: false,
             has_lines: false,
+            column_breaks: [false; 2],
+            avoid_column_before: false,
+            avoid_column_after: false,
             unbroken: false,
-            parts: [false; 2],
             kept: [0; 2],
             fills: false,
+            column_height: None,
+            column_wrap: None,
             around: None,
             gap: [Len::Auto; 2],
             tracks: None,
             ignores_contents: [false; 2],
             instead: [0.0; 2],
+            keeps_natural: [false; 2],
             skips_contents: false,
             unseen: false,
             keeps_line: false,
@@ -990,6 +1123,60 @@ impl Default for Style {
             soft: [false; 2],
             sheds: false,
         }
+    }
+}
+/// Which of the sizes of a box is meant.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Which {
+    Own,
+    Least,
+    Most,
+    /// What an item of a flexible box begins with, whichever way it goes.
+    Basis,
+}
+/// Numbers of the sums that say what comes of a size once the layout knows it,
+/// as [`crate::Flow::resizing`] gave them. The size itself is where it is for
+/// every box, so that all goes on as if it was the only one until then.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Resize {
+    /// One for each [`Which`], across and down.
+    pub by: [[Option<u32>; 2]; 4],
+}
+impl Style {
+    /// Notes that a size is only what another one is worked out from.
+    pub fn resizes(&mut self, which: Which, axis: usize, by: Option<u32>) {
+        if by.is_none() && self.resize.is_none() {
+            return;
+        }
+        let r = Rc::make_mut(self.resize.get_or_insert_with(Rc::default));
+        r.by[which as usize][axis] = by;
+        if *r == Resize::default() {
+            self.resize = None;
+        }
+    }
+    pub(crate) fn resized_by(&self, which: Which, axis: usize) -> Option<u32> {
+        self.resize.as_ref()?.by[which as usize][match which {
+            Which::Basis => 0,
+            _ => axis,
+        }]
+    }
+    pub(crate) fn is_resized(&self, which: Which, axis: usize) -> bool {
+        self.resized_by(which, axis).is_some()
+    }
+    /// Whether shares of a box with this style in place of another may be of
+    /// something else.
+    pub(crate) fn hands_down_another(&self, new: &Style) -> bool {
+        self.size != new.size
+            || self.min != new.min
+            || self.max != new.max
+            || self.border_box != new.border_box
+            || self.padding != new.padding
+            || self.border != new.border
+            || self.margin != new.margin
+            || self.display != new.display
+            || self.mode != new.mode
+            || self.tracks != new.tracks
+            || self.resize != new.resize
     }
 }
 /// How words are parted at the end of a line.
@@ -1041,7 +1228,12 @@ impl Style {
             align_last: self.align_last,
             align_blocks: self.align_blocks,
             indent: self.indent,
+            indent_hangs: self.indent_hangs,
+            indent_each: self.indent_each,
             space: self.space,
+            ruby_overhang: self.ruby_overhang,
+            ruby_align: self.ruby_align,
+            ruby_under: self.ruby_under,
             tab: self.tab,
             ends: self.ends,
             parting: self.parting.clone(),
@@ -1052,9 +1244,21 @@ impl Style {
             marks: self.marks,
             collapse_borders: self.collapse_borders,
             clones: false,
+            caption_below: self.caption_below,
             spacing: self.spacing,
+            // Lines that a block has beside other blocks are its own lines.
+            bidi: match (display, self.display) {
+                (Display::Block, Display::Inline) => Bidi::Normal,
+                (Display::Block, _) => self.bidi,
+                _ => Bidi::Normal,
+            },
             ..Style::default()
         }
+    }
+    /// Whether a line begins further in: the first one of a block, or one that
+    /// comes after a break.
+    pub(crate) fn indents(&self, is_first: bool, is_broken: bool) -> bool {
+        (is_first || self.indent_each && is_broken) != self.indent_hangs
     }
     pub fn is_positioned(&self) -> bool {
         self.position != Position::Static

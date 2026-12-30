@@ -354,6 +354,19 @@ fn a_page_may_write_to_the_clipboard_only_after_a_touch_and_never_read_it() {
     assert_eq!(said, "NotAllowedError,NotAllowedError,NotAllowedError,put");
 }
 #[test]
+fn a_page_hears_that_it_cannot_turn_the_screen_unless_it_asked_for_nonsense() {
+    let mut p = page_with(
+        "<script>const said = []; const o = screen.orientation; \
+         Promise.allSettled([o.lock('any'), o.lock('up'), o.lock(), o.lock.call({}, 'any')]) \
+           .then(all => said.push(...all.map(r => r.reason.name)))</script>",
+    );
+    p.run(Duration::from_millis(50));
+    assert_eq!(
+        says(&mut p, "said.join()"),
+        "NotSupportedError,TypeError,TypeError,TypeError"
+    );
+}
+#[test]
 fn a_number_far_out_is_still_told_from_its_steps() {
     let mut p = page_with("<input id=n type=number step=0.1><input id=m type=number step=3 min=1>");
     let off = "[n, m].map((e, i) => { e.value = i ? '9007199254740993' : '0.30000000000000004'; \
@@ -438,4 +451,37 @@ fn what_is_shown_in_a_slot_keeps_the_focus_when_the_slot_is_put_elsewhere() {
         field.focus(); root.insertBefore(root.lastChild, root.firstChild);
         document.activeElement.id";
     assert_eq!(p.eval(script), Ok("field".into()));
+}
+/// Types into the field that has the focus, a key after the other.
+fn write(p: &mut LivePage, keys: &str) {
+    for c in keys.chars() {
+        let key = match c {
+            '<' => crate::typing::Key::named("ArrowLeft"),
+            c => crate::typing::Key::letter(c),
+        };
+        p.act(|vm| crate::typing::press(vm, &key, false));
+    }
+}
+#[test]
+fn a_number_that_is_written_loosely_is_still_the_number_that_it_means() {
+    let told = |keys: &str| {
+        let mut p = page_with("<input id=n type=number>");
+        says(&mut p, "n.focus()");
+        write(&mut p, keys);
+        says(&mut p, "n.value + ' ' + n.validity.badInput")
+    };
+    assert_eq!(told("1."), "1 false");
+    assert_eq!(told("+1e+1"), "1e+1 false");
+    assert_eq!(told("1.e"), " true");
+    assert_eq!(told("-"), " true");
+    // A power has one sign at the most.
+    assert_eq!(told("1e+1<<-"), "1e+1 false");
+}
+#[test]
+fn all_of_an_address_is_marked_as_it_was_typed() {
+    let mut p = page_with("<input id=n type=email>");
+    says(&mut p, "n.focus()");
+    write(&mut p, " a@b ");
+    let script = "n.select(); n.value + '|' + getSelection()";
+    assert_eq!(says(&mut p, script), "a@b| a@b ");
 }

@@ -360,7 +360,7 @@ impl Launcher {
         let position = self.installed.iter().position(|app| app.id == "browser")?;
         context
             .metrics()
-            .nav_labels_fit(&["Apps", "Books", "Browse", "Settings", "Kobo reader"])
+            .nav_labels_fit(&["Apps", "Books", "Browse", "Settings", "Exit"])
             .then_some(ENTRIES.len() + position)
     }
 
@@ -446,7 +446,7 @@ impl Launcher {
             ("home", "Apps", Glyph::App),
             ("books", "Books", Glyph::Book),
             ("settings", "Settings", Glyph::Settings),
-            ("reader", "Kobo reader", Glyph::Reader),
+            ("reader", "Exit", Glyph::Reader),
         ];
         if self.browser_tab(context).is_some() {
             tabs.insert(2, ("open-browser", "Browse", Glyph::Globe));

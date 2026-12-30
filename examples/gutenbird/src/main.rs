@@ -42,10 +42,10 @@ use kobo_read::{Memory, Outcome, Reader};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::provider::{Event as ProviderEvent, ProviderSetup};
 use kobo_sdk::{
-    action_id, ActionId, BannerLevel, Chrome, Context, DiagnosticSeverity, Failure, FontHandle,
-    Glyph, Header, KoboApp, LogLevel, PictureHandle, RowLead, ScreenBuilder, ShelfDownload,
-    ShelfProgress, ShelfUpload, StoreResult, Task, TaskId, TaskOutcome, Tile, TilePicture,
-    TileShape, TileState, MAX_STORE_VALUE,
+    action_id, ActionId, BannerLevel, Chrome, Context, DiagnosticSeverity, Failure, Glyph, Header,
+    KoboApp, LogLevel, PictureHandle, RowLead, ScreenBuilder, ShelfDownload, ShelfProgress,
+    ShelfUpload, StoreResult, Task, TaskId, TaskOutcome, Tile, TilePicture, TileShape, TileState,
+    MAX_STORE_VALUE,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -209,7 +209,6 @@ const OPEN_COVER_PX: (u32, u32) = (DETAILS_COVER_MM as u32 * 8, DETAILS_COVER_MM
 
 /// The handle the open book's cover is always held against.
 const OPEN_COVER_HANDLE: PictureHandle = PictureHandle(u32::MAX);
-const PUBLISHER_FONT_HANDLE: FontHandle = FontHandle(1);
 
 /// How close to the end of what has been downloaded the reader may get before
 /// the next piece of a plain-text fallback book is requested.
@@ -834,8 +833,7 @@ struct Gutenbird {
     /// to be four fields and six methods of this file is now the shared
     /// [`BookView`], which arXiv reads its papers through as well.
     book: BookView,
-    /// The embedded face held for the open book, released with its pictures.
-    book_font: Option<FontHandle>,
+
     place: Option<Memory>,
     keeping: Option<ShelfUpload>,
     /// The record and size of the book `keeping` is writing, taken when the
@@ -924,8 +922,8 @@ impl Default for Gutenbird {
             download: None,
             fetched: 0,
             complete: false,
-            book: BookView::new(),
-            book_font: None,
+            book: BookView::new().sweeping(),
+
             place: None,
             keeping: None,
             keeping_book: None,
@@ -3676,36 +3674,11 @@ impl Gutenbird {
             let blocks = document.blocks.len();
             let named = (document.title.clone(), document.author.clone());
             let started = std::time::Instant::now();
-            // Whatever the last reopen handed over is about to be replaced, so
-            // it goes back first. A book read from the shelf reaches here a
-            // second time, and without this the first set stayed decoded in
-            // the runtime with nothing left that could name it. The plates are
-            // the view's to give back; the face is this application's.
-            if let Some(handle) = self.book_font.take() {
-                context.drop_font(handle);
-            }
             // Parsing, reserving room for every plate and measuring the pages
             // all happen in here, and none of them decodes a picture: that is
             // what kept opening an illustrated book inside the watchdog's
             // deadline.
             self.book.open(context, document, memory);
-            // After the book is open, because the face is asked for by the
-            // book itself. Setting it measures the pages again, which is the
-            // price of type the publisher chose over type the reader did.
-            let wanted = self
-                .book
-                .reader()
-                .and_then(Reader::preferred_publisher_font)
-                .map(|(name, bytes)| (name.to_owned(), bytes.to_vec()));
-            if let Some((name, bytes)) = wanted {
-                if let Some(handle) = context.put_font(PUBLISHER_FONT_HANDLE, name, bytes) {
-                    let metrics = context.metrics();
-                    if let Some(reader) = self.book.reader_mut() {
-                        reader.set_publisher_font(Some(handle), &metrics);
-                    }
-                    self.book_font = Some(handle);
-                }
-            }
             let open_ms = started.elapsed().as_millis();
             self.name_kept_book(context, named.0, named.1);
             context.log(
@@ -3805,9 +3778,7 @@ impl Gutenbird {
             return;
         }
         self.book.close(context);
-        if let Some(handle) = self.book_font.take() {
-            context.drop_font(handle);
-        }
+
         self.download = None;
         self.fetched = 0;
         self.complete = false;
@@ -4501,6 +4472,7 @@ fn collapse_runs(line: &str) -> String {
 }
 
 fn main() -> ExitCode {
+    kobo_text::enable_every_script();
     match kobo_sdk::run("gutenbird", Gutenbird::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -4749,6 +4721,23 @@ impl KoboApp for Gutenbird {
             }
         }
         self.on_action(context, action);
+    }
+
+    fn on_text_sweep(
+        &mut self,
+        context: &mut Context,
+        action: ActionId,
+        sweep: kobo_sdk::TextSweep,
+    ) {
+        if self.view == View::Reading {
+            if let Some(outcome) = self.book.sweep(context, action, sweep) {
+                self.touched = true;
+                self.after_reader(context, outcome);
+                return;
+            }
+        }
+        // Clear the runtime's temporary highlight if the page has changed.
+        self.show(context);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -5223,7 +5212,7 @@ mod tests {
         book_keys, catalog_display_name, decode_registry, download_kind, encode_registry,
         read_offer, readable, Awaiting, BTreeSet, BookView, Catalog, DetailBlock, Download,
         DownloadKind, FeedPurpose, FillStage, Gutenbird, Memory, ReadOffer, Reader, SearchState,
-        SearchWay, StackEntry, View, COVER_TRIES, OPEN_COVER_HANDLE, PUBLISHER_FONT_HANDLE,
+        SearchWay, StackEntry, View, COVER_TRIES, OPEN_COVER_HANDLE,
     };
     use kobo_opds::{
         Acquisition, AcquisitionKind, Category, Feed, Image, ImageSource, Link, Navigation,
@@ -7440,7 +7429,6 @@ Please read this before you distribute or use this work.\n";
             book: BookView::holding(opened("A book with plates in it.")),
             // A publisher's own face is one of the things a book costs while
             // it is open, so the fixture is reading one.
-            book_font: Some(PUBLISHER_FONT_HANDLE),
             download: Some(Download {
                 url: "https://x/book.epub".to_owned(),
                 kind: DownloadKind::Epub,
@@ -7449,22 +7437,12 @@ Please read this before you distribute or use this work.\n";
             }),
             ..Gutenbird::default()
         });
-        let commands = runner.action(kobo_sdk::ActionId::BACK);
+        runner.action(kobo_sdk::ActionId::BACK);
         // That every reserved handle goes back is `kobo-bookview`'s to prove,
         // and it does. What matters here is that leaving the book is what asks
         // it to: the fault this was written for was a Back that released
         // nothing at all.
         assert!(!runner.app().book.is_open(), "the parsed book was kept");
-        assert!(
-            commands
-                .iter()
-                .any(|command| matches!(command, kobo_sdk::Command::DropFont(_))),
-            "the embedded face was kept"
-        );
-        assert!(
-            runner.app().book_font.is_none(),
-            "the embedded face was still recorded as held"
-        );
         assert!(
             runner.app().download.is_none(),
             "the downloaded bytes were kept"
@@ -9185,6 +9163,39 @@ mod device_tests {
             list.contains("Open a book in a catalog and tap Read."),
             "{list}"
         );
+    }
+
+    #[test]
+    fn a_kept_book_saves_the_passage_and_handle_adjustments_with_its_place() {
+        use kobo_read::action;
+
+        let mut runner = AppRunner::new(keeping_two());
+        runner.action(action_id("device"));
+        runner.action(action_id("device-0"));
+        the_shelf_answers(&mut runner, BLOB);
+        let screen = runner.app().reading_screen(&runner.context());
+        assert!(screen.sweep);
+        let hold = screen.hold.unwrap();
+        assert_eq!(hold, action_id(action::HOLD));
+        let page = screen.layout_for(&CLARA_BW_METRICS);
+        let place = place_for(BLOB).unwrap();
+        let commands = runner.text_sweep(hold, page.sweep_between(0, 1).unwrap());
+        let first = Memory::decode(&saved(&commands, &place).unwrap());
+        assert_eq!(first.annotations.len(), 1);
+        let menu = runner.app().reading_screen(&runner.context());
+        let handles = menu
+            .layout_for(&CLARA_BW_METRICS)
+            .selection_handles
+            .unwrap();
+        assert_eq!(handles.action, action_id(action::SELECTED));
+        let wider = page.sweep_between(0, 3).unwrap();
+        let commands = runner.text_sweep(handles.action, wider);
+        let changed = Memory::decode(&saved(&commands, &place).unwrap());
+        assert_eq!(changed.annotations.len(), 1);
+        let original = first.annotations.values().next().unwrap();
+        let adjusted = &changed.annotations[&original.id];
+        assert_ne!(adjusted.range, original.range);
+        assert_eq!(adjusted.range.end.offset, wider.end.offset);
     }
 
     #[test]

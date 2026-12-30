@@ -90,6 +90,8 @@ pub struct DeskData {
     /// `credit` because the licence asks for the author's name. Empty when
     /// the source does not say, and then the scene credits only the source.
     pub licence: String,
+    /// The page an application wrote for today, for [`SleepScene::App`].
+    pub app: Option<super::OfferedWallpaper>,
     pub sample: bool,
 }
 
@@ -185,6 +187,7 @@ impl DeskData {
                 String::new()
             },
             licence: String::new(),
+            app: None,
         }
     }
 }
@@ -1092,7 +1095,7 @@ pub(super) fn draw(
                 p.label(&credit, 1312, 19, TEAL);
             }
         }
-        S::MoonsNight | S::MoonsPaper => scene.draw(p.surface, colour, at, None),
+        S::MoonsNight | S::MoonsPaper | S::App => scene.draw(p.surface, colour, at, None),
         S::Schedule | S::Random => unreachable!("a rotation resolves to a scene"),
     }
     if let Some(note) = note {

@@ -182,6 +182,7 @@ impl Kind {
             (".epub", Self::Epub),
             (".md", Self::Markdown),
             (".markdown", Self::Markdown),
+            (".commonmark", Self::Markdown),
             (".html", Self::Html),
             (".htm", Self::Html),
             (".xhtml", Self::Html),
@@ -570,6 +571,7 @@ fn title_of(name: &str) -> String {
         ".kepub.epub",
         ".epub",
         ".markdown",
+        ".commonmark",
         ".md",
         ".xhtml",
         ".html",
@@ -721,47 +723,55 @@ pub fn resolve_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
 /// them.
 pub const ARTICLES_FOLDER: &str = "Articles";
 
-/// Why an article could not be deleted.
+/// The roots an owner puts books on: the reader's own storage and a memory
+/// card, by their place in [`ROOTS`].
+///
+/// The other two answer to somebody else. Cobalt's data root holds shelves
+/// that applications keep count of, and [`SYNCED_BOOKS`] is receive-only:
+/// the engine would take a book deleted there for a copy it has to mend.
+const OWNER_ROOTS: [&str; 2] = ["0", "2"];
+
+/// Why a book or an article could not be deleted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Removal {
-    /// The identifier names nothing deletable: no such file, or a file
-    /// outside the articles folder.
-    NotAnArticle,
+    /// The identifier names nothing deletable: no such file, one a listing
+    /// would not have shown, or one that is not the owner's to delete here.
+    NotDeletable,
     /// The file is there and the card would not let it go.
     Refused,
 }
 
-/// Deletes one delivered article, the only write the library allows.
+/// Deletes one book or article, the only write the library allows.
 ///
-/// Only an EPUB directly inside [`ARTICLES_FOLDER`] on the first root, the
-/// card, and never through a link: the folder holds only what a computer
-/// delivered, so nothing the owner copied on can be reached by a mistake in
-/// Books or by an identifier somebody edited.
+/// Only a file [`resolve_in`] would hand over for reading, on one of the
+/// [`OWNER_ROOTS`], and never through a link: the path as written has to be
+/// the path on the disk, so an identifier somebody edited cannot reach
+/// outside what the owner sees on the shelf. The stock reader's own store of
+/// purchases is hidden, so nothing in it resolves.
 ///
 /// # Errors
 ///
-/// [`Removal::NotAnArticle`] for anything else, [`Removal::Refused`] when
+/// [`Removal::NotDeletable`] for anything else, [`Removal::Refused`] when
 /// the file system will not remove it.
-pub fn remove_article(roots: &[PathBuf], id: &str) -> Result<(), Removal> {
-    let card = roots.first().ok_or(Removal::NotAnArticle)?;
-    let name = id
-        .strip_prefix("0/")
-        .and_then(|relative| relative.strip_prefix(ARTICLES_FOLDER))
-        .and_then(|rest| rest.strip_prefix('/'))
-        .ok_or(Removal::NotAnArticle)?;
-    if name.is_empty()
-        || name.contains('/')
-        || name.starts_with('.')
-        || Kind::from_name(name) != Some(Kind::Epub)
-    {
-        return Err(Removal::NotAnArticle);
+pub fn remove_document(roots: &[PathBuf], id: &str) -> Result<(), Removal> {
+    let (index, relative) = id.split_once('/').ok_or(Removal::NotDeletable)?;
+    if !OWNER_ROOTS.contains(&index) {
+        return Err(Removal::NotDeletable);
     }
-    let folder = card.join(ARTICLES_FOLDER);
-    let path = folder.join(name);
-    let metadata = fs::symlink_metadata(&path).map_err(|_| Removal::NotAnArticle)?;
-    let folder_metadata = fs::symlink_metadata(&folder).map_err(|_| Removal::NotAnArticle)?;
-    if !metadata.file_type().is_file() || !folder_metadata.file_type().is_dir() {
-        return Err(Removal::NotAnArticle);
+    let root = index
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| roots.get(index))
+        .and_then(|root| fs::canonicalize(root).ok())
+        .ok_or(Removal::NotDeletable)?;
+    let path = root.join(relative);
+    // Resolving follows links and tidies "." and "//" away, so a path that
+    // comes back changed was not one a listing wrote.
+    if resolve_in(roots, id).as_deref() != Some(path.as_path())
+        || wire_path(&root, &path).as_deref() != Some(relative)
+        || (index == "0" && is_runtime_log(&path, &root))
+    {
+        return Err(Removal::NotDeletable);
     }
     fs::remove_file(&path).map_err(|_| Removal::Refused)
 }
@@ -1231,6 +1241,7 @@ mod tests {
         let root = scratch("kinds");
         for name in [
             "Bleak House.epub",
+            "core.commonmark",
             "notes.md",
             "page.html",
             "plain.txt",
@@ -1250,6 +1261,7 @@ mod tests {
             found,
             [
                 ("Bleak House", Kind::Epub),
+                ("core", Kind::Markdown),
                 ("notes", Kind::Markdown),
                 ("page", Kind::Html),
                 ("plain", Kind::Text),
@@ -1867,55 +1879,86 @@ mod tests {
     }
 
     #[test]
-    fn only_an_epub_directly_in_the_articles_folder_can_be_deleted() {
-        let card = scratch("articles");
-        let articles = card.join("Articles");
-        fs::create_dir_all(articles.join("Kept")).expect("the articles folder");
-        fs::write(articles.join("River.epub"), b"article").expect("an article");
-        fs::write(articles.join("notes.txt"), b"notes").expect("a note");
-        fs::write(articles.join("Kept").join("Deep.epub"), b"deeper").expect("a nested book");
-        fs::write(card.join("Bleak House.epub"), b"a book").expect("a book");
-        let roots = [card.clone()];
+    fn only_a_book_the_owner_put_there_can_be_deleted() {
+        let top = scratch("deletable");
+        let roots: Vec<PathBuf> = ["card", "data", "memory", "synced"]
+            .iter()
+            .map(|name| top.join(name))
+            .collect();
+        let write = |root: usize, name: &str| {
+            let path = roots[root].join(name);
+            fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+            fs::write(&path, b"a book").expect("a file");
+            path
+        };
+        let kept = [
+            write(0, "photo.jpg"),
+            write(0, "kobod.txt"),
+            write(0, ".kobo/kepub/bought.epub"),
+            write(0, ".half.epub"),
+            write(1, "gutenbird/Emma.epub"),
+            write(3, "Shared.epub"),
+        ];
         for id in [
-            "0/Bleak House.epub",
-            "0/Articles/notes.txt",
-            "0/Articles/Kept/Deep.epub",
-            "0/Articles/../Bleak House.epub",
-            "1/Articles/River.epub",
-            "0/Articles/Missing.epub",
-            "0/Articles/",
+            "0/photo.jpg",
+            "0/kobod.txt",
+            "0/.kobo/kepub/bought.epub",
+            "0/.half.epub",
+            "0/Missing.epub",
+            "0/Articles",
+            "0/",
+            "1/gutenbird/Emma.epub",
+            "3/Shared.epub",
+            "2/../synced/Shared.epub",
+            "00/Bleak House.epub",
+            "7/Bleak House.epub",
+            "Bleak House.epub",
         ] {
             assert_eq!(
-                super::remove_article(&roots, id),
-                Err(super::Removal::NotAnArticle),
+                super::remove_document(&roots, id),
+                Err(super::Removal::NotDeletable),
                 "{id}"
             );
         }
-        assert!(card.join("Bleak House.epub").exists());
-        assert!(articles.join("Kept").join("Deep.epub").exists());
-        assert_eq!(
-            super::remove_article(&roots, "0/Articles/River.epub"),
-            Ok(())
-        );
-        assert!(!articles.join("River.epub").exists());
+        assert!(kept.iter().all(|path| path.exists()));
+        for (root, name) in [
+            (0, "Bleak House.epub"),
+            (0, "Articles/River.epub"),
+            (0, "Calibre/Dickens/Hard Times.pdf"),
+            (2, "Notes.txt"),
+        ] {
+            let path = write(root, name);
+            assert_eq!(
+                super::remove_document(&roots, &format!("{root}/{name}")),
+                Ok(()),
+                "{name}"
+            );
+            assert!(!path.exists(), "{name}");
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn an_article_that_is_a_link_to_a_book_elsewhere_is_not_followed() {
-        let card = scratch("articles-link");
-        fs::create_dir_all(card.join("Articles")).expect("the articles folder");
-        fs::write(card.join("Bleak House.epub"), b"a book").expect("a book");
+    fn a_book_reached_through_a_link_is_not_deleted_and_neither_is_the_link() {
+        let card = scratch("deletable-link");
+        fs::create_dir_all(card.join("Shelf")).expect("a folder");
+        fs::write(card.join("Shelf").join("Bleak House.epub"), b"a book").expect("a book");
         std::os::unix::fs::symlink(
-            card.join("Bleak House.epub"),
-            card.join("Articles").join("Bleak House.epub"),
+            card.join("Shelf").join("Bleak House.epub"),
+            card.join("Linked.epub"),
         )
-        .expect("a link");
-        assert_eq!(
-            super::remove_article(&[card.clone()], "0/Articles/Bleak House.epub"),
-            Err(super::Removal::NotAnArticle)
-        );
-        assert!(card.join("Bleak House.epub").exists());
+        .expect("a link to the book");
+        std::os::unix::fs::symlink(card.join("Shelf"), card.join("Other"))
+            .expect("a link to its folder");
+        for id in ["0/Linked.epub", "0/Other/Bleak House.epub"] {
+            assert_eq!(
+                super::remove_document(&[card.clone()], id),
+                Err(super::Removal::NotDeletable),
+                "{id}"
+            );
+        }
+        assert!(card.join("Shelf").join("Bleak House.epub").exists());
+        assert!(card.join("Linked.epub").exists());
     }
 
     #[test]

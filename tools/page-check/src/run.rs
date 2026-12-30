@@ -26,6 +26,45 @@ const MARK: &str = "\x1dreport\x1d";
 /// How long to wait for a connection before looking at the page again.
 const MOMENT: Duration = Duration::from_millis(20);
 
+/// So much sound is made at a time.
+const SOUND: Duration = Duration::from_millis(10);
+
+/// Asks a page for its sound as something that plays it would.
+struct Speaker {
+    /// Up to where it has asked.
+    to: Instant,
+    samples: Vec<f32>,
+}
+impl Speaker {
+    const RATE: f64 = 48_000.0;
+    fn new(p: &mut LivePage) -> Speaker {
+        p.set_sound_means(kobo_page::audio::Means {
+            rate: Self::RATE,
+            channels: 2,
+            delay: 0.0,
+            free: true,
+        });
+        Speaker {
+            to: p.now(),
+            samples: vec![0.0; 2 * 480],
+        }
+    }
+    /// Whether there is more to play, and whether anything was played now.
+    fn play(&mut self, p: &mut LivePage) -> (bool, bool) {
+        let now = p.now();
+        let (mut plays, mut did) = (p.plays_sound(), false);
+        while plays && self.to + SOUND <= now {
+            plays = p.pull_sound(Self::RATE, 2, &mut self.samples);
+            self.to += SOUND;
+            did = true;
+        }
+        if !plays {
+            self.to = now;
+        }
+        (plays, did)
+    }
+}
+
 /// Where the server for `WebSocket` listens, which runs once in each process.
 fn port() -> u16 {
     static PORT: OnceLock<u16> = OnceLock::new();
@@ -110,6 +149,31 @@ fn report(vm: &mut Vm, c: &Call) -> Res<Value> {
     Ok(Value::UNDEFINED)
 }
 
+/// WPT skips waits between timers. Date, File and the other wall-clock
+/// consumers must see the same skipped time as performance.now(). Keep the
+/// offset local to this worker thread, where only one test runs at a time.
+/// A new page always starts from its own offset. Deadlines use real time.
+fn sync_wall_clock(p: &mut LivePage) {
+    use std::cell::Cell;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    thread_local! {
+        static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+    AHEAD.set(p.page().tasks.ahead());
+    p.vm.clock = || {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        now.saturating_add(AHEAD.get()).as_millis() as f64
+    };
+}
+
+fn skip_to(p: &mut LivePage, t: Instant) {
+    p.page().tasks.skip_to(t);
+    sync_wall_clock(p);
+}
+
 fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     let files = Files::new(s.suite.clone(), s.server.clone());
     let (file, query) = path.split_at(path.find('?').unwrap_or(path.len()));
@@ -126,7 +190,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         .find(|h| h.0.eq_ignore_ascii_case("content-type"))
         .map(|h| h.1.clone());
     let (squares, book) = crate::fonts::of(&String::from_utf8_lossy(&body));
-    let options = Options {
+    let mut options = Options {
         // What is drawn on a canvas has the letters of real fonts, and those
         // that a page brings along are fetched.
         book: Some(book),
@@ -141,8 +205,18 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         zone_data: crate::zones::data,
         frames: kobo_page::live::Frames::All,
         popups: true,
+        most_windows: 200,
+        kept_pages: 4,
+        speculation: true,
         ..Options::default()
     };
+    if let Some(mib) = s.wpt_memory {
+        options.heap = mib << 20;
+        options.beside = mib << 20;
+    }
+    if let Some(n) = s.wpt_script {
+        options.patience = n;
+    }
     let clock = files.clock.clone();
     let jar = files.jar.clone();
     let url = format!("{origin}{path}");
@@ -151,13 +225,16 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         .answered(&url, &options.headers, &Why::by_hand(&url));
     let mut p = LivePage::new(&url, options, Box::new(files));
     p.set_decoder(Box::new(crate::pictures::Files));
+    sync_wall_clock(&mut p);
     crate::driver::share_cookies(&mut p.vm, jar.clone());
     let mut lines = Lines::new(port(), jar);
     let global = p.vm.global;
     SKIPPED.set(Duration::ZERO);
     p.vm.clock = || kobo_js::clock::date() + SKIPPED.get().as_millis() as f64;
     p.vm.def_fn(global, "__report", 1, report);
-    p.vm.def_fn(global, "__act", 1, crate::driver::act);
+    crate::driver::join(&mut p.vm);
+    // Pages in frames and in windows that are opened have a driver too.
+    state(&mut p.vm).each_window = Some(crate::driver::join);
     let tools = p.vm.new_object();
     p.vm.def_value(
         global,
@@ -179,6 +256,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
     let end = Instant::now() + s.limit;
     let mut outcome = None;
     let mut console = Vec::new();
+    let mut speaker = Speaker::new(&mut p);
     while outcome.is_none() {
         clock.now.set(Some(p.now()));
         let status = p.step(Duration::from_millis(50));
@@ -191,6 +269,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         if outcome.is_some() {
             break;
         }
+        let (plays, did) = speaker.play(&mut p);
         for a in p.asks() {
             if let Ask::Socket(s) = a {
                 lines.ask(s);
@@ -212,8 +291,12 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
             }
             status = Status::Busy;
         }
+        if did {
+            // Scripts may have run for it, and be waited for.
+            status = Status::Busy;
+        }
         match status {
-            Status::Idle => {
+            Status::Idle if !plays => {
                 outcome = Some(Outcome::broken(
                     8,
                     format!("nothing left to do; {}", console.join(" | ")),
@@ -222,14 +305,16 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
             Status::Stopped => outcome = Some(Outcome::broken(7, console.join(" | "))),
             // Nothing but timers is left, and answers that are to come late, so
             // there is nothing to wait for.
-            Status::Until(_) | Status::Waiting if !clock.is_open.get() => {
+            Status::Until(_) | Status::Waiting | Status::Idle if !clock.is_open.get() => {
                 let timer = match status {
                     Status::Until(t) => Some(t),
                     _ => None,
                 };
-                let next = [timer, clock.next.get()].into_iter().flatten().min();
+                // Sound goes on in small steps, so that scripts can have a say.
+                let sound = plays.then(|| p.now() + SOUND);
+                let next = [timer, clock.next.get(), sound].into_iter().flatten().min();
                 if let Some(t) = next {
-                    p.page().tasks.skip_to(t);
+                    skip_to(&mut p, t);
                     SKIPPED.set(p.page().tasks.ahead());
                 }
             }
@@ -237,7 +322,7 @@ fn run_one(s: &Settings, path: &str) -> (Outcome, Vec<String>) {
         }
         if outcome.is_none() && Instant::now() > end {
             outcome = Some(Outcome::broken(
-                1,
+                2,
                 format!("ran out of time; {}", console.join(" | ")),
             ));
         }
@@ -263,6 +348,12 @@ fn spawn(s: &Settings) -> Worker {
     let mut c = Command::new(std::env::current_exe().expect("this program"));
     c.arg("worker").arg("--suite").arg(&s.suite);
     c.arg("--time-limit").arg(s.limit.as_secs().to_string());
+    if let Some(mib) = s.wpt_memory {
+        c.arg("--wpt-memory").arg(mib.to_string());
+    }
+    if let Some(n) = s.wpt_script {
+        c.arg("--wpt-script-seconds").arg(n.as_secs().to_string());
+    }
     if let Some(slice) = s.slice {
         c.arg("--slice").arg(slice.as_millis().to_string());
     }
@@ -483,6 +574,22 @@ pub fn all(s: Settings) {
         let text: String = results.iter().map(line).collect();
         std::fs::write(f, text).expect("the list of all tests");
     }
+    if let Some(path) = &s.report {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path).expect("report file"));
+        writeln!(out, "url\tstatus\tpassed\ttotal").expect("report header");
+        for (url, o) in &results {
+            // An OK harness can still contain failures or no assertions at all.
+            writeln!(
+                out,
+                "{url}\t{}\t{}\t{}",
+                status(o.status),
+                o.passed(),
+                o.subtests.len()
+            )
+            .expect("report row");
+        }
+        out.flush().expect("complete report");
+    }
     if let Some(f) = &s.failures {
         let mut text = String::new();
         for (path, o) in &results {
@@ -541,8 +648,9 @@ pub fn all(s: Settings) {
 fn status(n: i32) -> &'static str {
     match n {
         0 => "OK",
-        1 => "TIMEOUT",
-        2 => "ERROR",
+        // TestsStatus in resources/testharness.js.
+        1 => "ERROR",
+        2 => "TIMEOUT",
         3 => "PRECONDITION",
         5 => "CRASH",
         6 => "HANG",
@@ -550,6 +658,13 @@ fn status(n: i32) -> &'static str {
         8 => "NO REPORT",
         _ => "MISSING",
     }
+}
+#[test]
+fn harness_errors_are_distinct_from_timeouts() {
+    assert_eq!(status(1), "ERROR");
+    assert_eq!(status(2), "TIMEOUT");
+    assert_eq!(sub(1), "FAIL");
+    assert_eq!(sub(2), "TIMEOUT");
 }
 fn sub(n: i32) -> &'static str {
     match n {
@@ -607,4 +722,38 @@ pub fn page(s: &Settings) {
         eprintln!("{status:?}, {} bytes of heap", p.vm.heap_bytes());
         println!("{}", p.html());
     }
+}
+
+#[test]
+fn wpt_skipped_time_matches_file_date_and_performance_and_resets() {
+    let page = || {
+        let mut p = LivePage::new(
+            "https://example.org/",
+            Options::default(),
+            Box::new(kobo_page::net::Offline::new()),
+        );
+        sync_wall_clock(&mut p);
+        p.read("<!doctype html><body>");
+        p.end();
+        p
+    };
+    let aligned = "(() => {
+        const before = Date.now();
+        const wall = performance.timeOrigin + performance.now();
+        const stamp = new File([], 'clock').lastModified;
+        const after = Date.now();
+        return before - 2 <= wall && wall <= after + 2 &&
+               before <= stamp && stamp <= after;
+    })()";
+    let mut p = page();
+    p.eval("var start = Date.now(); 1").unwrap();
+    for i in 1..=2 {
+        let next = p.now() + Duration::from_secs(60);
+        skip_to(&mut p, next);
+        assert_eq!(p.eval(aligned).unwrap(), "true");
+        let advanced = format!("Date.now() - start >= {}", i * 60_000);
+        assert_eq!(p.eval(&advanced).unwrap(), "true");
+    }
+    drop(p);
+    assert_eq!(page().eval(aligned).unwrap(), "true");
 }

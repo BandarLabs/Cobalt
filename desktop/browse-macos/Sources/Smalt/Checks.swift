@@ -144,6 +144,18 @@ enum Checks {
             // What a keyboard sends with the keys that write nothing.
             let says = ["Escape": "\u{1b}", "Return": "\r", "Down": "\u{F701}", "Up": "\u{F700}", "Backspace": "\u{7f}", "Tab": "\t"][w[1]] ?? w[1]
             let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods(w.count > 3 ? w[3] : ""), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, characters: says, charactersIgnoringModifiers: says, isARepeat: false, keyCode: UInt16(n(2)))!
+            // In the background AppKit can consume an editing shortcut with
+            // no key window and no action target. For this event only, give
+            // the menu the responder of the window that received the key.
+            var bound: NSMenuItem?
+            if !NSApp.isActive, NSApp.keyWindow == nil, let first = win.firstResponder,
+               let edit = NSApp.mainMenu?.items.compactMap(\.submenu).first(where: { $0.title == "Edit" }),
+               let item = edit.items.first(where: { $0.keyEquivalent == says && $0.keyEquivalentModifierMask == e.modifierFlags }),
+               item.target == nil, let action = item.action, first.responds(to: action), NSApp.target(forAction: action) == nil {
+                item.target = first
+                bound = item
+            }
+            defer { bound?.target = nil }
             let isTaken = e.modifierFlags.contains(.command) && (win.performKeyEquivalent(with: e) || NSApp.mainMenu?.performKeyEquivalent(with: e) == true)
             if !isTaken { win.sendEvent(e) }
             then(isTaken ? "taken" : "ok")
@@ -152,18 +164,27 @@ enum Checks {
             // thread needed for each.
             var left = max(Int(n(4)), 1), worst = 0.0, all = 0.0, holes = 0
             let count = Double(left)
+            // Keep real keyboard modifiers and concurrent trackpad activity
+            // out of the unphased mouse wheel we send to this window.
+            guard let source = CGEventSource(stateID: .privateState) else { return then("no wheel source") }
             // An event without a window tells its place on the screen, and one
             // that nobody has given a time has happened at none.
             let place = b.page.convert(NSPoint(x: n(1), y: n(2)), to: nil), high = NSScreen.screens.first?.frame.height ?? 0
             func turn() {
-                guard left > 0 else { return then(String(format: "worst %.2f ms, mean %.2f ms, seen without a tile %d", worst, all / count, holes)) }
+                guard left > 0 else {
+                    let timing = String(format: "worst %.2f ms, mean %.2f ms, seen without a tile %d", worst, all / count, holes)
+                    // An ordered window can still be occluded by the lock screen.
+                    let state = win.occlusionState
+                    return then(timing + ", occlusionState=\(state.rawValue) occluded=\(!state.contains(.visible)) isVisible=\(win.isVisible)")
+                }
                 left -= 1
                 let t = CACurrentMediaTime()
-                if let c = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-n(3)), wheel2: 0, wheel3: 0) {
-                    c.location = CGPoint(x: place.x, y: high - place.y)
-                    c.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1e9)
-                    if let e = NSEvent(cgEvent: c) { b.page.wheel(e) }
-                }
+                guard let c = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32(-n(3)), wheel2: 0, wheel3: 0) else { return then("no wheel event") }
+                c.flags = []
+                c.location = CGPoint(x: place.x, y: high - place.y)
+                c.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1e9)
+                guard let e = NSEvent(cgEvent: c) else { return then("no wheel event") }
+                b.page.wheel(e)
                 let took = (CACurrentMediaTime() - t) * 1000
                 (worst, all) = (max(worst, took), all + took)
                 holes += b.page.holes > 0 ? 1 : 0

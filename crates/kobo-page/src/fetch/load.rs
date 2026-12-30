@@ -7,15 +7,17 @@
 //! that nothing here ever waits, except [`now`] for the requests a page wants
 //! to wait for.
 
+mod cache;
+
 use super::headers::{self, List};
 use super::{data, policy};
 use crate::cookies::Owner;
 pub use crate::net::Mode;
 use crate::net::{Arrival, Head, Rank, Request as Exchange, Site, Trip};
-use crate::page::{page, Part};
+use crate::page::{page, Page, Part};
 use crate::url::Url;
 use kobo_dom::Text;
-use kobo_js::{Marker, Res, Value, Vm};
+use kobo_js::{Marker, RealmId, Res, Value, Vm};
 use std::any::Any;
 use std::collections::HashMap;
 
@@ -117,6 +119,10 @@ pub enum Kind {
     Opaque,
     OpaqueRedirect,
 }
+/// What was to be sent later goes out as this. It has had room kept for it.
+pub const LATER: &str = "fetchlater";
+/// What a line for events is asked for as.
+pub const EVENTS: &str = "other";
 /// The beginning of an answer, without what must not be seen.
 #[derive(Clone, Debug)]
 pub struct Answer {
@@ -194,6 +200,7 @@ enum Verdict {
 
 /// One request on its way through redirects and questions for leave.
 struct Load {
+    cache: cache::State,
     ask: Ask,
     /// The page's origin.
     origin: String,
@@ -208,6 +215,8 @@ struct Load {
     allowed: bool,
     /// The site has been given a name and password after it asked for them.
     logged_in: bool,
+    /// The window that asked has gone, and it goes on without one.
+    outlives: bool,
     #[cfg(feature = "offline")]
     worker: Turn,
 }
@@ -225,6 +234,10 @@ enum Turn {
     /// The network is asked from here on.
     Over,
 }
+
+/// Why nothing is asked for that the rules of the page are against.
+const REFUSED: &str = "the page's own rules do not allow the address";
+const UNSAFE: &str = "a secure page cannot load from an address that is not";
 
 /// Ports of services that a page must not be able to talk to.
 pub const BAD_PORTS: &[u16] = &[
@@ -289,6 +302,7 @@ impl Load {
             ask.policy = policy::of_page(vm);
         }
         Load {
+            cache: cache::State::default(),
             origin: crate::handler::page_origin(vm),
             around,
             page: page.unwrap_or_default(),
@@ -299,6 +313,7 @@ impl Load {
             asking: false,
             allowed: false,
             logged_in: false,
+            outlives: false,
             #[cfg(feature = "offline")]
             worker: Turn::Before,
         }
@@ -386,7 +401,7 @@ impl Load {
             if crate::csp::went_on(&first, last)
                 && !crate::csp::may_go_on(vm, None, what, (last, &first))
             {
-                return Err("the page's own rules do not allow the address".into());
+                return Err(REFUSED.into());
             }
         }
         if answer.urls.is_empty() && !answer.is_hidden() {
@@ -403,7 +418,11 @@ impl Load {
     }
     /// Says who asks, for the exchange that is next.
     fn signed(&mut self, vm: &mut Vm, x: Exchange) -> crate::asker::Signed {
-        let signed = page(vm).sign(x);
+        #[cfg_attr(not(feature = "offline"), allow(unused_mut))]
+        let mut signed = page(vm).sign(x);
+        if self.outlives {
+            signed.acts_for(&self.origin);
+        }
         #[cfg(feature = "offline")]
         let signed = match std::mem::replace(&mut self.worker, Turn::Over) {
             Turn::Next(by) => {
@@ -413,6 +432,10 @@ impl Load {
             _ => signed.asks(None),
         };
         signed
+    }
+    /// Whether it tells a site of what went wrong on its page.
+    fn is_report(&self) -> bool {
+        self.ask.initiator == crate::reporting::SENDER
     }
     fn here(&self) -> &Url {
         self.urls.last().expect("there is always one")
@@ -484,7 +507,10 @@ impl Load {
         }
         let sent_on = self.urls.len() > 1;
         let what = self.what();
+        // A site hears of what its rules refused, whatever they say of that.
+        let is_report = self.is_report();
         let allowed = match self.urls.first().filter(|_| sent_on) {
+            _ if is_report => true,
             Some(first) => {
                 let first = first.href();
                 crate::csp::may_go_on(vm, None, what, (&url.href(), &first))
@@ -492,14 +518,14 @@ impl Load {
             None => crate::csp::may_use_here(vm, what, &url.href()),
         };
         if !allowed {
-            return Err("the page's own rules do not allow the address".into());
+            return Err(REFUSED.into());
         }
         if crate::safe::refuses(page(vm), r, &url) {
-            return Err("a secure page cannot load from an address that is not".into());
+            return Err(UNSAFE.into());
         }
-        if self.ask.keepalive && self.ask.body.is_some() {
+        if self.is_limited() && self.ask.body.is_some() {
             let size = |l: &Load| match &l.ask.body {
-                Some(b) if l.ask.keepalive => b.len(),
+                Some(b) if l.is_limited() => b.len(),
                 _ => 0,
             };
             let others = &page(vm).part::<Loads>().running;
@@ -520,11 +546,8 @@ impl Load {
         let from = from.and_then(|f| policy::referrer(self.ask.policy, f, &url));
         self.ask.referrer = from.map_or(Referrer::None, Referrer::Url);
         #[cfg(feature = "offline")]
-        if let Some(x) = self.for_worker(vm) {
+        if let Some(x) = (!is_report).then(|| self.for_worker(vm)).flatten() {
             return Ok(Next::Send(x));
-        }
-        if self.ask.cache == "only-if-cached" {
-            return Err("nothing is stored for the address".into());
         }
         if self.kind == Kind::Cors && !self.allowed && self.needs_leave(vm) {
             self.asking = true;
@@ -539,7 +562,19 @@ impl Load {
         } else {
             None
         };
-        Ok(Next::Send(self.exchange(login)))
+        let mut exchange = self.exchange(login);
+        if let Some(hit) = self.lookup(vm, &mut exchange)? {
+            return Ok(hit);
+        }
+        if self.ask.cache == "only-if-cached" {
+            return Err("nothing is stored for the address".into());
+        }
+        Ok(Next::Send(exchange))
+    }
+    /// Whether its body takes some of the little that may be sent when a page is
+    /// left.
+    fn is_limited(&self) -> bool {
+        self.ask.keepalive && self.ask.initiator != LATER
     }
     fn kind_across(&self) -> Result<Kind, String> {
         match self.ask.mode {
@@ -616,12 +651,16 @@ impl Load {
             #[cfg(not(feature = "offline"))]
             sent_on: self.was_elsewhere(),
             report: self.ask.keepalive,
-            initiator: self.ask.initiator,
+            initiator: match self.is_report() {
+                true => "",
+                false => self.ask.initiator,
+            },
             mode: self.ask.mode,
             includes: self.ask.credentials == Credentials::Include,
             dest: match self.ask.initiator {
                 "css" => "font",
                 "track" => "track",
+                crate::reporting::SENDER => "report",
                 #[cfg(feature = "offline")]
                 _ if self.ask.cause.is_ahead => self.ask.cause.dest,
                 _ => "",
@@ -631,6 +670,10 @@ impl Load {
             #[cfg(not(feature = "offline"))]
             site: self.farthest(),
             is_own_affair: true,
+            first: match self.urls.len() {
+                0 | 1 => String::new(),
+                _ => self.urls.first().map_or(String::new(), bare),
+            },
             ..Exchange::default()
         }
     }
@@ -690,6 +733,10 @@ impl Load {
     // ---- Asking another site for leave ----
 
     fn needs_leave(&self, vm: &mut Vm) -> bool {
+        if self.ask.initiator == EVENTS {
+            // It has nothing in it that a script could have chosen.
+            return false;
+        }
         let unsafe_names = headers::unsafe_names(&self.ask.headers);
         if self.ask.watched {
             return true;
@@ -730,6 +777,7 @@ impl Load {
             headers: list,
             rank: self.ask.rank,
             mode: Mode::Cors,
+            dest: if self.is_report() { "report" } else { "" },
             site: self.farthest(),
             is_own_affair: true,
             ..Exchange::default()
@@ -851,6 +899,7 @@ impl Load {
         if head.status == 401 && self.log_in(vm, &head) {
             return Ok(Verdict::Again);
         }
+        self.remember(vm, &head);
         if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
             match self.ask.redirect {
                 Redirect::Error => return Err("the address leads to another".into()),
@@ -1022,7 +1071,14 @@ pub enum News<'a> {
 /// Is told what happens, with the value given at the start.
 pub type Tell = fn(&mut Vm, Value, News) -> Res<()>;
 
+/// Tells nobody. Whoever starts a load with this gives `undefined` as the
+/// value: that is how one is known that nobody waits for.
+pub fn nobody(_: &mut Vm, _: Value, _: News) -> Res<()> {
+    Ok(())
+}
 struct Running {
+    /// The window or worker that wants it.
+    realm: RealmId,
     load: Load,
     tell: Tell,
     owner: Value,
@@ -1039,12 +1095,16 @@ struct Running {
 const LOAD: usize = 1500;
 #[derive(Default)]
 pub struct Loads {
+    cache: cache::Cache,
     last: u64,
     running: HashMap<u64, Running>,
     on_wire: HashMap<u64, u64>,
     leaves: Vec<Leave>,
     /// `Authorization` headers that sites asked for, by their origin.
     logins: HashMap<String, String>,
+    /// The load that is told now that it has failed has done so by the rules,
+    /// which are the same the next time.
+    refused: bool,
 }
 impl Loads {
     /// A site is asked for leave again after a request to it has failed.
@@ -1055,7 +1115,18 @@ impl Loads {
 }
 impl Part for Loads {
     fn weigh(&self) -> usize {
-        self.running.len() * LOAD
+        self.cache.size()
+            + self
+                .running
+                .values()
+                .map(|r| {
+                    let ready = match &r.known {
+                        Some(Ok(Next::Have(_, body))) => body.capacity(),
+                        _ => 0,
+                    };
+                    LOAD + r.load.cache.size() + ready
+                })
+                .sum::<usize>()
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -1110,12 +1181,14 @@ pub fn start(vm: &mut Vm, ask: Ask, tell: Tell, owner: Value) -> u64 {
         other => Some(other),
     };
     page(vm).charge(LOAD);
+    let realm = vm.realm();
     let loads = page(vm).part::<Loads>();
     loads.last += 1;
     let id = loads.last;
     loads.running.insert(
         id,
         Running {
+            realm,
             load,
             tell,
             owner,
@@ -1145,6 +1218,66 @@ pub fn cancel(vm: &mut Vm, id: u64) {
         loads.on_wire.remove(&w);
         page(vm).wire.borrow_mut().cancel(w);
     }
+}
+/// How many more bytes may be sent that are to outlive the page.
+pub fn room_to_outlive(vm: &mut Vm) -> usize {
+    let all = page(vm).part::<Loads>().running.values();
+    let all = all.filter(|r| r.load.is_limited());
+    let sum: usize = all
+        .map(|r| r.load.ask.body.as_ref().map_or(0, |b| b.len()))
+        .sum();
+    65536usize.saturating_sub(sum)
+}
+/// A window or worker goes. What it wanted is let go, but for what is to be sent
+/// all the same: that is seen through by the page, as another site may have to
+/// be asked for leave first or may send it on.
+pub fn window_gone(p: &mut Page, realm: RealmId) {
+    if realm == crate::windows::MAIN || p.part_ref::<Loads>().is_none() {
+        return;
+    }
+    hand_over(p, realm, |_| true);
+    let loads = p.part::<Loads>();
+    loads.running.retain(|_, r| r.realm != realm);
+    let running = &loads.running;
+    loads.on_wire.retain(|_, id| running.contains_key(id));
+}
+/// A window may be put aside with all that it has, to be shown again. What it
+/// has sent without waiting for an answer does not hold it back from that, and
+/// is seen through by the page too.
+pub fn window_rests(p: &mut Page, realm: RealmId) {
+    if realm != crate::windows::MAIN && p.part_ref::<Loads>().is_some() {
+        hand_over(p, realm, |r| r.owner.is_undefined());
+    }
+}
+/// Has the page see to what a window has sent and what is to arrive in any
+/// case.
+fn hand_over(p: &mut Page, realm: RealmId, is_meant: impl Fn(&Running) -> bool) {
+    let mut kept = Vec::new();
+    for r in p.part::<Loads>().running.values_mut() {
+        if r.realm != realm || !r.load.ask.keepalive || !is_meant(r) {
+            continue;
+        }
+        if let Some(wire) = r.wire {
+            (r.tell, r.owner) = (nobody, Value::UNDEFINED);
+            (r.realm, r.load.outlives) = (crate::windows::MAIN, true);
+            kept.push(wire);
+        }
+    }
+    for wire in kept {
+        p.wire.borrow_mut().of_page(wire);
+    }
+}
+/// Whether the load that is being told of its failure could never have been made,
+/// or its answer never read, as opposed to one that a line has come to nothing
+/// for.
+pub fn was_refused(vm: &mut Vm) -> bool {
+    page(vm).part::<Loads>().refused
+}
+fn refuse(vm: &mut Vm, tell: Tell, owner: Value, why: String) -> Res<()> {
+    page(vm).part::<Loads>().refused = true;
+    let done = tell(vm, owner, News::Failed(why));
+    page(vm).part::<Loads>().refused = false;
+    done
 }
 pub fn is_running(vm: &mut Vm, id: u64) -> bool {
     page(vm).part::<Loads>().running.contains_key(&id)
@@ -1216,7 +1349,7 @@ fn go_on(vm: &mut Vm, id: u64, mut r: Running) -> Res<()> {
             }
             Ok(())
         }
-        Err(why) => tell(vm, owner, News::Failed(why)),
+        Err(why) => refuse(vm, tell, owner, why),
     }
 }
 /// Something arrived. True when it was for a load.
@@ -1242,7 +1375,13 @@ pub fn arrived(vm: &mut Vm, wire: u64, what: &Arrival) -> Res<bool> {
         Arrival::Head(head) => {
             let mut r = loads.running.remove(&id).expect("just seen");
             let steps = r.load.urls.len();
-            match r.load.heard(vm, head.clone()) {
+            let verdict = if let Some(known) = r.load.revalidated(vm, head) {
+                r.known = Some(known.map(|(answer, body)| Next::Have(answer, body)));
+                Ok(Verdict::Again)
+            } else {
+                r.load.heard(vm, head.clone())
+            };
+            match verdict {
                 Ok(Verdict::Again) => {
                     page(vm).part::<Loads>().on_wire.remove(&wire);
                     if r.load.urls.len() > steps {
@@ -1263,14 +1402,29 @@ pub fn arrived(vm: &mut Vm, wire: u64, what: &Arrival) -> Res<bool> {
                     let loads = page(vm).part::<Loads>();
                     loads.on_wire.remove(&wire);
                     loads.forget_leave(r.load.here());
+                    let trip = page(vm).wire.borrow_mut().broke(wire).filter(|_| !asking);
                     page(vm).wire.borrow_mut().cancel(wire);
-                    tell(vm, owner, News::Failed(why))?;
+                    if let Some(t) = trip {
+                        crate::performance::went(vm, t);
+                    }
+                    refuse(vm, tell, owner, why)?;
                 }
             }
         }
-        Arrival::Data(d) => tell(vm, owner, News::Data(d))?,
+        Arrival::Data(d) => {
+            if loads
+                .running
+                .get_mut(&id)
+                .is_some_and(|r| r.load.cache.append(d))
+            {
+                page(vm).charge(d.len());
+            }
+            tell(vm, owner, News::Data(d))?;
+        }
         Arrival::Done => {
-            loads.running.remove(&id);
+            if let Some(r) = loads.running.remove(&id) {
+                r.load.cache.finish(&mut loads.cache);
+            }
             loads.on_wire.remove(&wire);
             let news = if answered {
                 News::Done
@@ -1316,12 +1470,18 @@ impl Awaited {
         }
     }
     pub fn go_on(&mut self, vm: &mut Vm, got: Result<(Head, Vec<u8>), String>) -> Stage {
+        if let Ok((head, _)) = &got {
+            if let Some(known) = self.0.revalidated(vm, head) {
+                return Stage::Over(known);
+            }
+        }
         let heard = got.and_then(|(head, body)| Ok((self.0.heard(vm, head)?, body)));
         match heard {
             Err(why) => Stage::Over(Err(why)),
             Ok((Verdict::Again, _)) => self.next(vm),
             Ok((Verdict::Take(answer), body)) => {
                 let expected = self.0.body_expected(&answer);
+                self.0.keep_whole(vm, &body);
                 Stage::Over(Ok((answer, if expected { body } else { Vec::new() })))
             }
         }
@@ -1352,6 +1512,12 @@ pub fn now(vm: &mut Vm, ask: Ask, limit: Option<Duration>) -> Result<(Answer, Ve
                 let before = if load.asking { None } else { led.take() };
                 let (head, body, trip) = wire.borrow_mut().fetch_now(x, left, before)?;
                 let steps = load.urls.len();
+                if let Some(known) = load.revalidated(vm, &head) {
+                    if let Some(trip) = trip {
+                        crate::performance::went(vm, trip);
+                    }
+                    return known;
+                }
                 let verdict = load.heard(vm, head)?;
                 if load.urls.len() > steps {
                     led = trip;
@@ -1360,6 +1526,7 @@ pub fn now(vm: &mut Vm, ask: Ask, limit: Option<Duration>) -> Result<(Answer, Ve
                 }
                 if let Verdict::Take(answer) = verdict {
                     let expected = load.body_expected(&answer);
+                    load.keep_whole(vm, &body);
                     return Ok((answer, if expected { body } else { Vec::new() }));
                 }
             }

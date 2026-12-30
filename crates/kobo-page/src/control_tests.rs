@@ -316,3 +316,170 @@ fn what_is_put_into_another_place_loses_the_focus() {
         e.focus(); b.append(other); const was = now(); b.append(e); [was, now()].join()";
     assert_eq!(p.eval(look).as_deref(), Ok("in,"));
 }
+
+#[test]
+fn setting_checked_to_the_same_value_still_overrides_the_default() {
+    let mut p = page_of("<input id='box' type='checkbox' checked>");
+    assert_eq!(
+        say(
+            &mut p,
+            "box.checked=true; box.defaultChecked=false; box.checked"
+        ),
+        "true"
+    );
+    assert_eq!(
+        say(
+            &mut p,
+            "box.checked=false; box.defaultChecked=true; box.checked"
+        ),
+        "false"
+    );
+    assert_eq!(
+        say(
+            &mut p,
+            "box.indeterminate=true; box.indeterminate=true; box.indeterminate"
+        ),
+        "true"
+    );
+}
+
+#[test]
+fn a_query_box_can_offer_search_without_changing_ordinary_answers() {
+    let mut p = page_of(
+        r#"
+        <form action="/search?from=home"><textarea id=a name=q></textarea></form>
+        <form role=search><input id=b name=q></form>
+        <textarea id=c role=searchbox></textarea>
+        <textarea id=d inputmode=SEARCH></textarea>
+        <textarea id=e role=searchbox enterkeyhint=Done></textarea>
+        <form action="/answer"><textarea id=f name=q></textarea></form>
+        <form method=post action="/search"><textarea id=g name=q></textarea></form>
+        <form action="/search"><input type=password id=h name=q></form>"#,
+    );
+    for id in ["a", "b", "c", "d"] {
+        assert_eq!(control(&mut p, id).enter.as_deref(), Some("search"), "{id}");
+    }
+    assert_eq!(control(&mut p, "e").enter.as_deref(), Some("done"));
+    for id in ["f", "g", "h"] {
+        assert_eq!(control(&mut p, id).enter, None, "{id}");
+    }
+}
+
+#[test]
+fn sending_a_multiline_search_respects_handlers_and_uses_the_default_button() {
+    let mut p = page_of(
+        r#"
+        <form onsubmit="sent += event.submitter.id; return false">
+        <textarea id=query role=searchbox name=q>tea</textarea>
+        <button id=first>Search</button><button id=second>Other</button>
+        </form><script>var sent = '', keys = '';
+        query.onkeydown = e => { keys += 'd'; e.preventDefault(); };
+        query.onkeyup = e => { keys += 'u'; };</script>"#,
+    );
+    let query = node(&mut p, "query");
+    assert!(p.send(query));
+    assert_eq!(say(&mut p, "sent + keys"), "du");
+    say(
+        &mut p,
+        "query.onkeydown = null; query.onkeypress = e => e.preventDefault()",
+    );
+    assert!(p.send(query));
+    assert_eq!(say(&mut p, "sent + keys"), "duu");
+    say(&mut p, "query.onkeypress = null");
+    assert!(p.send(query));
+    assert_eq!(say(&mut p, "sent + keys"), "firstduuu");
+    assert_eq!(control(&mut p, "query").value, "tea");
+}
+
+#[test]
+fn only_the_explicit_query_action_can_send_a_lone_textarea() {
+    let mut p = page_of(
+        r#"
+        <form onsubmit="sent++; return false"><textarea id=q enterkeyhint=search></textarea></form>
+        <form onsubmit="sent++; return false"><textarea id=note></textarea></form>
+        <script>var sent = 0</script>"#,
+    );
+    let note = node(&mut p, "note");
+    assert!(p.send(note));
+    assert_eq!(control(&mut p, "note").value, "\n");
+    assert_eq!(say(&mut p, "sent"), "0");
+    let q = node(&mut p, "q");
+    assert!(p.send(q));
+    assert_eq!(control(&mut p, "q").value, "");
+    assert_eq!(say(&mut p, "sent"), "1");
+}
+
+#[test]
+fn editing_a_decimal_keeps_the_point_and_distinguishes_script_assignments() {
+    let mut p = page_of("<input type=number step=any id=n required>");
+    say(&mut p, "n.focus()");
+    p.act(|vm| crate::typing::type_text(vm, "1."));
+    assert_eq!(say(&mut p, "[n.value, n.validity.valid].join()"), "1,true");
+    assert_eq!(control(&mut p, "n").value, "1.");
+    p.act(|vm| crate::typing::type_text(vm, "5e"));
+    let state = "[n.value,n.validity.badInput,n.validity.valueMissing].join()";
+    assert_eq!(say(&mut p, state), ",true,true");
+    p.act(|vm| crate::typing::type_text(vm, "2"));
+    assert_eq!(say(&mut p, "n.valueAsNumber"), "150");
+    say(&mut p, "n.value = '1.'");
+    assert_eq!(say(&mut p, state), ",false,true");
+}
+
+#[test]
+fn rejected_exponent_signs_preserve_the_value_cursor_and_input_count() {
+    use crate::typing::{key_down, key_up, type_text, Key};
+    let mut p = page_of("<input type=number id=n>");
+    say(&mut p, "n.focus(); var count=0; n.oninput=()=>count++");
+    p.act(|vm| {
+        type_text(vm, "1e+1")?;
+        let left = Key::named("ArrowLeft");
+        for _ in 0..2 {
+            key_down(vm, &left, false)?;
+            key_up(vm, &left)?;
+        }
+        type_text(vm, "+-")
+    });
+    assert_eq!(say(&mut p, "[n.valueAsNumber,count].join()"), "10,4");
+    p.act(|vm| {
+        let home = Key::named("Home");
+        key_down(vm, &home, false)?;
+        key_up(vm, &home)?;
+        type_text(vm, "+")
+    });
+    assert_eq!(say(&mut p, "n.valueAsNumber"), "10");
+    assert_eq!(control(&mut p, "n").value, "+1e+1");
+}
+
+#[test]
+fn email_selects_the_displayed_text_and_keeps_range_properties_unavailable() {
+    let mut p = page_of("<input type=email id=i>");
+    say(&mut p, "i.focus()");
+    p.act(|vm| crate::typing::type_text(vm, " foo@bar  "));
+    assert_eq!(say(&mut p, "i.value"), "foo@bar");
+    let selected = "i.select(); getSelection().toString()";
+    assert_eq!(say(&mut p, selected), " foo@bar  ");
+    assert_eq!(say(&mut p, "i.selectionStart === null"), "true");
+    say(&mut p, "i.value = i.value");
+    assert_eq!(say(&mut p, selected), "foo@bar");
+}
+
+#[test]
+fn reader_edits_keep_drafts_in_separate_fields_until_reset_or_clear() {
+    let mut p = page_of("<form id=f><input type=number id=n><input type=email id=i></form>");
+    let n = node(&mut p, "n");
+    let i = node(&mut p, "i");
+    p.fill(n, &Entry::Text("2.".into()));
+    assert_eq!(say(&mut p, "n.value"), "2");
+    p.fill(n, &Entry::Text("2e".into()));
+    p.fill(i, &Entry::Text(" ".into()));
+    assert_eq!(
+        say(&mut p, "[n.validity.badInput,i.validity.badInput].join()"),
+        "true,false"
+    );
+    assert_eq!(control(&mut p, "n").value, "2e");
+    p.fill(n, &Entry::Text(String::new()));
+    assert_eq!(say(&mut p, "n.validity.badInput"), "false");
+    p.fill(n, &Entry::Text("3e".into()));
+    assert_eq!(say(&mut p, "f.reset(); n.validity.badInput"), "false");
+    assert_eq!(control(&mut p, "i").value, "");
+}

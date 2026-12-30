@@ -228,6 +228,27 @@ fn words_written_leftward_stand_in_that_order_and_brackets_turn_around() {
     let end = glyphs("\u{202e}abc", Some(true))[0].0;
     assert_eq!(end, 0.0, "what is not seen takes no room");
     assert_eq!(forced, ids("cba", None));
+    // Letters that are told to go to the right stand as they are read.
+    let straight = ids(&format!("\u{202d}[{one}] {two}"), Some(false));
+    let each: Vec<u16> = "[\u{5d0}\u{5d1}]\u{5d2}\u{5d3}"
+        .chars()
+        .flat_map(|c| ids(c.encode_utf8(&mut [0; 4]), Some(false)))
+        .collect();
+    assert_eq!(straight, each);
+    let positions = |t, way| {
+        glyphs(t, way)
+            .iter()
+            .map(|g| (g.0 * 10.0).round() as i32)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        positions("\u{202e}IIIHHHGGG", Some(true)),
+        positions("GGGHHHIII", Some(false))
+    );
+    // Dots and signs take the room they are measured with either way.
+    let gap = |way| glyphs("\u{200f}...", way).last().map(|g| g.0);
+    let (to_left, to_right) = (gap(Some(true)), gap(Some(false)));
+    assert!((to_left.unwrap() - to_right.unwrap()).abs() < 0.1);
 }
 
 #[test]
@@ -478,6 +499,20 @@ fn numbers_of_the_oldest_family_are_all_half_as_wide_as_it_is_large() {
     assert!(b.width(&f, "1") < 40.0);
     // The others have numbers of their own widths.
     assert!(b.width(&font("georgia", 100.0), "1") < 45.0);
+}
+
+#[test]
+fn tabular_figures_match_the_same_number_of_ch_units() {
+    let book = FontBook::new();
+    let f = font("serif", 16.0);
+    let ch = book.width(&f, "0");
+    for a in '0'..='9' {
+        for b in '0'..='9' {
+            let pair = format!("{a}{b}");
+            assert!((book.width(&f, &pair) - 2.0 * ch).abs() < 0.001, "{pair}");
+        }
+    }
+    assert!((book.width(&f, "123456789012345") - 15.0 * ch).abs() < 0.001);
 }
 
 #[test]

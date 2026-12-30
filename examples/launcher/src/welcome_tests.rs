@@ -459,6 +459,7 @@ impl Check<'_> {
             .filter(|(_, chosen)| **chosen)
             .flat_map(|(bundle, _)| bundle.picks)
             .map(|pick| pick.id)
+            .chain(["browser"])
             .filter(|id| {
                 entries
                     .iter()
@@ -607,6 +608,39 @@ fn choosing_books_records_the_start_page_and_opens_the_library() {
 }
 
 #[test]
+fn every_starter_set_and_interest_selects_browse_once() {
+    let only_browse = || {
+        let mut reader = Reader::new_owner(&[]);
+        reader.device(DeviceResult::Apps {
+            entries: vec![info("browser", "Browse", false)],
+        });
+        reader
+    };
+    let check = |mut reader: Reader| {
+        assert!(reader.words().contains("Install 1 app"));
+        reader.tap(INSTALL);
+        assert_eq!(reader.installing(), ["browser"]);
+        reader.device(DeviceResult::Done);
+        assert!(reader.at_home());
+    };
+    for set in ["set-books", "set-puzzles", "set-news"] {
+        let mut reader = only_browse();
+        for action in [NEXT, super::welcome::APPS, set] {
+            reader.tap(action);
+        }
+        check(reader);
+    }
+    for bundle in BUNDLES {
+        let mut reader = only_browse();
+        reader.choose(&[bundle.id]);
+        check(reader);
+    }
+    let mut reader = only_browse();
+    reader.choose(&["puzzles", "news"]);
+    check(reader);
+}
+
+#[test]
 fn switching_from_a_set_to_the_poem_only_offers_verses() {
     use super::welcome::{APPS, BACK, SAMPLE};
     let mut reader = Reader::new_owner(&SHIPPED);
@@ -616,7 +650,7 @@ fn switching_from_a_set_to_the_poem_only_offers_verses() {
     for action in [NEXT, APPS, "set-puzzles"] {
         reader.tap(action);
     }
-    assert!(reader.words().contains("Install 4 apps"));
+    assert!(reader.words().contains("Install 5 apps"));
 
     for action in [BACK, BACK, SAMPLE, NEXT, NEXT] {
         reader.tap(action);
@@ -642,12 +676,12 @@ fn back_keeps_choices_and_individual_changes_until_review() {
     assert!(reader.words().contains("Pick a starter set"));
     reader.tap(super::welcome::INTERESTS);
     reader.tap(NEXT);
-    assert!(reader.words().contains("Install 4 apps"));
+    assert!(reader.words().contains("Install 5 apps"));
     assert!(reader.installing().is_empty());
     reader.tap("welcome-app-sudoku");
     reader.tap(super::welcome::BACK);
     reader.tap(NEXT);
-    assert!(reader.words().contains("Install 3 apps"));
+    assert!(reader.words().contains("Install 4 apps"));
     assert!(reader.installing().is_empty());
 }
 
@@ -726,16 +760,16 @@ fn the_chosen_apps_install_one_at_a_time_and_come_first_on_the_grid() {
         entries: catalog(&|id| SHIPPED.contains(&id)),
     });
     reader.choose(&["puzzles"]);
-    assert!(reader.words().contains("Install 4 apps"));
+    assert!(reader.words().contains("Install 5 apps"));
     reader.tap(INSTALL);
-    for id in ["sudoku", "crossword", "inkling", "nonograms"] {
+    for id in ["sudoku", "crossword", "inkling", "nonograms", "browser"] {
         assert_eq!(reader.installing(), [id]);
         assert!(!reader.at_home());
         reader.device(DeviceResult::Done);
     }
     assert!(reader.at_home());
     assert!(reader.installing().is_empty());
-    let recent = "sudoku\ncrossword\ninkling\nnonograms".to_owned();
+    let recent = "sudoku\ncrossword\ninkling\nnonograms\nbrowser".to_owned();
     assert!(reader.saves().contains(&(RECENT.to_owned(), recent)));
     assert!(reader.saves().iter().any(|(key, _)| key == WELCOMED));
 }
@@ -749,6 +783,7 @@ fn an_app_left_out_is_not_installed_and_one_added_is() {
     reader.choose(&["puzzles"]);
     reader.tap("welcome-app-sudoku");
     reader.tap("welcome-app-logicpack");
+    reader.tap("welcome-app-browser");
     reader.tap(INSTALL);
     let mut installed = Vec::new();
     while let [id] = reader.installing().as_slice() {
@@ -773,9 +808,10 @@ fn one_failure_is_named_and_the_rest_are_still_installed() {
     reader.device(DeviceResult::Failed(DeviceError::Integrity));
     reader.device(DeviceResult::Done);
     reader.device(DeviceResult::Done);
+    reader.device(DeviceResult::Done);
     let said = reader.words();
     assert!(
-        said.contains("3 apps are ready") && said.contains("Not installed: Crossword."),
+        said.contains("4 apps are ready") && said.contains("Not installed: Crossword."),
         "{said}"
     );
     reader.tap(AGAIN);
@@ -857,7 +893,7 @@ fn an_app_the_catalog_lacks_or_this_cobalt_cannot_run_is_not_offered() {
     reader.choose(&["puzzles"]);
     let said = reader.words();
     assert!(said.contains("Sudoku") && !said.contains("Crossword") && !said.contains("Inkling"));
-    assert!(said.contains("Install 2 apps"), "{said}");
+    assert!(said.contains("Install 3 apps"), "{said}");
 }
 
 #[test]

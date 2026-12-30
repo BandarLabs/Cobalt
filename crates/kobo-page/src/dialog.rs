@@ -49,6 +49,14 @@ pub fn is_modal(p: &Page, n: NodeId) -> bool {
     p.part_ref::<Dialogs>()
         .is_some_and(|d| d.modal.contains(&n))
 }
+/// Has a dialog be a modal one, at its place among all of them, or not.
+pub fn set_modal(p: &mut Page, n: NodeId, at: Option<usize>) {
+    let modal = &mut p.part::<Dialogs>().modal;
+    modal.retain(|&x| x != n);
+    if let Some(at) = at {
+        modal.insert(at.min(modal.len()), n);
+    }
+}
 pub fn modals(p: &Page) -> &[NodeId] {
     p.part_ref::<Dialogs>().map_or(&[], |d| &d.modal)
 }
@@ -170,6 +178,7 @@ pub fn show_modal(vm: &mut Vm, n: NodeId, source: Option<NodeId>) -> Res<()> {
     if is_open(&p.dom, n) || !p.dom.node(n).connected || crate::popover::is_open(p, n) {
         return Ok(());
     }
+    crate::css::motion::raised(page(vm), n);
     state(vm).modal.push(n);
     crate::popover::raise(page(vm), n);
     open(vm, n, true, source)
@@ -194,6 +203,7 @@ pub fn close(vm: &mut Vm, n: NodeId, result: Option<Text>, source: Option<NodeId
     }
     tell_toggled(vm, n, true, false, source);
     page(vm).dom.remove_attr(n, &local_name!("open"));
+    crate::css::motion::raised(page(vm), n);
     let s = state(vm);
     s.modal.retain(|&x| x != n);
     if let Some(r) = result {

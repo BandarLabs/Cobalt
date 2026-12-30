@@ -473,6 +473,8 @@ pub enum Item {
         shape: Shape,
         blur: f32,
         filter: [f32; 4],
+        /// What else is done to them, after that.
+        tint: Option<Rc<[Tint]>>,
         /// It is alone in a layer that has pixels of its own, and what is
         /// behind that is seen.
         through: bool,
@@ -615,6 +617,8 @@ pub struct Layer {
     pub shadow: Option<DropShadow>,
     /// Nothing is seen outside of this either: its corners, one after another.
     pub corners: Option<Rc<[[f32; 2]]>>,
+    /// What these go around twice is not seen either.
+    pub is_odd: bool,
     /// Seen only as far as these cover what is behind them, whatever their
     /// color.
     pub mask: Option<Rc<[Item]>>,

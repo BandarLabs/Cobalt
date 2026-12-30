@@ -247,6 +247,49 @@ public final class ToolSession: ObservableObject {
 
     public init() {}
 
+    // Keep a sync tied to the chosen reader and folder even if the owner
+    // switches panels. Automatic transfers stop when Cobalt closes.
+    @Published public private(set) var draftFolders: [String: URL] = [:]
+    @Published public private(set) var draftStatus: [String: String] = [:]
+    @Published public private(set) var syncingDrafts: Set<String> = []
+    @Published public private(set) var automaticDrafts: Set<String> = []
+    private var draftTimers: [String: Task<Void, Never>] = [:]
+
+    public func chooseDraftFolder(_ folder: URL, reader: String) {
+        guard !reader.isEmpty, !syncingDrafts.contains(reader) else { return }
+        setAutomaticDrafts(false, reader: reader)
+        draftFolders[reader] = folder
+        draftStatus[reader] = nil
+    }
+
+    public func setAutomaticDrafts(_ enabled: Bool, reader: String) {
+        draftTimers.removeValue(forKey: reader)?.cancel()
+        automaticDrafts.remove(reader)
+        guard enabled, draftFolders[reader] != nil else { return }
+        automaticDrafts.insert(reader)
+        draftTimers[reader] = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                await self?.syncDrafts(reader: reader)
+                do { try await Task.sleep(for: .seconds(60)) } catch { break }
+            }
+        }
+    }
+
+    public func syncDrafts(reader: String, executable: URL = ToolCommand.installed) async {
+        guard let folder = draftFolders[reader], syncingDrafts.insert(reader).inserted else { return }
+        defer { syncingDrafts.remove(reader) }
+        do {
+            let data = try await ToolCommand(["draft", "sync", "--out", folder.path], reader: reader)
+                .run(at: executable, timeout: .seconds(150))
+            let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            draftStatus[reader] = result
+        } catch is CancellationError {
+            draftStatus[reader] = "Sync stopped. Earlier copies are safe."
+        } catch {
+            draftStatus[reader] = error.localizedDescription
+        }
+    }
+
     // Only a sample question can be cancelled. Interrupting a transfer or
     // a pairing command could leave a reader partway through a change.
     @Published private var pendingTest: Process?

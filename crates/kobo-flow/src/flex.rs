@@ -3,9 +3,10 @@
 //! In all pairs here the way the items go comes before the way across; `ways`
 //! says which side of the page that is.
 
-use crate::block::{across_ratio, acts_auto, acts_auto_across};
+use crate::block::{across_ratio, acts_auto_across, is_by_contents};
+use crate::columns::{Row, Seat, Seats};
 use crate::style::{
-    AlignContent, AlignItems, FlexDirection, FlexWrap, Len, Look, Overflow, Tracks,
+    AlignContent, AlignItems, Display, FlexDirection, FlexWrap, Len, Look, Overflow, Tracks, Which,
 };
 use crate::tracks::{is_share, Way};
 use crate::{Ask, Edges, Flow, Got, Id, Kind, Room};
@@ -21,6 +22,8 @@ struct Item {
     base: f32,
     least: f32,
     most: f32,
+    /// Whether that is a size by itself and not only by what is in the item.
+    is_named: bool,
     /// How large it is, along and across.
     size: [f32; 2],
     /// The size across that others decide, if they do.
@@ -40,11 +43,29 @@ struct Bar {
     ends: [Way; 2],
     /// The room within, as far as it is known.
     inner: [Option<f32>; 2],
-    /// Whether shares of the height of the box are of something.
-    holds: bool,
+    /// Whether shares of the size of the box along each side of the page are of
+    /// something.
+    holds: [bool; 2],
     gap: [f32; 2],
+    /// Over how many lines the room across is shared out from the start.
+    count: usize,
 }
 impl Bar {
+    /// Tells how many items there are, which are in as many lines at most.
+    fn has_items(&mut self, n: usize) {
+        if self.tracks.balances && self.wraps() {
+            self.count = (self.tracks.line_count as usize).min(n).max(1);
+        }
+    }
+    /// The room across for one line, as far as it is known before there are any.
+    fn room_across(&self) -> Option<f32> {
+        let room = self.inner[1]?;
+        if self.count < 2 {
+            return Some(room);
+        }
+        let n = self.count as f32;
+        Some(((room - self.gap[1] * (n - 1.0)) / n).max(0.0))
+    }
     fn wraps(&self) -> bool {
         self.tracks.wrap != FlexWrap::NoWrap
     }
@@ -54,8 +75,8 @@ impl Bar {
         for i in 0..2 {
             whole[self.ways[i]] = self.inner[i];
         }
-        if !self.holds {
-            whole[1] = None;
+        for (whole, holds) in whole.iter_mut().zip(self.holds) {
+            *whole = whole.filter(|_| holds);
         }
         whole
     }
@@ -109,14 +130,16 @@ impl Flow {
             turned,
             ends: [0, 1].map(|i| Way::new(look, ways[i], turned[i])),
             inner: [None; 2],
-            holds: false,
+            holds: [true, false],
             gap: [0.0; 2],
+            count: 1,
             tracks,
         }
     }
     fn gaps_of(&self, look: &Look, whole: [Option<f32>; 2], ways: [usize; 2]) -> [f32; 2] {
+        // Gaps between columns are along the lines, whichever way these run.
         ways.map(|axis| {
-            let l = look.gap[1 - axis];
+            let l = look.gap[usize::from(axis == look.mode.line())];
             self.len(l, whole[axis]).unwrap_or(0.0).max(0.0)
         })
     }
@@ -125,18 +148,19 @@ impl Flow {
         let items = self.track_items(id);
         let look = self.node(id).look.clone();
         let mut bar = self.bar(&look);
+        bar.has_items(items.len());
         let axis = look.mode.line();
         let edge = self.edges(id, None).inner_along(axis);
         let gap = self.gaps_of(&look, [None; 2], [axis, 1 - axis])[0];
         let (mut least, mut most) = (0.0f32, 0.0f32);
-        if bar.wraps() && !bar.is_row {
-            if let Some(w) = self.columns_wide(id, &look, bar, &items) {
-                return [w + edge; 2];
-            }
-            bar = self.bar(&look);
-        }
+        let mut sizes = Vec::new();
         for &k in items.iter() {
-            let mut w = self.wide_outside(k, axis);
+            // Margins may take away more than an item has, which leaves more
+            // room for the others in its row.
+            let mut w = match bar.is_row && !bar.wraps() {
+                true => self.wide_around(k, axis),
+                false => self.wide_outside(k, axis),
+            };
             if bar.is_row {
                 w = self.wide_by_basis(k, axis, w);
                 most += w[1];
@@ -148,14 +172,31 @@ impl Flow {
             } else {
                 (least, most) = (least.max(w[0]), most.max(w[1]));
             }
+            if bar.is_row && bar.count > 1 {
+                sizes.push(f64::from(w[1].max(0.0)));
+            }
         }
-        if bar.is_row {
+        if !bar.is_row {
+            if let Some(w) = self.columns_wide(id, &look, bar, &items) {
+                return [least.min(w) + edge, w + edge];
+            }
+        } else if bar.count > 1 {
+            // As wide as the longest line, once they are as even as can be.
+            let gap = f64::from(gap);
+            let lines = crate::balance::split(&sizes, gap, f64::INFINITY, bar.count);
+            let one = |r: Range<usize>| {
+                let n = r.len().saturating_sub(1) as f64;
+                sizes.get(r).unwrap_or_default().iter().sum::<f64>() + gap * n
+            };
+            most = lines.into_iter().map(one).fold(0.0, f64::max) as f32;
+        } else {
             let gaps = gap * items.len().saturating_sub(1) as f32;
             most += gaps;
             if !bar.wraps() {
                 least += gaps;
             }
         }
+        let least = least.max(0.0);
         [least + edge, most.max(least) + edge]
     }
 
@@ -169,6 +210,17 @@ impl Flow {
         let e = self.edges(id, None);
         let margin = e.margin_along(axis);
         let base = match t.basis {
+            l if look.is_resized(Which::Basis, 0) => {
+                let natural = match l {
+                    Len::MinContent => self.wide(id, axis)[0],
+                    Len::Auto => wide[1] - margin,
+                    l => match self.named(id, l, axis, None, &e) {
+                        Some(b) => b,
+                        None => self.wide(id, axis)[1],
+                    },
+                };
+                self.resized(id, Which::Basis, axis, natural, None, &e)
+            }
             // One that hangs on the contents says nothing new.
             Len::Auto | Len::MinContent | Len::MaxContent => return wide,
             l => match self.named(id, l, axis, None, &e) {
@@ -180,9 +232,12 @@ impl Flow {
         let scrolls = !matches!(look.overflow[axis], Overflow::Visible | Overflow::Clip);
         let least = match look.min[axis].is_auto() && !scrolls {
             true => {
-                let own = self.named(id, look.size[axis], axis, None, &e);
+                let own = self.named_own(id, axis, None, &e);
                 let own = own.unwrap_or(f32::INFINITY).min(self.wide(id, axis)[0]);
-                least.max(own.min(most))
+                match look.is_resized(Which::Least, axis) {
+                    true => self.resized(id, Which::Least, axis, own, None, &e),
+                    false => least.max(own.min(most)),
+                }
             }
             false => least,
         };
@@ -197,29 +252,42 @@ impl Flow {
             w.min(most).max(least) + margin
         })
     }
-    /// How wide columns are that begin anew where a known height ends.
+    /// How wide columns are that begin anew where a known height ends, or that
+    /// there are to be so many of. One alone is as wide as its widest item, but
+    /// where items are moved to stand on a line.
     fn columns_wide(&mut self, id: Id, look: &Look, mut bar: Bar, items: &[Id]) -> Option<f32> {
         let e = self.edges(id, None);
         let axis = bar.ways[0];
-        // Limits that hang on the contents hang on how wide those are, which is
-        // what is asked for here.
-        let [high, least, most] =
-            [look.size, look.min, look.max].map(|l| self.named(id, l[axis], axis, None, &e));
-        let most = most.unwrap_or(f32::INFINITY);
-        let high = high.map_or(most, |h| h.min(most)).max(least.unwrap_or(0.0));
-        if !high.is_finite() {
-            return None;
+        let mut room = f32::INFINITY;
+        if bar.wraps() {
+            // Limits that hang on the contents hang on how wide those are, which
+            // is what is asked for here.
+            let whole = self.known_height(id, axis);
+            let [high, least, most] =
+                [look.size, look.min, look.max].map(|l| self.named(id, l[axis], axis, whole, &e));
+            let most = most.unwrap_or(f32::INFINITY);
+            let high = high.map_or(most, |h| h.min(most)).max(least.unwrap_or(0.0));
+            room = (high - e.inner_along(axis)).max(0.0);
         }
-        let room = (high - e.inner_along(axis)).max(0.0);
-        bar.inner[0] = Some(room);
+        let is_known = room.is_finite();
+        if !is_known && bar.count < 2 {
+            let on_line = |k: &Id| {
+                let side = bar.side(&self.node(*k).look);
+                matches!(side, Some(AlignItems::Baseline | AlignItems::LastBaseline))
+            };
+            if items.len() < 2 || !items.iter().any(on_line) {
+                return None;
+            }
+        }
+        bar.inner[0] = is_known.then_some(room);
         bar.gap = self.gaps_of(look, [None; 2], bar.ways);
         let mut all: Vec<Item> = Vec::with_capacity(items.len());
         for &k in items {
             let item = self.start_item(&bar, k);
             all.push(item);
         }
-        let lines = self.break_lines(&bar, &all, Some(room));
-        for r in &lines {
+        let lines = self.break_lines(&bar, &all, is_known.then_some(room));
+        for r in lines.iter().filter(|_| is_known) {
             share_out(&bar, &mut all[r.clone()], room);
         }
         self.across(&bar, &mut all, &lines, [0.0, f32::INFINITY], false, None)
@@ -230,12 +298,16 @@ impl Flow {
         let items = self.track_items(id);
         let look = self.node(id).look.clone();
         let mut bar = self.bar(&look);
+        bar.has_items(items.len());
         let (along, across) = (look.mode.line(), look.mode.block());
+        if let Some(new) = self.ask_resized(id, &ask) {
+            return self.flex(id, new, keeps);
+        }
         let before = std::mem::take(&mut self.node_mut(id).place.sunk);
         let mut e = self.edges_in(id, ask.whole);
         let line = self.first_size(id, &ask, along, &e);
         if look.framed {
-            self.title(id, Some(line - e.inner_along(0)), &e);
+            self.title(id, Some(line - e.inner_along(along)), &ask, &e);
             e = self.edges_in(id, ask.whole);
         }
         let mut named = ask.known[across];
@@ -245,19 +317,22 @@ impl Flow {
                 (l, _) => self.named(id, l, across, ask.whole[across], &e),
             };
         }
-        let holds = named.is_some() && !(ask.loose && ask.known[1].is_some());
+        let holds = named.is_some() && !(ask.loose && ask.known[across].is_some());
         let mut by_shape = false;
         if let (None, Some(r), true) = (
             named,
             look.ratio,
             acts_auto_across(look.size[across], ask.whole[across]),
         ) {
-            named = Some(across_ratio(line, r.0, across, look.border_box, &e));
+            let is_whole = look.border_box && !r.1;
+            named = Some(across_ratio(line, r.0, across, is_whole, &e));
             by_shape = look.min[across].is_auto()
                 && matches!(look.overflow[across], Overflow::Visible | Overflow::Clip);
         }
         if look.ignores_contents[across] {
-            named = named.or(Some(look.instead[across] + e.inner_along(across)));
+            // The title on a border is part of what is within.
+            let within = (look.instead[across] - e.sunk[across]).max(0.0);
+            named = named.or(Some(within + e.inner_along(across)));
         }
         let limits = match ask.own && ask.known[across].is_none() {
             true => self.bounds(id, across, ask.whole[across], &e),
@@ -272,12 +347,10 @@ impl Flow {
             true => [Some(room), high],
             false => [high, Some(room)],
         };
-        bar.holds = match look.mode.vertical {
-            true => true,
-            false => holds || by_shape,
-        };
+        bar.holds = [true; 2];
+        bar.holds[across] = holds || by_shape;
         let mut whole = [None; 2];
-        (whole[along], whole[across]) = (Some(room), high);
+        (whole[along], whole[across]) = (Some(room), high.filter(|_| holds));
         bar.gap = self.gaps_of(&look, whole, bar.ways);
 
         let mut all: Vec<Item> = Vec::with_capacity(items.len());
@@ -285,9 +358,17 @@ impl Flow {
             let item = self.start_item(&bar, k);
             all.push(item);
         }
+        // One whose height comes of what is in it has none while lines are
+        // parted.
+        let is_open = !holds && look.is_resized(Which::Own, across);
         let limit = match bar.is_row {
             true => Some(room),
-            false => high.or(Some(limits[1]).filter(|x| x.is_finite())),
+            false if is_open => None,
+            // The preferred height limits wrapping even when the column
+            // can grow to accommodate an oversized unbreakable item.
+            false => named
+                .map(|h| (h - edge[1]).max(0.0))
+                .or(Some(limits[1]).filter(|x| x.is_finite())),
         };
         let lines = self.break_lines(&bar, &all, limit);
         // Along a column whose height nobody named it is as high as its items
@@ -307,7 +388,7 @@ impl Flow {
             share_out(&bar, &mut all[r.clone()], main);
         }
         let mut parts = Vec::new();
-        let asks = (keeps && look.has_lines).then_some(&mut parts);
+        let asks = (keeps && (look.has_lines || self.has_columns)).then_some(&mut parts);
         let deep = self.across(&bar, &mut all, &lines, limits, keeps, asks);
         let content = match bar.is_row {
             true => deep.unwrap_or(0.0),
@@ -317,7 +398,10 @@ impl Flow {
         if let Some(h) = named {
             high = (h - edge[1]).max(0.0);
             if by_shape {
-                high = high.max(content).min(limits[1]);
+                let least = content + edge[1];
+                let whole = ask.whole[across];
+                let least = self.resized(id, Which::Least, across, least, whole, &e);
+                high = high.max(least - edge[1]).min(limits[1]);
             }
         }
         let mut size = [0.0; 2];
@@ -332,7 +416,7 @@ impl Flow {
         }
         // From the way of the box to the sides of the page.
         let start = [e.inner()[3], e.inner()[0]];
-        if !parts.is_empty() {
+        if look.has_lines && !parts.is_empty() {
             let ways = [0, 1].map(|n| crate::gaps::Way {
                 start: match bar.turned[n] {
                     true => -start[bar.ways[n]],
@@ -346,7 +430,9 @@ impl Flow {
                 let m = i.edges.margin;
                 [i.at[0] - m[a], i.at[0] + i.size[0] + m[b]]
             });
-            let gaps = crate::gaps::of_lines(&rows, inner[0], bar.is_row, bar.ways, ways);
+            let page = Self::turned(&look);
+            let turned = [0, 1].map(|n| bar.turned[n] != page[bar.ways[n]]);
+            let gaps = crate::gaps::of_lines(&rows, inner[0], bar.is_row, bar.ways, ways, turned);
             self.node_mut(id).rare().gaps = gaps;
         }
         for i in &mut all {
@@ -401,8 +487,51 @@ impl Flow {
             self.node_mut(id).place.sunk = before;
             return got;
         }
+        // Only the outer lines propagate breaks to the container. Use
+        // the final line membership, including order and wrap-reverse.
+        let breaks = [0, 1].map(|edge| {
+            let line = if (edge == 0) ^ bar.turned[1] {
+                lines.first()
+            } else {
+                lines.last()
+            };
+            self.has_forced_breaks
+                && bar.is_row
+                && line.is_some_and(|r| all[r.clone()].iter().any(|i| self.item_break(i.id, edge)))
+        });
+        if breaks != [false; 2] || self.node(id).rare.is_some() {
+            self.node_mut(id).rare().track_breaks = breaks;
+        }
+        if self.has_columns {
+            let is_back = bar.turned[1] ^ Self::turned(&look)[bar.ways[1]];
+            let top = look.mode.sides(e.inner()).before;
+            // One that was only stretched to a height gets higher with those
+            // beside it.
+            let is_open = look.size[look.mode.block()].is_auto();
+            let grows = named.is_none() || is_open || bar.wraps();
+            let row = |&[a, b]: &[f32; 2]| Row {
+                at: top + if is_back { inner[1] - b } else { a },
+                size: b - a,
+                grows,
+            };
+            let mut seats = Vec::with_capacity(all.len());
+            for (n, r) in lines.iter().enumerate() {
+                seats.extend(all[r.clone()].iter().map(|i| Seat {
+                    id: i.id,
+                    from: n,
+                    to: n + 1,
+                    stretches: self.may_stretch(&bar, i),
+                }));
+            }
+            let seats = match bar.is_row {
+                true => Seats::of_rows(parts.iter().map(row).collect(), seats),
+                false => Seats::of_lanes(lines.len(), seats),
+            };
+            self.keep_seats(id, seats);
+        }
         self.store_edges(id, &e);
         self.node_mut(id).place.size = size;
+        self.place_title(id, size[0]);
         let mut whole = [None; 2];
         (whole[along], whole[across]) = (Some(room), Some(high));
         for i in &all {
@@ -422,6 +551,46 @@ impl Flow {
         got
     }
 
+    /// A block flex item can inherit a break from its first or last
+    /// in-flow child. Stop at line content or a nested column context.
+    pub(super) fn item_break(&self, mut id: Id, edge: usize) -> bool {
+        loop {
+            let n = self.node(id);
+            if n.look.column_breaks[edge] {
+                return true;
+            }
+            if n.look.columns.is_some() {
+                return false;
+            }
+            if n.look.display.is_flex() || n.look.display.is_grid() {
+                return n.rare.as_ref().is_some_and(|r| r.track_breaks[edge]);
+            }
+            if !matches!(
+                n.look.display,
+                Display::Block | Display::ListItem | Display::FlowRoot
+            ) {
+                return false;
+            }
+            let mut kids = n.kids.iter().copied().filter(|&k| {
+                let child = self.node(k);
+                !child.look.is_out()
+                    && !child.look.floats()
+                    && (!self.is_in_lines(k) || !child.place.fragments.is_empty())
+            });
+            let Some(k) = (if edge == 0 {
+                kids.next()
+            } else {
+                kids.next_back()
+            }) else {
+                return false;
+            };
+            if self.is_inline(k) {
+                return false;
+            }
+            id = k;
+        }
+    }
+
     /// The size an item begins with, and how far it may go from there.
     fn start_item(&mut self, bar: &Bar, id: Id) -> Item {
         let look = self.node(id).look.clone();
@@ -432,19 +601,20 @@ impl Flow {
         let across = self.stretched(bar, id, &look, &e);
         // The size across, if it is known before the item is laid out.
         let cross_known = across.or_else(|| {
-            let l = look.size[cross];
-            let x = self.named(id, l, cross, whole[cross], &e)?;
+            let x = self.named_own(id, cross, whole[cross], &e)?;
             let (least, most) = self.bounds(id, cross, whole[cross], &e);
             Some(x.min(most).max(least))
         });
-        let basis = match look.tracks.as_ref().map(|t| t.basis) {
-            None | Some(Len::Auto) => look.size[main],
-            Some(b) => b,
+        let by_content = look.tracks.as_ref().is_some_and(|t| t.by_content);
+        let (basis, which) = match look.tracks.as_ref().map(|t| t.basis) {
+            None | Some(Len::Auto) => (look.size[main], Which::Own),
+            Some(b) => (b, Which::Basis),
         };
         let named = self.named(id, basis, main, whole[main], &e);
         let shape = |flow: &Flow, other: f32| -> Option<f32> {
             if let (Some(r), false) = (look.ratio, is_shown) {
-                return Some(across_ratio(other, r.0, main, look.border_box, &e));
+                let is_whole = look.border_box && !r.1;
+                return Some(across_ratio(other, r.0, main, is_whole, &e));
             }
             let Kind::Replaced(natural) = flow.node(id).kind else {
                 return None;
@@ -458,20 +628,37 @@ impl Flow {
             Some(across_ratio(other, r, main, is_border, &e))
         };
         let by_shape = cross_known.and_then(|c| shape(self, c));
+        // With a shape its limits across say as well how far its contents can
+        // make it go along.
+        let wholes = [None, whole[cross]];
+        let carried = self.carried(id, main, (0.0, f32::INFINITY), wholes, &e);
         // How large the contents make it.
         let mut contents: Option<[f32; 2]> = None;
         let mut measure = |flow: &mut Flow| {
             *contents.get_or_insert_with(|| {
-                if main == look.mode.line() && !is_shown && !look.display.is_table() {
-                    return flow.wide(id, main);
-                }
-                let x = flow.long(bar, id, &look, &e, cross_known);
-                [x, x]
+                let own = if main == look.mode.line() && !is_shown && !look.display.is_table() {
+                    flow.wide(id, main)
+                } else {
+                    [flow.long(bar, id, &look, &e, cross_known); 2]
+                };
+                own.map(|x| x.min(carried.1).max(carried.0))
             })
         };
         let scrolls = !matches!(look.overflow[main], Overflow::Visible | Overflow::Clip);
+        // What goes by the contents along its lines goes by the shape that comes
+        // of its other side.
+        let words = is_by_contents(basis) && !by_content;
+        let is_shaped = by_shape.is_some() && !is_shown;
+        let is_shaped = is_shaped && (by_content || (words && main == look.mode.line()));
         let base = match (named, basis) {
             (Some(b), _) => b,
+            _ if is_shaped => {
+                let b = by_shape.unwrap_or(0.0);
+                match look.min[main] != Len::Auto || scrolls {
+                    true => b,
+                    false => b.max(measure(self)[0]),
+                }
+            }
             (_, Len::MinContent) => measure(self)[0],
             (_, Len::MaxContent) => measure(self)[1],
             // No wider than there is room, but where a word is.
@@ -486,13 +673,30 @@ impl Flow {
                 None => measure(self)[1],
             },
         };
-        let (mut least, most) = self.bounds(id, main, whole[main], &e);
+        let mut base = self.resized(id, which, main, base, whole[main], &e);
+        if which == Which::Own {
+            // What the basis makes of the size that it goes by.
+            base = self.resized(id, Which::Basis, main, base, whole[main], &e);
+        }
+        let (mut least, mut most) = self.bounds(id, main, whole[main], &e);
+        if main != look.mode.line() && !is_shown {
+            // How far lines go down hangs on the width that they have here.
+            if is_by_contents(look.max[main]) {
+                let high = measure(self)[1];
+                most = self.resized(id, Which::Most, main, high, whole[main], &e);
+            }
+            if is_by_contents(look.min[main]) {
+                let high = measure(self)[1];
+                least = self.resized(id, Which::Least, main, high, whole[main], &e);
+            }
+            most = most.max(least);
+        }
         if look.min[main].is_auto() && !scrolls {
-            let size = self.named(id, look.size[main], main, whole[main], &e);
+            let size = self.named_own(id, main, whole[main], &e);
             let own = match by_shape {
                 Some(b) if is_shown => b,
                 // Its shape makes it that wide whatever is in it.
-                Some(b) if size.is_none() => b.max(measure(self)[0]),
+                Some(b) => b.max(measure(self)[0]),
                 _ => measure(self)[0],
             };
             // A picture that takes a share of the row may shrink to nothing.
@@ -506,11 +710,34 @@ impl Flow {
                 false => own,
             };
             let own = size.map_or(own, |s| own.min(s));
-            least = least.max(own.min(most));
+            least = match look.is_resized(Which::Least, main) {
+                true => self.resized(id, Which::Least, main, own, whole[main], &e),
+                false => least.max(own.min(most)),
+            };
+        }
+        if look.display.is_table() {
+            let narrow = match main == look.mode.line() {
+                true => self.wide(id, main)[0],
+                false => {
+                    let high = measure(self)[0];
+                    // What its style names is without the captions.
+                    let titles = self.node(id).rare.as_ref().map_or(0.0, |r| r.titles);
+                    if named.is_some() {
+                        base += titles;
+                    }
+                    if !look.min[main].is_auto() {
+                        least += titles;
+                    }
+                    high
+                }
+            };
+            // It is never smaller than what is in it, whatever its style says.
+            least = least.max(narrow);
         }
         let most = most.max(least);
         Item {
             id,
+            is_named: named.is_some() || by_shape.is_some(),
             base,
             least,
             most,
@@ -525,7 +752,7 @@ impl Flow {
     /// The size across of an item that is stretched over a room that is known
     /// from the start.
     fn stretched(&mut self, bar: &Bar, id: Id, look: &Look, e: &Edges) -> Option<f32> {
-        let room = bar.inner[1].filter(|_| !bar.wraps())?;
+        let room = bar.room_across().filter(|_| !bar.wraps())?;
         self.stretched_to(bar, id, look, e, room)
     }
     fn stretched_to(
@@ -539,22 +766,61 @@ impl Flow {
         let cross = bar.ways[1];
         let (a, b) = sides(cross, false);
         let stretches = matches!(bar.side(look), None | Some(AlignItems::Stretch))
-            && acts_auto(look.size[cross], bar.whole()[cross])
+            && look.size[cross].is_auto()
             && !e.auto[a]
             && !e.auto[b];
         if !stretches && look.size[cross] != Len::Stretch {
             return None;
         }
-        let (least, most) = self.bounds(id, cross, bar.whole()[cross], e);
+        let (least, most) = self.limits_in_line(bar, id, look, e, room);
         let left = (room - e.margin_along(cross)).max(0.0);
+        let left = self.resized(id, Which::Own, cross, left, bar.whole()[cross], e);
         Some(left.min(most).max(least))
+    }
+    /// How far an item may go across in a line that is so deep. A limit that is
+    /// all the room there is means that of the line, and only there is it known
+    /// how much that is.
+    fn limits_in_line(
+        &mut self,
+        bar: &Bar,
+        id: Id,
+        look: &Look,
+        e: &Edges,
+        deep: f32,
+    ) -> (f32, f32) {
+        let cross = bar.ways[1];
+        let whole = bar.whole()[cross];
+        let (mut least, mut most) = self.bounds(id, cross, whole, e);
+        let all = (deep - e.margin_along(cross)).max(e.inner_along(cross));
+        if look.max[cross] == Len::Stretch {
+            most = self.resized(id, Which::Most, cross, all, whole, e);
+        }
+        if look.min[cross] == Len::Stretch {
+            least = self.resized(id, Which::Least, cross, all, whole, e);
+        }
+        (least, most.max(least))
+    }
+    /// Lays out an item with such a limit, now that its line is known.
+    fn hold_to_line(&mut self, bar: &Bar, i: &mut Item, deep: f32, keeps: bool) {
+        let cross = bar.ways[1];
+        let look = i.look.clone();
+        let (least, most) = self.limits_in_line(bar, i.id, &look, &i.edges, deep);
+        let own = self.named_own(i.id, cross, bar.whole()[cross], &i.edges);
+        let size = own.unwrap_or(i.size[1]).min(most).max(least);
+        i.across = Some(size);
+        let ask = self.last_ask(bar, i, i.across);
+        if keeps {
+            i.got = self.by_itself(i.id, ask);
+        }
+        i.size[1] = size;
+        i.got.size[cross] = size;
     }
     /// How far an item goes along by what is in it, whatever its style says of
     /// that.
     fn long(&mut self, bar: &Bar, id: Id, look: &Look, e: &Edges, across: Option<f32>) -> f32 {
         let [main, cross] = bar.ways;
         let whole = bar.whole();
-        let room = match bar.inner[1] {
+        let room = match bar.room_across() {
             Some(r) => Room::Is((r - e.margin_along(cross)).max(0.0)),
             None => Room::Most,
         };
@@ -598,6 +864,13 @@ impl Flow {
     }
     /// Which items stand in which line.
     fn break_lines(&self, bar: &Bar, all: &[Item], limit: Option<f32>) -> Vec<Range<usize>> {
+        if bar.tracks.balances && bar.wraps() && (limit.is_some() || bar.count > 1) {
+            // Items that margins make smaller than nothing count for nothing.
+            let long = |i: &Item| f64::from((i.size[0] + margin(bar, i, 0)).max(0.0));
+            let sizes: Vec<f64> = all.iter().map(long).collect();
+            let limit = limit.map_or(f64::INFINITY, f64::from);
+            return crate::balance::split(&sizes, bar.gap[0].into(), limit, bar.count);
+        }
         let mut lines = Vec::new();
         let mut from = 0;
         if let (true, Some(limit)) = (bar.wraps(), limit) {
@@ -633,6 +906,7 @@ impl Flow {
             let ask = self.last_ask(bar, i, i.across);
             // One that is not stretched is as large as it is here.
             let ends = i.across.is_some() || !self.may_stretch(bar, i);
+            let ends = ends && !has_line_limits(bar, i);
             i.got = match keeps && ends {
                 true => self.by_itself(i.id, ask),
                 false => self.size_of(i.id, ask),
@@ -645,7 +919,9 @@ impl Flow {
         for r in lines {
             // Those that stand on their first lines are held to the start, and
             // those on their last ones to the end.
-            let (mut most, mut up, mut down) = (0.0f32, [0.0f32; 2], [0.0f32; 2]);
+            // The line they stand on may well be outside of all of them.
+            let none = [f32::NEG_INFINITY; 2];
+            let (mut most, mut up, mut down) = (0.0f32, none, none);
             for i in &all[r.clone()] {
                 let own = i.size[1] + margin(bar, i, 1);
                 if let Some((is_end, by)) = self.line_across(bar, i) {
@@ -684,6 +960,9 @@ impl Flow {
         }
         for (r, (deep, up)) in lines.iter().zip(deep) {
             for i in &mut all[r.clone()] {
+                if !is_one {
+                    self.widen(bar, i, deep, keeps);
+                }
                 if i.across.is_none() && self.may_stretch(bar, i) {
                     let look = i.look.clone();
                     i.across = self.stretched_to(bar, i.id, &look, &i.edges, deep);
@@ -694,6 +973,8 @@ impl Flow {
                     };
                     i.size[1] = i.across.unwrap_or(i.size[1]);
                     i.got.size[cross] = i.size[1];
+                } else if has_line_limits(bar, i) {
+                    self.hold_to_line(bar, i, deep, keeps);
                 }
                 let (a, b) = sides(cross, bar.turned[1]);
                 let left = deep - i.size[1] - i.edges.margin_along(cross);
@@ -747,7 +1028,11 @@ impl Flow {
         let axis = bar.ways[1];
         let up = &self.node(self.node(i.id).parent).look;
         let (is_far, near) = self.stands_on(i.id, &i.got, axis, is_last, up);
-        let is_end = is_far != Self::turned(up)[axis];
+        let is_back = Self::turned(up)[axis];
+        // Where lines go up the page, those whose own lines go across keep to
+        // the other end.
+        let is_turned = axis == 1 && i.look.mode.block() != 1 && is_back;
+        let is_end = (is_far != is_back) ^ is_turned;
         let (a, b) = sides(axis, bar.turned[1]);
         Some((
             is_end,
@@ -762,16 +1047,40 @@ impl Flow {
         let cross = bar.ways[1];
         let (a, b) = sides(cross, false);
         (matches!(bar.side(&i.look), None | Some(AlignItems::Stretch))
-            && acts_auto(i.look.size[cross], bar.whole()[cross])
+            && i.look.size[cross].is_auto()
             && !i.edges.auto[a]
             && !i.edges.auto[b])
             || i.look.size[cross] == Len::Stretch
+    }
+    /// Lets an item go on into the room of its line, where that is larger than
+    /// the one it was first told of.
+    fn widen(&mut self, bar: &Bar, i: &mut Item, deep: f32, keeps: bool) {
+        let cross = bar.ways[1];
+        let is_open = i.across.is_none() && i.look.size[cross].is_auto();
+        if !is_open || cross != i.look.mode.line() || self.may_stretch(bar, i) {
+            return;
+        }
+        let Some(room) = bar.room_across().filter(|r| deep > r + 0.01) else {
+            return;
+        };
+        let margin = i.edges.margin_along(cross);
+        // What had room enough stays as it is.
+        if i.size[1] + margin < room - 0.01 {
+            return;
+        }
+        let mut ask = self.last_ask(bar, i, None);
+        ask.room[cross] = Room::Is((deep - margin).max(0.0));
+        i.got = match keeps {
+            true => self.by_itself(i.id, ask),
+            false => self.size_of(i.id, ask),
+        };
+        i.size[1] = i.got.size[cross];
     }
     /// What an item is told when its size along is known.
     fn last_ask(&mut self, bar: &Bar, i: &Item, across: Option<f32>) -> Ask {
         let [main, cross] = bar.ways;
         let whole = bar.whole();
-        let room = match bar.inner[1] {
+        let room = match bar.room_across() {
             Some(r) => Room::Is((r - i.edges.margin_along(cross)).max(0.0)),
             None => Room::Most,
         };
@@ -787,16 +1096,17 @@ impl Flow {
         ask.known[cross] = across;
         ask.room[cross] = room;
         // Whether the height that is given here counts for the shares in it:
-        // one that is named does, and one that comes from the line it is
-        // stretched over.
-        let is_firm = match i.look.size[1] {
-            Len::Px(_) => true,
-            l if is_share(l) && bar.holds => true,
-            _ => main != 1 || bar.holds,
-        };
-        ask.loose = ask.known[1].is_some() && !is_firm;
+        // one that the item begins with does, and so do one that comes from a
+        // column of a known height and one from the line it is stretched over.
+        let is_firm = main != i.look.mode.block() || bar.holds[main] || i.is_named;
+        ask.loose = ask.known[main].is_some() && !is_firm;
         ask
     }
+}
+/// Whether an item may be as large across as its line at least or at most.
+fn has_line_limits(bar: &Bar, i: &Item) -> bool {
+    let cross = bar.ways[1];
+    [i.look.min[cross], i.look.max[cross]].contains(&Len::Stretch)
 }
 fn margin(bar: &Bar, i: &Item, n: usize) -> f32 {
     i.edges.margin_along(bar.ways[n])
@@ -910,7 +1220,14 @@ fn put_along(bar: &Bar, line: &mut [Item], room: f32) {
     if count == 0 || left < 0.0 {
         // `start` is that of the box, whichever way its items go.
         let is_safe = bar.tracks.safe.content[0];
-        let side = bar.ends[0].content(bar.tracks.justify_content, is_safe, left);
+        // What would be spread but does not fit begins where the items do.
+        let side = match bar.tracks.justify_content {
+            Some(AlignContent::SpaceBetween) if left < 0.0 && !is_safe => {
+                Some(AlignContent::FlexStart)
+            }
+            side => side,
+        };
+        let side = bar.ends[0].content(side, is_safe, left);
         (at, more) = spread(side, left, line.len() as f32);
     }
     let each = left.max(0.0) / count.max(1) as f32;

@@ -20,10 +20,7 @@ impl View {
 }
 
 pub fn data(vm: &Vm, o: Obj) -> Option<&BufferData> {
-    match &vm.heap.head(o).kind {
-        Kind::Buffer(b) => Some(b),
-        _ => None,
-    }
+    vm.buffer_data(o)
 }
 pub fn len(vm: &Vm, buffer: Obj) -> usize {
     data(vm, buffer).map_or(0, |b| b.bytes.len())
@@ -89,7 +86,15 @@ pub fn source(vm: &mut Vm, v: Value) -> Res<Option<Vec<u8>>> {
 /// Moves the bytes to a new buffer and leaves the old one detached.
 pub fn transfer(vm: &mut Vm, buffer: Obj) -> Res<Obj> {
     let b = match &mut vm.heap.obj_mut(buffer).kind {
-        Kind::Buffer(b) if !b.detached && !b.shared && !b.immutable && !b.bytes.is_lent() => b,
+        Kind::Buffer(b)
+            if !b.detached
+                && !b.shared
+                && !b.immutable
+                && !b.non_transferable
+                && !b.bytes.is_lent() =>
+        {
+            b
+        }
         _ => return Err(vm.type_error("The buffer cannot be transferred.")),
     };
     b.detached = true;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::Safe;
 use crate::Natural;
 
 fn flex(tracks: Tracks) -> Style {
@@ -231,4 +232,101 @@ fn items_stand_on_their_last_lines_at_the_end_of_the_row() {
     p.text(k[1], "aaaaaa bbbbbb");
     let tops: Vec<f32> = all(&mut p, &k).iter().map(|a| a[1]).collect();
     assert_eq!(tops, [40.0, 30.0]);
+}
+
+#[test]
+fn safe_alignment_falls_back_only_on_overflow() {
+    for (safe, offset) in [(false, -10.0), (true, 0.0)] {
+        let mut look = flex(Tracks {
+            align_items: Some(AlignItems::Center),
+            justify_content: Some(AlignContent::Center),
+            safe: Safe {
+                items: [safe; 2],
+                content: [safe; 2],
+                ..Safe::default()
+            },
+            ..Tracks::default()
+        });
+        look.size = [Len::Px(30.0); 2];
+        let mut child = sized(50.0, 50.0);
+        child.tracks = item(0.0, 0.0, Len::Auto).tracks;
+        let (mut p, _, kids) = page(look.clone(), &[child]);
+        assert_eq!(p.at(kids[0]), [offset, offset, 50.0, 50.0]);
+        let (mut p, _, kids) = page(look, &[sized(10.0, 10.0)]);
+        assert_eq!(p.at(kids[0]), [10.0; 4]);
+    }
+}
+
+#[test]
+fn a_column_wraps_at_the_preferred_height() {
+    let mut look = flex(Tracks {
+        direction: FlexDirection::Column,
+        wrap: FlexWrap::Wrap,
+        ..Tracks::default()
+    });
+    look.ratio = Some((1.0, false));
+    let (mut p, parent, kids) = page(look, &[sized(50.0, 100.0), sized(50.0, 100.0)]);
+    assert_eq!(p.at(parent)[3], 100.0);
+    assert_eq!(p.at(kids[1]), [50.0, 0.0, 50.0, 100.0]);
+}
+
+#[test]
+fn align_last_baseline_uses_the_final_line() {
+    let look = flex(Tracks {
+        align_items: Some(AlignItems::LastBaseline),
+        ..Tracks::default()
+    });
+    let (mut p, _, kids) = page(look, &[block(), block()]);
+    p.text(kids[0], "a");
+    p.text(kids[1], "b");
+    p.put(kids[1], Kind::Break, along());
+    p.text(kids[1], "c");
+    assert_eq!(p.at(kids[1])[3], 20.0);
+    assert_eq!(p.at(kids[0])[1], 10.0);
+}
+
+#[test]
+fn a_limit_that_is_all_the_room_across_is_as_large_as_the_line() {
+    let mut look = flex(Tracks {
+        wrap: FlexWrap::Wrap,
+        ..Tracks::default()
+    });
+    look.size[1] = Len::Px(50.0);
+    let mut low = sized(10.0, 0.0);
+    low.min[1] = Len::Stretch;
+    let mut high = sized(10.0, 200.0);
+    high.max[1] = Len::Stretch;
+    let (mut p, _, k) = page(look, &[low, high, sized(10.0, 60.0)]);
+    assert_eq!(p.at(k[0]), [0.0, 0.0, 10.0, 60.0]);
+    assert_eq!(p.at(k[1]), [10.0, 0.0, 10.0, 60.0]);
+}
+
+#[test]
+fn an_item_of_a_column_is_as_high_at_least_as_its_text_is_at_that_width() {
+    let look = flex(Tracks {
+        direction: FlexDirection::Column,
+        ..Tracks::default()
+    });
+    let mut low = block();
+    low.size[1] = Len::ZERO;
+    low.min[1] = Len::FitContent;
+    let (mut p, _, k) = page(look, &[low]);
+    p.text(k[0], "aaaaaa bbbbbb");
+    assert_eq!(p.at(k[0]), [0.0, 0.0, 100.0, 20.0]);
+}
+
+#[test]
+fn lines_that_are_to_be_alike_share_the_items_evenly() {
+    let row = |balances: bool| {
+        let look = flex(Tracks {
+            wrap: FlexWrap::Wrap,
+            balances,
+            ..Tracks::default()
+        });
+        let items = [30.0; 4].map(|w| sized(w, 10.0));
+        let (mut p, _, k) = page(look, &items);
+        all(&mut p, &k).iter().map(|a| a[1]).collect::<Vec<_>>()
+    };
+    assert_eq!(row(false), [0.0, 0.0, 0.0, 10.0]);
+    assert_eq!(row(true), [0.0, 0.0, 10.0, 10.0]);
 }

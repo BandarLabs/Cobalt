@@ -1,7 +1,7 @@
 //! Which encoding a page is written in, going by its first bytes and by what
 //! the server says.
 
-use encoding_rs::{Decoder, Encoding, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252};
+use encoding_rs::{Decoder, Encoding, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252, X_USER_DEFINED};
 
 /// So many bytes at the start of a page are searched for the name of its
 /// encoding.
@@ -40,7 +40,7 @@ impl Bytes {
             let e = match known {
                 Some(e) => e,
                 None if self.held.len() < SEARCHED && !last => return (String::new(), None),
-                None => match said(&self.held, self.xml, &mut self.search) {
+                None => match said(&self.held, self.xml, last, &mut self.search) {
                     Found::Encoding(e) => e,
                     Found::More if !last => return (String::new(), None),
                     _ => self.usual.unwrap_or_else(|| guess(&self.held)),
@@ -97,7 +97,7 @@ pub fn encoding_of(
     usual: Option<&'static Encoding>,
 ) -> &'static Encoding {
     let known = known(bytes, label);
-    known.unwrap_or_else(|| match said(bytes, xml, &mut Search::default()) {
+    known.unwrap_or_else(|| match said(bytes, xml, true, &mut Search::default()) {
         Found::Encoding(e) => e,
         _ => usual.unwrap_or_else(|| guess(bytes)),
     })
@@ -107,16 +107,27 @@ fn known(bytes: &[u8], label: Option<&str>) -> Option<&'static Encoding> {
     let mark = Encoding::for_bom(bytes).map(|(e, _)| e);
     mark.or_else(|| Encoding::for_label(label?.as_bytes()))
 }
-/// What the page itself says.
-fn said(bytes: &[u8], xml: bool, search: &mut Search) -> Found {
-    let start = &bytes[..bytes.len().min(SEARCHED)];
-    if let Some(e) = of_declaration(start) {
+/// What the page itself says. With `last`, no more of it will come.
+fn said(bytes: &[u8], xml: bool, last: bool, search: &mut Search) -> Found {
+    // A declaration counts however long it is, as nothing comes before it.
+    let start = &bytes[..bytes.len().min(LONGEST)];
+    let declared = of_declaration(start);
+    if let Some(e) = declared.filter(|_| xml || !start.starts_with(b"<?xml")) {
         return Found::Encoding(e);
+    }
+    let goes_on = start.starts_with(b"<?xml") && !start.contains(&b'>');
+    if goes_on && start.len() < LONGEST {
+        return Found::More;
     }
     if xml {
         return Found::Encoding(UTF_8);
     }
-    search.go(bytes)
+    // In HTML it only counts where no tag says otherwise.
+    match search.go(bytes) {
+        Found::Encoding(e) => Found::Encoding(e),
+        Found::More if !last => Found::More,
+        _ => declared.map_or(Found::Nothing, Found::Encoding),
+    }
 }
 /// Text that is good UTF-8 is hardly ever anything else.
 fn guess(bytes: &[u8]) -> &'static Encoding {
@@ -153,6 +164,9 @@ fn of_declaration(b: &[u8]) -> Option<&'static Encoding> {
     let mut rest = rest.skip_while(|&c| c <= b' ');
     let quote = rest.next().filter(|&c| c == b'"' || c == b'\'')?;
     let name: Vec<u8> = rest.take_while(|&c| c != quote).collect();
+    if name.iter().any(|&c| c <= b' ') {
+        return None;
+    }
     readable(Encoding::for_label(&name)?)
 }
 /// Text whose encoding was read off it as if each letter were one byte is not
@@ -281,6 +295,7 @@ fn of_meta_tag(attrs: &mut Attrs<'_>) -> Option<&'static Encoding> {
         if seen.contains(&name) {
             continue;
         }
+        let value = spelled_out(value);
         match &name[..] {
             b"http-equiv" => pragma = value == b"content-type",
             b"content" if found.is_none() => {
@@ -298,7 +313,50 @@ fn of_meta_tag(attrs: &mut Attrs<'_>) -> Option<&'static Encoding> {
         seen.push(name);
     }
     let e = found.filter(|_| !needs_pragma || pragma)?;
+    if e == X_USER_DEFINED {
+        // It is a way for scripts to get at bytes, and no page is written in it.
+        return Some(WINDOWS_1252);
+    }
     readable(e)
+}
+/// A value where letters may be written as numbers. A page that is found to be
+/// in another encoding only once such a value has been read would have to be
+/// read all over again, so that is seen to here. Names of encodings have nothing
+/// but letters of ASCII in them.
+fn spelled_out(value: Vec<u8>) -> Vec<u8> {
+    if find(&value, b"&#").is_none() {
+        return value;
+    }
+    let mut out = Vec::with_capacity(value.len());
+    let mut rest = &value[..];
+    while let Some((&first, more)) = rest.split_first() {
+        if let Some((c, after)) = more
+            .strip_prefix(b"#")
+            .filter(|_| first == b'&')
+            .and_then(letter)
+        {
+            out.push(c.to_ascii_lowercase());
+            rest = after;
+        } else {
+            out.push(first);
+            rest = more;
+        }
+    }
+    out
+}
+/// The letter with the number that stands here, and what follows it.
+fn letter(b: &[u8]) -> Option<(u8, &[u8])> {
+    let (base, digits) = match b.strip_prefix(b"x") {
+        Some(rest) => (16, rest),
+        None => (10, b),
+    };
+    let is_digit = |c: &u8| char::from(*c).is_digit(base);
+    let long = digits.iter().take_while(|c| is_digit(c)).count();
+    let (number, rest) = digits.split_at(long);
+    let number = std::str::from_utf8(number).ok()?;
+    let c = u32::from_str_radix(number, base).ok()?;
+    let c = u8::try_from(c).ok().filter(|c| c.is_ascii() && *c != 0)?;
+    Some((c, rest.strip_prefix(b";").unwrap_or(rest)))
 }
 /// The encoding in the `content` of a `meta`.
 fn of_content(value: &[u8]) -> Option<&'static Encoding> {
@@ -411,6 +469,28 @@ mod tests {
         assert_eq!(name("<a title='<meta charset=big5>'>"), "UTF-8");
         assert_eq!(name("<?xml version='1.0' encoding='euc-kr'?>"), "EUC-KR");
         assert_eq!(name("<meta charset=utf-16>"), "UTF-8");
+        assert_eq!(name("<meta charset=x-user-defined>"), "windows-1252");
+    }
+    #[test]
+    fn an_encoding_may_be_named_with_letters_that_are_written_as_numbers() {
+        assert_eq!(name("<meta charset='&#119;indows-1251'>"), "windows-1251");
+        assert_eq!(name("<meta charset='&#x4B;oi8-r'>"), "KOI8-R");
+        assert_eq!(name("<meta charset='&#0;big5'>"), "UTF-8");
+    }
+    #[test]
+    fn a_long_declaration_is_read_to_its_end() {
+        let long = " ".repeat(2000);
+        let page = format!("<?xml version='1.0'{long} encoding='windows-1251'?><p>");
+        assert_eq!(name(&page), "windows-1251");
+    }
+    #[test]
+    fn a_tag_that_names_an_encoding_beats_the_declaration_in_front_of_it() {
+        let declared = "<?xml version='1.0' encoding='windows-1251'?>";
+        let page = format!("{declared}<meta charset=windows-1253><p>");
+        assert_eq!(name(&page), "windows-1253");
+        let xml = encoding_of(page.as_bytes(), None, true, None);
+        assert_eq!(xml.name(), "windows-1251");
+        assert_eq!(name(&format!("{declared}<p>")), "windows-1251");
     }
     #[test]
     fn a_mark_in_the_bytes_beats_the_server_which_beats_the_page() {

@@ -32,14 +32,51 @@ impl Owed {
     }
 }
 
+/// The last field of a frame can be many megabytes. Move its storage to
+/// the writer with the header, keeping one queue entry for the whole frame.
+struct Packet {
+    head: Vec<u8>,
+    pixels: Vec<u8>,
+}
+
+impl Packet {
+    fn new(m: &Msg, pixels: Option<Vec<u8>>) -> Self {
+        let tail = pixels.as_ref().map(Vec::len);
+        let mut head = Vec::with_capacity(
+            m.fields.iter().map(|f| f.len() + 4).sum::<usize>()
+                + 9
+                + usize::from(tail.is_some()) * 4,
+        );
+        m.prefix(&mut head, tail).expect("writing to a vector");
+        Self {
+            head,
+            pixels: pixels.unwrap_or_default(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.head.len() + self.pixels.len()
+    }
+
+    fn send(&self, out: &mut impl Write) -> std::io::Result<()> {
+        out.write_all(&self.head)?;
+        out.write_all(&self.pixels)?;
+        out.flush()
+    }
+}
+
+pub fn say(m: &Msg) {
+    queue(Packet::new(m, None));
+}
+
+pub fn frame(m: &Msg, pixels: Vec<u8>) {
+    queue(Packet::new(m, Some(pixels)));
+}
+
 /// Sends a message after all that were sent before. One that finds nobody ends
 /// the program, as nobody wants this page any more.
-pub fn say(m: &Msg) {
-    static MOUTH: OnceLock<Option<Sender<Vec<u8>>>> = OnceLock::new();
-    let mut bytes = Vec::with_capacity(m.fields.iter().map(|f| f.len() + 4).sum::<usize>() + 9);
-    if m.send(&mut bytes).is_err() {
-        return;
-    }
+fn queue(bytes: Packet) {
+    static MOUTH: OnceLock<Option<Sender<Packet>>> = OnceLock::new();
     let Some(mouth) = MOUTH.get_or_init(open) else {
         return write(&bytes);
     };
@@ -48,8 +85,8 @@ pub fn say(m: &Msg) {
         std::process::exit(0);
     }
 }
-fn open() -> Option<Sender<Vec<u8>>> {
-    let (to, from) = channel::<Vec<u8>>();
+fn open() -> Option<Sender<Packet>> {
+    let (to, from) = channel::<Packet>();
     let mouth = std::thread::Builder::new().name("mouth".into());
     let speaks = move || {
         for bytes in from {
@@ -60,13 +97,47 @@ fn open() -> Option<Sender<Vec<u8>>> {
     };
     mouth.spawn(speaks).ok().map(|_| to)
 }
-fn write(bytes: &[u8]) {
-    let mut out = stdout().lock();
-    if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
+fn write(bytes: &Packet) {
+    if bytes.send(&mut stdout().lock()).is_err() {
         std::process::exit(0);
     }
 }
 /// Waits until all of it has gone out, before the program ends.
 pub fn is_heard() {
     drop(OWED.down_to(0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_keep_their_storage_and_wire_boundaries() {
+        let mut stream = Vec::new();
+        let mut expected = Vec::new();
+        for data in [None, Some(Vec::new()), Some(vec![0x0a; 128 * 1024])] {
+            let m = Msg::new(b'i', 37).with("rgb").num(128);
+            let payload = data.as_ref().map(Vec::as_ptr);
+            let original = match &data {
+                Some(v) => m.clone().with(v.clone()),
+                None => m.clone(),
+            };
+            let packet = Packet::new(&m, data);
+            if let Some(ptr) = payload {
+                assert_eq!(ptr, packet.pixels.as_ptr());
+            }
+            let before = stream.len();
+            packet.send(&mut stream).unwrap();
+            assert_eq!(stream.len() - before, packet.len());
+            original.send(&mut expected).unwrap();
+            assert_eq!(stream, expected);
+        }
+        let mut input = stream.as_slice();
+        for size in [None, Some(0), Some(128 * 1024)] {
+            let m = Msg::read(&mut input).unwrap();
+            assert_eq!((m.kind, m.tab), (b'i', 37));
+            assert_eq!(m.fields.get(2).map(Vec::len), size);
+        }
+        assert!(input.is_empty());
+    }
 }

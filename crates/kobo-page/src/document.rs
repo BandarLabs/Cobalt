@@ -215,12 +215,47 @@ pub fn base_url(vm: &mut Vm, doc: NodeId) -> String {
 
 // ---- Reading ----
 
+/// Response documents retain their own metadata, even after their XHR
+/// has been collected. Do not keep the documents themselves alive.
+#[derive(Default)]
+struct Modified(std::collections::HashMap<NodeId, f64>);
+impl crate::page::Part for Modified {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.0.retain(|&doc, _| !gone(doc));
+    }
+    fn weigh(&self) -> usize {
+        self.0.capacity() * 24
+    }
+}
+
+pub fn response_time(vm: &mut Vm, doc: NodeId, modified: Option<String>, received: f64) {
+    let time = modified
+        .map(|v| kobo_js::date::parse(kobo_js::atom::View::Latin1(v.as_bytes()), &vm.zone))
+        .filter(|t| t.is_finite())
+        .unwrap_or(received);
+    page(vm).part::<Modified>().0.insert(doc, time);
+}
 /// `lastModified`: when the server says the page was changed, or now when it
 /// does not, by the reader's clock.
-fn last_modified(vm: &mut Vm, main: bool) -> String {
+fn last_modified(vm: &mut Vm, main: bool, doc: NodeId) -> String {
     let zone = vm.zone.clone();
-    let sent = page(vm).options.header("last-modified").filter(|_| main);
-    let sent = sent.map(|v| kobo_js::date::parse(kobo_js::atom::View::Latin1(v.as_bytes()), &zone));
+    let sent = if main {
+        page(vm)
+            .options
+            .header("last-modified")
+            .map(|v| kobo_js::date::parse(kobo_js::atom::View::Latin1(v.as_bytes()), &zone))
+    } else {
+        page(vm)
+            .part_ref::<Modified>()
+            .and_then(|m| m.0.get(&doc))
+            .copied()
+    };
     let t = sent
         .filter(|t| t.is_finite())
         .unwrap_or_else(|| (vm.clock)());
@@ -235,7 +270,7 @@ fn info(vm: &mut Vm, c: &Call) -> Res<Value> {
     let main = Some(doc) == p.document;
     let d = p.dom.document(doc).expect("checked");
     if c.data == 6 {
-        let s = last_modified(vm, main);
+        let s = last_modified(vm, main, doc);
         return Ok(vm.new_str(&s));
     }
     let s = match c.data {
@@ -314,10 +349,15 @@ fn set_body(vm: &mut Vm, c: &Call) -> Res<Value> {
     }
     Ok(Value::UNDEFINED)
 }
+/// The root of a document that is a drawing.
+fn drawing(dom: &kobo_dom::Dom, doc: NodeId) -> Option<NodeId> {
+    let root = dom.document_element(doc)?;
+    let name = &dom.element(root)?.name;
+    (name.ns == ns!(svg) && name.local == local_name!("svg")).then_some(root)
+}
 fn title_element(vm: &mut Vm, doc: NodeId) -> Option<NodeId> {
     let dom = &page(vm).dom;
-    let root = dom.document_element(doc)?;
-    if dom.element(root)?.name.ns == ns!(svg) {
+    if let Some(root) = drawing(dom, doc) {
         return dom.child_elements(root).find(|&n| {
             dom.element(n)
                 .is_some_and(|e| e.name.ns == ns!(svg) && e.name.local == local_name!("title"))
@@ -354,13 +394,18 @@ fn set_title(vm: &mut Vm, c: &Call) -> Res<Value> {
     let doc = this_document(vm, c)?;
     let v = c.arg(vm, 0);
     let t = conv::text(vm, v)?;
+    let dom = &page(vm).dom;
+    let root = dom.document_element(doc).and_then(|r| dom.element(r));
+    let is_page = root.is_some_and(|e| e.name.ns == ns!(html));
+    if !is_page && drawing(dom, doc).is_none() {
+        // No other kind of document has a title that can be written.
+        return Ok(Value::UNDEFINED);
+    }
     let n = match title_element(vm, doc) {
         Some(n) => n,
         None => {
             let dom = &mut page(vm).dom;
-            let svg = dom
-                .document_element(doc)
-                .filter(|&r| dom.element(r).is_some_and(|e| e.name.ns == ns!(svg)));
+            let svg = drawing(dom, doc);
             let (into, name) = match svg {
                 Some(r) => (r, QualName::new(None, ns!(svg), local_name!("title"))),
                 None => match dom.root_child(doc, &local_name!("head")) {

@@ -1789,6 +1789,7 @@ impl AppState {
                 self.commit_frame();
                 Swept::Taken(None)
             }
+            kobod::swipe::Meaning::Pan(action) => Swept::Taken(Some(Message::Action { action })),
             kobod::swipe::Meaning::Turn { forward } => Swept::Taken(self.page_message(forward)),
             kobod::swipe::Meaning::Nothing => Swept::Taken(None),
         }
@@ -2367,9 +2368,8 @@ impl AppState {
     }
 
     fn set_screen(&mut self, mut screen: Screen) {
-        screen.reading_font = screen
-            .reading_font
-            .and_then(|local| self.fonts.resolve(local));
+        self.input.set_pinch_steps(screen.tracks_picture());
+        self.fonts.resolve_screen(&mut screen);
         self.back_offer.answer(1);
         // Background callbacks can repaint the same page while a reader
         // reaches for Back. Only a different screen dismisses its bar.
@@ -4097,6 +4097,38 @@ fn note(state: &Arc<Mutex<AppState>>, line: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// The wallpapers applications have written in the simulator, answered to the
+/// one key a reader answers from the whole of itself, so an application's
+/// wallpaper can be seen in Settings here before it is seen on a reader.
+///
+/// Every application that has run here counts as installed. Only Settings
+/// asks: the key means nothing to the store and no other application uses it.
+fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_protocol::StoreResult> {
+    let kobo_protocol::StoreRequest::Load { key } = request else {
+        return None;
+    };
+    if key != kobo_ui::OfferedWallpaper::KEY {
+        return None;
+    }
+    let state = simulated_state_root("");
+    let now = clock::Time::configured().and_then(|time| time.now()).ok()?;
+    let now = kobo_ui::SleepMoment {
+        unix: i64::try_from(now.unix_millis / 1_000).ok()?,
+        offset_minutes: now.utc_offset_minutes,
+    };
+    let offers: Vec<_> = kobod::desk::offering(&state)
+        .into_iter()
+        .filter_map(|id| {
+            let label = kobo_ui::OfferedWallpaper::label_from_id(&id);
+            kobod::desk::offered(&state, &id, &label, now)
+        })
+        .collect();
+    Some(kobo_protocol::StoreResult::Loaded {
+        key: key.clone(),
+        value: Some(kobo_ui::OfferedWallpaper::encode_all(&offers)),
+    })
+}
+
 fn answer_store(
     writer: &Arc<AppWriter>,
     request_id: u32,
@@ -4110,9 +4142,11 @@ fn answer_store(
     // other's request tags.
     let fault = scenario_refuses_store(current_scenario(state), request)
         .then_some(kobo_policy::WriteFault::NoRoom);
-    let result = shelf
-        .handle_with_write_fault(request, fault)
-        .unwrap_or_else(|| store.handle_with_write_fault(request, fault));
+    let result = offered_wallpapers(request).unwrap_or_else(|| {
+        shelf
+            .handle_with_write_fault(request, fault)
+            .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
+    });
     let outcome = match &result {
         kobo_protocol::StoreResult::Denied(error) => format!("denied {error:?}"),
         _ => "answered".to_owned(),
@@ -5011,9 +5045,9 @@ fn simulated_app_request(
         ));
     }
 
-    // Deleting an article is the one library write, and Books the one
-    // application the runtime lets make it.
-    if matches!(request, DeviceRequest::RemoveArticle { .. }) && caller != "books" {
+    // Deleting a book or an article is the one library write, and Books the
+    // one application the runtime lets make it.
+    if matches!(request, DeviceRequest::RemoveDocument { .. }) && caller != "books" {
         return Ok(Some(DeviceResult::Denied(DenyReason::NotDeclared)));
     }
     let authorized = match request {

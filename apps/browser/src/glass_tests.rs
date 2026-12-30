@@ -200,6 +200,252 @@ fn a_field_on_a_painted_page_opens_the_keyboard_with_what_it_says() {
     glass(&reader);
 }
 
+// Exercise the published tap rectangles and the same letter keys as the
+// reader. Assigning the parsed form value would bypass the painted page.
+fn finger(reader: &mut Reader, name: &str) {
+    let screen = reader.screen.as_ref().expect("a displayed page");
+    let metrics = reader.runner.context().metrics();
+    let layout = screen.layout_with(&metrics, &page_mode::drawn_around(screen));
+    let action = action_id(name);
+    let rect = layout
+        .rect_of_action(action)
+        .unwrap_or_else(|| panic!("no target for {name}"));
+    let (x, y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+    assert!(
+        (0..metrics.width).contains(&x) && (0..metrics.height).contains(&y),
+        "{name}"
+    );
+    let hit = layout.hit_test(x, y).expect("a finger hits a control");
+    assert_eq!(hit, action, "{name}");
+    let commands = reader.runner.action(hit);
+    reader.serve(commands);
+}
+
+fn type_query(reader: &mut Reader) -> u32 {
+    let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+    let node = page.by_id("query").expect("a query control");
+    assert_eq!(glass(reader).finger_on(node), Some(node));
+    finger(reader, &format!("glass-{node}"));
+    reader.wait();
+    for key in ["kb.r0c2", "kb.space", "kb.r0c7", "kb.r2c5", "kb.r1c7"] {
+        finger(reader, key);
+    }
+    let app = reader.runner.app();
+    let filling = app.filling.as_ref().expect("keyboard on the painted page");
+    assert_eq!(filling.control.node, node);
+    assert_eq!(filling.seen(), "e ink");
+    assert!(!app.form_entry.is_open());
+    node
+}
+
+#[test]
+fn painted_search_mirrors_keystrokes_without_repainting_or_sending_a_draft() {
+    let page = "<!doctype html><form action=/search><textarea id=query rows=1 name=q
+        placeholder='Search the web' style='width:220px;height:36px'></textarea>
+        <button>Search</button></form>
+        <script>query.oninput = () => document.body.style.background='rgb(1, 2, 3)'</script>";
+    let mut reader = painted(&[(HOME, page)]);
+    let node = target(&reader, TargetKind::Entry).node;
+    finger(&mut reader, &format!("glass-{node}"));
+    reader.wait();
+    let key = |reader: &mut Reader, name: &str| {
+        let commands = reader.runner.action(action_id(name));
+        let pixels = commands
+            .iter()
+            .find_map(|command| match command {
+                kobo_sdk::Command::PutPicture { handle, pixels, .. }
+                    if *handle == page_mode::HANDLE =>
+                {
+                    Some(pixels.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no page preview for {name}"));
+        reader.serve(commands);
+        pixels
+    };
+    // A full raster would time out. The same pixels must return after
+    // reversing an edit, including the caret and erased text.
+    let glass = reader.runner.app_mut().glass.as_mut().unwrap();
+    let patience = std::mem::replace(&mut glass.patience, std::time::Duration::ZERO);
+    let k = key(&mut reader, "kb.r1c7");
+    let commands = reader.runner.action(action_id("kb.end"));
+    assert!(!commands
+        .iter()
+        .any(|c| matches!(c, kobo_sdk::Command::PutPicture { .. })));
+    reader.serve(commands);
+    let ko = key(&mut reader, "kb.r0c8");
+    assert!(k != ko);
+    assert!(key(&mut reader, "kb.left") != ko);
+    assert!(key(&mut reader, "kb.right") == ko);
+    assert!(key(&mut reader, "kb.backspace") == k);
+    assert!(key(&mut reader, "fill-clear") != k);
+    assert!(key(&mut reader, "kb.r1c7") == k);
+    assert!(key(&mut reader, "kb.r0c8") == ko);
+    let app = reader.runner.app_mut();
+    app.glass.as_mut().unwrap().patience = patience;
+    assert_eq!(app.filling.as_ref().unwrap().seen(), "ko");
+    assert_eq!(
+        app.scripted.as_mut().unwrap().control(node).unwrap().value,
+        ""
+    );
+    assert_eq!(reader.asked, [HOME]);
+    // Inspect the first frame of Done, before a timer or fetch can finish.
+    let commands = reader.runner.action(action_id("fill-close"));
+    let app = reader.runner.app_mut();
+    assert_eq!(
+        app.scripted.as_mut().unwrap().control(node).unwrap().value,
+        "ko"
+    );
+    assert_eq!(app.glass.as_ref().unwrap().scene().ground.0, [1, 2, 3, 255]);
+    reader.serve(commands);
+    assert_eq!(reader.asked, [HOME]);
+}
+
+#[test]
+fn switching_painted_fields_commits_the_first_and_cancels_only_the_second() {
+    let mut reader = painted(&[(
+        HOME,
+        "<form>
+        <input id=first name=first style='display:block;height:38px'>
+        <input id=second name=second style='display:block;height:38px' value=original>
+        </form>",
+    )]);
+    let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+    let first = page.by_id("first").unwrap();
+    let second = page.by_id("second").unwrap();
+    finger(&mut reader, &format!("glass-{first}"));
+    finger(&mut reader, "kb.r0c0");
+    finger(&mut reader, &format!("glass-{second}"));
+    let app = reader.runner.app_mut();
+    assert_eq!(app.filling.as_ref().unwrap().seen(), "original");
+    assert_eq!(
+        app.scripted.as_mut().unwrap().control(first).unwrap().value,
+        "q"
+    );
+    finger(&mut reader, "fill-clear");
+    finger(&mut reader, "kb.r0c1");
+    finger(&mut reader, "fill-cancel");
+    reader.wait();
+    finger(&mut reader, &format!("glass-{second}"));
+    assert_eq!(
+        reader.runner.app().filling.as_ref().unwrap().seen(),
+        "original"
+    );
+    assert_eq!(reader.asked, [HOME]);
+}
+
+#[test]
+fn painted_search_submits_the_query_hidden_fields_and_first_button_once() {
+    const BING: &str = "https://www.bing.com/";
+    const RESULT: &str = "https://www.bing.com/search?q=e+ink&form=QBLH&go=one";
+    // Local responses for common search box markup, never a live request.
+    for field in [
+        "<input id=query type=search name=q>",
+        "<textarea id=query name=q rows=1></textarea>",
+    ] {
+        let body = format!(
+            "<!doctype html><form method=get action=/search>{field}
+             <input type=hidden name=form value=QBLH>
+             <button name=go value=one>Search</button>
+             <button name=go value=two>Other</button></form>"
+        );
+        let mut reader = Reader::new(&[(BING, &body), (RESULT, "<p>Results for e ink</p>")]);
+        reader.runner.app_mut().plain = false;
+        reader.open(BING);
+        type_query(&mut reader);
+        assert_eq!(reader.asked, [BING]);
+        finger(&mut reader, "kb.enter");
+        reader.wait();
+        assert_eq!(reader.asked, [BING, RESULT], "{field}");
+        assert!(reader.text().contains("Results for e ink"));
+    }
+}
+
+#[test]
+fn tapping_the_search_button_above_the_keys_sends_the_current_edit() {
+    const FOUND: &str = "https://example.com/search?q=e+ink";
+    let mut reader = painted(&[
+        (
+            HOME,
+            "<form role=search action=/search><textarea id=query name=q rows=1></textarea>
+                <button id=go>Search</button></form>",
+        ),
+        (FOUND, "<p>Found it</p>"),
+    ]);
+    type_query(&mut reader);
+    let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+    let button = page.by_id("go").expect("a submit button");
+    finger(&mut reader, &format!("glass-{button}"));
+    reader.wait();
+    assert_eq!(reader.asked, [HOME, FOUND]);
+    assert!(reader.text().contains("Found it"));
+}
+
+#[test]
+fn a_painted_search_can_cancel_enter_or_submit_without_a_second_request() {
+    for event in ["keydown", "submit"] {
+        let body = format!(
+            "<!doctype html><form action=/find>
+             <textarea id=query role=searchbox name=term></textarea>
+             <button>Search</button></form><p id=result>Waiting</p>
+             <script>document.querySelector('form').addEventListener('{event}', e => {{
+               if (e.type === 'keydown' && e.key !== 'Enter') return;
+               e.preventDefault();
+               document.getElementById('result').textContent =
+                 e.type + ' cancelled for ' + document.getElementById('query').value;
+             }});</script>"
+        );
+        let mut reader = painted(&[(HOME, &body)]);
+        type_query(&mut reader);
+        finger(&mut reader, "kb.enter");
+        reader.wait();
+        assert_eq!(reader.asked, [HOME], "{event}");
+        let text = reader.text();
+        assert!(
+            text.contains(&format!("{event} cancelled for e ink")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn closing_or_cancelling_a_search_does_not_send_it() {
+    for (key, kept) in [("fill-close", "e ink"), ("fill-cancel", "")] {
+        let mut reader = painted(&[(
+            HOME,
+            "<form action=/search><textarea id=query inputmode=search name=q></textarea>
+             <button>Search</button></form>",
+        )]);
+        let node = type_query(&mut reader);
+        finger(&mut reader, key);
+        reader.wait();
+        assert_eq!(reader.asked, [HOME]);
+        assert_eq!(glass(&reader).finger_on(node), Some(node));
+        let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+        assert_eq!(page.control(node).unwrap().value, kept, "{key}");
+    }
+}
+
+#[test]
+fn done_in_an_ordinary_multiline_field_keeps_the_line_break_without_sending() {
+    // A field name alone does not make a search form.
+    let mut reader = painted(&[(
+        HOME,
+        "<form action=/notes><textarea id=query name=q></textarea>
+         <button>Save notes</button></form>",
+    )]);
+    let node = type_query(&mut reader);
+    finger(&mut reader, "fill-line");
+    finger(&mut reader, "kb.r1c0");
+    finger(&mut reader, "kb.enter");
+    reader.wait();
+    assert_eq!(reader.asked, [HOME]);
+    assert!(reader.runner.app().filling.is_none());
+    let page = reader.runner.app_mut().scripted.as_mut().unwrap();
+    assert_eq!(page.control(node).unwrap().value, "e ink\na");
+}
+
 #[test]
 fn the_reader_can_have_plain_text_instead_and_go_back() {
     let mut reader = painted(&[(HOME, "<h1>Hello</h1>")]);
@@ -482,6 +728,13 @@ fn a_long_page_can_be_read_before_all_of_it_has_been() {
     let rest = reader.serve_until(commands, |app| app.glass.is_some());
     assert!(reader.text().contains("Some words"));
     assert!(!reader.text().contains("The very end"));
+    reader.act("browser-more");
+    reader.act("export-reader");
+    let transfer = reader.runner.app().downloads.transfer.as_ref().unwrap();
+    assert!(
+        matches!(&transfer.phase, downloads::Phase::Failed(why) if why.contains("still loading"))
+    );
+    reader.act("download-done");
     let screens = glass(&reader).screens();
     reader.serve(rest);
     assert!(reader.text().contains("The very end"));

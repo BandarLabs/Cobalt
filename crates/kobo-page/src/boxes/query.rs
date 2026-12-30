@@ -1,16 +1,22 @@
 //! Where things are in what is seen: boxes with everything on the way to the
 //! window counted in, be it scrolled, moved, turned or stuck to an edge.
 
+pub mod typed;
+
 use super::along::Around;
+use super::scroll::Pane;
 use super::{Boxes, Doc};
+use crate::css::cascade::Key;
 use crate::css::matrix::{times, M};
 use crate::layout::{Clip, ElementBox};
-use crate::page::Page;
+use crate::page::{page, Page};
 use crate::rect::Rect;
 use crate::ui::Ui;
 use kobo_dom::{Data, NodeId};
 use kobo_flow::style::{Display, Overflow, Position};
 use kobo_flow::{Id, Kind, PAGE};
+use kobo_js::shape::QuickMap;
+use kobo_js::Vm;
 use std::rc::Rc;
 
 /// A map of the plane, as `matrix()` writes it, and what of it gets smaller as
@@ -20,8 +26,12 @@ pub struct Way([f64; 6], [f64; 3]);
 /// Nothing leans.
 const LEVEL: [f64; 3] = [0.0, 0.0, 1.0];
 impl Way {
-    const HERE: Way = Way([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], LEVEL);
-    fn then_by(self, x: f64, y: f64) -> Way {
+    pub(super) const HERE: Way = Way([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], LEVEL);
+    /// One that nothing leans on, as `matrix()` writes it.
+    pub fn plane(m: [f64; 6]) -> Way {
+        Way(m, LEVEL)
+    }
+    pub(super) fn then_by(self, x: f64, y: f64) -> Way {
         let Way(mut m, by) = self;
         for i in 0..3 {
             m[2 * i] += x * by[i];
@@ -29,7 +39,7 @@ impl Way {
         }
         Way(m, by)
     }
-    fn then(self, o: [f64; 6]) -> Way {
+    pub(super) fn then(self, o: [f64; 6]) -> Way {
         let Way(m, by) = self;
         let mut out = m;
         for i in 0..3 {
@@ -38,6 +48,18 @@ impl Way {
             out[2 * i + 1] = o[1] * x + o[3] * y + o[5] * by[i];
         }
         Way(out, by)
+    }
+    /// This way and then another, which may lean itself.
+    pub(super) fn then_way(self, next: Way) -> Way {
+        let (Way(a, p), Way(b, q)) = (self, next);
+        let mut out = Way::HERE;
+        for i in 0..3 {
+            let (x, y, z) = (a[2 * i], a[2 * i + 1], p[i]);
+            out.0[2 * i] = b[0] * x + b[2] * y + b[4] * z;
+            out.0[2 * i + 1] = b[1] * x + b[3] * y + b[5] * z;
+            out.1[i] = q[0] * x + q[1] * y + q[2] * z;
+        }
+        out
     }
     /// The same as a move in space, and back.
     fn in_space(self) -> M {
@@ -51,7 +73,7 @@ impl Way {
     fn flat(m: &M) -> Way {
         Way([m[0], m[1], m[4], m[5], m[12], m[13]], [m[3], m[7], m[15]])
     }
-    fn put(self, x: f64, y: f64) -> [f64; 3] {
+    pub(super) fn put(self, x: f64, y: f64) -> [f64; 3] {
         let Way(m, by) = self;
         [
             m[0] * x + m[2] * y + m[4],
@@ -97,7 +119,19 @@ impl Way {
         let (x, y) = (x - m[4], y - m[5]);
         Some(((m[3] * x - m[2] * y) / det, (m[0] * y - m[1] * x) / det))
     }
-    fn back_from_afar(self, (x, y): (f64, f64)) -> Option<(f64, f64)> {
+    fn back_from_afar(self, at: (f64, f64)) -> Option<(f64, f64)> {
+        // What is behind the eye is not seen.
+        let at = self.undo(at)?;
+        (self.put(at.0, at.1)[2] > 0.0).then_some(at)
+    }
+    /// Whether a box on this way is only moved, or made larger with all sides
+    /// alike.
+    pub fn is_plain(self) -> bool {
+        let Way([a, b, c, d, ..], by) = self;
+        by == LEVEL && b == 0.0 && c == 0.0 && a == d && a >= 1.0
+    }
+    /// The same wherever the eye is.
+    pub fn undo(self, (x, y): (f64, f64)) -> Option<(f64, f64)> {
         // Every place goes to one times how far it is, so that both of these
         // have to come to nothing.
         let Way(m, by) = self;
@@ -110,9 +144,7 @@ impl Way {
         if det == 0.0 || !det.is_finite() {
             return None;
         }
-        let at = ((d * e - b * f) / det, (a * f - c * e) / det);
-        // What is behind the eye is not seen.
-        (self.put(at.0, at.1)[2] > 0.0).then_some(at)
+        Some(((d * e - b * f) / det, (a * f - c * e) / det))
     }
 }
 /// The corners of a flat shape as they are seen, but for what is behind the
@@ -155,6 +187,8 @@ pub struct Found {
     pub node: NodeId,
     /// One that is not is a drawing, and what is in it may be all the same.
     pub is_touched: bool,
+    /// Which box of the element it is, if it is one that scrolls something.
+    pub part: Option<u8>,
 }
 /// A box as it is without what moves it, and a place in it.
 pub struct Spot {
@@ -194,13 +228,36 @@ fn moved([x, y]: [f64; 2]) -> M {
 fn wide(a: [f32; 2]) -> [f64; 2] {
     a.map(f64::from)
 }
+/// Width and height of a box made before or after what is in an element, with
+/// its edges if it is the `whole` of it, and whether its lines go down. `None`
+/// without a box, or for one that runs along lines and has no size of its own.
+pub fn size_beside(vm: &mut Vm, k: Key, whole: bool) -> Option<([f64; 2], bool)> {
+    let i = (0..super::EXTRAS.len()).find(|&i| super::beside(vm, i) == k.1)?;
+    let p = page(vm);
+    let b = p.part_ref::<Boxes>()?;
+    let id = b.rec(k.0)?.made()[i]?;
+    let d = b.docs.get(&p.dom.node(k.0).doc)?;
+    if d.flow.is_in_lines(id) {
+        return None;
+    }
+    let place = d.flow.place(id);
+    let edges = match whole {
+        true => [0.0; 2],
+        false => {
+            let (b, q) = (place.border, place.padding);
+            [b[1] + b[3] + q[1] + q[3], b[0] + b[2] + q[0] + q[2]]
+        }
+    };
+    let size = [0, 1].map(|i| f64::from((place.size[i] - edges[i]).max(0.0)));
+    Some((size, d.flow.look(id).mode.vertical))
+}
 
 impl Boxes {
     pub(super) fn doc(&self, p: &Page, n: NodeId) -> Option<&Doc> {
         self.docs.get(&p.dom.node(n).doc)
     }
     /// The document of a node and its box.
-    fn find(&self, p: &Page, n: NodeId) -> Option<(&Doc, Id)> {
+    pub(super) fn find(&self, p: &Page, n: NodeId) -> Option<(&Doc, Id)> {
         let id = self.rec(n)?.id?;
         Some((self.doc(p, n)?, id))
     }
@@ -210,15 +267,32 @@ impl Boxes {
         let own = || self.rec(d.owner(id)?)?.dress.as_ref();
         made.or_else(own).map(|x| &**x)
     }
-    /// What an `offset-path` does to a box, about its corner.
+    /// The way that a box in a drawing has from its corner to the room of the
+    /// drawing, which stands for all that its styles would do to it.
+    fn in_drawing(d: &Doc, id: Id) -> Option<M> {
+        match d.foreign.is_empty() {
+            true => None,
+            false => d.foreign.get(&id).copied(),
+        }
+    }
+    /// What an `offset-path` does to a box, about its corner, or the drawing it
+    /// stands in.
     pub(crate) fn along(&self, d: &Doc, id: Id) -> Option<M> {
+        if let Some(m) = Self::in_drawing(d, id) {
+            return Some(m);
+        }
         let turn = self.worn(d, id)?.turn.as_ref()?;
         turn.along(wide(d.flow.place(id).size), || around(d, id))
     }
     /// The part of how a box is turned that stays on the page, about its corner.
     fn flat(&self, d: &Doc, id: Id) -> Option<[f64; 6]> {
-        let turn = self.worn(d, id)?.turn.as_ref()?;
-        let t = turn.matrix(wide(d.flow.place(id).size), || around(d, id));
+        let t = match Self::in_drawing(d, id) {
+            Some(m) => m,
+            None => {
+                let turn = self.worn(d, id)?.turn.as_ref()?;
+                turn.of(d.flow.place(id), || around(d, id))
+            }
+        };
         Some([t[0], t[1], t[4], t[5], t[12], t[13]])
     }
     pub(super) fn turned(&self, d: &Doc, id: Id) -> Option<[f32; 6]> {
@@ -244,7 +318,7 @@ impl Boxes {
     }
     /// The way from the corner of a box to what is seen; `None` stands for
     /// the way from within the page itself.
-    fn way(&self, p: &Page, d: &Doc, doc: NodeId, id: Id, from_within: bool) -> Way {
+    pub(super) fn way(&self, p: &Page, d: &Doc, doc: NodeId, id: Id, from_within: bool) -> Way {
         let (m, fixed) = self.way_to(p, d, doc, id, from_within, PAGE);
         if fixed {
             return m;
@@ -280,7 +354,10 @@ impl Boxes {
             steps += 1;
             let look = d.flow.look(at);
             if look.position == Position::Sticky
-                || look.holds && self.worn(d, at).is_some_and(|x| x.turn.is_some())
+                || super::stick::in_lines_around(&d.flow, at).next().is_some()
+                || look.holds
+                    && (self.worn(d, at).is_some_and(|x| x.turn.is_some())
+                        || Self::in_drawing(d, at).is_some())
             {
                 return None;
             }
@@ -328,9 +405,11 @@ impl Boxes {
             within = true;
             let place = d.flow.place(at);
             if d.flow.look(at).holds {
-                let turn = self.worn(d, at).and_then(|x| x.turn.as_ref());
+                let turn = Self::in_drawing(d, at).or_else(|| {
+                    let turn = self.worn(d, at)?.turn.as_ref()?;
+                    Some(turn.of(place, || around(d, at)))
+                });
                 if let Some(t) = turn {
-                    let t = t.matrix(wide(place.size), || around(d, at));
                     if deep.is_some() || !crate::css::matrix::is_flat(&t) {
                         let own = deep.unwrap_or_else(|| m.in_space());
                         deep = Some(times(&times(&t, &moved(by)), &own));
@@ -348,6 +427,8 @@ impl Boxes {
                 let [x, y] = self.stick(p, d, doc, at);
                 by = [by[0] + x, by[1] + y];
             }
+            let [x, y] = self.moved_in_lines(p, d, doc, at);
+            by = [by[0] + x, by[1] + y];
             fixed = position == Position::Fixed;
             match &mut deep {
                 Some(own) => *own = times(&moved(by), own),
@@ -407,7 +488,7 @@ impl Boxes {
             Some(u) => self.rec(u)?.id?,
             None => PAGE,
         };
-        let (from, within, all) = Boxes::parts(d, id);
+        let (from, within, all) = self.parts_seen(p, d, p.dom.node(n).doc, id);
         let (way, _) = self.way_to(p, d, p.dom.node(n).doc, from, within, end);
         let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
         let mut r = joined(&all);
@@ -427,7 +508,7 @@ impl Boxes {
             return Rect::default();
         };
         if d.flow.is_in_lines(id) {
-            let (from, within, all) = Boxes::parts(d, id);
+            let (from, within, all) = self.parts_seen(p, d, doc, id);
             let way = self.way(p, d, doc, from, within);
             let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
             let r = joined(&all);
@@ -444,6 +525,15 @@ impl Boxes {
             PAGE => self.window_scroll(p, doc),
             at => self.scroll_of(d, at),
         })
+    }
+    /// How far a box goes along with the sticky ones along lines that it is in.
+    fn moved_in_lines(&self, p: &Page, d: &Doc, doc: NodeId, id: Id) -> [f64; 2] {
+        let mut sum = [0.0; 2];
+        for i in super::stick::in_lines_around(&d.flow, id) {
+            let [x, y] = self.stick(p, d, doc, i);
+            sum = [sum[0] + x, sum[1] + y];
+        }
+        sum
     }
     /// The same of an element, which is none for most.
     pub(super) fn moved_by_sticking(&self, p: &Page, n: NodeId) -> [f64; 2] {
@@ -466,9 +556,31 @@ impl Boxes {
         let [x, y] = self.stick(p, d, doc, id);
         [y > 0.0, x < 0.0, y < 0.0, x > 0.0]
     }
+    /// The rectangles of a box where it is seen in what holds it: one that goes
+    /// along lines may be moved there.
+    pub(super) fn parts_seen(
+        &self,
+        p: &Page,
+        d: &Doc,
+        doc: NodeId,
+        id: Id,
+    ) -> (Id, bool, Vec<[f64; 4]>) {
+        let (from, within, mut all) = Boxes::parts(d, id);
+        if d.flow.is_in_lines(id) {
+            let mut by = self.moved_in_lines(p, d, doc, id);
+            if d.flow.look(id).position == Position::Sticky {
+                let [x, y] = self.stick(p, d, doc, id);
+                by = [by[0] + x, by[1] + y];
+            }
+            for r in &mut all {
+                (r[0], r[1]) = (r[0] + by[0], r[1] + by[1]);
+            }
+        }
+        (from, within, all)
+    }
     /// The rectangles of a box, before they are taken to the window: one for
     /// each line it is on.
-    fn parts(d: &Doc, id: Id) -> (Id, bool, Vec<[f64; 4]>) {
+    pub(super) fn parts(d: &Doc, id: Id) -> (Id, bool, Vec<[f64; 4]>) {
         let p = d.flow.place(id);
         if d.flow.is_in_lines(id) {
             let all = d.flow.line_boxes(id).into_iter();
@@ -496,38 +608,234 @@ impl Boxes {
         m[5] += m[1] * x + m[3] * y;
         Some((m, [(w - l - r).max(0.0), (h - t - b).max(0.0)]))
     }
+    /// The same from the first corner of its border box.
+    pub fn border_seen(&self, p: &Page, n: NodeId) -> Option<([f64; 6], [f64; 2])> {
+        let (d, id) = self.find(p, n)?;
+        let doc = p.dom.node(n).doc;
+        let (from, within, all) = self.parts_seen(p, d, doc, id);
+        let all: Vec<Rect> = all.into_iter().map(|r| Way::HERE.rect(r)).collect();
+        let r = joined(&all);
+        let way = self.way(p, d, doc, from, within);
+        let mut m = way.0;
+        if way.1 != LEVEL {
+            // As it is at its middle.
+            let at = [r.x + r.width / 2.0, r.y + r.height / 2.0];
+            m = crate::scene::depth::flat(&way.in_space(), at).map(f64::from);
+        }
+        m[4] += m[0] * r.x + m[2] * r.y;
+        m[5] += m[1] * r.x + m[3] * r.y;
+        Some((m, [r.width, r.height]))
+    }
+    /// Map a client position back into the target's padding box. Undo the
+    /// ancestor transforms and scrolls before subtracting the border.
+    pub fn event_offset(&self, p: &Page, n: NodeId, point: (f64, f64)) -> Option<(f64, f64)> {
+        let (d, id) = self.find(p, n)?;
+        let doc = p.dom.node(n).doc;
+        if d.flow.is_in_lines(id) {
+            let (from, within, all) = self.parts_seen(p, d, doc, id);
+            let [left, top, ..] = *all.first()?;
+            let (x, y) = self.way(p, d, doc, from, within).back(point)?;
+            return Some((x - left, y - top));
+        }
+        let (x, y) = self.way(p, d, doc, id, false).back(point)?;
+        let [left, top, ..] = Boxes::inner(d, id).0;
+        Some((x - left, y - top))
+    }
     /// The boxes of an element as they are seen, one for each line.
     pub fn rects(&self, p: &Page, n: NodeId) -> Vec<Rect> {
         let Some((d, id)) = self.find(p, n) else {
-            return Vec::new();
+            return self.row_of_list(p, n).into_iter().collect();
         };
-        let (from, within, all) = Boxes::parts(d, id);
-        let way = self.way(p, d, p.dom.node(n).doc, from, within);
+        let doc = p.dom.node(n).doc;
+        if let Some(all) = self.split(p, d, doc, id) {
+            return all.into_iter().map(|(way, r)| way.rect(r)).collect();
+        }
+        let (from, within, all) = self.parts_seen(p, d, doc, id);
+        let way = self.way(p, d, doc, from, within);
         all.into_iter().map(|r| way.rect(r)).collect()
+    }
+    /// The pieces of a box that goes on in other columns, each with the way
+    /// from where it is measured to what is seen. `None` for one in one piece.
+    pub(super) fn split(
+        &self,
+        p: &Page,
+        d: &Doc,
+        doc: NodeId,
+        id: Id,
+    ) -> Option<Vec<(Way, [f64; 4])>> {
+        d.flow.column_owner(id)?;
+        let all = d.flow.column_pieces(id);
+        if all.is_empty() {
+            return None;
+        }
+        let (place, look) = (d.flow.place(id), d.flow.look(id));
+        let (axis, size) = (look.mode.block(), place.size);
+        let turn = self.worn(d, id).and_then(|x| x.turn.clone()).filter(|_| {
+            look.holds
+                && place.holder != PAGE
+                && !matches!(look.position, Position::Fixed | Position::Sticky)
+        });
+        // One that is turned has a separate origin in each piece. The gap
+        // between them is outside of what turns it.
+        let way = match turn.is_some() {
+            true => self.way(p, d, doc, place.holder, true),
+            false => self.way(p, d, doc, id, false),
+        };
+        let piece = |[dx, dy, extent]: [f32; 3]| {
+            let mut piece = [dx, dy, size[0], size[1]];
+            piece[2 + axis] = extent;
+            let Some(turn) = turn.as_ref() else {
+                return (way, piece.map(f64::from));
+            };
+            let [w, h] = wide([piece[2], piece[3]]);
+            let mut of = place.clone();
+            of.size = [piece[2], piece[3]];
+            let t = turn.of(&of, || around(d, id));
+            let [x, y] = wide([place.at[0] + dx, place.at[1] + dy]);
+            let own = Way::HERE
+                .then([t[0], t[1], t[4], t[5], t[12], t[13]])
+                .then_by(x, y);
+            (own.then_way(way), [0.0, 0.0, w, h])
+        };
+        Some(all.into_iter().map(piece).collect())
+    }
+    /// Where an option is, or a group of them, in a list that the program draws.
+    fn row_of_list(&self, p: &Page, n: NodeId) -> Option<Rect> {
+        let (select, [top, end]) = crate::listed::place(p, n)?;
+        let (d, id) = self.find(p, select)?;
+        let [x, y, w, _] = Boxes::inner(d, id).0;
+        let way = self.way(p, d, p.dom.node(n).doc, id, false);
+        let y = y + f64::from(top - self.scrolled_by(select)[1]);
+        Some(way.rect([x, y, w, f64::from(end - top)]))
     }
     /// The box around them all.
     pub fn border(&self, p: &Page, n: NodeId) -> Option<Rect> {
-        self.find(p, n)?;
+        if self.find(p, n).is_none() {
+            return self.row_of_list(p, n);
+        }
         let all = self.rects(p, n);
         Some(joined(&all))
+    }
+    /// The same with all that is seen of what is in it, as far as it reaches out
+    /// to the right and down.
+    pub(crate) fn extent(&self, p: &Page, n: NodeId) -> Option<Rect> {
+        let r = self.border(p, n)?;
+        let (d, id) = self.find(p, n)?;
+        let shows = |i: usize| d.flow.look(id).overflow[i] == Overflow::Visible;
+        if d.flow.is_in_lines(id) || !(shows(0) && shows(1)) {
+            return Some(r);
+        }
+        let all = d.flow.reach(id, &|i| self.turned(d, i)).map(f64::from);
+        let way = self.way(p, d, p.dom.node(n).doc, id, false);
+        let [x, y] = [all[0].min(0.0), all[1].min(0.0)];
+        let whole = way.rect([x, y, all[2] - x, all[3] - y]);
+        Some(joined(&[r, whole]))
+    }
+    /// The panes that are scrolled just now, those in others first. The window of
+    /// the page itself is none of them.
+    pub(crate) fn scrolled_panes(&self, p: &Page) -> Vec<Pane> {
+        let deep = |n: NodeId| p.dom.ancestors(n).count();
+        let is_there = |n: &&NodeId| p.dom.node(**n).connected && self.has_box(**n);
+        let mut all: Vec<NodeId> = self.scrolls.keys().filter(is_there).copied().collect();
+        all.sort_by_cached_key(|&n| (std::cmp::Reverse(deep(n)), n));
+        let pane = |n: NodeId| {
+            let doc = p.dom.node(n).doc;
+            match p.dom.document_element(doc) == Some(n) {
+                true => Pane::Window(doc),
+                false => Pane::Element(n),
+            }
+        };
+        all.into_iter().map(pane).collect()
     }
     /// The same for any box of a document.
     pub(super) fn border_of(&self, p: &Page, doc: NodeId, id: Id) -> Option<Rect> {
         let d = self.docs.get(&doc)?;
-        let (from, within, all) = Boxes::parts(d, id);
+        let (from, within, all) = self.parts_seen(p, d, doc, id);
         let way = self.way(p, d, doc, from, within);
         let all: Vec<Rect> = all.into_iter().map(|r| way.rect(r)).collect();
         Some(joined(&all))
     }
+    /// In the same fragmented flow the target is laid out before slicing.
+    /// Outside it the anchor covers the union of its physical fragments.
+    pub(super) fn anchor_border(&self, p: &Page, n: NodeId, holder: Id) -> Option<Rect> {
+        let (d, id) = self.find(p, n)?;
+        if let Some(owner) = d.flow.column_owner(id) {
+            if holder == PAGE || d.flow.column_owner(holder) != Some(owner) {
+                let doc = p.dom.node(n).doc;
+                if let Some(all) = self.split(p, d, doc, id) {
+                    let all: Vec<Rect> = all.into_iter().map(|(way, r)| way.rect(r)).collect();
+                    return Some(joined(&all));
+                }
+            }
+        }
+        self.border_of(p, p.dom.node(n).doc, id)
+    }
+    /// Where a box is seen that was made for an element: the one before what is
+    /// in it, the one after, or the mark of an item of a list.
+    pub fn made_border(&self, p: &Page, n: NodeId, i: usize) -> Option<Rect> {
+        let id = (*self.rec(n)?.made().get(i)?)?;
+        self.border_of(p, p.dom.node(n).doc, id)
+    }
+    /// Where the first corner of an element was laid out on the page, whatever
+    /// has been scrolled, turned or stuck to a side since.
+    pub fn laid(&self, p: &Page, n: NodeId) -> Option<[f64; 2]> {
+        let (d, id) = self.find(p, n)?;
+        let mut sum = [0.0; 2];
+        let mut at = id;
+        let mut steps = 0;
+        while at != PAGE && steps < 100_000 {
+            steps += 1;
+            let place = d.flow.place(at);
+            let [x, y] = wide(place.at);
+            sum = [sum[0] + x, sum[1] + y];
+            at = place.holder;
+        }
+        Some(sum)
+    }
+    /// A number that is another one once anything has been laid out anew or
+    /// scrolled.
+    pub fn stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.seen.hash(&mut h);
+        // They are in no order, so that each counts by itself.
+        let one = |(n, (x, y)): (&NodeId, &(f64, f64))| {
+            let mut h = std::hash::DefaultHasher::new();
+            (n, x.to_bits(), y.to_bits()).hash(&mut h);
+            h.finish()
+        };
+        let all = self.scrolls.iter().map(one);
+        all.fold(h.finish(), u64::wrapping_add)
+    }
+    /// How wide the border and the padding of an element are, each from the
+    /// upper side on.
+    pub fn edges(&self, p: &Page, n: NodeId) -> Option<[[f64; 4]; 2]> {
+        let (d, id) = self.find(p, n)?;
+        let place = d.flow.place(id);
+        Some([place.border.map(f64::from), place.padding.map(f64::from)])
+    }
     pub fn has_box(&self, n: NodeId) -> bool {
         self.rec(n).is_some_and(|r| r.id.is_some())
+    }
+    /// Whether an element has no box, but what is in it does.
+    pub fn is_open(&self, n: NodeId) -> bool {
+        self.dress(n)
+            .is_some_and(|d| d.shows == super::look::Shows::Contents)
     }
     pub fn dress(&self, n: NodeId) -> Option<&super::Dress> {
         self.rec(n)?.dress.as_deref()
     }
+    /// The body of a page, where that takes over what its styles say. It does
+    /// not if the body, or the outermost element, is kept apart in any way.
+    pub fn giving_body(&self, p: &Page, doc: NodeId) -> Option<NodeId> {
+        let is_kept = |n: NodeId| self.dress(n).is_some_and(|d| d.contained);
+        let body = p.dom.body(doc)?;
+        let root = p.dom.document_element(doc)?;
+        (!is_kept(body) && !is_kept(root)).then_some(body)
+    }
     /// Its padding box, from the corner of its border box, and the size of
     /// its border box.
-    fn inner(d: &Doc, id: Id) -> ([f64; 4], [f64; 2]) {
+    pub(super) fn inner(d: &Doc, id: Id) -> ([f64; 4], [f64; 2]) {
         let p = d.flow.place(id);
         let [w, h] = wide(p.size);
         let look = d.flow.look(id);
@@ -548,7 +856,7 @@ impl Boxes {
         Some([(w - l - r).max(0.0), (h - t - b).max(0.0)])
     }
     /// The element whose box another box is laid out in.
-    fn holder(d: &Doc, id: Id) -> Option<NodeId> {
+    pub(super) fn holder(d: &Doc, id: Id) -> Option<NodeId> {
         let mut at = d.flow.place(id).holder;
         let mut steps = 0;
         while at != PAGE && steps < 100_000 {
@@ -600,7 +908,12 @@ impl Boxes {
         let i = ["-top", "-right", "-bottom", "-left"]
             .iter()
             .position(is_side)?;
-        Some((f64::from(all[i]) * 64.0).round() / 64.0)
+        // One that `margin-trim` took away is still what the style asks for.
+        let own = name
+            .starts_with("margin")
+            .then(|| d.flow.trimmed_margin(id, i));
+        let edge = own.flatten().unwrap_or(all[i]);
+        Some((f64::from(edge) * 64.0).round() / 64.0)
     }
     /// How far the margins of an element are from the sides of the box it is
     /// placed in, as top, right, bottom and left, and how large that is: with
@@ -611,8 +924,36 @@ impl Boxes {
     }
     pub(super) fn insets_of(&self, d: &Doc, id: Id) -> Option<([f64; 4], [f64; 2])> {
         let place = d.flow.place(id);
-        let is_out = d.flow.look(id).is_out();
+        let look = d.flow.look(id);
+        let is_out = look.is_out();
+        if look.position == Position::Sticky {
+            // It stays within what scrolls and not within what is around it.
+            if let Some(hold) = self.held(d, id) {
+                return Some(([0.0; 4], hold.room()));
+            }
+        }
+        let by = d.flow.holder(id);
         let ([x, y, w, h], pad) = match place.holder {
+            // The box around all pieces of an element in lines.
+            up if is_out && by != up && by != PAGE && d.flow.is_in_lines(by) => {
+                let all = d.flow.line_boxes(by);
+                let first = *all.first()?;
+                let [l, t, r, b] = all.iter().fold(
+                    [first[0], first[1], first[0] + first[2], first[1] + first[3]],
+                    |a, x| {
+                        [
+                            a[0].min(x[0]),
+                            a[1].min(x[1]),
+                            a[2].max(x[0] + x[2]),
+                            a[3].max(x[1] + x[3]),
+                        ]
+                    },
+                );
+                let [top, right, bottom, left] = d.flow.place(by).border;
+                let size = [r - l - left - right, b - t - top - bottom].map(|s| s.max(0.0));
+                let [x, y, w, h] = [l + left, t + top, size[0], size[1]].map(f64::from);
+                ([x, y, w, h], [0.0; 4])
+            }
             PAGE => {
                 let [w, h] = wide(d.flow.view());
                 ([0.0, 0.0, w, h], [0.0; 4])
@@ -624,6 +965,11 @@ impl Boxes {
             let [t, r, b, l] = pad.map(f64::from);
             return Some(([0.0; 4], [(w - l - r).max(0.0), (h - t - b).max(0.0)]));
         }
+        // In a grid it goes by the area that its style names.
+        let [x, y, w, h] = match d.flow.area_of(id, by).map(|a| a.map(f64::from)) {
+            Some([left, top, wide, high]) => [x + left, y + top, wide, high],
+            None => [x, y, w, h],
+        };
         let ([left, top], [wide, high]) = (wide(place.at), wide(place.size));
         let [t, r, b, l] = place.margin.map(f64::from);
         let (left, top) = (left - x - l, top - y - t);
@@ -664,6 +1010,19 @@ impl Boxes {
             false => Some(out.join(" ")),
         }
     }
+    /// Where an item begins and ends in the grid or flexible box around it, along
+    /// its lines and across them, and the tracks that it begins in.
+    pub fn item_in(
+        &self,
+        p: &Page,
+        n: NodeId,
+        holder: NodeId,
+    ) -> Option<([[f32; 2]; 2], [usize; 2])> {
+        let (d, id) = self.find(p, n)?;
+        let (_, around) = self.find(p, holder)?;
+        let span = d.flow.span_in(id, around)?;
+        Some((span, d.flow.track_at(around, [span[0][0], span[1][0]])))
+    }
     /// What an element cuts off, and the element whose box it is laid out in.
     pub fn around(&self, p: &Page, n: NodeId) -> Option<(Option<Clip>, Option<NodeId>)> {
         let (d, id) = self.find(p, n)?;
@@ -694,7 +1053,7 @@ impl Boxes {
                 scrolls: false,
             })
         } else {
-            let mut r = [x, y, w, h];
+            let mut r = self.shows(d, id);
             // An axis that is not cut off goes on as far as one likes.
             for i in 0..2 {
                 if look.overflow[i] == Overflow::Visible {
@@ -730,13 +1089,29 @@ impl Boxes {
         }
         Boxes::inner(d, id).0
     }
-    /// Width and height of what `client` tells. A table never scrolls, and all
+    /// The same as scripts are told it. A field of one line shows its text only
+    /// between its paddings, so that these are no part of what is seen of it.
+    pub fn client_told(&self, p: &Page, n: NodeId) -> [f64; 4] {
+        let mut out = self.client(p, n);
+        if !crate::field::is_field(p, n) || crate::field::is_area(p, n) {
+            return out;
+        }
+        if let Some((d, id)) = self.find(p, n) {
+            let [t, r, b, l] = d.flow.place(id).padding.map(f64::from);
+            let along = d.flow.look(id).mode.line();
+            let (from, to) = [(l, r), (t, b)][along];
+            out[along] += from;
+            out[along + 2] = (out[along + 2] - from - to).max(0.0);
+        }
+        out
+    }
+    /// Width and height of what `client_told` tells. A table never scrolls, and all
     /// of it counts, its border and its captions as well.
     pub fn client_size(&self, p: &Page, n: NodeId) -> [f64; 2] {
         match self.find(p, n) {
             Some((d, id)) if d.flow.look(id).display.is_table() => Boxes::inner(d, id).1,
             _ => {
-                let [_, _, w, h] = self.client(p, n);
+                let [_, _, w, h] = self.client_told(p, n);
                 [w, h]
             }
         }
@@ -778,6 +1153,10 @@ impl Boxes {
             false => [0.0, (r[i + 2] - from).max(size)],
         };
         let ([left, right], [top, bottom]) = (side(0, x, w), side(1, y, h));
+        let bottom = match crate::choice::is_select(&p.dom, n) {
+            true => bottom.max(f64::from(crate::listed::height(p, n))),
+            false => bottom,
+        };
         [left, top, right, bottom]
     }
 
@@ -815,38 +1194,114 @@ impl Boxes {
 
     /// Where a text between two places in it is shown, line by line.
     pub fn text_rects(&self, p: &Page, n: NodeId, from: u32, to: u32) -> Vec<Rect> {
-        let Some((d, id)) = self.find(p, n) else {
+        let Some((way, all)) = self.text_parts(p, n, from, to) else {
             return Vec::new();
         };
+        all.into_iter().map(|r| way.rect(r)).collect()
+    }
+    /// The same before it is taken to the window, and the way there.
+    pub(super) fn text_parts(
+        &self,
+        p: &Page,
+        n: NodeId,
+        from: u32,
+        to: u32,
+    ) -> Option<(Way, Vec<[f64; 4]>)> {
+        let (d, id) = self.find(p, n)?;
         let Data::Text(t) = &p.dom.node(n).data else {
-            return Vec::new();
+            return None;
         };
-        // Scripts count in units of 16 bits.
+        // Scripts count in units of 16 bits. A place in the middle of a letter
+        // has all of that letter in the range, whichever end it is.
         let text = t.to_str();
-        let byte = |units: u32| {
+        let byte = |units: u32, is_end: bool| {
             let mut left = units as usize;
             for (i, c) in text.char_indices() {
-                if left == 0 {
+                if left == 0 || !is_end && left < c.len_utf16() {
                     return i as u32;
                 }
                 left = left.saturating_sub(c.len_utf16());
             }
             text.len() as u32
         };
-        let all = d.flow.text_boxes(id, byte(from), byte(to));
+        let all = d
+            .flow
+            .text_boxes(id, byte(from, from == to), byte(to, true));
         let holder = d.flow.place(id).holder;
         let way = self.way(p, d, p.dom.node(n).doc, holder, true);
         let all = all.iter().map(|f| {
             let ([x, y], [w, h]) = (wide(f.at), wide(f.size));
-            way.rect([x, y, w, h])
+            [x, y, w, h]
         });
-        all.collect()
+        Some((way, all.collect()))
     }
 
     /// The elements of a document that are drawn at a place in view, the
     /// topmost first. Few boxes are round or have a clip path, so those are
-    /// for the one who asks.
-    pub fn at(&self, p: &Page, doc: NodeId, point: (f64, f64)) -> Vec<Found> {
+    /// for the one who asks. With `texts`, an element is also told for the text
+    /// in it, which can lie over what its box is under.
+    pub fn at(&self, p: &Page, doc: NodeId, point: (f64, f64), texts: bool) -> Vec<Found> {
+        self.lying(p, doc, point, None, texts)
+    }
+    /// All that is drawn somewhere in an area of what is in view, whether it can
+    /// be touched or not, the topmost first. Texts are told apart from the
+    /// elements they are in, since they lie over them. `beyond` holds what some
+    /// elements draw beside their boxes.
+    pub fn over(
+        &self,
+        p: &Page,
+        doc: NodeId,
+        area: &Rect,
+        beyond: &QuickMap<NodeId, Vec<Rect>>,
+    ) -> Vec<NodeId> {
+        let middle = (area.x + area.width / 2.0, area.y + area.height / 2.0);
+        let all = self.lying(p, doc, middle, Some((area, beyond)), true);
+        all.into_iter().map(|f| f.node).collect()
+    }
+    /// Whether some of a box is seen in an area.
+    fn is_seen_in(&self, p: &Page, d: &Doc, doc: NodeId, id: Id, area: &Rect) -> bool {
+        let Some(area) = self.shown_part(p, d, doc, id, area) else {
+            return false;
+        };
+        match self.split(p, d, doc, id) {
+            Some(all) => all.iter().any(|(way, r)| overlaps(&way.rect(*r), &area)),
+            None => {
+                let (from, inside, parts) = self.parts_seen(p, d, doc, id);
+                let way = self.way(p, d, doc, from, inside);
+                parts.iter().any(|r| overlaps(&way.rect(*r), &area))
+            }
+        }
+    }
+    /// What is left of an area by all that cuts a box off.
+    fn shown_part(&self, p: &Page, d: &Doc, doc: NodeId, id: Id, area: &Rect) -> Option<Rect> {
+        let mut left = *area;
+        let mut at = d.flow.place(id).holder;
+        let mut steps = 0;
+        while at != PAGE && steps < 100_000 {
+            steps += 1;
+            let look = d.flow.look(at);
+            if look.overflow != [Overflow::Visible; 2] {
+                let r = self.way(p, d, doc, at, false).rect(self.shows(d, at));
+                let seen = left.shared(&r)?;
+                if look.overflow[0] != Overflow::Visible {
+                    (left.x, left.width) = (seen.x, seen.width);
+                }
+                if look.overflow[1] != Overflow::Visible {
+                    (left.y, left.height) = (seen.y, seen.height);
+                }
+            }
+            at = d.flow.place(at).holder;
+        }
+        Some(left)
+    }
+    fn lying(
+        &self,
+        p: &Page,
+        doc: NodeId,
+        point: (f64, f64),
+        area: Option<(&Rect, &QuickMap<NodeId, Vec<Rect>>)>,
+        texts: bool,
+    ) -> Vec<Found> {
         let Some(d) = self.docs.get(&doc) else {
             return Vec::new();
         };
@@ -868,11 +1323,43 @@ impl Boxes {
             is_away: bool,
             /// Where the key says how near something is in the space it is in.
             space: Option<usize>,
+            /// The element that a text is in, if it is seen.
+            shown: Option<NodeId>,
         }
         let mut work: Vec<(Id, Rc<Key>, Rc<Key>, i32, Around)> =
             vec![(root, Rc::default(), Rc::default(), 1, Around::default())];
         while let Some((id, within, context, least, mut around)) = work.pop() {
             turn += 1;
+            if self.is_veiled(d, id) {
+                continue;
+            }
+            if matches!(d.flow.kind(id), Kind::Text(_)) {
+                let node = around.shown.filter(|_| !around.is_away);
+                let is_in = || match area {
+                    Some((area, _)) => self.is_seen_in(p, d, doc, id, area),
+                    None => {
+                        let (from, inside, parts) = self.parts_seen(p, d, doc, id);
+                        let at = self.way(p, d, doc, from, inside).back(point);
+                        let holds = |r: &[f64; 4], (x, y): (f64, f64)| {
+                            (r[0]..r[0] + r[2]).contains(&x) && (r[1]..r[1] + r[3]).contains(&y)
+                        };
+                        at.is_some_and(|at| parts.iter().any(|r| holds(r, at)))
+                            && self.is_shown_at(p, d, doc, id, point)
+                    }
+                };
+                if let Some(node) = node.filter(|_| is_in()) {
+                    let mut key = Key::clone(&within);
+                    key.push((least.max(3), turn));
+                    let is_touched = true;
+                    let found_there = Found {
+                        node,
+                        is_touched,
+                        part: None,
+                    };
+                    found.push((key, found_there));
+                }
+                continue;
+            }
             let look = d.flow.look(id);
             // A page often covers itself with a box that is made for a menu,
             // so that a tap beside the menu closes it.
@@ -896,11 +1383,13 @@ impl Boxes {
                 _ if on_top => i32::MAX - (tops.len() - over.unwrap_or(0)) as i32,
                 z if z < 0 => z,
                 z if is_lifted => z.saturating_add(4),
+                // Items are painted one by one with all that is in them.
+                _ if is_item => least.max(3),
                 _ if look.floats() => least.max(2),
                 _ if look.display.is_inline() => 3,
                 _ => least,
             };
-            let least = if is_lifted { 1 } else { rank };
+            let least = if is_lifted || is_item { 1 } else { rank };
             let mut key = Key::clone(if is_lifted { &context } else { &within });
             key.push((rank, turn));
             let shaped = dress.and_then(|x| x.shaped.as_deref());
@@ -940,12 +1429,19 @@ impl Boxes {
             // One that is only placed by hand does not keep others that are
             // placed in it from lying over what is around it.
             let is_whole = apart || stays || level.is_some() || around.space.is_some();
+            // What stands in a drawing lies among its shapes, wherever that is.
+            let is_drawn_in = !d.foreign.is_empty() && matches!(d.flow.kind(id), Kind::Replaced(_));
             let (inner, holds) = match (is_lifted || around.space.is_some(), is_whole) {
+                _ if is_drawn_in => {
+                    let k = Rc::new(key.clone());
+                    (k.clone(), k)
+                }
                 (true, true) => {
                     let k = Rc::new(key.clone());
                     (k.clone(), k)
                 }
                 (true, false) => (Rc::new(key.clone()), context),
+                (false, _) if is_item => (Rc::new(key.clone()), context),
                 (false, _) => (within, context),
             };
             // Rows and what holds them are painted within the cells, and it is
@@ -959,35 +1455,101 @@ impl Boxes {
                     | Display::ColumnGroup
                     | Display::Column
             );
-            let is_seen = dress.is_none_or(|x| x.visible && x.touched);
+            let is_seen = dress.is_none_or(|x| x.visible && (x.touched || area.is_some()));
+            around.shown = match is_seen {
+                true => owner.or(around.shown),
+                false => None,
+            };
             let is_drawing = |n: NodeId| p.dom.local(n).is_some_and(|t| &**t == "svg");
             let is_there = (is_seen || owner.is_some_and(is_drawing)) && !around.is_away;
             if is_there && owner.is_some() && !is_rows {
-                let (from, inside, parts) = Boxes::parts(d, id);
-                let way = self.way(p, d, doc, from, inside);
-                if let Some((x, y)) = way.back(point) {
-                    let is_in = parts
-                        .iter()
-                        .any(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
-                    if is_in && self.is_shown_at(p, d, doc, id, point) {
-                        let one = |node| Found {
-                            node,
-                            is_touched: is_seen,
-                        };
-                        found.extend(owner.map(|n| (key, one(n))));
+                let holds = |r: &[f64; 4], (x, y): (f64, f64)| {
+                    x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+                };
+                let is_in = match (area, self.split(p, d, doc, id)) {
+                    (Some((area, beyond)), _) => {
+                        let more = owner.and_then(|n| beyond.get(&n));
+                        let more = more.filter(|_| is_seen).into_iter().flatten();
+                        self.is_seen_in(p, d, doc, id, area)
+                            || more.into_iter().any(|r| overlaps(r, area))
                     }
+                    (None, Some(all)) => all
+                        .iter()
+                        .any(|(way, r)| way.back(point).is_some_and(|at| holds(r, at))),
+                    (None, None) => {
+                        let (from, inside, parts) = self.parts_seen(p, d, doc, id);
+                        let at = self.way(p, d, doc, from, inside).back(point);
+                        let mark = dress.and_then(|x| beside_item(x, wide(d.flow.place(id).size)));
+                        let mark = mark.filter(|_| !inside);
+                        at.is_some_and(|at| parts.iter().chain(&mark).any(|r| holds(r, at)))
+                    }
+                };
+                if is_in && (area.is_some() || self.is_shown_at(p, d, doc, id, point)) {
+                    let part = d.of(id).map(|o| o.1);
+                    let one = |node| Found {
+                        node,
+                        is_touched: is_seen,
+                        part: part.filter(|i| *i >= super::markers::GROUP),
+                    };
+                    found.extend(owner.map(|n| (key, one(n))));
                 }
             }
-            for &k in d.flow.shown_kids(id).iter().rev() {
-                if !matches!(d.flow.kind(k), Kind::Text(_)) {
+            for &k in d.flow.painted_kids(id).iter().rev() {
+                if d.flow.is_hidden(k) {
+                    continue;
+                }
+                // Words that stand in a slot for want of anything else are in
+                // no box of their own element: a slot has none.
+                let slot = match d.flow.kind(k) {
+                    Kind::Text(_) if p.dom.shadows && is_seen && !around.is_away => d.owner(k),
+                    _ => None,
+                };
+                let slot = slot.and_then(|t| p.dom.parent(t));
+                let slot = slot.filter(|&s| p.dom.is_slot(s));
+                if let Some(slot) = slot.filter(|_| !texts && area.is_none()) {
+                    let (from, inside, parts) = self.parts_seen(p, d, doc, k);
+                    let way = self.way(p, d, doc, from, inside);
+                    let is_in = way.back(point).is_some_and(|(x, y)| {
+                        let holds = |r: &[f64; 4]| {
+                            x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+                        };
+                        parts.iter().any(holds)
+                    });
+                    if is_in && self.is_shown_at(p, d, doc, k, point) {
+                        turn += 1;
+                        let mut key = Key::clone(&inner);
+                        key.push((3, turn));
+                        let found_there = Found {
+                            node: slot,
+                            is_touched: true,
+                            part: None,
+                        };
+                        found.push((key, found_there));
+                    }
+                }
+                if texts || !matches!(d.flow.kind(k), Kind::Text(_)) {
                     let mut around = around;
                     around.space = around.space.filter(|_| keeps_space);
+                    around.shown = slot.or(around.shown);
                     work.push((k, inner.clone(), holds.clone(), least, around));
                 }
             }
         }
         found.sort_by(|a, b| b.0.cmp(&a.0));
         found.into_iter().map(|f| f.1).collect()
+    }
+    /// What the `clip-path` of an element is measured by, and its margins.
+    pub(super) fn cut_box(&self, p: &Page, n: NodeId) -> Option<(Way, Around, [f64; 4])> {
+        let (d, id) = self.find(p, n)?;
+        let place = d.flow.place(id);
+        let own = Around {
+            size: wide(place.size),
+            border: place.border.map(f64::from),
+            padding: place.padding.map(f64::from),
+            at: [0.0; 2],
+        };
+        let way = self.way(p, d, p.dom.node(n).doc, id, false);
+        Some((way, own, place.margin.map(f64::from)))
     }
     /// The place in view as it is in the box of an element.
     pub fn spot(&self, p: &Page, n: NodeId, point: (f64, f64)) -> Option<Spot> {
@@ -1021,13 +1583,33 @@ impl Boxes {
             steps += 1;
             let look = d.flow.look(at);
             if look.overflow != [Overflow::Visible; 2] {
-                let ([x, y, w, h], _) = Boxes::inner(d, at);
+                let [x, y, w, h] = self.shows(d, at);
                 let Some((a, b)) = self.way(p, d, doc, at, false).back(point) else {
                     return false;
                 };
-                let out_x = look.overflow[0] != Overflow::Visible && !(x..x + w).contains(&a);
-                let out_y = look.overflow[1] != Overflow::Visible && !(y..y + h).contains(&b);
-                if out_x || out_y {
+                let is_in = |[x, y, w, h]: [f64; 4]| {
+                    let in_x = look.overflow[0] == Overflow::Visible || (x..x + w).contains(&a);
+                    let in_y = look.overflow[1] == Overflow::Visible || (y..y + h).contains(&b);
+                    in_x && in_y
+                };
+                let pieces = match look.overflow.contains(&Overflow::Clip) {
+                    true => d.flow.column_pieces(at),
+                    false => Vec::new(),
+                };
+                let block = look.mode.block();
+                // Of one that goes over several columns, each piece shows what is
+                // in it.
+                let of_piece = |[dx, dy, extent]: &[f32; 3]| {
+                    let mut r = [x + f64::from(*dx), y + f64::from(*dy), w, h];
+                    r[block] = f64::from([*dx, *dy][block]);
+                    r[block + 2] = f64::from(*extent);
+                    r
+                };
+                let is_shown = match pieces.is_empty() {
+                    true => is_in([x, y, w, h]),
+                    false => pieces.iter().map(of_piece).any(is_in),
+                };
+                if !is_shown {
                     return false;
                 }
             }
@@ -1051,6 +1633,23 @@ impl Boxes {
             matches!(d.flow.kind(id), Kind::Box) && d.flow.look(id).display == Display::Inline
         })
     }
+}
+/// Where the mark of an item is that stands beside its box, as nearly as
+/// anybody can touch it.
+fn beside_item(dress: &super::Dress, [w, h]: [f64; 2]) -> Option<[f64; 4]> {
+    let look = &dress.look;
+    if !dress.item || super::lists::is_inside(dress) || look.mode.vertical {
+        return None;
+    }
+    let em = f64::from(look.style.font.size);
+    let x = if look.mode.reversed { w } else { -1.5 * em };
+    Some([x, 0.0, 1.5 * em, h.min(1.5 * em)])
+}
+/// Whether two have more in common than a side. Places come in steps of 1/64,
+/// and what is less than a few of them is dust.
+fn overlaps(a: &Rect, b: &Rect) -> bool {
+    a.shared(b)
+        .is_some_and(|r| r.width > 0.05 && r.height > 0.05)
 }
 /// The smallest rectangle around all that have a size, or the first of all.
 pub fn joined(all: &[Rect]) -> Rect {

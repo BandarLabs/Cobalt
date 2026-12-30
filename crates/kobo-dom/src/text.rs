@@ -22,13 +22,22 @@ fn loose_key(units: impl Iterator<Item = u16>) -> u64 {
 
 /// The key of the word that starts at or after a place, which is then behind
 /// that word.
-fn next_word_key<T: Copy + Into<u16>>(s: &[T], at: &mut usize) -> Option<u64> {
-    let space = |u: &T| is_space((*u).into());
-    let from = *at + s[*at..].iter().position(|u| !space(u))?;
-    let word = &s[from..];
-    let word = &word[..word.iter().position(space).unwrap_or(word.len())];
-    *at = from + word.len();
-    Some(loose_key(word.iter().map(|u| (*u).into())))
+fn next_word_key<T: Copy + Into<u16>>(
+    s: &[T],
+    at: &mut usize,
+) -> Option<(u64, std::ops::Range<usize>)> {
+    let from = *at + s[*at..].iter().position(|u| !is_space((*u).into()))?;
+    // Hash while looking for the end. Keep the range in the original
+    // units for exact comparisons and step past the separator we found.
+    let mut to = from;
+    let word = s[from..]
+        .iter()
+        .map(|u| (*u).into())
+        .take_while(|&u| !is_space(u))
+        .inspect(|_| to += 1);
+    let key = loose_key(word);
+    *at = to + usize::from(to < s.len());
+    Some((key, from..to))
 }
 
 impl Default for Text {
@@ -105,6 +114,17 @@ impl Text {
         out.push(&self.slice(at + count, self.len()));
         *self = out;
     }
+    /// Only ASCII has the same representation in Latin-1 and UTF-8.
+    pub(crate) fn markup(&self) -> std::borrow::Cow<'_, str> {
+        if let Text::Latin1(bytes) = self {
+            if let Ok(s) = std::str::from_utf8(bytes) {
+                if s.is_ascii() {
+                    return std::borrow::Cow::Borrowed(s);
+                }
+            }
+        }
+        std::borrow::Cow::Owned(self.to_str())
+    }
     /// Half pairs become U+FFFD.
     pub fn to_str(&self) -> String {
         let mut out = String::new();
@@ -137,6 +157,10 @@ impl Text {
     }
     /// The same for each word of it.
     pub fn loose_word_keys(&self) -> impl Iterator<Item = u64> + '_ {
+        self.word_ranges().map(|(key, _)| key)
+    }
+    /// Keep the word at hand when a key also needs an exact comparison.
+    pub fn word_ranges(&self) -> impl Iterator<Item = (u64, std::ops::Range<usize>)> + '_ {
         let mut at = 0;
         std::iter::from_fn(move || match self {
             Text::Latin1(s) => next_word_key(s, &mut at),
@@ -230,6 +254,14 @@ pub fn is_space(u: u16) -> bool {
     matches!(u, 9 | 10 | 12 | 13 | 32)
 }
 
+impl From<std::borrow::Cow<'_, str>> for Text {
+    fn from(value: std::borrow::Cow<'_, str>) -> Self {
+        match value {
+            std::borrow::Cow::Borrowed(s) => Self::from(s),
+            std::borrow::Cow::Owned(s) => Self::from(s),
+        }
+    }
+}
 impl From<&str> for Text {
     fn from(s: &str) -> Text {
         if s.is_ascii() {
@@ -264,6 +296,16 @@ impl fmt::Debug for Text {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn markup_borrows_only_ascii() {
+        use super::Text;
+        assert!(matches!(
+            Text::from("hi").markup(),
+            std::borrow::Cow::Borrowed("hi")
+        ));
+        assert_eq!(Text::Latin1(vec![0xc3, 0xa9]).markup(), "\u{c3}\u{a9}");
+        assert_eq!(Text::Wide(vec![0xd800, 0x5408]).markup(), "�合");
+    }
     use super::*;
 
     #[test]
@@ -283,6 +325,33 @@ mod tests {
         t.splice(1, 1, &Text::new());
         assert_eq!(t, Text::from("éx"));
         assert!(matches!(t, Text::Latin1(_)));
+    }
+
+    #[test]
+    fn word_keys_keep_the_exact_units() {
+        for class in ["", " A\tb\u{a0}c  A ", "α\r\n🚀\x0cfoo"] {
+            let t = Text::from(class);
+            let found: Vec<_> = t
+                .word_ranges()
+                .map(|(key, r)| {
+                    let word = t.slice(r.start, r.end);
+                    assert_eq!(key, word.loose_key());
+                    word
+                })
+                .collect();
+            assert_eq!(found, t.words());
+        }
+    }
+
+    #[test]
+    fn keys_skip_separators_without_losing_the_next_word() {
+        let text = Text::Wide(vec![32, 9, 65, 32, 97, 10, 13, 0xd800, 11, 12]);
+        let a = Text::from("a").loose_key();
+        let last = Text::Wide(vec![0xd800, 11]).loose_key();
+        assert_eq!(
+            text.word_ranges().collect::<Vec<_>>(),
+            [(a, 2..3), (a, 4..5), (last, 7..9)]
+        );
     }
 
     #[test]

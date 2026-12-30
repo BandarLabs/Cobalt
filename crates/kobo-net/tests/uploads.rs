@@ -363,12 +363,12 @@ fn a_page_is_heard_of_while_its_server_still_works_on_the_rest() {
         headers: Vec::new(),
         body: "",
     };
-    let mut heard = Vec::new();
+    let mut received = Vec::new();
     let mut listener = |piece: Piece<'_>| {
         match piece {
             Piece::Head(head) => assert_eq!(head.header("content-type"), Some(&b"text/html"[..])),
             Piece::Body(more) => {
-                heard.extend_from_slice(more);
+                received.extend_from_slice(more);
                 let _ = go_on.send(());
             }
         }
@@ -378,6 +378,6 @@ fn a_page_is_heard_of_while_its_server_still_works_on_the_rest() {
     let exchange = Exchange::from(get);
     let whole = kobo_net::exchange_arriving(&url, exchange, 4096, &never, &mut listener);
     assert_eq!(whole, Ok(None));
-    assert_eq!(heard, b"<h1>Top");
+    assert_eq!(received, b"<h1>Top");
     assert!(server.join().unwrap());
 }

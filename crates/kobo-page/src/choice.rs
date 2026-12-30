@@ -63,9 +63,13 @@ pub fn is_select(dom: &Dom, n: NodeId) -> bool {
     dom.is_html(n, &local_name!("select"))
 }
 /// Elements that end a list of options for everything inside them.
-fn closes(dom: &Dom, n: NodeId) -> bool {
+pub fn closes(dom: &Dom, n: NodeId) -> bool {
     dom.element(n).is_some_and(|e| {
-        e.name.ns == ns!(html) && matches!(&*e.name.local, "datalist" | "hr" | "option" | "select")
+        e.name.ns == ns!(html)
+            && matches!(
+                &*e.name.local,
+                "datalist" | "hr" | "option" | "select" | "selectedcontent"
+            )
     })
 }
 /// The `select` an option is one of.
@@ -127,6 +131,23 @@ pub fn is_disabled(dom: &Dom, option: NodeId) -> bool {
     dom.has_attr(option, &local_name!("disabled"))
         || group_of(dom, option).is_some_and(|g| dom.has_attr(g, &local_name!("disabled")))
 }
+/// What styles take for disabled in an option or a group of them. They are off
+/// together with their control too, as long as they stand in it as they should.
+pub fn is_off(dom: &Dom, n: NodeId) -> bool {
+    let is_group = dom.is_html(n, &local_name!("optgroup"));
+    if dom.has_attr(n, &local_name!("disabled")) || (!is_group && is_disabled(dom, n)) {
+        return true;
+    }
+    let select = match is_group {
+        // A group within another one counts for nothing.
+        true => dom
+            .ancestors(n)
+            .find(|&a| closes(dom, a) || dom.is_html(a, &local_name!("optgroup")))
+            .filter(|&a| is_select(dom, a)),
+        false => select_of(dom, n),
+    };
+    select.is_some_and(|s| crate::forms::is_disabled(dom, s))
+}
 fn is_multiple(dom: &Dom, select: NodeId) -> bool {
     dom.has_attr(select, &local_name!("multiple"))
 }
@@ -142,6 +163,25 @@ fn own(p: &Page, n: NodeId) -> Opt {
         selected: p.dom.has_attr(n, &local_name!("selected")),
         dirty: false,
     })
+}
+/// Which of these options came last, alone or in something that was put into
+/// the `select`. Of those that came at once it is the last in the tree.
+fn last_to_come(dom: &Dom, select: NodeId, came: &[NodeId], options: &[NodeId]) -> Option<NodeId> {
+    if came.is_empty() {
+        return None;
+    }
+    let order: HashMap<NodeId, usize> = came.iter().copied().zip(0..).collect();
+    let when = |&n: &NodeId| {
+        let up = std::iter::once(n).chain(dom.ancestors(n));
+        let up = up.take_while(|&a| a != select);
+        up.filter_map(|a| order.get(&a).copied()).max()
+    };
+    let all = options.iter().filter_map(|n| Some((when(n)?, *n)));
+    all.fold(None, |last: Option<(usize, NodeId)>, x| match last {
+        Some(l) if l.0 > x.0 => Some(l),
+        _ => Some(x),
+    })
+    .map(|x| x.1)
 }
 /// The option a single `select` stands at, worked out anew.
 fn choose(p: &Page, select: NodeId, options: &[NodeId]) -> Option<NodeId> {
@@ -162,7 +202,12 @@ fn choose(p: &Page, select: NodeId, options: &[NodeId]) -> Option<NodeId> {
         .copied()
         .filter(|&n| own(p, n).selected)
         .collect();
-    let newest = if same || selected.len() < 2 {
+    let came = p.dom.arrivals(select);
+    let newest = if selected.len() < 2 {
+        None
+    } else if let Some(n) = last_to_come(&p.dom, select, came, &selected) {
+        Some(n)
+    } else if same {
         None
     } else if menu.is_none() && selected.iter().any(|&n| own(p, n).dirty) {
         // What a script has chosen counts more than what the page says.
@@ -210,6 +255,7 @@ fn settle(p: &mut Page, select: NodeId) -> Rc<Vec<NodeId>> {
         }
         chosen
     };
+    p.dom.forget_arrivals(select);
     let known = Rc::new(options);
     p.part::<Choices>().menus.insert(
         select,
@@ -271,7 +317,7 @@ fn choose_only(p: &mut Page, select: NodeId, option: Option<NodeId>) {
 }
 /// The tree is as it was, but questions about it have new answers.
 fn moved(p: &mut Page, select: NodeId, chosen: Option<NodeId>) {
-    p.dom.version += 1;
+    crate::forms::turned(p);
     let version = p.dom.version;
     if let Some(m) = p.part::<Choices>().menus.get_mut(&select) {
         m.version = version;
@@ -286,7 +332,7 @@ fn set_selected(p: &mut Page, option: NodeId, on: bool) {
     };
     let Some(select) = select_of(&p.dom, option) else {
         p.part::<Choices>().options.insert(option, new);
-        p.dom.version += 1;
+        crate::forms::turned(p);
         return;
     };
     if is_multiple(&p.dom, select) {
@@ -304,7 +350,7 @@ fn set_selected(p: &mut Page, option: NodeId, on: bool) {
 /// Takes a `select` as if it had never been asked about.
 fn start_over(p: &mut Page, select: NodeId) {
     p.part::<Choices>().menus.remove(&select);
-    p.dom.version += 1;
+    crate::forms::turned(p);
     crate::boxes::refilled(p, select);
 }
 /// What a person does to an option: chooses it, or switches it in a list of
@@ -320,6 +366,17 @@ pub fn pick(p: &mut Page, select: NodeId, option: NodeId) -> bool {
     }
     choose_only(p, select, Some(option));
     true
+}
+/// Chooses this one and no other, as a click in a list does. From then on it is
+/// what somebody chose, also when it was chosen before. False when that is so.
+pub fn pick_alone(p: &mut Page, select: NodeId, option: NodeId) -> bool {
+    let before = chosen(p, select);
+    choose_only(p, select, Some(option));
+    before != [option]
+}
+/// Takes back what was chosen in a list, by the person who chose it.
+pub fn unpick(p: &mut Page, select: NodeId) {
+    choose_only(p, select, None);
 }
 pub fn reset(p: &mut Page, select: NodeId) {
     for n in options_of(&p.dom, select) {
@@ -361,7 +418,7 @@ pub fn kind_changed(p: &mut Page, select: NodeId, one_now: bool) {
     if !known && !one_now {
         return;
     }
-    p.dom.version += 1;
+    crate::forms::turned(p);
     if is_multiple(&p.dom, select) {
         return;
     }
@@ -454,13 +511,16 @@ pub fn option_value(vm: &mut Vm, n: NodeId) -> Res<Value> {
 }
 pub fn label_of(dom: &Dom, option: NodeId) -> Text {
     let own = dom.attr(option, &local_name!("label"));
-    match own {
+    match own.filter(|t| !t.is_empty()) {
         Some(t) => t.clone(),
         None => option_text(dom, option),
     }
 }
+/// What scripts read is the attribute, also where it is empty.
 pub fn option_label(vm: &mut Vm, n: NodeId) -> Res<Value> {
-    let t = label_of(&page(vm).dom, n);
+    let dom = &page(vm).dom;
+    let own = dom.attr(n, &local_name!("label")).cloned();
+    let t = own.unwrap_or_else(|| option_text(dom, n));
     Ok(conv::value(vm, &t))
 }
 /// `new Option(text, value, defaultSelected, selected)`
@@ -542,6 +602,7 @@ pub fn install(vm: &mut Vm) {
                     let v = c.arg(vm, 0);
                     let on = vm.truthy(v);
                     set_selected(page(vm), n, on);
+                    crate::selected::option_chosen(vm, n)?;
                     Ok(Value::UNDEFINED)
                 },
             ),
@@ -692,6 +753,11 @@ fn resize(vm: &mut Vm, select: NodeId, want: u32) -> Res<()> {
     if want > have && want <= 100_000 {
         let doc = p.dom.node(select).doc;
         for _ in have..want {
+            // A single setter can grow the whole menu between script budget checks.
+            if p.dom.is_full() {
+                p.dom.cut_short();
+                break;
+            }
             let n = p.dom.make_element(doc, kobo_dom::tree::html_name("option"));
             p.dom.append(n, select);
         }
@@ -717,6 +783,7 @@ fn set_index(vm: &mut Vm, c: &Call) -> Res<Value> {
     let p = page(vm);
     let found = u32::try_from(i).ok().and_then(|i| item(p, n, i));
     choose_only(p, n, found);
+    crate::selected::chosen(vm, n)?;
     Ok(Value::UNDEFINED)
 }
 pub fn value_of_select(p: &mut Page, select: NodeId) -> Text {
@@ -737,6 +804,7 @@ fn set_value(vm: &mut Vm, c: &Call) -> Res<Value> {
     let all = settle(p, n);
     let found = all.iter().copied().find(|&n| value_of(&p.dom, n) == t);
     choose_only(p, n, found);
+    crate::selected::chosen(vm, n)?;
     Ok(Value::UNDEFINED)
 }
 fn add(vm: &mut Vm, c: &Call) -> Res<Value> {

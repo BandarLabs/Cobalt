@@ -86,13 +86,17 @@ fn of_object(vm: &mut Vm, v: Value) -> Res<Option<Origin>> {
         return Ok(Url::parse(&url, None).map(|u| of_url(&u)));
     }
     let key = vm.intern("origin");
+    let number = vm.intern(crate::messaging::NUMBER);
     if let Some(e) = vm.host_data::<crate::event::Event>(v) {
         // One that a script made only says where it is from.
-        let v = e
-            .fields
-            .iter()
-            .find(|f| e.trusted && f.0 == key)
-            .map(|f| f.1);
+        let find = |key| {
+            let mut all = e.fields.iter();
+            all.find(|f| e.trusted && f.0 == key).map(|f| f.1)
+        };
+        let (v, number) = (find(key), find(number));
+        if let Some(n) = number.and_then(|v| v.as_num()) {
+            return Ok(Some(Origin::Page(n as u64)));
+        }
         let s = match v {
             Some(v) => vm.to_text(v)?,
             None => return Ok(None),

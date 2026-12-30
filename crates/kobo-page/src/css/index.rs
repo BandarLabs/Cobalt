@@ -187,11 +187,17 @@ pub struct Index {
     pub host: Vec<Candidate>,
     pub slotted: Vec<Candidate>,
     pub parts: Vec<Candidate>,
+    /// Those in `@starting-style`, which are only for the moment before an
+    /// element is shown and never found with the others: the ones for elements
+    /// of the tree, and then as in the three before this.
+    pub starting: [Vec<Candidate>; 4],
     pub registered: Vec<(u32, Registered)>,
     /// `@font-face` rules.
     pub faces: Ranked,
     /// What features of fonts are called, by `@font-feature-values`.
     pub features: Vec<Rc<Rule>>,
+    /// `@view-transition`
+    pub passing: Ranked,
     /// `@position-try` rules by their names.
     pub tries: HashMap<String, Ranked>,
     /// The `@counter-style` rules.
@@ -226,9 +232,11 @@ impl Default for Index {
             host: Vec::new(),
             slotted: Vec::new(),
             parts: Vec::new(),
+            starting: Default::default(),
             registered: Vec::new(),
             faces: Vec::new(),
             features: Vec::new(),
+            passing: Ranked::new(),
             tries: HashMap::new(),
             counts: HashMap::new(),
             frames: HashMap::new(),
@@ -255,12 +263,24 @@ impl Index {
         let lists = self.ids.values().chain(self.classes.values());
         let lists = lists.chain(self.kinds.values());
         let few = [&self.rest, &self.host, &self.slotted, &self.parts];
+        let few = few.into_iter().chain(&self.starting);
         let candidates: usize = lists.chain(few).map(Vec::capacity).sum();
         self.entries.capacity() * size_of::<Entry>()
             + candidates * size_of::<Candidate>()
             + map::<u64, Vec<Candidate>>(self.ids.capacity() + self.classes.capacity())
             + map::<Name, Vec<Candidate>>(self.kinds.capacity())
             + self.speaks.weigh()
+    }
+    /// Whether some rules may be for elements outside of the tree: for its host,
+    /// for what is slotted into it, or for parts within others, by their place
+    /// in [`Index::starting`].
+    pub fn is_about(&self, which: usize) -> bool {
+        let all = [&self.rest, &self.host, &self.slotted, &self.parts];
+        !all[which].is_empty() || !self.starting[which].is_empty()
+    }
+    /// Whether some rules are for the moment before an element is shown.
+    pub fn has_starting(&self) -> bool {
+        self.starting.iter().any(|l| !l.is_empty())
     }
     pub fn rank(&self, layer: u32) -> u32 {
         self.ranks.borrow()[layer as usize]
@@ -320,6 +340,9 @@ pub fn number(all: &mut Vec<Rc<PseudoElement>>, p: &Rc<PseudoElement>) -> u16 {
         "-webkit-input-placeholder" => Some("placeholder"),
         _ => None,
     };
+    if p.steers() {
+        super::steers::begin();
+    }
     let p = &match newer {
         Some(name) => Rc::new(PseudoElement {
             name: name.into(),
@@ -328,6 +351,9 @@ pub fn number(all: &mut Vec<Rc<PseudoElement>>, p: &Rc<PseudoElement>) -> u16 {
         None => p.clone(),
     };
     let at = all.iter().position(|x| x == p).unwrap_or_else(|| {
+        if &*p.name == "picker" {
+            super::based::note();
+        }
         all.push(p.clone());
         all.len() - 1
     });
@@ -380,6 +406,8 @@ struct Builder<'a> {
     screen: &'a media::Screen,
     named: &'a mut HashMap<String, Named>,
     pseudos: &'a mut Vec<Rc<PseudoElement>>,
+    /// The rules that are read now are in `@starting-style`.
+    is_starting: bool,
 }
 impl Builder<'_> {
     fn holds(&mut self, m: &super::rules::Media) -> bool {
@@ -397,14 +425,16 @@ impl Builder<'_> {
     }
     /// Rules may be nested as deep as a page likes, so the way is kept here.
     fn rules(&mut self, rules: &Rules, layer: usize, scopes: &Scopes, depth: u32) {
-        let mut work = vec![(rules.clone(), 0, layer, scopes.clone(), None)];
-        while let Some((rules, mut i, layer, scopes, containers)) = work.pop() {
+        let mut work = vec![(rules.clone(), 0, layer, scopes.clone(), None, false)];
+        while let Some((rules, mut i, layer, scopes, containers, starts)) = work.pop() {
+            self.is_starting = starts;
             while i < rules.len() {
                 let r = rules[i].clone();
                 i += 1;
                 let mut inner = layer;
                 let mut within: Scopes = scopes.clone();
                 let mut asking: Around = containers.clone();
+                let mut starting = starts;
                 match &r.what {
                     What::Style { .. } => self.style(&r, &r, layer, &scopes, &containers),
                     What::Nested(_) => {
@@ -453,6 +483,7 @@ impl Builder<'_> {
                     }
                     What::FontFace(_) => self.index.faces.push((layer as u32, r.clone())),
                     What::FontFeatures { .. } => self.index.features.push(r.clone()),
+                    What::ViewTransition(_) => self.index.passing.push((layer as u32, r.clone())),
                     What::PositionTry { name, .. } => {
                         add(&mut self.index.tries, name, layer, &r);
                     }
@@ -468,7 +499,9 @@ impl Builder<'_> {
                         all.or_default().push(f);
                     }
                     What::CounterStyle { name, .. } => {
-                        add(&mut self.index.counts, &name.borrow(), layer, &r);
+                        let name = name.borrow();
+                        let name = crate::boxes::usual_name(&name);
+                        add(&mut self.index.counts, &name, layer, &r);
                     }
                     What::Keyframes { name, .. } => {
                         add(&mut self.index.frames, &name.borrow(), layer, &r);
@@ -501,7 +534,7 @@ impl Builder<'_> {
                         self.index.asks = true;
                         asking = with(&containers, &r);
                     }
-                    What::Starting { .. } => continue,
+                    What::Starting { .. } => starting = true,
                     _ => {}
                 }
                 let has = matches!(
@@ -512,10 +545,11 @@ impl Builder<'_> {
                         | What::Layer { .. }
                         | What::Container { .. }
                         | What::Scope { .. }
+                        | What::Starting { .. }
                 );
                 if let Some(own) = r.what.rules().filter(|o| has && !o.borrow().is_empty()) {
-                    work.push((rules, i, layer, scopes, containers));
-                    work.push((own.borrow().clone(), 0, inner, within, asking));
+                    work.push((rules, i, layer, scopes, containers, starts));
+                    work.push((own.borrow().clone(), 0, inner, within, asking, starting));
                     break;
                 }
             }
@@ -581,18 +615,24 @@ impl Builder<'_> {
             false => list,
         };
         for (i, s) in list.all.iter().enumerate() {
-            if s.is_invalid() {
+            if s.is_invalid() || s.is_deeper() {
                 continue;
             }
-            self.index.speaks.add(s);
+            // Nobody waits for a change in what these are for.
+            let starts = self.is_starting;
+            if !starts {
+                self.index.speaks.add(s);
+            }
             let mut is_steady = true;
             for one in scopes.iter().flat_map(|s| s.iter()) {
                 let [start, end] = [&one.start, &one.end].map(|l| l.as_deref());
                 let mut all = start.into_iter().chain(end).chain([&*list]);
                 is_steady &= !all.any(asks_for_scope);
-                self.index.speaks.add_scope(s, start, end);
+                if !starts {
+                    self.index.speaks.add_scope(s, start, end);
+                }
             }
-            self.index.speaks.scoped |= !is_steady;
+            self.index.speaks.scoped |= !is_steady && !starts;
             let entry = self.index.entries.len() as u32;
             let which = s.element().map_or(0, |p| number(self.pseudos, p));
             self.index.entries.push(Entry {
@@ -615,25 +655,31 @@ impl Builder<'_> {
                 needs: needs(s),
                 own: asked(subject),
             };
+            let [rest, host, slotted, parts] = match starts {
+                true => ix.starting.each_mut(),
+                false => [&mut ix.rest, &mut ix.host, &mut ix.slotted, &mut ix.parts],
+            };
             let mut pick: Option<&mut Vec<Candidate>> = None;
             if s.parts.iter().any(|p| matches!(p, Piece::Slotted(_))) {
-                pick = Some(&mut ix.slotted);
+                pick = Some(slotted);
             } else if s.parts.iter().any(|p| matches!(p, Piece::PartNames(_))) {
-                pick = Some(&mut ix.parts);
+                pick = Some(parts);
             } else if subject
                 .iter()
                 .any(|p| matches!(p, Piece::Host(_) | Piece::HostContext(_)))
             {
-                pick = Some(&mut ix.host);
+                pick = Some(host);
             } else {
                 // `:is(:host, a)` may be about either.
                 // So may one about the root of a scope.
                 let is_root = scopes.is_some() && speaks_of_it(s);
                 if is_root || subject.iter().any(may_be_host) {
-                    ix.host.push(c);
+                    host.push(c);
                 }
                 for p in subject {
                     match p {
+                        // There are few of these, and they are asked once.
+                        _ if starts => break,
                         Piece::Id(t) => {
                             pick = Some(ix.ids.entry(t.loose_key()).or_default());
                             break;
@@ -648,7 +694,7 @@ impl Builder<'_> {
                     }
                 }
             }
-            pick.unwrap_or(&mut ix.rest).push(c);
+            pick.unwrap_or(rest).push(c);
         }
     }
 }
@@ -789,6 +835,7 @@ impl Tree {
             screen,
             named: &mut self.named,
             pseudos,
+            is_starting: false,
         };
         for s in sheets {
             b.sheet(&s.0, 0, &None, 0);

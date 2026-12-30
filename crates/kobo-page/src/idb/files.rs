@@ -6,7 +6,7 @@
 //! with `/` at the end; the one that all others are in has the empty path.
 //! What is in a directory comes right behind it that way.
 
-use super::data::{Database, Record, Store, Stored, QUOTA};
+use super::data::{Database, Record, Store, Stored};
 use super::key::Key;
 use super::{db, find, idb, keep, load, room, Log};
 use crate::cloning::bytes::Out;
@@ -129,7 +129,8 @@ pub fn free(vm: &mut Vm, i: usize) -> usize {
 }
 pub fn no_room(vm: &mut Vm, wanted: usize) -> kobo_js::Throw {
     let why = "The files of a site cannot take so much room.";
-    quota_error(vm, why, QUOTA as f64, wanted as f64)
+    let quota = super::quota(vm) as f64;
+    quota_error(vm, why, quota, wanted as f64)
 }
 /// Puts records in the place of others, all of them or none.
 fn change(vm: &mut Vm, i: usize, all: Vec<(Path, Option<Record>)>) -> Res<()> {
@@ -146,7 +147,7 @@ fn change(vm: &mut Vm, i: usize, all: Vec<(Path, Option<Record>)>) -> Res<()> {
     // What only gets smaller always fits.
     let fits = used <= was || {
         let own = db(vm, i).origin.clone();
-        super::used(vm, &own) <= QUOTA
+        super::used(vm, &own) <= super::quota(vm)
     };
     if fits && keep(vm, i, &log, false) {
         crate::page::page(vm).charge(used.saturating_sub(was));
@@ -191,14 +192,55 @@ pub fn remove(vm: &mut Vm, i: usize, path: &[u8]) -> Res<()> {
     let all = all.collect();
     change(vm, i, all)
 }
-/// Gives a file another path, where it takes the place of what is there.
+/// Gives what is there another path, with all that is in it. A file takes the
+/// place of the one that has the path so far.
 pub fn rename(vm: &mut Vm, i: usize, from: &[u8], to: &[u8]) -> Res<()> {
-    let Some((bytes, _)) = read(vm, i, from)? else {
-        return Ok(());
-    };
-    let Some(mut r) = record(vm, i, from).cloned() else {
-        return Ok(());
-    };
-    r.value.bytes = Some(bytes);
-    change(vm, i, vec![(from.to_vec(), None), (to.to_vec(), Some(r))])
+    let of = db(vm, i).data.store(ALL);
+    let all = of.into_iter().flat_map(|s| s.records.keys());
+    let all = all.filter_map(|k| match k {
+        Key::Bytes(b) if b == from || is_directory(from) && b.starts_with(from) => Some(b.clone()),
+        _ => None,
+    });
+    let all: Vec<Path> = all.collect();
+    let mut steps = Vec::with_capacity(all.len() * 2);
+    for old in all {
+        let path = [to, old.get(from.len()..).unwrap_or_default()].concat();
+        if path.len() > LONGEST {
+            return Err(vm.type_error("The name of the file is too long."));
+        }
+        let Some((bytes, _)) = read(vm, i, &old)? else {
+            continue;
+        };
+        let Some(mut r) = record(vm, i, &old).cloned() else {
+            continue;
+        };
+        r.value.bytes = Some(bytes);
+        steps.push((old, None));
+        steps.push((path, Some(r)));
+    }
+    change(vm, i, steps)
+}
+/// What a file or directory is known by, for as long as it has its path. It is
+/// made of that and of whose it is, so that nothing has to be kept for it and no
+/// two sites see the same.
+pub fn id(vm: &mut Vm, i: usize, path: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(db(vm, i).origin.as_bytes());
+    hash.update([0]);
+    hash.update(path);
+    let hash = hash.finalize();
+    let mut b = [0; 16];
+    b.iter_mut().zip(hash.iter()).for_each(|(b, h)| *b = *h);
+    // The marks of an identifier that says nothing by itself.
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let mut out = String::with_capacity(36);
+    for (at, b) in b.iter().enumerate() {
+        if matches!(at, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out += &format!("{b:02x}");
+    }
+    out
 }

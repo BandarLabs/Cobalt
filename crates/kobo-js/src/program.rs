@@ -184,6 +184,11 @@ impl Vm {
         let f = self.frames.last()?;
         Some(self.funcs[f.func as usize].source.referrer().into())
     }
+    /// What the host has said of that script in [`Script::by`].
+    pub fn running_by(&self) -> u32 {
+        let f = self.frames.last();
+        f.map_or(0, |f| self.funcs[f.func as usize].source.by)
+    }
 
     /// The realm of the script that is running, or called what is running.
     pub fn script_realm(&self) -> Option<crate::RealmId> {
@@ -401,6 +406,7 @@ impl Vm {
             module: None,
             from: None,
             start: (0, 0),
+            by: 0,
             lines: Default::default(),
         };
         match parser::parse(&source.text.whole(), at_the_top(), &mut self.heap.atoms) {
@@ -421,13 +427,14 @@ impl Vm {
         let len = self.heap.str_len(text);
         self.reserve(len * 3)?;
         let text = bytes_of(self.heap.view(text));
-        let from = self.running_script();
+        let (from, by) = (self.running_script(), self.running_by());
         let (place, realm) = (place_of(&text), self.realm());
         let known = self.evaluated[place].as_ref().filter(|k| {
             *k.source.text.whole() == *text
                 && k.goal == goal
                 && k.realm == realm
                 && k.source.from == from
+                && k.source.by == by
                 && k.scope.as_ref().map(Rc::as_ptr) == outer.as_ref().map(Rc::as_ptr)
         });
         if let Some(k) = known {
@@ -444,6 +451,7 @@ impl Vm {
             module: None,
             from,
             start: (0, 0),
+            by,
             lines: Default::default(),
         });
         let ast = match parser::parse(&source.text.whole(), goal.clone(), &mut self.heap.atoms) {
@@ -592,6 +600,7 @@ impl Vm {
                     module: None,
                     from: None,
                     start: (0, 0),
+                    by: 0,
                     lines: Default::default(),
                 };
                 return Err(self.syntax_throw(&e, &source));
@@ -610,6 +619,7 @@ impl Vm {
             module: None,
             from: self.running_script(),
             start: (0, 0),
+            by: self.running_by(),
             lines: Default::default(),
         });
         let Ok(func) = Compiler::program(self, &ast, source, None, EvalFlags::default()) else {

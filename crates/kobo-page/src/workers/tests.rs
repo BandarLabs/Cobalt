@@ -552,10 +552,10 @@ fn workers_begin_when_the_first_screen_is_there() {
 // ---- How many, and how they end ----
 
 #[test]
-fn there_are_eight_at_most() {
+fn there_are_two_dozen_at_most() {
     let page = "
         var all = [];
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i < 26; i++) {
             const w = new Worker('w.js');
             all.push(w);
             w.onmessage = () => console.log('worker ' + i);
@@ -570,8 +570,8 @@ fn there_are_eight_at_most() {
     let mut said = talk(page, "postMessage(1); onmessage = () => {}");
     said.retain(|l| !l.starts_with("The worker"));
     said.sort();
-    let mut wanted: Vec<String> = (0..8).map(|i| format!("worker {i}")).collect();
-    wanted.extend(["another", "none 8", "none 9"].map(String::from));
+    let mut wanted: Vec<String> = (0..24).map(|i| format!("worker {i}")).collect();
+    wanted.extend(["another", "none 24", "none 25"].map(String::from));
     wanted.sort();
     assert_eq!(said, wanted);
 }
@@ -795,4 +795,93 @@ fn a_page_that_always_asks_for_idle_moments_leaves_time_to_its_workers() {
         "postMessage('from the worker')",
     );
     assert_eq!(said, ["from the worker", "1 true"]);
+}
+
+#[test]
+fn a_worker_is_told_how_what_it_waited_for_was_loaded() {
+    let worker = "const x = new XMLHttpRequest();
+        x.open('GET', 'a.txt', false);
+        x.send();
+        setTimeout(() => {
+            const all = performance.getEntriesByType('resource');
+            postMessage(all.map(e => e.initiatorType + ' ' + e.name.split('/').pop()).join());
+        }, 5);";
+    let page = format!(
+        "{LISTEN} setTimeout(() => {{
+            const all = performance.getEntriesByType('resource').map(e => e.name);
+            console.log(all.filter(n => n.endsWith('a.txt')).length) }}, 50)"
+    );
+    let said = run(&page, &[("w.js", worker), ("a.txt", "text")]);
+    // It is not for the page to hear of.
+    assert_eq!(said, ["xmlhttprequest a.txt", "0"]);
+}
+
+#[test]
+fn the_address_of_a_blob_ends_with_the_worker_that_has_made_it() {
+    let page = "
+        var w = new Worker('w.js');
+        const load = url => fetch(url).then(r => r.text(), () => 'nothing there');
+        w.onmessage = async e => {
+            console.log(await load(e.data));
+            w.terminate();
+            console.log(await load(e.data));
+        }";
+    let worker = "postMessage(URL.createObjectURL(new Blob(['something'])))";
+    assert_eq!(talk(page, worker), ["something", "nothing there"]);
+}
+#[test]
+fn a_worker_counts_its_own_timers_from_one() {
+    let page = format!("setTimeout(() => {{}}); setTimeout(() => {{}}); {LISTEN}");
+    let worker = "
+        const first = setTimeout(() => postMessage('never'));
+        clearTimeout(first);
+        const every = setInterval(() => {}, 1e6);
+        clearInterval(every);
+        postMessage([first, every].join())";
+    assert_eq!(talk(&page, worker), ["1,2"]);
+}
+#[test]
+fn a_worker_that_closes_is_not_heard_on_a_channel_any_more() {
+    let page = "
+        var c = new BroadcastChannel('all');
+        c.onmessage = e => console.log(e.data);
+        var w = new Worker('w.js')";
+    let worker = "
+        const c = new BroadcastChannel('all');
+        c.postMessage('before');
+        close();
+        c.postMessage('after')";
+    assert_eq!(talk(page, worker), ["before"]);
+}
+#[test]
+fn a_port_that_is_closed_tells_nobody_of_it() {
+    let page = "
+        var c = new MessageChannel();
+        c.port1.addEventListener('close', () => console.log('heard'));
+        c.port1.start();
+        c.port2.close();
+        console.log('onclose' in c.port1)";
+    assert_eq!(run(page, &[]), ["false"]);
+}
+
+#[test]
+fn a_shared_worker_that_wants_to_outlives_the_window_that_has_it() {
+    let page = "
+        const connect = (of, options) => new Promise(done => {
+            const w = new of.SharedWorker('/s.js', options);
+            w.port.onmessage = e => done(e.data);
+        });
+        (async () => {
+            for (const extendedLifetime of [true, false]) {
+                const f = document.body.appendChild(document.createElement('iframe'));
+                const options = { name: String(extendedLifetime), extendedLifetime };
+                await connect(f.contentWindow, options);
+                f.remove();
+                await new Promise(done => setTimeout(done, 100));
+                console.log(await connect(window, options));
+            }
+        })()";
+    let worker = "let n = 0; onconnect = e => e.ports[0].postMessage(++n)";
+    let page = format!("addEventListener('load', () => {{ {page} }})");
+    assert_eq!(run(&page, &[("s.js", worker)]), ["2", "1"]);
 }

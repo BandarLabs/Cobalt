@@ -16,7 +16,10 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .target(name: "CobaltKit"),
-        .executableTarget(name: "Cobalt", dependencies: ["CobaltKit", "MirrorKit"]),
+        .target(name: "DisplayBridge", linkerSettings: [.linkedFramework("CoreGraphics")]),
+        .target(name: "LiveKit", dependencies: ["DisplayBridge"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "LiveKitTests", dependencies: ["LiveKit"]),
+        .executableTarget(name: "Cobalt", dependencies: ["CobaltKit", "MirrorKit", "LiveKit"]),
         // Mirror: what is on this Mac's screen, read for the Kobo. A library
         // for the window and a command of its own for everything else, since
         // it runs with no window open.

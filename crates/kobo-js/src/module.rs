@@ -1091,6 +1091,7 @@ impl Vm {
                 }
                 let import = Import {
                     referrer,
+                    by: self.funcs[func as usize].source.by,
                     specifier,
                     attributes,
                     phase,

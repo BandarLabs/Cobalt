@@ -45,6 +45,9 @@ impl Net for Answers {
     fn busy(&self) -> bool {
         !self.ready.is_empty()
     }
+    fn can_wait(&self) -> bool {
+        true
+    }
 }
 /// A page that has loaded, with all its frames, and the addresses it wanted.
 fn shown(frames: Frames, body: &str, inner: &'static str) -> (LivePage, Vec<String>) {
@@ -77,9 +80,7 @@ fn shown_saying(
     let mut p = LivePage::new("https://example.com/", options, Box::new(net));
     p.read(&format!("<!doctype html><body>{body}"));
     p.end();
-    for _ in 0..20 {
-        p.run(Duration::from_millis(50));
-    }
+    p.pass(Duration::from_secs(1));
     let asked = asked.borrow().clone();
     (p, asked)
 }
@@ -132,6 +133,62 @@ fn a_frame_from_elsewhere_is_fetched_once_the_page_has_loaded_if_it_is_to_be_see
         ask(&mut p, "when.join(' ')"),
         "page https://ask.example https://chart.example"
     );
+}
+
+#[test]
+fn a_collapsed_frame_from_elsewhere_loads_once_when_it_gets_room() {
+    for (attr, expand) in [
+        ("hidden", "f.removeAttribute('hidden')"),
+        ("width=1", "f.setAttribute('width','300')"),
+        ("style='height:0;border:0'", "f.style.height='100px'"),
+    ] {
+        let body = format!(
+            "<script>var heard = []; onmessage = e => heard.push(e.data)</script>
+            <iframe id=f src=https://chart.example/ {attr}></iframe>"
+        );
+        let (mut p, asked) = seen(&body);
+        assert!(asked.is_empty(), "{attr}: {asked:?}");
+        ask(&mut p, expand);
+        settle(&mut p);
+        assert_eq!(
+            ask(&mut p, "heard.join()"),
+            "https://chart.example",
+            "{attr}"
+        );
+        ask(&mut p, "f.style.height='180px'");
+        settle(&mut p);
+        assert_eq!(
+            ask(&mut p, "heard.join()"),
+            "https://chart.example",
+            "{attr}"
+        );
+        assert_eq!(ask(&mut p, "String(f.contentDocument)"), "null");
+    }
+}
+
+#[test]
+fn another_source_supersedes_the_page_of_a_collapsed_frame() {
+    let (mut p, asked) = seen(
+        "<script>var heard = []; onmessage = e => heard.push(e.data)</script>
+        <iframe id=f hidden src=https://old.example/></iframe>",
+    );
+    assert!(asked.is_empty());
+    ask(
+        &mut p,
+        "f.src='https://new.example/'; f.removeAttribute('hidden')",
+    );
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "heard.join()"), "https://new.example");
+}
+
+#[test]
+fn visible_frames_get_first_use_of_the_limited_foreign_frame_budget() {
+    let hidden =
+        "<div style='display:none'><iframe src=https://ask.example/></iframe></div>".repeat(6);
+    let body = format!("{hidden}<iframe src=https://chart.example/></iframe>");
+    let (_, asked) = seen(&body);
+    assert_eq!(asked.len(), 6);
+    assert_eq!(asked[0], "https://chart.example/");
 }
 
 #[test]
@@ -200,6 +257,28 @@ fn the_windows_of_frames_that_are_gone_are_given_back() {
     assert!(left <= 1, "{left} windows are left");
 }
 
+#[test]
+fn a_frame_whose_page_has_animated_something_is_given_back_too() {
+    let (mut p, _) = shown(Frames::All, "<div id=box></div>", INNER);
+    let script = "box.innerHTML = '<iframe></iframe>';
+        d = box.firstChild.contentDocument;
+        d.body.animate([{ opacity: 0 }, { opacity: 1 }], 10);
+        d.timeline.mine = 1; 0";
+    for _ in 0..5 {
+        ask(&mut p, script);
+        p.run(Duration::from_millis(50));
+    }
+    p.vm.collect_garbage();
+    // The clock of a page that is there is the same one all along.
+    assert_eq!(ask(&mut p, "d.timeline.mine"), "1");
+    ask(&mut p, "d = null; box.innerHTML = ''");
+    p.run(Duration::from_millis(50));
+    p.vm.collect_garbage();
+    p.vm.collect_garbage();
+    let left = page(&mut p.vm).windows.iter().flatten().count();
+    assert!(left <= 1, "{left} windows are left");
+}
+
 /// A page whose scripts may open windows, after it ran one.
 fn opening(script: &str) -> LivePage {
     let options = Options {
@@ -214,13 +293,23 @@ fn opening(script: &str) -> LivePage {
     p
 }
 fn settle(p: &mut LivePage) {
-    for _ in 0..10 {
-        p.run(Duration::from_millis(50));
-    }
+    p.pass(Duration::from_millis(500));
 }
 fn tab(p: &mut LivePage) {
     let key = crate::ui::Key::named("Tab");
     p.act(|vm| crate::ui::key_down(vm, &key, false).map(|_| ()));
+}
+
+#[test]
+fn a_listener_of_a_page_that_has_gone_hears_nothing_more() {
+    let (mut p, _) = shown(Frames::All, "<iframe id=f></iframe>", "<p>");
+    let script = "heard = 0; const d = f.contentDocument; d.open();
+        d.write('<script>top.addEventListener(\"foo\", () => top.heard++)</' + 'script>');
+        const send = () => dispatchEvent(new Event('foo'));
+        send(); f.contentWindow.location = 'about:blank'; send(); heard";
+    assert_eq!(ask(&mut p, script), "2");
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "send(); heard"), "2");
 }
 
 #[test]
@@ -516,6 +605,18 @@ fn a_frame_knows_the_pages_around_it_unless_its_element_keeps_them_to_itself() {
     );
     let mut p = telling(&from("referrerpolicy=no-referrer"), &[]);
     assert_eq!(ask(&mut p, "told.join()"), format!("null  false {own}"));
+    // Only one kind of frame has the attribute.
+    // A page that has a body already takes none from the parser.
+    let old = "<script>const set = document.createElement('frameset');
+        const one = set.appendChild(document.createElement('frame'));
+        one.setAttribute('referrerpolicy', 'no-referrer');
+        one.src = 'https://other.example/';
+        document.body.replaceWith(set)</script>";
+    let mut p = telling(old, &[]);
+    assert_eq!(
+        ask(&mut p, "told.join()"),
+        format!("{of} {of}/ false {own}")
+    );
     // The page in front has nobody around it.
     assert_eq!(ask(&mut p, "location.ancestorOrigins.length"), "0");
     let same = "location.ancestorOrigins === location.ancestorOrigins";
@@ -824,6 +925,7 @@ fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
             w.onpagehide = () => {
                 w.fetch('/kept', { keepalive: true });
                 w.fetch('/dropped');
+                w.fetchLater('/later');
                 parent.postMessage('gone', '*');
             };
             f.remove() }</script>",
@@ -831,7 +933,8 @@ fn a_frame_that_is_taken_out_may_still_send_what_somebody_has_to_know() {
     );
     assert_eq!(ask(&mut p, "heard"), "gone");
     assert!(
-        asked.contains(&"https://example.com/kept".to_string()),
+        asked.contains(&"https://example.com/kept".to_string())
+            && asked.contains(&"https://example.com/later".to_string()),
         "{asked:?}"
     );
     // One that takes out its like for each that is taken out comes to an end.
@@ -930,5 +1033,446 @@ fn a_window_whose_page_keeps_to_itself_is_closed_for_whoever_opened_it() {
         settle(&mut p);
         let script = "[w.closed, w.length, w === open('', 'name')].join()";
         assert_eq!(ask(&mut p, script), there);
+    }
+}
+
+#[test]
+fn moving_an_iframe_preserves_its_window_index() {
+    let (mut p, _) = shown(
+        Frames::All,
+        "<iframe id=a></iframe><iframe id=b></iframe>",
+        "",
+    );
+    let script = "(() => {
+        const first = frames[0], second = frames[1];
+        document.body.moveBefore(b, a);
+        return document.querySelector('iframe') === b &&
+            frames[0] === first && frames[1] === second && a.contentWindow === first;
+    })()";
+    assert_eq!(ask(&mut p, script), "true");
+}
+
+#[test]
+fn a_page_that_takes_care_shows_no_frame_whose_page_does_not() {
+    const TAKES: (&str, &str) = ("Cross-Origin-Embedder-Policy", "require-corp");
+    const LENT: (&str, &str) = ("Cross-Origin-Resource-Policy", "cross-origin");
+    let cares = [(TAKES.0.to_string(), TAKES.1.to_string())];
+    for (says, near, far) in [
+        (&[][..], "null", 0),
+        (&[TAKES][..], "inside", 0),
+        (&[TAKES, LENT][..], "inside", 1),
+    ] {
+        let options = Options {
+            frames: Frames::All,
+            headers: cares.to_vec(),
+            ..Options::default()
+        };
+        let body = format!("<script>got = []; onmessage = e => got.push(e.origin)</script>{TWO}");
+        let (mut p, _) = shown_saying(options, &body, INNER, says);
+        let script = "String(a.contentDocument && a.contentDocument.body.innerText.trim() || null)";
+        assert_eq!(ask(&mut p, script), near);
+        let script = "got.filter(o => o === 'https://ads.example').length";
+        assert_eq!(ask(&mut p, script), far.to_string());
+    }
+}
+
+#[test]
+fn the_clock_of_a_frame_begins_with_its_page() {
+    let (mut p, _) = shown(Frames::All, "", "");
+    let before = "const from = performance.now(); while (performance.now() < from + 30);
+        const f = document.createElement('iframe'); f.src = '/near'; document.body.append(f)";
+    ask(&mut p, before);
+    settle(&mut p);
+    let script = "const own = f.contentWindow.performance;
+        const [n] = own.getEntriesByType('navigation');
+        [own.timeOrigin >= performance.timeOrigin + 30, own.now() < performance.now() - 29,
+            n.type, n.redirectCount, n.unloadEventStart, n.responseEnd > 0,
+            n.loadEventEnd >= n.responseEnd, own.navigation.type].join()";
+    assert_eq!(ask(&mut p, script), "true,true,navigate,0,0,true,true,0");
+    ask(&mut p, "f.contentWindow.location.reload()");
+    settle(&mut p);
+    let script = "const [m] = f.contentWindow.performance.getEntriesByType('navigation');
+        [m.type, m.unloadEventStart > 0, m.unloadEventEnd >= m.unloadEventStart].join()";
+    assert_eq!(ask(&mut p, script), "reload,true,true");
+}
+
+/// Goes on to another page once the first one has been drawn, and tells what
+/// both of them have heard.
+fn passed(inner: &'static str) -> String {
+    let body = "<script>var said = [], left = false</script><iframe id=a src=/one></iframe>";
+    let options = Options {
+        frames: Frames::All,
+        ..Options::default()
+    };
+    let (mut p, _) = shown_with(options, body, inner);
+    settle(&mut p);
+    ask(
+        &mut p,
+        "left = true; a.contentWindow.location.href = '/two'",
+    );
+    settle(&mut p);
+    ask(&mut p, "said.join()")
+}
+
+#[test]
+fn a_page_passes_into_the_next_one_where_both_ask_for_it() {
+    let inner = "<style>@view-transition { navigation: auto; types: a b\\ c }</style><p>x</p>
+        <script>requestAnimationFrame(() => {});
+        onpageswap = e => parent.said.push('swap', e.viewTransition.types.has('b c'),
+            e.activation.navigationType, e.activation.entry.url,
+            e.activation.from === navigation.currentEntry);
+        onpagehide = () => parent.said.push('hide');
+        if (parent.left) {
+            requestAnimationFrame(() => parent.said.push('frame'));
+            onpagereveal = ({ viewTransition: t }) => {
+                parent.said.push('reveal', [...t.types].join('/'));
+                t.updateCallbackDone.then(() => parent.said.push('changed'));
+                t.ready.then(() => parent.said.push(
+                    getComputedStyle(document.documentElement, '::view-transition-old(root)').position));
+                t.finished.then(() => parent.said.push('finished'));
+            };
+        }</script>";
+    assert_eq!(
+        passed(inner),
+        "swap,true,push,https://example.com/two,true,hide,reveal,a/b c,changed,absolute,frame,finished"
+    );
+}
+
+#[test]
+fn a_page_that_asks_for_no_passing_still_hears_of_the_change() {
+    let inner = "<style>@view-transition { navigation: auto }
+        @view-transition { types: a }</style><p>x</p><script>
+        onpageswap = e => parent.said.push(e.type, e.viewTransition);
+        onpagereveal = e => parent.said.push(e.type, e.viewTransition)</script>";
+    assert_eq!(passed(inner), "pagereveal,,pageswap,,pagereveal,");
+}
+
+#[test]
+fn a_page_may_keep_itself_from_passing_into_the_next() {
+    let inner = "<style>@view-transition { navigation: auto }</style><p>x</p><script>
+        requestAnimationFrame(() => {});
+        onpageswap = e => e.viewTransition.skipTransition();
+        if (parent.left) onpagereveal = e => parent.said.push(e.viewTransition)</script>";
+    assert_eq!(passed(inner), "");
+}
+
+fn with_windows(kept_pages: usize) -> Options {
+    Options {
+        frames: Frames::All,
+        popups: true,
+        kept_pages,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn a_page_that_was_put_aside_is_as_it_was_when_its_window_goes_back() {
+    const GOES: &str = "<script>onpageshow = e => {
+        localStorage.log = (localStorage.log || '') + location.pathname + e.persisted + ' ';
+        if (e.persisted || localStorage.log.length > 60) return;
+        setTimeout(() => location.pathname == '/one' ? location = '/two' : history.back(), 20);
+    }</script>";
+    let (mut p, _) = shown_with(with_windows(2), "", GOES);
+    ask(&mut p, "open('/one', '', 'noopener')");
+    settle(&mut p);
+    settle(&mut p);
+    let log = ask(&mut p, "localStorage.log");
+    assert_eq!(log, "/onefalse /twofalse /onetrue ");
+}
+
+#[test]
+fn a_page_that_was_put_aside_keeps_its_own_clock_and_what_it_was_told_of_itself() {
+    const GOES: &str = "<script>const own = performance.timeOrigin;
+        performance.mark('here');
+        onpageshow = e => {
+            const [n] = performance.getEntriesByType('navigation');
+            const seen = performance.getEntriesByType('visibility-state').map(e => e.name);
+            localStorage.log = [localStorage.log || '', location.pathname, n.type,
+                performance.timeOrigin === own, performance.getEntriesByName('here').length,
+                ...seen].join(' ');
+            if (e.persisted) return;
+            setTimeout(() => location.pathname == '/one' ? location = '/two' : history.back(), 20);
+        }</script>";
+    let (mut p, _) = shown_with(with_windows(2), "", GOES);
+    ask(&mut p, "open('/one', '', 'noopener')");
+    settle(&mut p);
+    settle(&mut p);
+    let log = ask(&mut p, "localStorage.log");
+    let first = " /one navigate true 1 visible /two navigate true 1 visible";
+    let again = " /one navigate true 1 visible hidden visible";
+    assert_eq!(log, format!("{first}{again}"));
+}
+
+#[test]
+fn the_steps_of_a_frame_still_count_when_the_page_around_it_has_gone() {
+    let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", "");
+    let script = "before = history.length; d = a.contentDocument;
+        f = d.createElement('iframe'); f.src = '/in'; d.body.append(f)";
+    ask(&mut p, script);
+    settle(&mut p);
+    ask(&mut p, "f.contentWindow.location = '/further'; ''");
+    settle(&mut p);
+    ask(&mut p, "a.src = '/other'");
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "history.length - before"), "2");
+}
+
+#[test]
+fn a_page_hears_which_one_takes_its_place_if_that_is_of_its_own_origin() {
+    for (to, is) in [
+        ("/two", "push /two"),
+        ("https://other.example/", "null pagehide"),
+    ] {
+        let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", "");
+        let script = format!(
+            "said = []; w = a.contentWindow; w.onpagehide = () => said.push('pagehide');
+            w.onpageswap = e => said.push(e.activation && e.activation.navigationType + ' '
+                + new URL(e.activation.entry.url).pathname); a.src = '{to}'"
+        );
+        ask(&mut p, &script);
+        settle(&mut p);
+        let said = ask(&mut p, "said.map(String).join(' ')");
+        assert!(said.starts_with(is), "{said}");
+    }
+}
+
+#[test]
+fn a_page_is_told_once_that_it_is_about_to_be_seen() {
+    const COUNTS: &str = "<body><script>n = []; onpagereveal = () => n.push('reveal');
+        requestAnimationFrame(() => n.push('frame'))</script>";
+    let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", COUNTS);
+    let script = "a.contentWindow.requestAnimationFrame(() => 0); ''";
+    ask(&mut p, script);
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "a.contentWindow.n.join()"), "reveal,frame");
+}
+
+#[test]
+fn a_link_to_another_place_on_its_page_leads_there_before_the_click_is_over() {
+    const LINK: &str = "<a id=l href=#there>to</a><p id=there>there";
+    let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", LINK);
+    let script = "a.contentDocument.getElementById('l').click(); a.contentWindow.location.hash";
+    assert_eq!(ask(&mut p, script), "#there");
+}
+
+#[test]
+fn a_frame_from_elsewhere_cannot_send_away_the_one_that_it_is_in() {
+    const TRIES: &str = "<script>
+        if (origin == 'https://ads.example') {
+            try { parent.location = '/mine'; said = 'sent' } catch (e) { said = e.name }
+            top.postMessage(said, '*');
+        }</script>";
+    let body = "<script>got = []; onmessage = e => got.push(e.data)</script><iframe id=a></iframe>";
+    let (mut p, _) = shown_with(with_windows(0), body, TRIES);
+    let script = "d = a.contentDocument; f = d.createElement('iframe');
+        f.src = 'https://ads.example/'; d.body.append(f); ''";
+    ask(&mut p, script);
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "got.join()"), "SecurityError");
+}
+
+#[test]
+fn a_page_of_another_origin_is_not_told_where_it_is_sent() {
+    for (address, is) in [("/near", "1"), ("https://ads.example/", "0")] {
+        const COUNTS: &str =
+            "<script>navigation.onnavigate = () => top.postMessage('n', '*')</script>";
+        let body = format!(
+            "<script>n = 0; onmessage = () => n++</script><iframe id=a src={address}></iframe>"
+        );
+        let (mut p, _) = shown_with(with_windows(0), &body, COUNTS);
+        ask(
+            &mut p,
+            "a.contentWindow.location.href = a.src + '?more'; ''",
+        );
+        settle(&mut p);
+        assert_eq!(ask(&mut p, "n"), is, "{address}");
+    }
+}
+
+#[test]
+fn a_page_knows_whether_it_was_loaded_again() {
+    let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", "");
+    let script = "a.contentWindow.performance.getEntriesByType('navigation')[0].type";
+    assert_eq!(ask(&mut p, script), "navigate");
+    ask(&mut p, "a.contentWindow.location.reload(); ''");
+    settle(&mut p);
+    assert_eq!(ask(&mut p, script), "reload");
+}
+
+#[test]
+fn a_page_opens_no_more_windows_than_there_is_room_for() {
+    let options = Options {
+        most_windows: 3,
+        ..with_windows(0)
+    };
+    let (mut p, _) = shown_with(options, "", "");
+    let script = "Array.from({length: 6}, () => open('about:blank')).filter(w => w).length";
+    assert_eq!(ask(&mut p, script), "3");
+}
+
+#[test]
+fn a_window_opens_for_any_words_that_do_not_mean_it_is_to_be_alone() {
+    let (mut p, _) = shown_with(with_windows(0), "", "");
+    for (words, is) in [
+        ("noopener=0", "true"),
+        ("-noopener", "true"),
+        ("noopener=1", "false"),
+    ] {
+        let script = format!("!!open('about:blank', '', '{words}')");
+        assert_eq!(ask(&mut p, &script), is, "{words}");
+    }
+}
+
+#[test]
+fn a_form_in_a_sandbox_is_sent_only_where_that_is_allowed() {
+    for (words, is) in [
+        ("allow-same-origin", "0"),
+        ("allow-same-origin allow-forms", "1"),
+    ] {
+        let body = format!("<iframe id=a sandbox='{words}' src=/near></iframe>");
+        let form = "<form action=/sent><input name=q value=1></form>";
+        let (mut p, _) = shown_with(with_windows(0), &body, form);
+        ask(&mut p, "a.contentDocument.forms[0].submit(); ''");
+        settle(&mut p);
+        let script = "String(Number(a.contentDocument.URL.endsWith('/sent?q=1')))";
+        assert_eq!(ask(&mut p, script), is, "{words}");
+    }
+}
+
+#[test]
+fn a_tap_on_the_page_does_not_let_a_strange_frame_send_the_reader_away() {
+    const LEAVES: &str = "<script>onmessage = () => {
+        try { top.location = '/gone'; said = 'sent' } catch (e) { said = e.name }
+        top.postMessage(said, '*') }</script>";
+    let body = "<p id=t>text</p><iframe id=a src=https://ads.example/></iframe>
+        <script>got = []; onmessage = e => got.push(e.data)</script>";
+    let (mut p, _) = shown_with(with_windows(0), body, LEAVES);
+    p.act(|vm| {
+        crate::ui::touch_now(vm);
+        Ok(())
+    });
+    ask(&mut p, "a.contentWindow.postMessage('go', '*')");
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "got.join()"), "SecurityError");
+}
+
+#[test]
+fn all_messages_of_a_page_in_a_sandbox_are_known_to_be_of_the_same_origin() {
+    const TWICE: &str = "<script>for (i of [1, 2]) top.postMessage(i, '*')</script>";
+    let body = "<script>got = []; onmessage = e => got.push(Origin.from(e))</script>
+        <iframe sandbox=allow-scripts src=/near></iframe><iframe sandbox=allow-scripts src=/near>";
+    let (mut p, _) = shown_with(with_windows(0), body, TWICE);
+    let script = "got.map(o => got.filter(x => x.isSameOrigin(o)).length).join()";
+    assert_eq!(ask(&mut p, script), "2,2,2,2");
+}
+
+#[test]
+fn a_page_is_still_at_its_own_place_while_it_hears_that_its_window_goes_back() {
+    let inner = "<style>@view-transition { navigation: auto }</style><p>x</p><script>
+        const at = () => new URL(navigation.currentEntry.url).pathname;
+        requestAnimationFrame(() => {});
+        if (location.pathname == '/two') {
+            onload = () => setTimeout(() => history.back(), 50);
+            onpageswap = ({ activation: a, viewTransition: t }) => parent.said.push(
+                a.navigationType, new URL(a.entry.url).pathname, a.from === navigation.currentEntry,
+                at(), t !== null);
+            onpagehide = () => parent.said.push(at());
+        }</script>";
+    assert_eq!(passed(inner), "traverse,/one,true,/two,true,/two");
+}
+
+#[test]
+fn a_page_that_was_put_aside_has_ended_its_passing_and_is_passed_into_again() {
+    const GOES: &str = "<style>@view-transition { navigation: auto }</style><p>x</p><script>
+        const log = t => localStorage.log = (localStorage.log || '') + t + ' ';
+        onpageswap = ({ viewTransition: t }) => {
+            t.ready.catch(e => log(e.name));
+            t.finished.then(() => log('finished'));
+        };
+        onpagereveal = e => log(location.pathname + !!e.viewTransition);
+        onpageshow = e => {
+            if (e.persisted) return;
+            requestAnimationFrame(() => setTimeout(
+                () => location.pathname == '/one' ? location = '/two' : history.back(), 20));
+        }</script>";
+    let (mut p, _) = shown_with(with_windows(2), "", GOES);
+    ask(&mut p, "open('/one', '', 'noopener')");
+    settle(&mut p);
+    settle(&mut p);
+    let log = ask(&mut p, "localStorage.log");
+    assert!(
+        log.starts_with("/onefalse AbortError finished /twotrue "),
+        "{log}"
+    );
+    assert!(log.contains(" /onetrue"), "{log}");
+}
+
+#[test]
+fn a_page_that_was_put_aside_goes_when_its_server_wants_nothing_kept() {
+    const STAYS: &str = "<script>onpageshow = e => {
+        localStorage.log = (localStorage.log || '') + location.pathname + e.persisted + ' ';
+        if (!localStorage.log.includes('/two')) setTimeout(() => location = '/two', 20);
+    };
+    onstorage = e => { if (e.key == 'back') history.back() }</script>";
+    for (word, is) in [
+        ("cookies", "true"),
+        ("prefetchCache", "true"),
+        ("cache", "false"),
+    ] {
+        let (mut p, _) = shown_with(with_windows(2), "", STAYS);
+        ask(&mut p, "open('/one', '', 'noopener')");
+        settle(&mut p);
+        p.act(|vm| {
+            let head = crate::net::Head {
+                url: "https://example.com/out".into(),
+                headers: vec![("Clear-Site-Data".into(), format!("\"{word}\""))],
+                ..Default::default()
+            };
+            crate::clearing::came(vm, crate::windows::MAIN, "", &head, true);
+            Ok(())
+        });
+        ask(&mut p, "localStorage.back = 1");
+        settle(&mut p);
+        let log = ask(&mut p, "localStorage.log");
+        assert_eq!(log, format!("/onefalse /twofalse /one{is} "), "{word}");
+    }
+}
+
+#[test]
+fn what_a_page_sends_as_it_is_put_aside_does_not_keep_it_from_that() {
+    const SENDS: &str = "<script>onpageshow = e => {
+        localStorage.log = (localStorage.log || '') + location.pathname + e.persisted + ' ';
+        if (e.persisted || localStorage.log.length > 60) return;
+        setTimeout(() => location.pathname == '/one' ? location = '/two' : history.back(), 20);
+    };
+    onpagehide = () => navigator.sendBeacon('/left', 'x')</script>";
+    let (mut p, _) = shown_with(with_windows(2), "", SENDS);
+    ask(&mut p, "open('/one', '', 'noopener')");
+    settle(&mut p);
+    settle(&mut p);
+    let log = ask(&mut p, "localStorage.log");
+    assert_eq!(log, "/onefalse /twofalse /onetrue ");
+}
+
+#[test]
+fn a_page_of_another_site_is_not_asked_where_a_link_sends_it() {
+    let inner = "<script>navigation.onnavigate = e => {
+        e.preventDefault(); top.postMessage(e.navigationType, '*') }</script>";
+    let options = || Options {
+        frames: Frames::All,
+        ..Options::default()
+    };
+    for (of, told) in [
+        ("https://other.example", ""),
+        ("https://example.com", "push"),
+    ] {
+        let body = format!(
+            "<script>var told = []; onmessage = e => told.push(e.data)</script>
+            <iframe name=f src={of}/a></iframe><a id=on target=f href={of}/b>on</a>"
+        );
+        let (mut p, _) = shown_with(options(), &body, inner);
+        ask(&mut p, "on.click()");
+        p.run(Duration::from_millis(100));
+        assert_eq!(ask(&mut p, "told.join()"), told, "{of}");
     }
 }

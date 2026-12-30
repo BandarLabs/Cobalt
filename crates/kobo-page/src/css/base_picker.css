@@ -1,0 +1,2 @@
+::picker(select) { display: block; box-sizing: border-box; border: 1px solid; padding: 0; margin: 0; inset: auto; position: fixed; overflow: auto; width: fit-content; height: fit-content; color: canvastext; background-color: canvas; min-inline-size: anchor-size(self-inline); min-block-size: 1lh; max-block-size: stretch; position-area: block-end span-inline-end; position-try-order: most-block-size; position-try-fallbacks: block-start span-inline-end, block-end span-inline-start, block-start span-inline-start; }
+select:not(:open)::picker(select) { display: none !important; }

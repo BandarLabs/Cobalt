@@ -14,8 +14,8 @@ use std::any::Any;
 
 /// What is in the field while its value is still something else: half a number
 /// or half a date is no value at all, and its field says "" to scripts.
-struct Draft {
-    n: NodeId,
+#[derive(Clone, Debug)]
+pub(crate) struct Draft {
     text: Text,
     start: u32,
     end: u32,
@@ -23,7 +23,6 @@ struct Draft {
 }
 #[derive(Default)]
 struct Fields {
-    draft: Option<Draft>,
     /// The field that was written in and what it said before, for `change`.
     before: Option<(NodeId, Text)>,
 }
@@ -35,7 +34,6 @@ impl Part for Fields {
         self
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
-        self.draft.take_if(|d| gone(d.n));
         self.before.take_if(|b| gone(b.0));
     }
 }
@@ -61,41 +59,32 @@ impl Seen {
         self.start + self.end - self.tip()
     }
 }
-fn seen(p: &mut Page, n: NodeId) -> Seen {
-    let value = value_of(p, n);
-    if let Some(d) = p.part::<Fields>().draft.take_if(|d| d.n == n) {
-        // A script may have set another value since.
-        if forms::sanitized(p, n, &d.text) == value {
-            let s = Seen {
-                text: d.text.clone(),
-                start: d.start as usize,
-                end: d.end as usize,
-                way: d.way,
-            };
-            p.part::<Fields>().draft = Some(d);
-            return s;
-        }
-    }
-    let (start, end, way) = selection_of(p, n);
+fn draft(p: &Page, n: NodeId) -> Option<&Draft> {
+    forms::state(p, n)?.draft.as_deref()
+}
+
+/// What the keyboard and the renderer show. The value for scripts and form
+/// submission can be different while editing a number or an email address.
+pub fn shown(p: &Page, n: NodeId) -> Text {
+    draft(p, n).map_or_else(|| value_of(p, n), |d| d.text.clone())
+}
+fn seen(p: &Page, n: NodeId) -> Seen {
+    let (start, end, way) = match draft(p, n) {
+        Some(d) => (d.start, d.end, d.way),
+        None => selection_of(p, n),
+    };
     Seen {
-        text: value,
+        text: shown(p, n),
         start: start as usize,
         end: end as usize,
         way,
     }
 }
 
-/// A script gave the field a value, so what was typed is gone.
-pub fn forget(p: &mut Page, n: NodeId) {
-    p.part::<Fields>().draft.take_if(|d| d.n == n);
-}
-/// Whether something was typed that is no value, such as half a number.
+/// Called for empty values only. Whitespace trimmed from email addresses
+/// and URLs is not a failed numeric conversion.
 pub fn is_unread(p: &Page, n: NodeId) -> bool {
-    p.part_ref::<Fields>()
-        .and_then(|f| f.draft.as_ref())
-        .is_some_and(|d| {
-            d.n == n && !d.text.is_empty() && forms::sanitized(p, n, &d.text) == value_of(p, n)
-        })
+    input_type(&p.dom, n).is_numeric() && draft(p, n).is_some_and(|d| !d.text.is_empty())
 }
 /// The text field with the focus.
 pub fn focused(p: &mut Page) -> Option<NodeId> {
@@ -129,10 +118,10 @@ pub fn mark(vm: &mut Vm, n: NodeId, root: usize, tip: usize) {
         () => Way::None,
     };
     let p = page(vm);
-    seen(p, n);
-    match p.part::<Fields>().draft.as_mut().filter(|d| d.n == n) {
-        Some(d) => (d.start, d.end, d.way) = (start, end, way),
-        None => forms::mark(vm, n, (start, end, way), start != end),
+    if let Some(d) = &mut control(p, n).draft {
+        (d.start, d.end, d.way) = (start, end, way);
+    } else {
+        forms::mark(vm, n, (start, end, way), start != end);
     }
 }
 pub fn mark_all(vm: &mut Vm, n: NodeId) {
@@ -156,6 +145,17 @@ fn line(t: &Text, at: usize) -> (usize, usize) {
         end += 1;
     }
     (start, end)
+}
+/// The stretch of what is in a field that is marked at once around a place.
+pub fn around(p: &Page, n: NodeId, at: usize, unit: Unit) -> (usize, usize) {
+    let t = shown(p, n);
+    let at = at.min(t.len());
+    match unit {
+        Unit::Char => (at, at),
+        Unit::Word => editing::word_at(&t, at),
+        Unit::Line if is_area(p, n) => line(&t, at),
+        Unit::Line => (0, t.len()),
+    }
 }
 fn beside(t: &Text, at: usize, back: bool, unit: Unit) -> usize {
     match (unit, back) {
@@ -232,41 +232,83 @@ fn fitting(p: &Page, n: NodeId, s: &Seen, t: &Text) -> Text {
     }
     t
 }
-fn put(vm: &mut Vm, n: NodeId, text: &Text, at: usize) {
-    let p = page(vm);
-    let old = value_of(p, n);
-    let fields = p.part::<Fields>();
-    if fields.before.as_ref().is_none_or(|b| b.0 != n) {
-        fields.before = Some((n, old));
+/// Physical keys and the reader's keyboard share one pending change. Keep the
+/// original value through successive edits, including edits that undo it.
+pub(crate) fn begin_edit(p: &mut Page, n: NodeId) {
+    if p.part::<Fields>().before.as_ref().is_none_or(|b| b.0 != n) {
+        let old = value_of(p, n);
+        p.part::<Fields>().before = Some((n, old));
     }
+}
+
+/// A single sign belongs at the start of the exponent. Ignore a second
+/// sign, exponent or decimal point without losing the value or the caret.
+fn number_keys(t: &Text) -> bool {
+    let mut point = false;
+    let mut power = false;
+    let mut after_e = false;
+    for c in t.units() {
+        match c {
+            46 if !point && !power => point = true,
+            69 | 101 if !power => power = true,
+            43 | 45 if !power || after_e => {}
+            48..=57 => {}
+            _ => return false,
+        }
+        after_e = matches!(c, 69 | 101);
+    }
+    true
+}
+
+/// An unfinished decimal such as "3." still represents 3. Keep the dot in
+/// the editor for the next keystroke. Script assignments remain strict.
+fn typed_number(t: &Text) -> Text {
+    let mut start = 0;
+    let mut end = t.len();
+    if t.units().next() == Some(43) && t.units().nth(1) != Some(45) {
+        start = 1;
+    }
+    if t.units().next_back() == Some(46) && !t.units().any(|c| matches!(c, 69 | 101)) {
+        end -= 1;
+    }
+    t.slice(start, end)
+}
+
+/// `taken` is where something was taken out and how much, if that is known.
+pub(crate) fn put(vm: &mut Vm, n: NodeId, text: &Text, at: usize, taken: Option<(usize, usize)>) {
+    let p = page(vm);
+    begin_edit(p, n);
     let before = selection_of(p, n);
-    forms::set_value(p, n, text);
+    let is_number = is_input(&p.dom, n) && input_type(&p.dom, n) == Type::Number;
+    match taken {
+        _ if is_number => forms::rewrite_value(p, n, &typed_number(text)),
+        Some((at, much)) => forms::splice_value(p, n, text, at as u32, much as u32),
+        None => forms::rewrite_value(p, n, text),
+    }
     control(p, n).by_user = true;
     let at = at as u32;
     if value_of(p, n) == *text {
-        p.part::<Fields>().draft = None;
         let c = control(p, n);
         (c.start, c.end, c.way) = (at, at, Way::None);
         forms::selection_moved(vm, n, before, false);
     } else {
-        p.part::<Fields>().draft = Some(Draft {
-            n,
+        control(p, n).draft = Some(Box::new(Draft {
             text: text.clone(),
             start: at,
             end: at,
             way: Way::None,
-        });
+        }));
     }
 }
 
 /// The text, and where the marked part begins and ends.
-pub fn content(p: &mut Page, n: NodeId) -> (Text, u32, u32) {
+pub fn content(p: &Page, n: NodeId) -> (Text, u32, u32) {
     let s = seen(p, n);
     (s.text, s.start as u32, s.end as u32)
 }
 /// Brings back an earlier content.
 pub fn restore(vm: &mut Vm, n: NodeId, text: &Text, start: u32, end: u32) {
-    put(vm, n, text, end as usize);
+    put(vm, n, text, end as usize, None);
     mark(vm, n, start as usize, end as usize);
 }
 
@@ -313,7 +355,7 @@ pub fn edit(vm: &mut Vm, n: NodeId, e: &Edit, by_script: bool) -> Res<bool> {
         Edit::Text(t) | Edit::Paste(t, _) | Edit::Fallen(t) => fitting(p, n, &s, t),
         Edit::Paragraph | Edit::Line if is_area(p, n) => fitting(p, n, &s, &"\n".into()),
         Edit::Paragraph | Edit::Line => return Ok(false),
-        Edit::Cut => Text::new(),
+        Edit::Cut | Edit::Taken => Text::new(),
         Edit::Delete { back, unit } => {
             if start == end {
                 let mut to = beside(&s.text, start, *back, *unit);
@@ -330,10 +372,17 @@ pub fn edit(vm: &mut Vm, n: NodeId, e: &Edit, by_script: bool) -> Res<bool> {
         return Ok(false);
     }
     let typing = matches!(e, Edit::Text(_));
-    crate::undo::before_edit(vm, n, typing);
     let mut text = s.text;
     text.splice(start, end - start, &new);
-    put(vm, n, &text, start + new.len());
+    if typing
+        && is_input(&p.dom, n)
+        && input_type(&p.dom, n) == Type::Number
+        && (new.is_empty() || !number_keys(&text))
+    {
+        return Ok(false);
+    }
+    crate::undo::before_edit(vm, n, typing);
+    put(vm, n, &text, start + new.len(), Some((start, end - start)));
     crate::undo::after_edit(vm, n, typing);
     editing::told(vm, n, input, data, Value::NULL)?;
     Ok(true)
@@ -344,10 +393,13 @@ pub fn commit(vm: &mut Vm, n: NodeId) -> Res<()> {
     let Some((_, before)) = p.part::<Fields>().before.take_if(|b| b.0 == n) else {
         return Ok(());
     };
-    if value_of(p, n) == before {
+    // Somebody was here, even if they left it as it was.
+    let is_same = value_of(p, n) == before;
+    control(p, n).touched = true;
+    p.states += 1;
+    if is_same {
         return Ok(());
     }
-    control(page(vm), n).touched = true;
     fire(vm, Target::Node(n), "change", BUBBLES).map(|_| ())
 }
 

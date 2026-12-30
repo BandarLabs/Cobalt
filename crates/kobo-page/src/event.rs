@@ -6,7 +6,7 @@ use crate::idl::{op, ro, rw, Interface, INTERFACE};
 use crate::page::{page, wrap, Listener, Page};
 use crate::rest::{nothing, script, then};
 use crate::windows;
-use kobo_dom::{local_name, Data, Dom, NodeId};
+use kobo_dom::{local_name, ns, Data, Dom, NodeId};
 use kobo_js::atom::Atom;
 use kobo_js::data::{HostData, Kind};
 use kobo_js::shape::attr;
@@ -47,7 +47,7 @@ impl Target {
             Target::Obj(o) => Some(o),
         }
     }
-    fn node(self) -> Option<NodeId> {
+    pub(crate) fn node(self) -> Option<NodeId> {
         match self {
             Target::Node(n) => Some(n),
             Target::Obj(_) => None,
@@ -77,6 +77,8 @@ pub struct Event {
     pub cancelable: bool,
     pub composed: bool,
     pub trusted: bool,
+    /// A click from a key, label or click() has no pointer position.
+    pub click_without_position: bool,
     pub canceled: bool,
     stopped: bool,
     stopped_now: bool,
@@ -102,6 +104,10 @@ pub struct Event {
 impl Event {
     pub fn time(&self) -> f64 {
         self.time
+    }
+    /// What `event.target` is on this step.
+    pub fn target(&self) -> Value {
+        self.target
     }
 }
 impl HostData for Event {
@@ -188,6 +194,7 @@ pub static EVENT_TARGET: Interface = Interface {
         op("addEventListener", 2, add_listener),
         op("removeEventListener", 2, remove_listener),
         op("dispatchEvent", 1, dispatch_event),
+        op("when", 1, when),
     ],
     ..INTERFACE
 };
@@ -252,6 +259,7 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         cancelable: false,
         composed: false,
         trusted: false,
+        click_without_position: false,
         canceled: false,
         stopped: false,
         stopped_now: false,
@@ -271,7 +279,7 @@ fn blank(vm: &mut Vm, interface: &'static Interface, kind: Atom) -> Event {
         text: Value::UNDEFINED,
     }
 }
-/// The moves that a `pointermove` stands for. The program tells of each by an
+/// The moves that a `pointermove`, or what came just before it, stands for. The program tells of each by an
 /// event of its own, so it is one like this, which is made when a page asks.
 pub fn moves_of(vm: &mut Vm, o: Obj) -> Option<Value> {
     let name = vm.intern("coalescedEvents");
@@ -279,7 +287,8 @@ pub fn moves_of(vm: &mut Vm, o: Obj) -> Option<Value> {
     let kind = e.kind;
     let at = e.fields.iter().position(|f| f.0 == name)?;
     let list = e.fields[at].1;
-    let is_move = e.trusted && vm.heap.atoms.is_named(kind, "pointermove");
+    let mut moves = ["pointermove", "pointerrawupdate"].iter();
+    let is_move = e.trusted && moves.any(|name| vm.heap.atoms.is_named(kind, name));
     if !is_move || vm.list_from(list).map_or(true, |l| !l.is_empty()) {
         return Some(list);
     }
@@ -479,7 +488,6 @@ pub fn stop_now(vm: &mut Vm, o: Obj) {
     (e.stopped, e.stopped_now) = (true, true);
 }
 /// Whether a script listens for this at an object.
-#[cfg(feature = "offline")]
 pub fn is_heard_at(vm: &mut Vm, o: Obj, kind: &str) -> bool {
     let kind = vm.intern(kind);
     let all = page(vm).listeners.get(&o);
@@ -510,7 +518,13 @@ fn get(vm: &mut Vm, c: &Call) -> Res<Value> {
         7 => Value::bool(!e.canceled),
         8 => Value::bool(e.canceled),
         9 => Value::bool(e.composed),
-        _ => Value::num(e.time),
+        _ => {
+            // By the clock of the window that the event is from.
+            let at = e.time;
+            let of = c.this.as_object().map_or(vm.realm(), |o| vm.realm_of(o));
+            let at = vm.in_realm(of, |vm| crate::performance::own(page(vm), at));
+            Value::num(at)
+        }
     })
 }
 fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -566,7 +580,9 @@ impl Event {
         self.stopped_now = false;
         self.canceled = false;
         self.trusted = false;
+        self.click_without_position = false;
         self.target = Value::NULL;
+        self.shown = None;
         self.kind = kind;
         self.bubbles = bubbles;
         self.cancelable = cancelable;
@@ -726,6 +742,8 @@ pub fn heard(vm: &mut Vm, kind: Atom) {
     } else if text.ends_with("Event") {
         let text = text.to_string();
         crate::svg::moves::listened(vm, &text);
+    } else if text.starts_with("pagereveal") {
+        crate::frame::reveal::heard(vm);
     }
 }
 fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -756,7 +774,22 @@ fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
     {
         return Ok(Value::UNDEFINED);
     }
+    let removed = add(vm, o, kind, callback, (capture, passive, once));
+    if let Some(s) = signal {
+        crate::abort::on_abort(vm, s, crate::abort::Then::Unlisten(o, removed));
+    }
+    Ok(Value::UNDEFINED)
+}
+/// Puts a listener at the end of the list. Gives what is set when it goes.
+fn add(
+    vm: &mut Vm,
+    o: Obj,
+    kind: Atom,
+    callback: Value,
+    (capture, passive, once): (bool, Option<bool>, bool),
+) -> Rc<Cell<bool>> {
     let removed = Rc::new(Cell::new(false));
+    let from = windows::caller(vm);
     page(vm).charge(crate::budget::LISTENER);
     let list = page(vm).listeners.entry(o).or_default();
     list.push(Listener {
@@ -767,11 +800,43 @@ fn add_listener(vm: &mut Vm, c: &Call) -> Res<Value> {
         once,
         removed: removed.clone(),
         handler: false,
+        from,
     });
-    if let Some(s) = signal {
-        crate::abort::on_abort(vm, s, crate::abort::Then::Unlisten(o, removed));
-    }
-    Ok(Value::UNDEFINED)
+    removed
+}
+/// Has a function of our own hear of events until a signal aborts.
+pub fn listen_until(
+    vm: &mut Vm,
+    o: Obj,
+    kind: Atom,
+    callback: Value,
+    (capture, passive): (bool, Option<bool>),
+    signal: Value,
+) {
+    let Some(target) = Target::of(vm, o.into()) else {
+        return;
+    };
+    let passive = passive.or_else(|| default_passive(vm, target, kind));
+    heard(vm, kind);
+    let removed = add(vm, o, kind, callback, (capture, passive, false));
+    crate::abort::on_abort(vm, signal, crate::abort::Then::Unlisten(o, removed));
+}
+/// The events of one kind as an `Observable`, which belongs to the window that
+/// the target is of.
+fn when(vm: &mut Vm, c: &Call) -> Res<Value> {
+    let (_, o) = this_target(vm, c)?;
+    vm.root(o.into());
+    crate::idl::need(vm, c, 1)?;
+    let of = vm.realm_of(o);
+    let kind = c.arg(vm, 0);
+    let kind = vm.to_string(kind)?;
+    let kind = vm.to_key(Value::string(kind))?;
+    let options = c.arg(vm, 1);
+    let capture = conv::member_bool(vm, options, "capture", false)?;
+    let passive = conv::member(vm, options, "passive")?.map(|v| vm.truthy(v));
+    Ok(vm.in_realm(of, |vm| {
+        crate::observable::of_events(vm, o, kind, capture, passive).into()
+    }))
 }
 /// Scrolling should not wait for a script, so what a finger does to the whole
 /// page cannot be canceled unless the script asks for it.
@@ -957,10 +1022,27 @@ impl Trees {
     }
 }
 
+/// The button that a `command`, a `toggle` or a `submit` comes from.
+fn button_behind(vm: &mut Vm, e: Obj) -> Option<NodeId> {
+    let event = data(vm, e);
+    let is = |i: &'static Interface| std::ptr::eq(event.interface, i);
+    let name = if is(&COMMAND_EVENT) || is(&TOGGLE_EVENT) {
+        "source"
+    } else if is(&SUBMIT_EVENT) {
+        "submitter"
+    } else {
+        return None;
+    };
+    let fields = event.fields.clone();
+    let atoms = &vm.heap.atoms;
+    let source = fields.iter().find(|f| atoms.is_named(f.0, name))?;
+    conv::as_node(vm, source.1)
+}
 fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
     let event = data(vm, e);
     let (related, composed, kind) = (event.related, event.composed, event.kind);
     let load = vm.heap.atoms.is_named(kind, "load");
+    let source = button_behind(vm, e);
     let around = match target {
         Target::Obj(o) => crate::idb::around(vm, o),
         Target::Node(_) => Vec::new(),
@@ -1012,7 +1094,10 @@ fn build_path(vm: &mut Vm, target: Target, e: Obj) -> Vec<Step> {
         let rel = related.map(|r| trees.looks(r));
         let is_inside = trees.roots.len() >= level;
         if !is_inside {
-            if Some(next) == rel {
+            // Neither of these leaves a tree if from outside it would look
+            // like one that an element gives itself.
+            let own = source.map(|s| retarget(dom, Target::Node(s), next.node()));
+            if Some(next) == rel || Some(next) == own {
                 break;
             }
             level = trees.roots.len();
@@ -1038,6 +1123,20 @@ pub fn dispatch_shown(vm: &mut Vm, target: Target, shown: Target, e: Obj) -> Res
     if let Some(s) = path.first_mut() {
         s.target = Some(shown);
     }
+    if let Some(n) = shown.node() {
+        let all = used_parts(vm, n, e);
+        let related = path.first().and_then(|s| s.related);
+        let step = |(i, k): (usize, NodeId)| Step {
+            at: Target::Node(k),
+            target: (i == 0).then_some(Target::Node(k)),
+            shown: None,
+            related,
+            closed_root: false,
+            closed_slot: false,
+            in_shadow: true,
+        };
+        path.splice(0..0, all.into_iter().enumerate().map(step));
+    }
     let mut last = None;
     for s in &mut path {
         last = s.target.or(last);
@@ -1049,6 +1148,29 @@ pub fn dispatch_shown(vm: &mut Vm, target: Target, shown: Target, e: Obj) -> Res
     crate::svg::moves::happened(vm, e, &nodes);
     let j = begin(vm, target, e, path, keep);
     travel(vm, ours, j)
+}
+/// What a pointer is on where a drawing uses a part of itself again. That part
+/// hears of it first, as if it stood there, and then the element that uses it.
+fn used_parts(vm: &mut Vm, n: NodeId, e: Obj) -> Vec<NodeId> {
+    let dom = &page(vm).dom;
+    let is_use = |e: &kobo_dom::Element| e.name.ns == ns!(svg) && &*e.name.local == "use";
+    if !dom.element(n).is_some_and(is_use) {
+        return Vec::new();
+    }
+    let event = data(vm, e);
+    if !event.trusted || event.click_without_position || !event.is(&MOUSE_EVENT) {
+        return Vec::new();
+    }
+    let mut at = [0.0; 2];
+    for (at, name) in at.iter_mut().zip(["clientX", "clientY"]) {
+        let name = vm.intern(name);
+        let field = data(vm, e).fields.iter().find(|f| f.0 == name);
+        let Some(x) = field.and_then(|f| f.1.as_num()) else {
+            return Vec::new();
+        };
+        *at = x;
+    }
+    crate::svg::hit::used_at(vm, n, (at[0], at[1]))
 }
 /// How far an event is on its way.
 struct Journey {
@@ -1074,7 +1196,9 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
         mouse && vm.heap.atoms.is_named(kind, "click")
     };
     let mut activation = None;
-    if is_click {
+    // A click on a mark of a link goes where the mark leads.
+    let is_own = data(vm, e).trusted && crate::boxes::markers::is_pressed(page(vm));
+    if is_click && !is_own {
         let bubbles = data(vm, e).bubbles;
         let p = page(vm);
         let mut all = path
@@ -1114,6 +1238,7 @@ fn begin(vm: &mut Vm, target: Target, e: Obj, path: Vec<Step>, keep: usize) -> J
         // Nobody gets to see it, but the script that sent it does.
         let v = target.value(vm);
         data(vm, e).target = v;
+        data(vm, e).shown = Some(target);
     }
     Journey {
         e,
@@ -1193,6 +1318,7 @@ fn arrive(vm: &mut Vm, j: Journey, done: Res<()>) -> Res<bool> {
     event.stopped_now = false;
     if j.clear {
         event.target = Value::NULL;
+        event.shown = None;
         event.related = None;
     }
     let (canceled, target) = (event.canceled, event.target);
@@ -1291,6 +1417,7 @@ struct Ready {
     once: bool,
     removed: Rc<Cell<bool>>,
     handler: bool,
+    from: kobo_js::RealmId,
 }
 fn run_listeners(
     vm: &mut Vm,
@@ -1313,6 +1440,7 @@ fn run_listeners(
             once: l.once,
             removed: l.removed.clone(),
             handler: l.handler,
+            from: l.from,
         })
         .collect();
     vm.root(o.into());
@@ -1324,13 +1452,25 @@ fn run_listeners(
 /// Whether the window that something belongs to is still shown. What is in a
 /// page that has gone hears of nothing any more.
 fn is_on(vm: &mut Vm, o: Obj) -> bool {
-    if !crate::frame::has_windows(page(vm)) && vm.realm_of(o) == windows::MAIN {
+    let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);
+    // What was adopted into the document of a frame went away with that frame,
+    // and then there may be no other window left.
+    let of_main = doc.is_none_or(|d| d == page(vm).main_doc());
+    if of_main && !crate::frame::has_windows(page(vm)) && vm.realm_of(o) == windows::MAIN {
         return true;
     }
-    let doc = conv::as_node(vm, o.into()).map(|n| page(vm).dom.node(n).doc);
     let of = doc.and_then(|d| page(vm).wrapper(d)).unwrap_or(o);
     let r = vm.realm_of(of);
     crate::frame::is_live(page(vm), r)
+}
+/// Whether the window that a listener was written in is still shown. The script
+/// of a page that has gone runs no more, whatever it listens to.
+fn runs_still(vm: &mut Vm, callback: Value) -> bool {
+    let Some(f) = callback.as_object().filter(|_| callback.is_object()) else {
+        return true;
+    };
+    let r = vm.function_realm(f).unwrap_or(vm.realm_of(f));
+    r == windows::MAIN || crate::frame::is_live(page(vm), r)
 }
 fn tell(
     vm: &mut Vm,
@@ -1340,6 +1480,7 @@ fn tell(
     mut ready: std::vec::IntoIter<Ready>,
     in_shadow: bool,
 ) -> Res<()> {
+    let kind = data(vm, e).kind;
     while let Some(l) = ready.next() {
         if l.removed.get() {
             continue;
@@ -1347,10 +1488,14 @@ fn tell(
         if !is_on(vm, o) {
             break;
         }
+        if !runs_still(vm, l.callback) {
+            continue;
+        }
         if l.once {
             let gone = l.removed.clone();
             forget(vm, o, |x| Rc::ptr_eq(&x.removed, &gone));
         }
+        let first = crate::performance::script_hears(vm, o, kind);
         // Promises settle between listeners unless a script sent the event.
         let heard = then(
             vm,
@@ -1370,6 +1515,7 @@ fn tell(
                 done
             },
         );
+        crate::performance::script_ends(vm, first);
         if vm.is_parked() {
             let mut kept = vec![e.into(), o.into()];
             kept.extend(ready.as_slice().iter().map(|l| l.callback));
@@ -1410,15 +1556,19 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
         if !in_shadow {
             page(vm).events.now = e.into();
         }
-        let run = |vm: &mut Vm| match l.handler {
-            true => crate::handler::call(vm, o, l.callback, e),
-            false => call_listener(vm, l.callback, shown, e),
+        let run = |vm: &mut Vm| {
+            let ours = crate::rest::takes(vm);
+            windows::called_for(vm, l.from, |vm| {
+                crate::rest::opened(vm, ours, |vm| match l.handler {
+                    true => crate::handler::call(vm, o, l.callback, e),
+                    false => call_listener(vm, l.callback, shown, e),
+                })
+            })
         };
         then(vm, ours, &[old, e.into()], run, move |vm, r, kept| {
-            page(vm).events.now = kept[0];
-            page(vm).events.inside = outer;
-            data(vm, e).passive = false;
-            match r {
+            // It is still the event of the window for whoever hears of the
+            // error.
+            let r = match r {
                 Err(t) if !t.is_stopped() => {
                     data(vm, e).threw = true;
                     nothing(crate::rest::closed(vm, |vm| {
@@ -1426,7 +1576,11 @@ fn tell_one(vm: &mut Vm, e: Obj, o: Obj, l: Ready, in_shadow: bool) -> Res<Value
                     }))
                 }
                 r => r,
-            }
+            };
+            page(vm).events.now = kept[0];
+            page(vm).events.inside = outer;
+            data(vm, e).passive = false;
+            r
         })
     })
 }

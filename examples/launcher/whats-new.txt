@@ -8,8 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.93
-Browse: large pages such as Reddit no longer close it, and typing keeps up while a page loads.
-Keyboard: the next key registers while the last one is still being drawn.
-First start: begin with Books, pick a set of apps or choose by interest.
-Web companion: set up a reader, change its settings and back it up from Windows, Linux or a Mac.
+0.3.95
+Articles: read them as a magazine, up to four to a page. The list is one tap away.
+Books: hold a book or an article for its details, or to mark it read, archive or delete it.
+Sleep wallpaper: open Verses once, then choose Poem of the day under Dynamic in Settings.
+Browse: open on Google, Bing, DuckDuckGo or Kagi.
+Launcher: the last tab now says Exit, and the first screen appears whole.

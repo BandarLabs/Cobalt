@@ -26,6 +26,7 @@ pub static GLOBAL: &[&str] = &[
     "onclick",
     "onclose",
     "oncommand",
+    "oncontentvisibilityautostatechange",
     "oncontextlost",
     "oncontextmenu",
     "oncontextrestored",
@@ -99,6 +100,7 @@ pub static GLOBAL: &[&str] = &[
     "onlostpointercapture",
     "onpointerdown",
     "onpointermove",
+    "onpointerrawupdate",
     "onpointerup",
     "onpointercancel",
     "onpointerover",
@@ -164,9 +166,12 @@ fn event_of(name: &str) -> &str {
 pub fn install(vm: &mut Vm, o: Obj, names: &[&'static str]) {
     // Whether these are there is how most pages find out about a finger.
     let is_touched = !page(vm).options.desk;
+    // Every single move of a pointer is only told where nobody else listens.
+    let is_safe = crate::window::is_secure(vm);
     for name in names
         .iter()
         .filter(|n| is_touched || !n.starts_with("ontouch"))
+        .filter(|n| is_safe || **n != "onpointerrawupdate")
     {
         let key = vm.intern(event_of(name));
         crate::idl::members(vm, o, &[on(name).with(key.0)], &[]);
@@ -201,7 +206,11 @@ fn owner(vm: &mut Vm, c: &Call, kind: Atom) -> Res<Option<Obj>> {
         c.this
     };
     let Some(target) = Target::of(vm, this) else {
-        return crate::idl::illegal_this(vm);
+        // Old pages ask for these on objects that have no such thing.
+        return match &*vm.heap.atoms.text(kind) {
+            "mouseenter" | "mouseleave" | "readystatechange" => Ok(None),
+            _ => crate::idl::illegal_this(vm),
+        };
     };
     if let Target::Node(n) = target {
         if passes_on(vm, n, kind) {
@@ -235,7 +244,11 @@ fn current(vm: &mut Vm, o: Obj, kind: Atom) -> Res<Value> {
         Some(v) if v == RAW => {
             // Even one that turns out to be nothing keeps its turn.
             replace(vm, o, kind, Value::NULL);
-            let of = vm.realm_of(o);
+            // An element may have moved to the page of another window, whose
+            // names its handler sees then.
+            let own = vm.realm_of(o);
+            let now = conv::as_node(vm, o.into()).map(|n| page(vm).realm_of_node(n));
+            let of = now.filter(|&r| r != crate::frame::NO_WINDOW).unwrap_or(own);
             let f = vm.in_realm(of, |vm| compile(vm, o, kind))?;
             replace(vm, o, kind, f);
             Ok(f)
@@ -261,10 +274,11 @@ fn replace(vm: &mut Vm, o: Obj, kind: Atom, v: Value) {
 /// listeners.
 fn store(vm: &mut Vm, o: Obj, kind: Atom, v: Value) {
     crate::event::heard(vm, kind);
+    let from = crate::windows::caller(vm);
     let list = page(vm).listeners.entry(o).or_default();
     let at = list.iter().position(|l| l.handler && l.kind == kind);
     match (at, v.is_null()) {
-        (Some(i), false) => list[i].callback = v,
+        (Some(i), false) => (list[i].callback, list[i].from) = (v, from),
         (Some(i), true) => {
             list[i].removed.set(true);
             list.remove(i);
@@ -278,6 +292,7 @@ fn store(vm: &mut Vm, o: Obj, kind: Atom, v: Value) {
             once: false,
             removed: Rc::new(Cell::new(false)),
             handler: true,
+            from,
         }),
     }
     if page(vm).listeners.get(&o).is_some_and(Vec::is_empty) {

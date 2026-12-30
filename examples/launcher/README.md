@@ -14,8 +14,9 @@ back to the Kobo reader.
 
 Choose **Books** to open your library each time Cobalt starts. To change
 back, return to the launcher and tap **Start with Apps**. Choose **Apps**
-to look through starter sets or combine interests. Review the list, change
-individual choices and check permissions before installing.
+to look through starter sets or combine interests. **Browse** is selected
+by default with every set or interest. You can untick it and review each
+app’s permissions before installing.
 
 **Try a poem** works offline. **Skip** takes you straight to the app grid.
 

@@ -1,7 +1,7 @@
 //! Signing in, staying signed in, and those who would make use of it: a server
 //! that is several sites, and a reader that goes from page to page with one jar.
 
-use crate::remote::{Call, Line};
+use crate::remote::{Call, Line, Way};
 use kobo_page::ask::Ask;
 use kobo_page::cookies::Jar;
 use kobo_page::live::{LivePage, Options, Status};
@@ -152,8 +152,10 @@ impl Net for Wires {
             id,
             request,
             jar: self.jar.clone(),
+            kept: Arc::default(),
             line: Line::default(),
             out: self.into.clone(),
+            way: Way::default(),
         };
         std::thread::spawn(|| call.run());
     }

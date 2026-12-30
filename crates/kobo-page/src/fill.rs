@@ -98,7 +98,7 @@ pub fn fill(vm: &mut Vm, n: NodeId, entry: &Entry) -> Res<()> {
             if crate::control::kind(page(vm), n) == Some(crate::control::Kind::Editor) {
                 return write_in(vm, n, text);
             }
-            let had = forms::value_of(page(vm), n).to_str();
+            let had = crate::field::shown(page(vm), n).to_str();
             if had == *text {
                 return Ok(());
             }
@@ -209,6 +209,16 @@ pub fn send(vm: &mut Vm, n: NodeId) -> Res<()> {
     }
     crate::focus::focus(vm, n, true)?;
     let enter = Key::named("Enter");
-    key_down(vm, &enter, false)?;
+    let p = page(vm);
+    if p.dom.is_html(n, &local_name!("textarea"))
+        && matches!(
+            crate::control::enter_hint(p, n).as_deref(),
+            Some("search" | "go" | "send")
+        )
+    {
+        crate::typing::send_query(vm, &enter, n)?;
+    } else {
+        key_down(vm, &enter, false)?;
+    }
     key_up(vm, &enter)
 }

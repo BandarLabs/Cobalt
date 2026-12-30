@@ -195,6 +195,25 @@ fn keep(vm: &mut Vm, v: Value) {
     }
 }
 
+impl Vm {
+    /// Something for the host to hold in place of an object, which may go all
+    /// the same. `None` for what is no object.
+    pub fn hold_weakly(&mut self, v: Value) -> Option<Obj> {
+        let key = self.weak_key(v)?;
+        let proto = self.intr.weak_ref_proto;
+        Some(self.new_with(proto, Kind::WeakRef(Some(key))))
+    }
+    /// The object that is [held so](Vm::hold_weakly), if it is still there.
+    pub fn held_weakly(&mut self, o: Obj) -> Option<Value> {
+        let Kind::WeakRef(target) = &self.heap.head(o).kind else {
+            return None;
+        };
+        let v = target.map(value_of)?;
+        keep(self, v);
+        Some(v)
+    }
+}
+
 fn ref_constructor(vm: &mut Vm, c: &Call) -> Res<Value> {
     if !c.is_construct() {
         return Err(vm.type_error("Constructor WeakRef requires 'new'"));

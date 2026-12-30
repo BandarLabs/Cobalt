@@ -188,7 +188,6 @@ fn start_shadow(dom: &Dom, root: NodeId, out: &mut Text) {
             "shadowrootslotassignment",
         ),
         (s.clonable, "shadowrootclonable"),
-        (own_registry, "shadowrootcustomelementregistry"),
     ] {
         if set {
             let value = if name == "shadowrootslotassignment" {
@@ -197,6 +196,18 @@ fn start_shadow(dom: &Dom, root: NodeId, out: &mut Text) {
                 ""
             };
             out.push_str(&format!(" {name}=\"{value}\""));
+        }
+    }
+    let empty = own_registry.then(Text::new);
+    for (value, name) in [
+        (s.reference_target.as_ref(), "shadowrootreferencetarget"),
+        (empty.as_ref(), "shadowrootcustomelementregistry"),
+        (s.sheets.as_ref(), "shadowrootadoptedstylesheets"),
+    ] {
+        if let Some(value) = value {
+            out.push_str(&format!(" {name}=\""));
+            escape_attr(value, out);
+            out.push_str("\"");
         }
     }
     out.push_str(">");

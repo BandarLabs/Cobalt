@@ -308,16 +308,17 @@ impl Jar {
             return;
         };
         for (name, value) in headers {
+            if name.eq_ignore_ascii_case("set-cookie") {
+                self.set(url, value, false);
+            }
+        }
+        // What comes with the wish to be forgotten is forgotten as well.
+        for (name, value) in headers {
             if name.eq_ignore_ascii_case("clear-site-data") && is_safe(&parsed) {
                 let wanted = |v: &str| matches!(v.trim(), "\"cookies\"" | "\"*\"");
                 if value.split(',').any(wanted) {
                     self.clear_site(url);
                 }
-            }
-        }
-        for (name, value) in headers {
-            if name.eq_ignore_ascii_case("set-cookie") {
-                self.set(url, value, false);
             }
         }
     }
@@ -611,8 +612,8 @@ fn read(url: &Url, line: &str, by_script: bool) -> Option<Cookie> {
                     });
                 }
             }
-            // Nobody means anything by it.
-            "domain" if v == "." => return None,
+            // Nobody has this one, unless a better one comes after it.
+            "domain" if v == "." => domain = Some(v.into()),
             "domain" => domain = Some(v.strip_prefix('.').unwrap_or(v).to_ascii_lowercase()),
             "path" => {
                 has_path = v.starts_with('/');
@@ -817,6 +818,13 @@ mod tests {
         let mut jar = Jar::new();
         jar.set("https://a.com/", "a=1; Domain=.", false);
         assert!(jar.all().is_empty());
+        jar.set(
+            "https://a.com/",
+            "b=1; Domain=.; Domain=a.com; Max-Age=0",
+            false,
+        );
+        jar.set("https://b.com/", "b=2; Domain=.; Domain=b.com", false);
+        assert_eq!(jar.get("https://b.com/", false), "b=2");
         jar.set("https://a.com/", "a=1; Domain=", false);
         assert_eq!(jar.get("https://a.com/", false), "a=1");
     }
@@ -1043,6 +1051,10 @@ mod tests {
             &head("\"cache\", \"cookies\""),
             &why,
         );
+        assert_eq!(j.all().len(), 1);
+        let mut both = vec![("Set-Cookie".to_string(), "a=1".to_string())];
+        both.extend(head("\"*\""));
+        j.answered(HOME, &both, &why);
         assert_eq!(j.all().len(), 1);
     }
 

@@ -1564,6 +1564,40 @@ are atomic, so the worst a power loss can cost is the change that was in
 flight. The application names a key and never a path: where the bytes live, and
 that they cannot be another application's bytes, is the runtime's problem.
 
+### A wallpaper of your own
+
+An application can add a page to the sleep wallpapers the owner chooses from in
+Settings. Nothing of it runs while the reader sleeps. It writes its pages ahead,
+one a day or a few that take turns, and Cobalt sets the right one each morning:
+
+```rust
+context.offer_wallpaper(&AppWallpaper {
+    title: "Word of the day".into(),
+    hint: "A new word each day.".into(),
+    pages: vec![AppPage {
+        date: Some("2026-12-30".into()),
+        heading: "Petrichor".into(),
+        lines: vec!["The smell of rain on dry ground.".into()],
+        credit: "from the Greek for stone".into(),
+    }],
+});
+```
+
+A page without a `date` is shown on days no dated page is for, and undated pages
+take turns. After the last date the pages go round again, so the wallpaper keeps
+changing for an owner who has not opened the application in months. Cobalt chooses
+the type, sized so the whole page fits; an empty line is the space between
+stanzas. A page holds `AppWallpaper::MOST_LINES` lines and a wallpaper
+`MOST_PAGES` pages, inside one 256 KiB record.
+
+No capability is needed, and the application is never told whether it was chosen.
+Write it as the application starts and when its pages change, not on every
+action. The answer reaches `on_save` with `AppWallpaper::KEY`. Removing the
+application takes its wallpaper out of Settings, and a reader that was showing it
+sleeps under the paper calendar instead. To see one before it is on a reader, run
+the application in the simulator once and open Settings there, or use
+`kobo wallpaper ls --sim`.
+
 ### Durable edits and verified copies
 
 Use `kobo_state::draft::Draft` to retain the latest edit through pending or failed
@@ -1592,6 +1626,30 @@ and [working SDK example](crates/kobo-sim/examples/export.rs) for callback routi
 retry and save-barrier handling.
 
 Not every app offers export yet.
+
+### Reading a PDF
+
+Open a library document or a published shelf file with `kobo_bookview::pdf::Pdf`.
+Pass actions to `act`, task replies to `woke` and call `close` when leaving. A
+`Some(false)` reply means the reader measured a page or prepared a turn in the
+background. Leave the screen alone. On a visible change, including a turn
+served from memory, save both values of `displayed_place()` for this document.
+Pass them back unchanged to `resume`. The first value counts pages from zero.
+The second keeps the reading mode, margin choice and position on that page.
+
+Forward `on_held` to `Pdf::held` and redraw when it returns true. The reader
+watches orientation only while a PDF is open. It follows the sensor when one
+reports a direction and otherwise offers Landscape in the reading controls.
+The saved position includes orientation. Closing restores portrait.
+
+Width keeps the horizontal scale and skips turns that would only reveal blank
+margins. Each open PDF retains up to six recently rendered regions within a
+12 MiB budget, including the next turn. Closing the document frees the cache.
+
+Protocol 22 adds `Task::PdfRegion`. Its four edges run from 0 to 10,000 across
+and down the visible page, starting at the top left. The output dimensions
+limit the rendered picture. The same library permission, shelf rules and
+4 MiB reply limit apply as for `Task::PdfPage`.
 
 ### Shared comic reading
 
@@ -1736,9 +1794,11 @@ to open a document (`KoboApp::on_open_document`).
 
 A computer delivers web articles into the card's `Articles` folder and
 announces each with a notice (`kobo clip`, in docs/companion-cli.md). Books
-lists them on a shelf of their own and is the one application that may
-delete one: `context.device().remove_article(id)` removes an EPUB directly
-in that folder and nothing else, and is refused for any other caller. It is
+lists them on a shelf of their own. Books is also the one application that may
+delete a book or an article: `context.device().remove_document(id)` removes a
+listed file on the reader's storage or its memory card, never one the Kobo
+Store, another application or a sync put there, and is refused for any other
+caller. It is
 an additive request in protocol 18 ([`kobo_protocol::ARTICLES_VERSION`]). These are additive messages
 in protocol 18 ([`kobo_protocol::NOTICES_VERSION`]), and the launcher asks for
 nothing until a list has arrived, so it never sends a runtime a frame that

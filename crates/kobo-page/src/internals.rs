@@ -111,7 +111,6 @@ pub enum FormValue {
 /// An element whose internals have been asked for, or whose form matters.
 #[derive(Default)]
 struct Inner {
-    attached: bool,
     value: FormValue,
     state: FormValue,
     /// One bit for each of [`VALIDITY_FLAGS`].
@@ -131,8 +130,8 @@ enum Aria {
 #[derive(Default)]
 struct Internals {
     of: HashMap<NodeId, Inner>,
-    /// The objects made for each element, by what they are.
-    objects: HashMap<(NodeId, u8), Obj>,
+    /// Each cached object and the element wrapper that keeps it alive.
+    objects: HashMap<(NodeId, u8), (Obj, Obj)>,
     /// Elements that take part in forms.
     in_forms: Vec<NodeId>,
 }
@@ -159,9 +158,18 @@ impl Part for Internals {
                 }
             }
         }
-        for &o in self.objects.values() {
-            m.object(o);
+    }
+    fn trace_more(&self, m: &mut Marker) -> bool {
+        // Internals keep their target alive. Marking the cache unconditionally
+        // would therefore root every detached custom element forever.
+        let mut more = false;
+        for &(o, owner) in self.objects.values() {
+            if m.has_object(owner) && !m.has_object(o) {
+                m.object(o);
+                more = true;
+            }
         }
+        more
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.of.retain(|&n, _| !gone(n));
@@ -187,11 +195,14 @@ fn inner(vm: &mut Vm, n: NodeId) -> &mut Inner {
 }
 
 /// The object of one of the interfaces here, for the element it is about.
-struct About(NodeId, u8);
+struct About(NodeId, u8, Obj);
 const INTERNALS: u8 = 0;
 const STATES: u8 = 1;
 const VALID: u8 = 2;
 impl HostData for About {
+    fn trace(&self, m: &mut Marker) {
+        m.object(self.2);
+    }
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -200,20 +211,19 @@ impl HostData for About {
     }
 }
 fn object(vm: &mut Vm, n: NodeId, what: u8, i: &'static Interface) -> Value {
-    if let Some(&o) = all(vm).objects.get(&(n, what)) {
+    if let Some(&(o, _)) = all(vm).objects.get(&(n, what)) {
         return o.into();
     }
     let proto = crate::idl::install(vm, i);
-    let o = vm.new_with(proto, Kind::host(About(n, what)));
+    let owner = wrap(vm, n).as_object().expect("element");
+    let o = vm.new_with(proto, Kind::host(About(n, what, owner)));
     vm.root(o.into());
-    // Whoever has this may still ask for what belongs to the element.
-    page(vm).hold(o, move |nodes| nodes.push(n));
-    all(vm).objects.insert((n, what), o);
+    all(vm).objects.insert((n, what), (o, owner));
     o.into()
 }
 fn this(vm: &mut Vm, c: &Call, what: u8) -> Res<NodeId> {
     match vm.host_data::<About>(c.this) {
-        Some(&About(n, w)) if w == what => Ok(n),
+        Some(&About(n, w, _)) if w == what => Ok(n),
         _ => illegal_this(vm),
     }
 }
@@ -248,13 +258,13 @@ fn attach(vm: &mut Vm, c: &Call) -> Res<Value> {
     if custom::has_no_internals(vm, at) {
         return no(vm, "This custom element does without internals.");
     }
-    if inner(vm, n).attached {
+    // Attaching need not allocate form values, validation and ARIA state.
+    if all(vm).objects.contains_key(&(n, INTERNALS)) {
         return no(vm, "The internals have been asked for before.");
     }
     if !ready {
         return no(vm, "The element is not a custom element yet.");
     }
-    inner(vm, n).attached = true;
     Ok(object(vm, n, INTERNALS, &ELEMENT_INTERNALS))
 }
 fn shadow_root(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -279,15 +289,16 @@ pub fn has_state(p: &Page, n: NodeId, name: &str) -> bool {
 /// follows every change as the language has it.
 fn state_set(vm: &mut Vm, n: NodeId) -> Res<Obj> {
     const PLAIN: u8 = 3;
-    if let Some(&o) = all(vm).objects.get(&(n, PLAIN)) {
+    if let Some(&(o, _)) = all(vm).objects.get(&(n, PLAIN)) {
         return Ok(o);
     }
     let v = vm.construct(vm.intr.set, &[], vm.intr.set)?;
     let o = v.as_object().expect("a set");
-    all(vm).objects.insert((n, PLAIN), o);
+    let owner = wrap(vm, n).as_object().expect("element");
+    all(vm).objects.insert((n, PLAIN), (o, owner));
     Ok(o)
 }
-fn on_set(vm: &mut Vm, set: Obj, name: &str, args: &[Value]) -> Res<Value> {
+pub(crate) fn on_set(vm: &mut Vm, set: Obj, name: &str, args: &[Value]) -> Res<Value> {
     let key = vm.intern(name);
     let f = page(vm).part::<SetFunctions>().0.get(name).copied();
     let f = match f {
@@ -407,7 +418,9 @@ pub fn is_valid(p: &Page, n: NodeId) -> bool {
 }
 fn form(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = control(vm, c)?;
-    let f = crate::html::form_owner(page(vm), n);
+    let p = page(vm);
+    let f = crate::html::form_owner(p, n);
+    let f = f.map(|f| crate::shadow::targets::seen_from(&p.dom, n, f));
     Ok(wrap_or_null(vm, f))
 }
 fn form_value_of(vm: &mut Vm, v: Value) -> Res<FormValue> {
@@ -537,7 +550,7 @@ fn check_validity(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn labels(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = control(vm, c)?;
-    if let Some(&o) = all(vm).objects.get(&(n, 4)) {
+    if let Some(&(o, _)) = all(vm).objects.get(&(n, 4)) {
         return Ok(o.into());
     }
     let v = crate::lists::new_list(
@@ -546,7 +559,8 @@ fn labels(vm: &mut Vm, c: &Call) -> Res<Value> {
         crate::lists::Query::Other(n, std::rc::Rc::new(crate::forms::labels_of)),
     );
     if let Some(o) = v.as_object() {
-        all(vm).objects.insert((n, 4), o);
+        let owner = wrap(vm, n).as_object().expect("element");
+        all(vm).objects.insert((n, 4), (o, owner));
     }
     Ok(v)
 }
@@ -576,6 +590,13 @@ fn look_again(vm: &mut Vm, n: NodeId) {
     }
     if before.1 != disabled {
         custom::tell_of_form(vm, n, FormNews::Disabled(disabled));
+    }
+}
+/// Looks at all of them again, as what other elements are named by has changed.
+pub fn look_at_all(vm: &mut Vm) {
+    let known = page(vm).part_ref::<Internals>();
+    for n in known.map(|i| i.in_forms.clone()).unwrap_or_default() {
+        look_again(vm, n);
     }
 }
 /// Looks whether changes to the tree matter to elements in forms.
@@ -684,6 +705,70 @@ fn set_aria_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     Ok(Value::UNDEFINED)
 }
+/// The names of what [`ARIA`] has as text, in the order of its numbers.
+const SPOKEN: [&str; 44] = [
+    "role",
+    "aria-atomic",
+    "aria-autocomplete",
+    "aria-braillelabel",
+    "aria-brailleroledescription",
+    "aria-busy",
+    "aria-checked",
+    "aria-colcount",
+    "aria-colindex",
+    "aria-colindextext",
+    "aria-colspan",
+    "aria-current",
+    "aria-description",
+    "aria-disabled",
+    "aria-expanded",
+    "aria-haspopup",
+    "aria-hidden",
+    "aria-invalid",
+    "aria-keyshortcuts",
+    "aria-label",
+    "aria-level",
+    "aria-live",
+    "aria-modal",
+    "aria-multiline",
+    "aria-multiselectable",
+    "aria-orientation",
+    "aria-placeholder",
+    "aria-posinset",
+    "aria-pressed",
+    "aria-readonly",
+    "aria-relevant",
+    "aria-required",
+    "aria-roledescription",
+    "aria-rowcount",
+    "aria-rowindex",
+    "aria-rowindextext",
+    "aria-rowspan",
+    "aria-selected",
+    "aria-setsize",
+    "aria-sort",
+    "aria-valuemax",
+    "aria-valuemin",
+    "aria-valuenow",
+    "aria-valuetext",
+];
+/// What a custom element says of itself where it has no such attribute.
+pub fn says<'p>(p: &'p Page, n: NodeId, attribute: &str) -> Option<&'p Text> {
+    let known = p.part_ref::<Internals>()?.of.get(&n)?;
+    let i = SPOKEN.iter().position(|s| *s == attribute)?;
+    match known.aria.get(&(i as u32)) {
+        Some(Aria::Text(t)) => Some(t),
+        _ => None,
+    }
+}
+/// The elements that it has as those it is labelled by.
+pub fn labelled_by(p: &Page, n: NodeId) -> Option<Vec<NodeId>> {
+    let known = p.part_ref::<Internals>()?.of.get(&n)?;
+    match known.aria.get(&106) {
+        Some(Aria::Elements(all, _)) => Some(all.clone()),
+        _ => None,
+    }
+}
 /// The elements named, as far as they may be known to the element: those in
 /// its own tree and in the trees around it.
 fn aria_elements(vm: &mut Vm, n: NodeId, what: u32) -> Option<Vec<NodeId>> {
@@ -760,10 +845,10 @@ pub fn exchange(vm: &mut Vm, a: NodeId, b: NodeId) {
     let of = std::mem::take(&mut all.of);
     all.of = of.into_iter().map(|(n, i)| (trade(n), i)).collect();
     let objects = std::mem::take(&mut all.objects);
-    for (&(n, what), &o) in &objects {
+    for (&(n, what), &(o, owner)) in &objects {
         if let Kind::Host(h) = &mut vm.heap.obj_mut(o).kind {
             if let Some(about) = h.as_any_mut().downcast_mut::<About>() {
-                *about = About(trade(n), what);
+                *about = About(trade(n), what, owner);
             }
         }
     }

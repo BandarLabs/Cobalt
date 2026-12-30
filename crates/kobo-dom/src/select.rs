@@ -49,12 +49,22 @@ pub enum State {
     Seeking,
     Stalled,
     Target,
+    /// The marker or the link that stands for what is seen of what it leads
+    /// into, and those before and after that one.
+    TargetAfter,
+    TargetBefore,
+    TargetCurrent,
     UserInvalid,
     UserValid,
     Valid,
     VolumeLocked,
 }
 pub trait States {
+    /// Can a currently false state ever become true for this node?
+    /// Unknown element types and pending custom elements must stay live.
+    fn can_enter(&self, _dom: &Dom, _n: NodeId, _s: State) -> bool {
+        true
+    }
     fn state(&self, _dom: &Dom, _n: NodeId, _s: State) -> bool {
         false
     }
@@ -154,20 +164,80 @@ impl Nth {
     }
 }
 /// A pseudo-element, by its name in lower case and what is in its parentheses.
-/// `::highlight(*)`, which is for all names, has nothing there.
+/// `::highlight(*)`, which is for all names, has nothing there. A part of a
+/// passing between two views that has to be the only one of its kind has
+/// [`ALONE`] after that, which no name can hold.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PseudoElement {
     pub name: Rc<str>,
     pub arg: Option<Rc<str>>,
 }
+impl PseudoElement {
+    /// Whether it is one of the buttons and marks that scroll something. Each
+    /// has states of its own, which nobody can tell from its element.
+    pub fn steers(&self) -> bool {
+        matches!(
+            &*self.name,
+            "scroll-button" | "scroll-marker" | "scroll-marker-group"
+        )
+    }
+}
+/// What the argument of a pseudo-element begins with that is in a picker, so
+/// that it is told apart from the one of the control itself. No argument that
+/// is written by a page can begin like this.
+const IN_PICKER: char = '\u{1}';
+impl PseudoElement {
+    /// For the `::before` of `::picker(select)::before` and its like: which one
+    /// it is for the picker.
+    pub fn in_picker(&self) -> Option<PseudoElement> {
+        let arg = self.arg.as_ref()?.strip_prefix(IN_PICKER)?;
+        Some(PseudoElement {
+            name: self.name.clone(),
+            arg: (!arg.is_empty()).then(|| arg.into()),
+        })
+    }
+}
 impl std::fmt::Display for PseudoElement {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if &*self.name == "scroll-marker" && self.arg.is_some() {
+            return f.write_str("::column::scroll-marker");
+        }
         write!(f, "::{}", crate::token::ident(&self.name))?;
+        if let Some(inner) = self.in_picker() {
+            return match &inner.arg {
+                Some(a) => write!(f, "({a})"),
+                None => Ok(()),
+            };
+        }
         match &self.arg {
-            Some(a) => write!(f, "({a})"),
+            Some(a) => match a.strip_suffix(ALONE) {
+                Some(a) => write!(f, "({a}):only-child"),
+                None => write!(f, "({a})"),
+            },
             None if &*self.name == "highlight" => f.write_str("(*)"),
             None => Ok(()),
         }
+    }
+}
+/// Stands for the `:only-child` that follows a pseudo-element, which then
+/// matches only where nothing else is beside it.
+pub const ALONE: char = '\0';
+impl PseudoElement {
+    /// Whether it is made while one view of the page passes into another.
+    pub fn is_of_views(&self) -> bool {
+        self.name.starts_with("view-transition")
+    }
+    /// How much it counts in a selector: as much as the name of an element, but
+    /// nothing where it stands for all names.
+    fn specificity(&self) -> u32 {
+        let Some(arg) = self.arg.as_deref().filter(|_| self.is_of_views()) else {
+            return TYPE;
+        };
+        let (arg, alone) = match arg.strip_suffix(ALONE) {
+            Some(arg) => (arg, CLASS),
+            None => (arg, 0),
+        };
+        add(if arg == "*" { 0 } else { TYPE }, alone)
     }
 }
 
@@ -295,6 +365,13 @@ impl Selector {
     pub fn is_invalid(&self) -> bool {
         self.invalid.is_some()
     }
+    /// Whether it picks pseudo-elements or what stands in slots, and not
+    /// elements by themselves.
+    fn is_beside(&self) -> bool {
+        let beside =
+            |p: &Part| matches!(p, Part::Element(_) | Part::Slotted(_) | Part::PartNames(_));
+        self.subject().iter().any(beside)
+    }
     /// The parts of the compound that picks the element.
     pub fn subject(&self) -> &[Part] {
         let end = self.parts.iter().position(|p| matches!(p, Part::Comb(_)));
@@ -307,6 +384,21 @@ impl Selector {
             _ => None,
         })
     }
+    /// Whether it is for a box within a pseudo-element, which nothing here has.
+    pub fn is_deeper(&self) -> bool {
+        // What is in a picker is named by itself, and the picker does not count.
+        let is_one = |p: &&Part| matches!(p, Part::Element(e) if &*e.name != "picker");
+        self.subject().iter().filter(is_one).nth(1).is_some()
+    }
+    /// Whether what is written after a [button or mark that
+    /// scrolls](PseudoElement::steers) is so. The matcher leaves that open, as
+    /// it knows of the element only.
+    pub fn fits_part(&self, is: &dyn Fn(State) -> bool) -> bool {
+        let all = self.subject();
+        let at = all.iter().position(Part::steers);
+        let rest = at.and_then(|i| all.get(i + 1..)).unwrap_or(&[]);
+        rest.iter().all(|p| p.is_so(is))
+    }
     fn weigh(&mut self) {
         self.size = self.parts.iter().fold(0, |sum, p| {
             let within = p.lists().map_or(0, SelectorList::size);
@@ -315,7 +407,8 @@ impl Selector {
         self.specificity = self.parts.iter().fold(0, |sum, p| {
             let more = match p {
                 Part::Id(_) => ID,
-                Part::Type { .. } | Part::Element(_) => TYPE,
+                Part::Type { .. } => TYPE,
+                Part::Element(e) => e.specificity(),
                 Part::PartNames(_) => TYPE,
                 Part::Slotted(l) => add(TYPE, l.specificity()),
                 Part::Is(l) | Part::Not(l) | Part::Has(l) => l.specificity(),
@@ -336,6 +429,25 @@ impl Selector {
     }
 }
 impl Part {
+    /// See [`PseudoElement::steers`].
+    fn steers(&self) -> bool {
+        matches!(self, Part::Element(e) if e.steers())
+    }
+    /// Whether one of the parts after a [button or mark that
+    /// scrolls](PseudoElement::steers) is so, where `is` knows its states.
+    fn is_so(&self, is: &dyn Fn(State) -> bool) -> bool {
+        let any = |l: &SelectorList| {
+            let mut all = l.all.iter().filter(|s| !s.is_invalid());
+            all.any(|s| s.parts.iter().all(|p| p.is_so(is)))
+        };
+        match self {
+            Part::State(s, _) => is(*s),
+            Part::Is(l) | Part::Where(l) => any(l),
+            Part::Not(l) => !any(l),
+            Part::Any(_) => true,
+            _ => false,
+        }
+    }
     fn lists(&self) -> Option<&SelectorList> {
         match self {
             Part::Is(l)
@@ -424,18 +536,37 @@ impl SelectorList {
     /// rule around it, or `None` at the top, where it is `:scope`.
     #[must_use]
     pub fn nested_in(&self, outer: Option<&Rc<SelectorList>>) -> SelectorList {
-        self.placed(outer, false)
+        // A pseudo-element is nothing that `&` could stand for. Such a selector
+        // neither picks anything nor counts.
+        let whole = outer.filter(|l| l.all.iter().any(Selector::is_beside));
+        let elements = whole.map(|l| {
+            let all = l.all.iter().filter(|s| !s.is_beside()).cloned();
+            Rc::new(SelectorList { all: all.collect() })
+        });
+        self.placed(elements.as_ref().or(outer), false)
     }
     /// `is_asked` in `:has()`, where a selector starts from who is asked.
     fn placed(&self, outer: Option<&Rc<SelectorList>>, is_asked: bool) -> SelectorList {
         let deeper = |l: &Rc<SelectorList>| Rc::new(l.placed(outer, is_asked));
+        let twice = |l: &SelectorList| {
+            l.has_nest() && outer.is_some_and(|o| o.uses(&|p| matches!(p, Part::Has(_))))
+        };
         let all = self.all.iter().map(|s| {
+            if s.is_invalid() {
+                // What it was about is only known to see that there was an `&`.
+                return Selector {
+                    parts: Vec::new(),
+                    ..s.clone()
+                };
+            }
             let parts = s.parts.iter().map(|p| match p {
                 Part::Nest => outer.map_or_else(root_of_scope, |l| Part::Is(l.clone())),
                 Part::Anchor if !is_asked => root_of_scope(),
                 Part::Is(l) => Part::Is(deeper(l)),
                 Part::Where(l) => Part::Where(deeper(l)),
                 Part::Not(l) => Part::Not(deeper(l)),
+                // One `:has()` may not stand in another, not even this way.
+                Part::Has(l) if twice(l) => Part::Never(""),
                 Part::Has(l) => Part::Has(Rc::new(l.placed(outer, true))),
                 Part::Host(Some(l)) => Part::Host(Some(deeper(l))),
                 Part::HostContext(l) => Part::HostContext(deeper(l)),
@@ -500,6 +631,13 @@ struct Rules {
     after_part: bool,
     /// What may follow other pseudo-elements: only what the reader does to it.
     after_element: bool,
+    /// What may follow the buttons and marks that scroll something: their own
+    /// states too.
+    steers: bool,
+    /// Right in `:is()`, `:where()` or `:not()`, where the default namespace
+    /// says nothing of the element itself, unless its type is given: it holds
+    /// for the compound around.
+    logical: bool,
     depth: u8,
 }
 
@@ -642,7 +780,11 @@ impl<'a, 'b> Parser<'a, 'b> {
                         [] => "",
                         [a, ..] => &self.text[a.from..toks[toks.len() - 1].to],
                     };
+                    // An `&` in it still says where the selector is to stand.
+                    let is_nest = |t: &Tok| t.t == Token::Delim('&');
+                    let nest = toks.iter().any(is_nest).then_some(Part::Nest);
                     Selector {
+                        parts: nest.into_iter().collect(),
                         invalid: Some(text.into()),
                         ..Selector::default()
                     }
@@ -838,10 +980,33 @@ impl<'a, 'b> Parser<'a, 'b> {
                                 | "target-text"
                                 | "spelling-error"
                                 | "grammar-error"
+                                // Nor at a column, which is only a place.
+                                | "column"
                         )
                     };
                     if parts.last().is_some_and(is_highlight) {
                         return Err(Invalid);
+                    }
+                    // Nor is what passes between two views, but it may be asked
+                    // whether it is alone.
+                    if let Some(Part::Element(e)) = parts.last_mut() {
+                        if e.is_of_views() {
+                            let is_alone = matches!(self.peek(), Some(Token::Ident(n))
+                                if n.eq_ignore_ascii_case("only-child"));
+                            match &e.arg {
+                                Some(arg) if is_alone && !arg.ends_with(ALONE) => {
+                                    let arg = format!("{arg}{ALONE}").into();
+                                    let name = e.name.clone();
+                                    *e = Rc::new(PseudoElement {
+                                        name,
+                                        arg: Some(arg),
+                                    });
+                                    self.at += 1;
+                                    continue;
+                                }
+                                _ => return Err(Invalid),
+                            }
+                        }
                     }
                     parts.push(self.pseudo_class(rules)?);
                 }
@@ -849,18 +1014,17 @@ impl<'a, 'b> Parser<'a, 'b> {
                 _ => break,
             }
         }
-        if implied && self.names.default.is_some() {
-            // Host and slot selectors are about elements of any namespace.
+        let mut rest = self.toks.iter().skip(self.at).map(|t| &t.t);
+        let next = rest.find(|t| **t != Token::White);
+        let is_said_around = rules.logical && matches!(next, None | Some(Token::Comma));
+        if implied && !is_said_around && self.names.default.is_some() {
+            // Host and slot selectors are about elements of any namespace. A
+            // host that is found in another way is no element of this tree,
+            // and nothing of a namespace holds for it.
             let free = parts.iter().any(|p| {
                 matches!(
                     p,
-                    Part::Host(_)
-                        | Part::HostContext(_)
-                        | Part::Is(_)
-                        | Part::Where(_)
-                        | Part::Not(_)
-                        | Part::Nest
-                        | Part::Slotted(_)
+                    Part::Host(_) | Part::HostContext(_) | Part::Nest | Part::Slotted(_)
                 )
             });
             if !free {
@@ -958,12 +1122,15 @@ impl<'a, 'b> Parser<'a, 'b> {
                 }
                 split.push((parts.len(), Comb::Slotted));
                 parts.push(Part::Slotted(Rc::new(list)));
-                // Only `::before` and its like, but no state, may follow.
+                // Only `::before` and its like may follow, but no state other
+                // than among choices, which are passed over if they are wrong.
                 rules.after_element = true;
                 if self.peek() == Some(&Token::Colon) && self.peek_at(1) != Some(&Token::Colon) {
                     let legacy = matches!(self.peek_at(1), Some(Token::Ident(n))
                         if matches!(&*n.to_ascii_lowercase(), "before" | "after" | "first-line" | "first-letter"));
-                    if !legacy {
+                    let logical = matches!(self.peek_at(1), Some(Token::Function(n))
+                        if matches!(&*n.to_ascii_lowercase(), "is" | "where"));
+                    if !legacy && !logical {
                         return Err(Invalid);
                     }
                 }
@@ -1019,13 +1186,47 @@ impl<'a, 'b> Parser<'a, 'b> {
             }
             None
         };
-        // Only a marker can be in another generated box, and only in these.
+        // Each column of an element may have a mark that leads to it.
+        if name == "scroll-marker" && !function {
+            let is_column = |p: &Part| matches!(p, Part::Element(e) if &*e.name == "column");
+            if parts.last().is_some_and(is_column) {
+                parts.pop();
+                parts.push(Part::Element(Rc::new(PseudoElement {
+                    name: name.into(),
+                    arg: Some("column".into()),
+                })));
+                rules.steers = true;
+                return Ok(());
+            }
+        }
+        // Only a marker can be in another generated box, and only in these. A
+        // picker is a box like that of an element.
+        let mut arg = arg;
         if after_element {
             let inside = parts.iter().rev().find_map(|p| match p {
                 Part::Element(e) => Some(e.name.clone()),
                 _ => None,
             });
             let good = match inside {
+                Some(e) if &*e == "picker" => {
+                    let inner = arg.as_deref().unwrap_or_default();
+                    arg = Some(format!("{IN_PICKER}{inner}").into());
+                    matches!(
+                        &*name,
+                        "before"
+                            | "after"
+                            | "first-line"
+                            | "first-letter"
+                            | "marker"
+                            | "backdrop"
+                            | "selection"
+                            | "highlight"
+                            | "target-text"
+                            | "search-text"
+                            | "spelling-error"
+                            | "grammar-error"
+                    )
+                }
                 Some(e) => matches!(&*e, "before" | "after") && name == "marker",
                 None => true,
             };
@@ -1033,12 +1234,15 @@ impl<'a, 'b> Parser<'a, 'b> {
                 return Err(Invalid);
             }
         }
+        // This one is an element like any other, only that no page made it.
+        let is_whole = name == "details-content";
         parts.push(Part::Element(Rc::new(PseudoElement {
             name: name.into(),
             arg,
         })));
-        rules.after_part = false;
-        rules.after_element = true;
+        rules.after_part = is_whole;
+        rules.after_element = !is_whole;
+        rules.steers = parts.last().is_some_and(Part::steers);
         Ok(())
     }
     /// What is in the parentheses of a pseudo-element.
@@ -1051,6 +1255,27 @@ impl<'a, 'b> Parser<'a, 'b> {
                     self.at += 1;
                     self.done()?;
                     return Ok(None);
+                }
+                _ => return Err(Invalid),
+            },
+            "scroll-button" => match self.peek() {
+                Some(Token::Delim('*')) => "*".into(),
+                Some(Token::Ident(s)) => {
+                    let side = s.to_ascii_lowercase();
+                    let known = [
+                        "up",
+                        "down",
+                        "left",
+                        "right",
+                        "block-start",
+                        "block-end",
+                        "inline-start",
+                        "inline-end",
+                    ];
+                    match known.iter().find(|k| **k == side) {
+                        Some(k) => (*k).into(),
+                        None => return Err(Invalid),
+                    }
                 }
                 _ => return Err(Invalid),
             },
@@ -1069,8 +1294,22 @@ impl<'a, 'b> Parser<'a, 'b> {
                 let mut out = String::new();
                 match self.peek() {
                     Some(Token::Delim('*')) => out.push('*'),
-                    Some(Token::Ident(s)) => write_ident(&mut out, s),
-                    Some(Token::Delim('.')) => self.at -= 0,
+                    Some(Token::Ident(s)) => {
+                        // These words mean something else in every property.
+                        let kept = [
+                            "default",
+                            "inherit",
+                            "initial",
+                            "revert",
+                            "revert-layer",
+                            "unset",
+                        ];
+                        if kept.iter().any(|k| s.eq_ignore_ascii_case(k)) {
+                            return Err(Invalid);
+                        }
+                        write_ident(&mut out, s);
+                    }
+                    Some(Token::Delim('.')) => {}
                     _ => return Err(Invalid),
                 }
                 if !out.is_empty() {
@@ -1095,6 +1334,7 @@ impl<'a, 'b> Parser<'a, 'b> {
     }
 
     fn pseudo_class(&mut self, rules: Rules) -> Parsed<Part> {
+        let steers = rules.steers;
         let t = self.peek().ok_or(Invalid)?;
         self.at += 1;
         match t {
@@ -1124,7 +1364,21 @@ impl<'a, 'b> Parser<'a, 'b> {
                         | Part::Scope
                         | Part::Host(_)
                 );
-                if (rules.after_element && !by_reader) || (rules.after_part && by_place) {
+                // A button that scrolls can be off, and a mark that does can be
+                // the one for what is seen.
+                let of_its_own = matches!(
+                    part,
+                    Part::State(
+                        State::Disabled
+                            | State::Enabled
+                            | State::TargetCurrent
+                            | State::TargetBefore
+                            | State::TargetAfter,
+                        _
+                    )
+                );
+                let fits = by_reader || (steers && of_its_own);
+                if (rules.after_element && !fits) || (rules.after_part && by_place) {
                     return Err(Invalid);
                 }
                 Ok(part)
@@ -1142,6 +1396,7 @@ impl<'a, 'b> Parser<'a, 'b> {
             relative: false,
             forgiving: false,
             no_elements: true,
+            logical: matches!(name, "is" | "where" | "not" | "-webkit-any"),
             depth: rules.depth + 1,
             ..rules
         };
@@ -1471,6 +1726,9 @@ fn plain_pseudo(name: &str) -> Option<Part> {
         ("seeking", State::Seeking),
         ("stalled", State::Stalled),
         ("target", State::Target),
+        ("target-after", State::TargetAfter),
+        ("target-before", State::TargetBefore),
+        ("target-current", State::TargetCurrent),
         ("user-invalid", State::UserInvalid),
         ("user-valid", State::UserValid),
         ("valid", State::Valid),
@@ -1483,7 +1741,6 @@ fn plain_pseudo(name: &str) -> Option<Part> {
         "future",
         "local-link",
         "past",
-        "target-current",
         "target-within",
         "xr-overlay",
     ];
@@ -1839,7 +2096,7 @@ type Marked = (NodeId, Option<u128>);
 /// What is known of the classes of the last few elements.
 #[derive(Default)]
 struct Words {
-    marks: Cell<[Option<Marked>; 4]>,
+    marks: [Cell<Option<Marked>>; 4],
     /// All classes of one that has a great many, in small letters if their
     /// size does not count.
     long: RefCell<Option<(NodeId, HashSet<Text>)>>,
@@ -1894,8 +2151,13 @@ impl<'a> Matcher<'a> {
         if long.as_ref().is_none_or(|l| l.0 != n) {
             *long = Some((n, class.words().into_iter().map(plain).collect()));
         }
-        let word = plain(word.clone());
-        long.as_ref().is_some_and(|l| l.1.contains(&word))
+        long.as_ref().is_some_and(|(_, words)| {
+            if self.quirks {
+                words.contains(&word.to_ascii_lower())
+            } else {
+                words.contains(word)
+            }
+        })
     }
     /// Whether a word may be in the class of an element. Pages with hundreds of
     /// rules for each element ask the same long list again and again, and most
@@ -1908,20 +2170,17 @@ impl<'a> Matcher<'a> {
         if w.is_empty() || all.len() < 2 * w.len() {
             return true;
         }
-        let mut known = self.words.marks.get();
-        let at = &mut known[n.raw() as usize % 4];
-        let marks = match at {
-            Some((of, Some(marks))) if *of == n => *marks,
-            Some((of, None)) if *of == n => {
+        let at = &self.words.marks[n.raw() as usize % self.words.marks.len()];
+        let marks = match at.get() {
+            Some((of, Some(marks))) if of == n => marks,
+            Some((of, None)) if of == n => {
                 let words = all.split(|&b| is_space(b.into()));
                 let marks = words.filter(|w| !w.is_empty()).fold(0, |m, w| m | mark(w));
-                *at = Some((n, Some(marks)));
-                self.words.marks.set(known);
+                at.set(Some((n, Some(marks))));
                 marks
             }
             _ => {
-                *at = Some((n, None));
-                self.words.marks.set(known);
+                at.set(Some((n, None)));
                 return true;
             }
         };
@@ -1969,8 +2228,21 @@ impl<'a> Matcher<'a> {
         list.all.iter().any(|s| self.matches_one(s, n))
     }
     pub fn matches_one(&self, s: &Selector, n: NodeId) -> bool {
+        self.matches_indexed(s, n, None)
+    }
+
+    /// Like `matches_one`, with the exact Latin-1 class word of `n` used to
+    /// find this selector. The index key alone is not proof of a match.
+    /// Skip only that first test, preserving the rest of the compound and
+    /// all combinators. A host needs the whole compound.
+    pub fn matches_indexed(&self, s: &Selector, n: NodeId, word: Option<&[u8]>) -> bool {
         if s.is_invalid() || (self.query && s.element().is_some()) {
             return false;
+        }
+        if let (Some(w), [Part::Class(Text::Latin1(name)), rest @ ..]) = (word, &s.parts[..]) {
+            if self.host != Some(n) && w == name.as_slice() {
+                return rest.is_empty() || self.run(rest, n);
+            }
         }
         self.run(&s.parts, n)
     }
@@ -2027,6 +2299,13 @@ impl<'a> Matcher<'a> {
                 loop {
                     match parts.get(end) {
                         None | Some(Part::Comb(_)) => break true,
+                        // What follows is for whoever knows of that one.
+                        Some(p) if p.steers() && !self.query => {
+                            let rest = parts[end..].iter();
+                            let len = rest.take_while(|p| !matches!(p, Part::Comb(_)));
+                            end += len.count();
+                            break true;
+                        }
                         Some(p) if !self.part(p, n) => break false,
                         Some(_) => end += 1,
                     }
@@ -2132,6 +2411,8 @@ impl<'a> Matcher<'a> {
         if self.host == Some(n) {
             return self.host_compound(parts, n) == Host::Yes;
         }
+        let own = parts.iter().position(Part::steers).filter(|_| !self.query);
+        let parts = &parts[..own.unwrap_or(parts.len())];
         self.dom.is_element(n) && parts.iter().all(|p| self.part(p, n))
     }
     fn host_compound(&self, parts: &[Part], n: NodeId) -> Host {
@@ -2184,6 +2465,8 @@ impl<'a> Matcher<'a> {
                     has.push(l);
                     continue;
                 }
+                // What follows is for whoever knows of that one.
+                p if p.steers() => break,
                 Part::Element(_) => {
                     element = true;
                     continue;
@@ -2231,8 +2514,20 @@ impl<'a> Matcher<'a> {
         }
     }
     fn part(&self, p: &Part, n: NodeId) -> bool {
-        if self.memory.is_some() {
+        if let Some(memory) = self.memory {
             if let Some(q) = p.question() {
+                if let Part::State(state, _) = p {
+                    // Never put impossible states into the list revisited on
+                    // each change to the document. Always ask once, since a
+                    // host may supply the initial state itself.
+                    return memory.known(n, q).unwrap_or_else(|| {
+                        let yes = self.look(p, n);
+                        if yes || self.states.can_enter(self.dom, n, *state) {
+                            memory.keep(n, q, yes);
+                        }
+                        yes
+                    });
+                }
                 return self.remembered(q, n, || self.look(p, n));
             }
         }
@@ -2349,6 +2644,7 @@ impl<'a> Matcher<'a> {
         host.into_iter()
             .flat_map(|h| self.dom.children(h))
             .filter(move |&c| self.dom.assigned_slot(c) == Some(slot))
+            .flat_map(|c| self.dom.handed_on(c))
     }
 
     fn attribute(&self, a: &AttrTest, n: NodeId) -> bool {
@@ -2598,6 +2894,10 @@ fn in_range(range: &str, lang: &str) -> bool {
     if range.is_empty() || lang.is_empty() {
         return range.is_empty() && lang.is_empty();
     }
+    // No part of the name of a language is longer than that, so this is none.
+    if lang.split('-').skip(1).any(|s| s.len() > 8) {
+        return false;
+    }
     let range = range.to_ascii_lowercase();
     let mut want = range.split('-');
     let mut have = lang.split('-');
@@ -2638,9 +2938,13 @@ pub fn has_word(text: &Text, word: &Text, any_case: bool) -> bool {
         // The first letter is there far less often than the end of a word, and
         // what is around it is looked at only then.
         let ends = |at: usize| t.get(at).is_none_or(|&b| is_space(b.into()));
-        return (0..=len - n).any(|i| {
-            t[i] == w[0] && t[i..i + n] == w[..] && ends(i + n) && (i == 0 || ends(i - 1))
-        });
+        // The first and last classes are frequent matches. Once those
+        // are ruled out the two boundaries are both inside the slice.
+        let found = (ends(n) && t.starts_with(w))
+            || (ends(len - n - 1) && t.ends_with(w))
+            || (1..len - n)
+                .any(|i| t[i] == w[0] && ends(i - 1) && ends(i + n) && t[i..i + n] == w[..]);
+        return found && !w.iter().any(|&b| is_space(b.into()));
     }
     let mut i = 0;
     while i + n <= len {
@@ -2737,8 +3041,67 @@ pub fn find(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn class_tokens_match_only_whole_words() {
+        use super::{has_word, Text};
+        for text in [
+            "a b c",
+            "é\tA\r\nb\u{c}c",
+            "ax a\u{b}b",
+            "a b 合",
+            " a  abc  ",
+        ] {
+            for word in ["a b", "b", "", "a", "é", "abc", "合", "a\u{b}b"] {
+                for fold in [false, true] {
+                    let want = text.split([' ', '\n', '\r', '\t', '\u{c}']).any(|s| {
+                        !s.is_empty()
+                            && if fold {
+                                s.eq_ignore_ascii_case(word)
+                            } else {
+                                s == word
+                            }
+                    });
+                    assert_eq!(
+                        has_word(&Text::from(text), &Text::from(word), fold),
+                        want,
+                        "{text:?} {word:?}"
+                    );
+                }
+            }
+        }
+    }
     use super::*;
     use crate::parse::HtmlParser;
+
+    #[test]
+    fn a_part_of_a_passing_view_may_be_asked_whether_it_is_alone_and_nothing_else() {
+        let read = |s: &str| parse(s, &Default::default());
+        for s in [
+            "::view-transition",
+            "::view-transition-group(*)",
+            r"::view-transition-group(\*.a.b):only-child",
+            ".a::view-transition-old(it):only-child",
+        ] {
+            assert_eq!(read(s).map(|l| l.to_string()).ok().as_deref(), Some(s));
+        }
+        for s in [
+            "::view-transition:only-child",
+            "::view-transition-group",
+            "::view-transition-group(unset)",
+            "::view-transition-group(a b)",
+            "::view-transition-new(a):hover",
+            "::view-transition-new(a):only-child:only-child",
+        ] {
+            assert!(read(s).is_err(), "{s}");
+        }
+        let weight = |s: &str| read(s).map(|l| l.all[0].specificity()).ok();
+        assert_eq!(weight("::view-transition-group(*)"), Some(0));
+        assert_eq!(weight("::view-transition-group(*.a)"), Some(TYPE));
+        assert_eq!(
+            weight("::view-transition-group(a):only-child"),
+            Some(TYPE + CLASS)
+        );
+    }
 
     fn page(html: &str) -> (Dom, NodeId) {
         let mut dom = Dom::new();
@@ -2820,11 +3183,68 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_rule_is_never_about_a_pseudo_element_around_it() {
+        let within = |outer: &str, inner: &str| {
+            let outer = Rc::new(parse(outer, &Names::default()).expect("good"));
+            let inner = parse_nested(inner, &Names::default()).expect("good");
+            let whole = inner.nested_in(Some(&outer));
+            (whole.to_string(), whole.specificity())
+        };
+        assert_eq!(within("*, #a::before", "& b"), (":is(*) b".into(), TYPE));
+        assert_eq!(within("a::before", "&").1, 0);
+        // Nor does it look for something within what is looked for already.
+        let outer = Rc::new(parse("a:has(b)", &Names::default()).expect("good"));
+        let inner = parse_nested(":has(> &)", &Names::default()).expect("good");
+        let whole = inner.nested_in(Some(&outer));
+        assert!(whole.uses(&|p| matches!(p, Part::Never(_))));
+    }
+
+    #[test]
+    fn a_wrong_argument_with_the_rule_around_still_says_where_it_stands() {
+        let shown = |s: &str| {
+            let list = parse_nested(s, &Names::default()).expect("good");
+            list.to_string()
+        };
+        assert_eq!(shown(":is(.a, !&)"), ":is(.a, !&)");
+        assert_eq!(shown(":is(.a, !b)"), "& :is(.a, !b)");
+    }
+
+    #[test]
+    fn buttons_and_marks_that_scroll_have_states_that_other_parts_do_not() {
+        let is_good = |s: &str| parse(s, &Names::default()).is_ok();
+        for s in [
+            "a::scroll-button(*)",
+            "a::scroll-button(inline-end):disabled",
+            "a::scroll-marker:target-current",
+            "a::column::scroll-marker",
+            "a::scroll-marker-group",
+            "a:target-before",
+        ] {
+            assert!(is_good(s), "{s}");
+        }
+        for s in [
+            "a::scroll-button",
+            "a::scroll-button(sideways)",
+            "a::before:target-current",
+            "a::before:disabled",
+        ] {
+            assert!(!is_good(s), "{s}");
+        }
+        let shown = |s: &str| parse(s, &Names::default()).expect("good").to_string();
+        let both = "a::column::scroll-marker";
+        assert_eq!(shown(both), both);
+        assert_eq!(shown("a::Scroll-Button( UP )"), "a::scroll-button(up)");
+    }
+
+    #[test]
     fn selectors_are_written_in_their_shortest_form() {
         let shown = |s: &str| parse(s, &Names::default()).expect("good").to_string();
         assert_eq!(shown("*|*.a:nth-child( +1N - 0 )>b"), ".a:nth-child(n) > b");
         assert_eq!(shown("a:has(>b ,c)"), "a:has(> b, c)");
         assert_eq!(shown("x::slotted( a )::BEFORE"), "x::slotted(a)::before");
+        // A choice that is wrong there is passed over, but still written.
+        assert_eq!(shown("::slotted(*):is(#a)"), "::slotted(*):is(#a)");
+        assert!(parse("::slotted(*):hover", &Names::default()).is_err());
         assert_eq!(shown("::part(a  b):hover"), "::part(a b):hover");
     }
 

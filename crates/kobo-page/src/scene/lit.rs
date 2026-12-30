@@ -33,6 +33,8 @@ struct Look {
 pub struct Lights {
     all: Option<Option<Rc<Marked>>>,
     looks: QuickMap<(Id, u16), Rc<Look>>,
+    /// What is marked in the field that is painted next.
+    pub(super) typed: Option<Lit>,
 }
 /// The marked stretches of one text.
 pub(super) struct Lit {
@@ -54,6 +56,7 @@ pub(super) struct Shine {
     pub shadows: Vec<read::Shadow>,
 }
 
+#[allow(clippy::too_many_arguments)]
 impl Painter<'_, '_> {
     /// What is marked of a text. On most pages nothing is.
     pub(super) fn lit(&mut self, id: Id, owner: Id) -> Option<Lit> {
@@ -67,6 +70,72 @@ impl Painter<'_, '_> {
         };
         let has = all.texts.contains_key(&text);
         has.then_some(Lit { all, text, owner })
+    }
+    /// The same for what is typed in a field.
+    pub(super) fn lit_field(&mut self, id: Id, n: NodeId) -> Option<Lit> {
+        if self.lights.all.is_none() {
+            let all = marked(self.vm, self.doc);
+            self.lights.all = Some(all.map(Rc::new));
+        }
+        let all = self.lights.all.clone()??;
+        let has = all.texts.contains_key(&n);
+        has.then_some(Lit {
+            all,
+            text: n,
+            owner: id,
+        })
+    }
+    /// Gives the letters of a line in a field the look of what marks them.
+    /// `from` is the byte of the value that the line begins with, and `line` its
+    /// box, as wide as nothing. What is behind the letters is painted at once.
+    pub(super) fn shine_typed(
+        &mut self,
+        lit: &Lit,
+        font: &kobo_flow::style::Font,
+        text: &str,
+        from: usize,
+        line: Rect,
+        usual: Color,
+        mut runs: Vec<Run>,
+    ) -> Vec<Run> {
+        let to = from + text.len();
+        let mut out = Vec::new();
+        for s in lit.stretches() {
+            let (a, b) = (s.from as usize, s.to as usize);
+            let (a, b) = (a.clamp(from, to) - from, b.clamp(from, to) - from);
+            let (Some(before), Some(with)) = (text.get(..a), text.get(..b)) else {
+                continue;
+            };
+            if a >= b {
+                continue;
+            }
+            let x = kobo_flow::Fonts::width(self.fonts, font, before);
+            let end = kobo_flow::Fonts::width(self.fonts, font, with);
+            let mut one = Shine {
+                rect: Rect {
+                    at: [line.at[0] + x, line.at[1]],
+                    size: [end - x, line.size[1]],
+                },
+                color: None,
+                along: Vec::new(),
+                shadows: Vec::new(),
+            };
+            for &which in s.on.iter() {
+                let look = self.look_of(lit, which);
+                if let Some(c) = look.behind {
+                    self.push(Item::Fill {
+                        shape: super::boxes::plain(one.rect),
+                        brush: Brush::Solid(c),
+                    });
+                }
+                one.color = look.color.or(one.color);
+            }
+            if one.color.is_some() {
+                out.extend(one.take(&mut runs, usual, line.at, 0).runs);
+            }
+        }
+        out.extend(runs);
+        out
     }
     fn look_of(&mut self, lit: &Lit, which: u16) -> Rc<Look> {
         let key = (lit.owner, which);
@@ -155,6 +224,9 @@ impl Painter<'_, '_> {
 }
 /// The element that a marked text is in.
 fn page_element(p: &mut Painter, lit: &Lit) -> Option<NodeId> {
+    if crate::page::page(p.vm).dom.is_element(lit.text) {
+        return Some(lit.text);
+    }
     cascade::above(p.vm, (lit.text, 0)).map(|k| k.0)
 }
 impl Shine {
@@ -192,6 +264,7 @@ impl Shine {
                 at: [start, at[1]],
                 size,
             },
+            trims: Vec::new(),
         }
     }
     /// The same for letters that stand below each other.

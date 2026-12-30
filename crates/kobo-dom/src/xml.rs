@@ -84,6 +84,9 @@ struct Input {
 pub enum XmlStep {
     /// A script has been read to its end and is to run now.
     Script(NodeId),
+    /// This custom element was just made and put in its place, and is to come
+    /// to life before what is in it is read.
+    Custom(NodeId),
     Done,
 }
 /// Reads a document or a piece of one, and stops for every script.
@@ -105,6 +108,7 @@ pub struct XmlParser {
     fresh: bool,
     inert: bool,
     script: Option<NodeId>,
+    made: Option<NodeId>,
     seen_root: bool,
     seen_doctype: bool,
 }
@@ -125,8 +129,7 @@ pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str) -> Result<Node
     let chain = std::iter::once(context).chain(dom.ancestors(context));
     // Looked up from the end once it is turned round, so what is nearest wins.
     for e in chain.filter_map(|n| dom.element(n)) {
-        let own = e.name.prefix.as_deref().unwrap_or("").to_string();
-        names.push((own, e.name.ns.to_string()));
+        // What an element declares wins over what it is named by itself.
         for a in e.attrs.iter().filter(|a| &*a.name.ns == XMLNS_NS) {
             let prefix = match a.name.prefix {
                 Some(_) => a.name.local.to_string(),
@@ -134,6 +137,8 @@ pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str) -> Result<Node
             };
             names.push((prefix, a.value.to_str()));
         }
+        let own = e.name.prefix.as_deref().unwrap_or("").to_string();
+        names.push((own, e.name.ns.to_string()));
     }
     names.push(("xml".to_string(), XML_NS.to_string()));
     names.reverse();
@@ -172,6 +177,7 @@ impl XmlParser {
             fresh: true,
             inert,
             script: None,
+            made: None,
             seen_root: false,
             seen_doctype: false,
         }
@@ -191,14 +197,18 @@ impl XmlParser {
         let start = before.rfind('\n').map_or(0, |i| i + 1);
         (line, before[start..].chars().count() as u32 + 1)
     }
-    /// Reads up to the end of the next script, or to the end.
+    /// Reads up to the end of the next script, or to the next custom element
+    /// that has a definition, or to the end.
     pub fn step(&mut self, dom: &mut Dom) -> Result<XmlStep, XmlError> {
         std::mem::swap(&mut self.dom, dom);
         let done = self.all();
         self.flush();
         std::mem::swap(&mut self.dom, dom);
         match done {
-            Ok(()) => Ok(self.script.take().map_or(XmlStep::Done, XmlStep::Script)),
+            Ok(()) => Ok(match self.made.take() {
+                Some(n) => XmlStep::Custom(n),
+                None => self.script.take().map_or(XmlStep::Done, XmlStep::Script),
+            }),
             Err(what) => {
                 let (line, column) = self.place();
                 Err(XmlError { line, column, what })
@@ -307,7 +317,7 @@ impl XmlParser {
             }
         }
         loop {
-            if self.script.is_some() {
+            if self.script.is_some() || self.made.is_some() {
                 return Ok(());
             }
             if self.dom.is_full() {
@@ -716,11 +726,13 @@ impl XmlParser {
             });
         }
         let into = self.target();
+        let is = all
+            .iter()
+            .find(|a| &*a.name.local == "is" && a.name.ns == ns!());
+        if let Some(is) = is.map(|a| LocalName::from(a.value.to_str())) {
+            self.dom.set_is(n, is);
+        }
         if let Some(e) = self.dom.element_mut(n) {
-            let is = all
-                .iter()
-                .find(|a| &*a.name.local == "is" && a.name.ns == ns!());
-            e.is = is.map(|a| LocalName::from(a.value.to_str()));
             e.attrs = all.into();
             if e.name.local == local_name!("script") {
                 e.script = if self.inert {
@@ -730,7 +742,12 @@ impl XmlParser {
                 };
             }
         }
+        crate::parse::registry_for(&mut self.dom, n, into);
+        self.dom.note_handlers(n);
         self.dom.append(n, into);
+        if !self.inert && self.dom.definition_of(n).is_some() {
+            self.made = Some(n);
+        }
         if empty {
             self.names.truncate(before);
             self.ended(n);

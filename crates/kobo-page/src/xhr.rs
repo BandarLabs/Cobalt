@@ -69,6 +69,7 @@ struct Xhr {
     load: u64,
     /// `None` after an error, too.
     answer: Option<Answer>,
+    received: f64,
     body: Vec<u8>,
     last_progress: f64,
     /// The size the last `progress` event told of.
@@ -114,7 +115,17 @@ pub static XHR: Interface = Interface {
     parent: Some(&XHR_EVENT_TARGET),
     make: Some((0, make)),
     attrs: &[
-        on("onreadystatechange"),
+        rw(
+            "onreadystatechange",
+            |vm, c| {
+                this(vm, c.this)?;
+                crate::handler::get(vm, c)
+            },
+            |vm, c| {
+                this(vm, c.this)?;
+                crate::handler::set(vm, c)
+            },
+        ),
         ro("readyState", |vm, c| {
             Ok(Value::from_usize(usize::from(this(vm, c.this)?.state)))
         }),
@@ -236,6 +247,7 @@ fn make(vm: &mut Vm, c: &Call) -> Res<Value> {
         upload_size: 0,
         load: 0,
         answer: None,
+        received: 0.0,
         body: Vec::new(),
         last_progress: f64::NEG_INFINITY,
         told: None,
@@ -561,6 +573,13 @@ fn send(vm: &mut Vm, c: &Call) -> Res<Value> {
         ..Ask::get(url)
     };
     if x.sync {
+        if !may_wait(vm) {
+            let x = of::<Xhr>(vm, o);
+            (x.sent, x.state) = (false, DONE);
+            forget(x);
+            let why = "The page's own rules do not allow it to wait for an answer.";
+            return Err(crate::error::dom_error(vm, "NetworkError", why));
+        }
         return send_now(vm, o, ask).map(|()| Value::UNDEFINED);
     }
     let size = x.upload_size;
@@ -578,23 +597,37 @@ fn send(vm: &mut Vm, c: &Call) -> Res<Value> {
     set_timer(vm, o);
     Ok(Value::UNDEFINED)
 }
+/// Whether the document whose scripts run now may stand still for a request.
+/// A worker keeps nobody waiting.
+fn may_wait(vm: &mut Vm) -> bool {
+    let doc = page(vm).document;
+    let Some(doc) = doc.filter(|_| !crate::workers::is_worker(vm)) else {
+        return true;
+    };
+    crate::allow::may(vm, doc, "sync-xhr") && crate::document_policy::may_wait(vm, doc)
+}
 fn send_now(vm: &mut Vm, o: Obj, ask: Ask) -> Res<()> {
     let ms = of::<Xhr>(vm, o).timeout;
     let limit = (ms != 0).then(|| Duration::from_millis(u64::from(ms)));
     let got = if crate::workers::is_worker(vm) {
         crate::workers::wait_for(vm, o, ask, limit)?
     } else {
-        load::now(vm, ask, limit)
+        let from = kobo_js::clock::now();
+        let got = load::now(vm, ask, limit);
+        crate::performance::waited(page(vm), kobo_js::clock::now() - from);
+        got
     };
     answered(vm, o, got)
 }
 /// A request that was waited for is over.
 pub fn answered(vm: &mut Vm, o: Obj, got: Result<(Answer, Vec<u8>), String>) -> Res<()> {
+    let received = (vm.clock)();
     let x = of::<Xhr>(vm, o);
     x.sent = false;
     x.state = DONE;
     match got {
         Ok((answer, body)) => {
+            x.received = received;
             x.answer = Some(answer);
             x.body = body;
             finished(vm, o)
@@ -678,10 +711,12 @@ fn tell(vm: &mut Vm, owner: Value, news: News) -> Res<()> {
         }
         News::Head(answer, _) => {
             upload_done(vm, o)?;
+            let received = (vm.clock)();
             let x = of::<Xhr>(vm, o);
             if x.state != OPENED || !x.sent {
                 return Ok(());
             }
+            x.received = received;
             x.answer = Some(answer);
             x.last_progress = f64::NEG_INFINITY;
             x.state = HEADERS_RECEIVED;
@@ -921,12 +956,18 @@ fn document(vm: &mut Vm, o: Obj) -> Res<Value> {
     let text = text.into_owned();
     let url = x.answer.as_ref().map_or("", Answer::url).to_string();
     let essence = kind.essence();
+    let modified = x
+        .answer
+        .as_ref()
+        .and_then(|a| headers::get(&a.headers, "last-modified"));
+    let received = x.received;
     let made = crate::parsing::read_document(vm, &text, &essence, &url, true);
     let v = match made {
         Some(doc) => {
             if let Some(d) = page(vm).dom.document_mut(doc) {
                 d.charset = encoding.name().into();
             }
+            crate::document::response_time(vm, doc, modified, received);
             let v = crate::parsing::wrap_document(vm, doc);
             vm.root(v);
             crate::changes::settle(vm)?;

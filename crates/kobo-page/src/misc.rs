@@ -1,6 +1,6 @@
 //! `crypto` and `screen`.
 
-use crate::error::{dom_error, exception};
+use crate::error::dom_error;
 use crate::event::EVENT_TARGET;
 use crate::idl::{need, op, ro, single, this_single, Interface, INTERFACE};
 use crate::page::page;
@@ -89,6 +89,7 @@ fn random_values(vm: &mut Vm, c: &Call) -> Res<Value> {
         }
         _ => return Err(vm.type_error("The value is not a view of a buffer.")),
     };
+    crate::isolation::own_bytes_only(vm, o.into())?;
     let n = vm.buffer_bytes(o).map_or(0, <[u8]>::len);
     if n > 65536 {
         let why = "At most 65536 bytes can be asked for at once.";
@@ -121,6 +122,17 @@ pub static SCREEN: Interface = Interface {
     ],
     ..INTERFACE
 };
+/// The ways of holding it that a page may name.
+const WAYS_UP: [&str; 8] = [
+    "any",
+    "natural",
+    "landscape",
+    "portrait",
+    "portrait-primary",
+    "portrait-secondary",
+    "landscape-primary",
+    "landscape-secondary",
+];
 pub static ORIENTATION: Interface = Interface {
     name: "ScreenOrientation",
     parent: Some(&EVENT_TARGET),
@@ -142,13 +154,18 @@ pub static ORIENTATION: Interface = Interface {
         crate::handler::on("onchange"),
     ],
     methods: &[
-        op("lock", 1, |vm, _| {
-            let e = exception(
-                vm,
-                "NotSupportedError",
-                "The page cannot choose how the reader is held.",
-            );
-            crate::streams::as_promise(vm, Err(kobo_js::Throw(e))).map(Value::from)
+        op("lock", 1, |vm, c| {
+            crate::idl::promised(vm, |vm| {
+                this_single(vm, c, &ORIENTATION)?;
+                need(vm, c, 1)?;
+                let way = c.arg(vm, 0);
+                let way = crate::conv::text(vm, way)?.to_str();
+                if !WAYS_UP.contains(&&*way) {
+                    return Err(vm.type_error("There is no such way to hold it."));
+                }
+                let why = "The page cannot choose how the reader is held.";
+                Err(dom_error(vm, "NotSupportedError", why))
+            })
         }),
         op("unlock", 0, |vm, c| {
             this_single(vm, c, &ORIENTATION)?;
@@ -159,8 +176,12 @@ pub static ORIENTATION: Interface = Interface {
 };
 fn size(vm: &mut Vm, c: &Call) -> Res<Value> {
     this_single(vm, c, &SCREEN)?;
-    let o = &page(vm).options;
+    let p = page(vm);
+    // A window that is no longer shown is on no screen.
+    let is_shown = crate::frame::is_live(p, p.realm);
+    let o = &p.options;
     Ok(Value::from_u32(match c.data {
+        0 | 1 if !is_shown => 0,
         0 => o.width,
         1 => o.height,
         _ => 24,

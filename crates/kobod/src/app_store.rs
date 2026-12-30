@@ -1236,6 +1236,20 @@ pub fn installed_version_of(root: &Path, id: &str) -> Option<String> {
     installed_version_using(root, id, &public_key().ok()?)
 }
 
+/// What an installed application is called under its icon, or `None` when it
+/// is not on the reader. As cheap as [`installed_version_of`], and asked on
+/// the way to sleep, where every application's signature would be too much.
+#[must_use]
+pub fn installed_label_of(root: &Path, id: &str) -> Option<String> {
+    let key = public_key().ok()?;
+    resolve_checked(root, id, &key, Check::Listing).ok()?;
+    match installed_manifest_checked(root, id, &key, Check::Listing) {
+        Ok(manifest) => Some(manifest.short_label().to_owned()),
+        Err(DeviceError::NotFound) => builtin_label(id).map(str::to_owned),
+        Err(_) => None,
+    }
+}
+
 fn installed_version_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Option<String> {
     resolve_checked(root, id, key, Check::Listing).ok()?;
     match installed_manifest_checked(root, id, key, Check::Listing) {

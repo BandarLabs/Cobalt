@@ -6,6 +6,7 @@ use kobo_flow::sums::Shares;
 use kobo_flow::text::Grown;
 use rustybuzz::ttf_parser::math::{GlyphAssembly, MathValue};
 use rustybuzz::ttf_parser::{Face, GlyphId};
+use rustybuzz::{Direction, UnicodeBuffer};
 
 /// The distances that a font tells, or those that fit to what it is like. The
 /// height of a small letter is in units of the em.
@@ -93,11 +94,25 @@ pub fn shares(face: &Face, x: f32) -> Shares {
 pub fn has_signs(face: &Face) -> bool {
     face.tables().math.is_some_and(|t| t.variants.is_some())
 }
+/// The shape of a sign on a line that goes from right to left: that of the sign
+/// which is its image in a mirror, or another one that the font has for it.
+pub fn turned(face: &Face, sign: char) -> Option<GlyphId> {
+    let mut text = UnicodeBuffer::new();
+    text.add(sign, 0);
+    text.set_direction(Direction::RightToLeft);
+    let shaped = rustybuzz::shape(&rustybuzz::Face::from_face(face.clone()), &[], text);
+    match shaped.glyph_infos() {
+        [one] => u16::try_from(one.glyph_id)
+            .ok()
+            .filter(|g| *g > 0)
+            .map(GlyphId),
+        _ => None,
+    }
+}
 /// A sign of such a font that is at least so high, or so long; see
 /// [`kobo_flow::Fonts::grown`]. The letter itself is one of them. `None` if the
 /// font has none that is larger where any will do.
-pub fn grown(face: &Face, sign: char, upright: bool, size: f32) -> Option<(Grown, Vec<Piece>)> {
-    let own = face.glyph_index(sign)?;
+pub fn grown(face: &Face, own: GlyphId, upright: bool, size: f32) -> Option<(Grown, Vec<Piece>)> {
     let math = face.tables().math?;
     let all = math.variants?;
     let em = f32::from(face.units_per_em()).max(1.0);
@@ -147,14 +162,15 @@ pub fn grown(face: &Face, sign: char, upright: bool, size: f32) -> Option<(Grown
 fn alone(s: Shape, upright: bool, lean: f32) -> (Grown, Vec<Piece>) {
     // One that lies along the line goes from one end to the other.
     let (wide, x) = match upright {
-        true => (s.wide - lean, 0.0),
+        true => (s.wide, 0.0),
         false => (s.right - s.left, -s.left),
     };
     let grown = Grown {
         wide,
         high: s.high(),
         up: s.top,
-        lean,
+        lean: 0.0,
+        tuck: if upright { lean.max(0.0) } else { 0.0 },
     };
     (grown, vec![at(s, x, s.top)])
 }
@@ -249,10 +265,11 @@ fn assembled(
                 from += over;
             }
             Grown {
-                wide: shapes().map(|s| s.wide).fold(0.0, f32::max) - lean,
+                wide: shapes().map(|s| s.wide).fold(0.0, f32::max),
                 high: total,
                 up: total,
-                lean,
+                lean: 0.0,
+                tuck: lean.max(0.0),
             }
         }
         false => {
@@ -267,7 +284,7 @@ fn assembled(
                 wide: total,
                 high: top - bottom,
                 up: top,
-                lean: 0.0,
+                ..Grown::default()
             }
         }
     };
@@ -379,7 +396,8 @@ mod tests {
         let bytes = font(true);
         let face = Face::parse(&bytes, 0).expect("a font");
         assert!(has_signs(&face));
-        let high = |size| grown(&face, '(', true, size).expect("a bracket");
+        let of = |c| face.glyph_index(c).expect("a letter");
+        let high = |size| grown(&face, of('('), true, size).expect("a bracket");
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         let (g, own) = high(0.5);
         assert!(near(g.high, 0.6) && own.len() == 1 && own[0].glyph == 1);
@@ -398,7 +416,6 @@ mod tests {
         let (g, all) = high(f32::INFINITY);
         assert!(g.high >= 399.0 && all.len() < 2100);
         // It does not lie down, and nobody else grows.
-        assert!(grown(&face, '(', false, 3.0).is_some_and(|g| g.1.len() == 1));
-        assert!(grown(&face, 'x', true, 3.0).is_none());
+        assert!(grown(&face, of('('), false, 3.0).is_some_and(|g| g.1.len() == 1));
     }
 }

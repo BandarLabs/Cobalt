@@ -139,12 +139,14 @@ pub(super) enum Large {
     Photo(Box<super::preview::Preview>, (u32, u32)),
 }
 
+type PlateDecoder = fn(&[u8], (u32, u32), Option<&kobo_doc::Document>) -> Option<Picture>;
+
 /// A plate drawn in one pass, and what it is drawn from.
 #[derive(Debug)]
 pub(super) struct Whole {
     bytes: Vec<u8>,
     fit: (u32, u32),
-    decode: fn(&[u8], (u32, u32)) -> Option<Picture>,
+    decode: PlateDecoder,
 }
 
 impl Large {
@@ -158,14 +160,14 @@ impl Large {
             return Some(Self::whole(
                 bytes,
                 kobo_image::fitted_size(source, bounds.0, bounds.1),
-                super::vectors::draw,
+                super::vectors::draw_with_fonts,
             ));
         }
         if let Some(source) = sequential(bytes) {
             return Some(Self::whole(
                 bytes,
                 kobo_image::fitted_size(source, bounds.0, bounds.1),
-                scaled_photo,
+                |bytes, fit, _| scaled_photo(bytes, fit),
             ));
         }
         Reduction::start(bytes, bounds).map(Box::new).map(Self::Png)
@@ -175,21 +177,21 @@ impl Large {
     /// one go, in a pass of its own like every other plate. It used to be
     /// drawn on a second thread, which an application may not start: the
     /// figure never came and held up every one after it.
-    fn whole(
-        bytes: &[u8],
-        fit: (u32, u32),
-        decode: fn(&[u8], (u32, u32)) -> Option<Picture>,
-    ) -> Self {
+    fn whole(bytes: &[u8], fit: (u32, u32), decode: PlateDecoder) -> Self {
         Self::Whole(Box::new(Whole {
             bytes: bytes.to_vec(),
             fit,
             decode,
         }))
     }
-    pub(super) fn advance(&mut self, colour: bool) -> Result<Option<Picture>, ()> {
+    pub(super) fn advance(
+        &mut self,
+        colour: bool,
+        document: Option<&kobo_doc::Document>,
+    ) -> Result<Option<Picture>, ()> {
         match self {
             Self::Png(scan) => scan.advance(colour),
-            Self::Whole(plate) => (plate.decode)(&plate.bytes, plate.fit)
+            Self::Whole(plate) => (plate.decode)(&plate.bytes, plate.fit, document)
                 .map(|picture| {
                     Some(if colour {
                         picture
@@ -383,15 +385,17 @@ mod tests {
         let mut plate = Large::start(&bytes, (800, 800)).expect("a large photograph");
         assert!(matches!(plate, Large::Whole(_)));
         let picture = plate
-            .advance(true)
+            .advance(true, None)
             .expect("a photograph that can be read")
             .expect("drawn in one pass, with no thread to wait for");
         assert_eq!((picture.width(), picture.height()), (800, 600));
 
         // Cut inside the header, so there is nothing to draw: the figure is
         // given up at once and the next one gets its turn.
-        let mut broken = Large::whole(&bytes[..300], (800, 600), super::scaled_photo);
-        assert!(broken.advance(true).is_err());
+        let mut broken = Large::whole(&bytes[..300], (800, 600), |bytes, fit, _| {
+            super::scaled_photo(bytes, fit)
+        });
+        assert!(broken.advance(true, None).is_err());
     }
 
     #[cfg(feature = "raster")]
@@ -400,7 +404,7 @@ mod tests {
         let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#000"/></svg>"##;
         let mut plate = Large::start(drawing, (800, 800)).expect("a vector figure");
         assert!(matches!(plate, Large::Whole(_)));
-        assert!(plate.advance(false).expect("a drawing").is_some());
+        assert!(plate.advance(false, None).expect("a drawing").is_some());
     }
 
     #[test]

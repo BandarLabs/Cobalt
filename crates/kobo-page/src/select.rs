@@ -120,7 +120,11 @@ fn closest(vm: &mut Vm, c: &Call) -> Res<Value> {
 pub type Knower = fn(&Page, NodeId, State) -> Option<bool>;
 /// The modules that know more about a state than the attributes tell. The
 /// first answer counts.
-static KNOWERS: &[Knower] = &[crate::ui::knows, crate::validity::knows];
+static KNOWERS: &[Knower] = &[
+    crate::ui::knows,
+    crate::validity::knows,
+    crate::boxes::markers::knows,
+];
 
 impl States for Page {
     fn state(&self, _: &Dom, n: NodeId, s: State) -> bool {
@@ -136,59 +140,51 @@ impl States for Page {
         right_to_left(self, n)
     }
     fn language(&self, dom: &Dom, n: NodeId) -> Option<Text> {
-        // The last `<meta http-equiv=content-language>` that holds one.
-        let doc = dom.node(n).doc;
-        let head = dom.root_child(doc, &local_name!("head"))?;
-        let metas = dom.child_elements(head).filter(|&m| {
-            dom.is_html(m, &local_name!("meta"))
-                && dom
-                    .attr(m, &local_name!("http-equiv"))
-                    .is_some_and(|v| v.eq_ignore_case("content-language"))
-        });
-        let content = metas
-            .filter_map(|m| dom.attr(m, &local_name!("content")))
-            .last()?;
-        if content.units().any(|u| u == u16::from(b',')) {
+        said_in_page(dom, n).unwrap_or_else(|| self.said_by_server(dom, n))
+    }
+}
+impl Page {
+    /// The language the server has named for the page, which counts when the
+    /// page names none itself.
+    fn said_by_server(&self, dom: &Dom, n: NodeId) -> Option<Text> {
+        if dom.node(n).doc != self.doc() || crate::frame::frame_at(self, self.realm).is_some() {
             return None;
         }
-        content.words().into_iter().next()
+        let said = self.options.header("content-language")?.trim();
+        let is_one = !said.is_empty() && !said.contains([',', ' ']);
+        is_one.then(|| Text::from(said.to_string()))
     }
+}
+/// What the last `<meta http-equiv=content-language>` that holds something says.
+/// `Some(None)` where it names more than one, which is none.
+fn said_in_page(dom: &Dom, n: NodeId) -> Option<Option<Text>> {
+    let doc = dom.node(n).doc;
+    let head = dom.root_child(doc, &local_name!("head"))?;
+    let metas = dom.child_elements(head).filter(|&m| {
+        dom.is_html(m, &local_name!("meta"))
+            && dom
+                .attr(m, &local_name!("http-equiv"))
+                .is_some_and(|v| v.eq_ignore_case("content-language"))
+    });
+    let content = metas
+        .filter_map(|m| dom.attr(m, &local_name!("content")))
+        .last()?;
+    if content.units().any(|u| u == u16::from(b',')) {
+        return Some(None);
+    }
+    content.words().into_iter().next().map(Some)
 }
 
 /// The type of an `input`, in lower case; `text` for one nobody knows.
 pub fn input_type(dom: &Dom, n: NodeId) -> String {
-    const TYPES: &[&str] = &[
-        "hidden",
-        "search",
-        "tel",
-        "url",
-        "email",
-        "password",
-        "date",
-        "month",
-        "week",
-        "time",
-        "datetime-local",
-        "number",
-        "range",
-        "color",
-        "checkbox",
-        "radio",
-        "file",
-        "submit",
-        "image",
-        "reset",
-        "button",
-    ];
-    let t = dom
-        .attr(n, &local_name!("type"))
-        .map(|t| t.to_ascii_lower().to_str())
-        .unwrap_or_default();
-    if TYPES.contains(&&*t) {
-        t
-    } else {
-        "text".into()
-    }
+    input_kind(dom, n).to_owned()
+}
+/// Use the reflected spelling directly for selectors. Classifying a control
+/// does not need a lowercased Text and a second owned string for each rule.
+fn input_kind(dom: &Dom, n: NodeId) -> &'static str {
+    crate::reflect::INPUT_TYPE
+        .say(dom.attr(n, &local_name!("type")))
+        .unwrap_or("text")
 }
 /// Whether text is typed into it.
 fn is_typed(kind: &str) -> bool {
@@ -209,19 +205,20 @@ fn is_typed(kind: &str) -> bool {
     )
 }
 fn can_disable(dom: &Dom, n: NodeId) -> bool {
-    dom.element(n).is_some_and(|e| {
-        e.name.ns == ns!(html)
-            && (matches!(
-                e.name.local,
-                local_name!("button")
-                    | local_name!("input")
-                    | local_name!("select")
-                    | local_name!("textarea")
-                    | local_name!("optgroup")
-                    | local_name!("option")
-                    | local_name!("fieldset")
-            ) || crate::forms::is_form_associated(dom, n))
-    })
+    dom.element(n).is_some_and(|e| can_disable_element(dom, e))
+}
+fn can_disable_element(dom: &Dom, e: &kobo_dom::Element) -> bool {
+    e.name.ns == ns!(html)
+        && (matches!(
+            e.name.local,
+            local_name!("button")
+                | local_name!("input")
+                | local_name!("select")
+                | local_name!("textarea")
+                | local_name!("optgroup")
+                | local_name!("option")
+                | local_name!("fieldset")
+        ) || crate::forms::associated_element(dom, e))
 }
 /// Inside something that `contenteditable` lets a person edit.
 fn is_editable(dom: &Dom, n: NodeId) -> bool {
@@ -257,20 +254,44 @@ pub fn can_be(dom: &Dom, n: NodeId, s: State) -> bool {
         State::Required | State::Optional => {
             input || matches!(*name, local_name!("select") | local_name!("textarea"))
         }
-        State::Disabled | State::Enabled => can_disable(dom, n),
+        State::Disabled | State::Enabled => can_disable_element(dom, e),
         State::Valid | State::Invalid | State::UserValid | State::UserInvalid => {
-            *name == local_name!("form") || crate::forms::is_listed(dom, n)
+            *name == local_name!("form") || crate::forms::listed_element(dom, e)
         }
         _ => true,
     }
+}
+
+/// Whether what is in a control may have a say in a state.
+pub fn is_of_controls(s: State) -> bool {
+    use State::{
+        Active, Buffering, Focus, FocusVisible, FocusWithin, Fullscreen, HasSlotted, Hover, Modal,
+        Muted, Paused, PictureInPicture, Playing, PopoverOpen, Seeking, Stalled, Target,
+        TargetAfter, TargetBefore, TargetCurrent, VolumeLocked,
+    };
+    let by_people = matches!(s, Active | Focus | FocusVisible | FocusWithin | Hover);
+    let by_media = matches!(s, Buffering | Muted | Paused | Playing | Seeking | Stalled);
+    let is_other = matches!(
+        s,
+        Fullscreen
+            | HasSlotted
+            | Modal
+            | PictureInPicture
+            | PopoverOpen
+            | Target
+            | TargetAfter
+            | TargetBefore
+            | TargetCurrent
+            | VolumeLocked
+    );
+    !(by_people || by_media || is_other)
 }
 
 /// What the attributes and the tree say about a state.
 fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
     let html = |local: &LocalName| dom.is_html(n, local);
     let has = |name: &LocalName| dom.has_attr(n, name);
-    let input = html(&local_name!("input")).then(|| input_type(dom, n));
-    let kind = input.as_deref();
+    let kind = html(&local_name!("input")).then(|| input_kind(dom, n));
     let textarea = html(&local_name!("textarea"));
     let media = || html(&local_name!("video")) || html(&local_name!("audio"));
     match s {
@@ -278,11 +299,7 @@ fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
         State::Disabled | State::Enabled
             if html(&local_name!("option")) || html(&local_name!("optgroup")) =>
         {
-            let list = dom
-                .ancestors(n)
-                .find(|&a| dom.is_html(a, &local_name!("select")));
-            let off = is_disabled(dom, n) || list.is_some_and(|l| is_disabled(dom, l));
-            off == (s == State::Disabled)
+            crate::choice::is_off(dom, n) == (s == State::Disabled)
         }
         State::Disabled => is_disabled(dom, n),
         State::Enabled => can_disable(dom, n) && !is_disabled(dom, n),
@@ -336,23 +353,20 @@ fn by_attributes(dom: &Dom, n: NodeId, s: State) -> bool {
             html(&local_name!("slot"))
                 && dom.shadow(dom.root(n)).is_some_and(|s| {
                     dom.children(s.host)
-                        .any(|c| dom.assigned_slot(c) == Some(n))
+                        .any(|c| dom.assigned_slot(c) == Some(n) && !dom.handed_on(c).is_empty())
                 })
         }
         State::Target => is_target(dom, n),
-        State::Paused => media(),
+        State::Paused | State::Playing => media(),
         State::Muted => media() && has(&local_name!("muted")),
         _ => false,
     }
 }
 fn is_submit(dom: &Dom, n: NodeId) -> bool {
     if dom.is_html(n, &local_name!("input")) {
-        return matches!(&*input_type(dom, n), "submit" | "image");
+        return matches!(input_kind(dom, n), "submit" | "image");
     }
-    dom.is_html(n, &local_name!("button"))
-        && dom
-            .attr(n, &local_name!("type"))
-            .is_none_or(|t| !t.eq_ignore_case("button") && !t.eq_ignore_case("reset"))
+    dom.is_html(n, &local_name!("button")) && crate::forms::says_submit(dom, n)
 }
 /// Whether the address of the page points at this element.
 pub fn is_target(dom: &Dom, n: NodeId) -> bool {
@@ -480,7 +494,7 @@ pub fn right_to_left(p: &Page, n: NodeId) -> bool {
                 }
                 None => {}
             }
-            if dom.is_html(at, &local_name!("input")) && input_type(dom, at) == "tel" {
+            if dom.is_html(at, &local_name!("input")) && input_kind(dom, at) == "tel" {
                 return false;
             }
         }
@@ -497,7 +511,7 @@ fn auto_direction(p: &Page, n: NodeId) -> Option<bool> {
     if textarea || dom.is_html(n, &local_name!("input")) {
         let counts = textarea
             || matches!(
-                &*input_type(dom, n),
+                input_kind(dom, n),
                 "hidden"
                     | "text"
                     | "search"
@@ -516,13 +530,17 @@ fn auto_direction(p: &Page, n: NodeId) -> Option<bool> {
     }
     if dom.is_html(n, &local_name!("slot")) {
         if let Some(s) = dom.shadow(dom.root(n)) {
-            return dom
-                .children(s.host)
+            let shown = dom.children(s.host);
+            let mut shown = shown
                 .filter(|&c| dom.assigned_slot(c) == Some(n))
-                .find_map(|c| match &dom.node(c).data {
+                .peekable();
+            // One that nothing is put into shows what it has itself.
+            if shown.peek().is_some() {
+                return shown.find_map(|c| match &dom.node(c).data {
                     Data::Text(t) | Data::CData(t) => text_direction(t),
                     _ => contained_direction(p, c, true),
                 });
+            }
         }
     }
     contained_direction(p, n, false)
