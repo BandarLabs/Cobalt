@@ -823,7 +823,8 @@ fn make(
     for p in all {
         let name = props::long(p).name;
         match name {
-            "display" | "-webkit-box-orient" => display = true,
+            // One whose lines go another way than those around it is a block.
+            "display" | "-webkit-box-orient" | "writing-mode" => display = true,
             "position" => {
                 display = true;
                 s.position = match &*c.text(name) {
@@ -837,9 +838,11 @@ fn make(
             "float" => {
                 display = true;
                 let reversed = up.is_some_and(|u| u.look.mode.reversed);
+                let upward = up.is_some_and(|u| goes_up(u));
                 s.float = match &*c.text(name) {
-                    "left" => Float::Left,
-                    "right" => Float::Right,
+                    "left" if upward => Float::Right,
+                    "right" if !upward => Float::Right,
+                    "left" | "right" => Float::Left,
                     "inline-start" if reversed => Float::Right,
                     "inline-end" if !reversed => Float::Right,
                     "inline-start" | "inline-end" => Float::Left,
@@ -855,11 +858,17 @@ fn make(
                 let t = c.text(name);
                 let start = &*t == "inline-start";
                 let end = &*t == "inline-end";
+                let sides = match up.is_some_and(|u| goes_up(u)) {
+                    true => ["right", "left"],
+                    false => ["left", "right"],
+                };
                 s.clear = Clear {
-                    left: matches!(&*t, "left" | "both")
+                    left: matches!(&*t, "both")
+                        || *t == *sides[0]
                         || (start && !reversed)
                         || (end && reversed),
-                    right: matches!(&*t, "right" | "both")
+                    right: matches!(&*t, "both")
+                        || *t == *sides[1]
                         || (end && !reversed)
                         || (start && reversed),
                 };
@@ -1797,6 +1806,11 @@ fn make(
     };
     d.look = Look::new(s);
     d
+}
+/// Whether the lines in a box run from the bottom to the top, so that what is
+/// at the left of them is at its bottom.
+fn goes_up(d: &Dress) -> bool {
+    d.look.mode.vertical && d.look.style.font.turned() == Turned::Upward
 }
 /// How the letters of a font stand on lines that run downwards.
 fn turned(c: &mut Maker, font: &mut Font, vertical: bool) {
