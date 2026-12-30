@@ -32,6 +32,7 @@ pub fn install(vm: &mut Vm) {
 /// What queries are asked against.
 pub fn screen(vm: &mut Vm) -> Screen {
     let whole = crate::whole::is_on(page(vm));
+    let letters = super::cascade::first_letters(vm);
     let o = &page(vm).options;
     Screen {
         whole,
@@ -44,6 +45,7 @@ pub fn screen(vm: &mut Vm) -> Screen {
         grey: o.grey,
         desk: o.desk,
         glides: o.glides,
+        letters,
     }
 }
 /// The same for a document, which may be in a frame.

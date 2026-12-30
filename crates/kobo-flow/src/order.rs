@@ -87,6 +87,43 @@ fn marks(bidi: Bidi, leftward: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// What is left to be said of the levels in a paragraph once its letters have
+/// theirs. A tab goes the way of the paragraph whatever it stands in, with the
+/// white space before it. Signs that begin a direction or end one show nothing,
+/// and go with the letters that they are about.
+fn settle(all: &mut [Level], text: &str, range: std::ops::Range<usize>, base: Level) {
+    let Some(text) = text.get(range.clone()) else {
+        return;
+    };
+    if !text.contains([
+        '\t', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
+    ]) {
+        return;
+    }
+    // From the end, so that what comes after is known.
+    let (mut after, mut is_tab) = (base, false);
+    for (i, c) in text.char_indices().rev() {
+        let at = range.start + i;
+        let Some(own) = all.get_mut(at..at + c.len_utf8()) else {
+            return;
+        };
+        match c {
+            '\t' => {
+                is_tab = true;
+                own.fill(base);
+            }
+            ' ' if is_tab => own.fill(base),
+            '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}' => {
+                own.fill(after);
+                continue;
+            }
+            '\u{202c}' | '\u{2066}'..='\u{2069}' => continue,
+            _ => is_tab = false,
+        }
+        after = own.first().copied().unwrap_or(base);
+    }
+}
+
 impl Flow {
     /// Nothing when all goes to the right, which is most of what there is. The
     /// box around it all may say that the first letter that has a direction
@@ -169,7 +206,10 @@ impl Flow {
             let base = info.paragraphs.first().map_or(base, |p| p.level);
             let each = info.paragraphs.iter();
             let each = each.map(|p| (p.range.start as u32, p.level)).collect();
-            let all = info.levels;
+            let mut all = info.levels;
+            for p in &info.paragraphs {
+                settle(&mut all, &text, p.range.clone(), p.level);
+            }
             return Some(Levels {
                 starts,
                 all,
@@ -177,7 +217,8 @@ impl Flow {
                 each,
             });
         }
-        let all = BidiInfo::new(&text, Some(base)).levels;
+        let mut all = BidiInfo::new(&text, Some(base)).levels;
+        settle(&mut all, &text, 0..text.len(), base);
         Some(Levels {
             starts,
             all,

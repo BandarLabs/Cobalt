@@ -978,11 +978,11 @@ fn text_whose_lines_go_another_way_stands_in_a_box_of_its_own() {
             ),
             // What is around it goes the same way then.
             (
-                "t.parentNode.style.writingMode = 'vertical-rl'; cs.display",
+                "t.parentNode.style.writingMode = t.style.writingMode = 'vertical-rl'; cs.display",
                 "inline",
             ),
             (
-                "t.style.writingMode = ''; cs.writingMode + ' ' + cs.display",
+                "t.parentNode.style.writingMode = 'vertical-rl'; cs.writingMode + ' ' + cs.display",
                 "vertical-rl inline",
             ),
         ],
@@ -1332,7 +1332,9 @@ fn sizes_that_hang_on_other_things_come_to_what_those_are() {
         <p id=t></p><div id=f><div id=i></div></div>";
     let look = "[cs.width, cs.backgroundColor, cs.getPropertyValue('--c'), f.offsetWidth,
         matchMedia('(max-aspect-ratio: 0/0)').matches].join('|')";
-    let want = "60px|rgb(18, 18, 18)|rgb(18, 18, 18)|50|true";
+    // A zero that stands goes down as far as this font goes above and below a
+    // line, which is 22 pixels at this size.
+    let want = "66px|rgb(18, 18, 18)|rgb(18, 18, 18)|50|true";
     all_say(page, &[(look, want)]);
 }
 #[test]
@@ -1355,8 +1357,8 @@ fn an_important_layer_that_is_reverted_leaves_what_earlier_layers_say() {
 fn a_slot_that_was_given_an_empty_slot_has_nothing() {
     let asks = |given: &str| {
         let body = format!(
-            "<div id=o><template shadowrootmode=open><div id=h>
-            <template shadowrootmode=open><style>slot {{ color: red }}
+            "<div id=o><template shadowrootmode=open><div id=h
+            ><template shadowrootmode=open><style>slot {{ color: red }}
             :has-slotted {{ color: green }}</style><slot></slot></template><slot></slot></div>
             </template>{given}</div>"
         );
@@ -1388,11 +1390,14 @@ fn the_accent_of_an_element_is_a_color_like_any_other() {
 #[test]
 fn a_slot_has_more_to_say_than_the_tree_within_what_is_slotted() {
     let look = "const r = t.attachShadow({mode: 'open'});
-        r.innerHTML = '<style>::slotted(b) { color: green }</style><slot></slot>';
+        r.innerHTML = '<style>::slotted(span) { color: green }</style><slot></slot>';
         const b = t.firstChild, s = b.attachShadow({mode: 'open'});
         s.innerHTML = '<style>:host { color: red; top: 1px }</style>';
         [getComputedStyle(b).color, getComputedStyle(b).top].join()";
-    assert_eq!(says("<div id=t><b>x</b></div>", look), "rgb(0, 128, 0),1px");
+    assert_eq!(
+        says("<div id=t><span>x</span></div>", look),
+        "rgb(0, 128, 0),1px"
+    );
 }
 #[test]
 fn symbols_say_only_what_does_not_go_without_saying() {

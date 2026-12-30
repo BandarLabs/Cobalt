@@ -215,6 +215,19 @@ impl Run<'_> {
     }
 }
 
+/// What is still to be looked at for the blocks that a box along lines begins
+/// with.
+struct First {
+    work: Vec<Id>,
+    /// Whether one of those along lines takes room at its end.
+    closes: bool,
+}
+enum Next {
+    Block(Id),
+    Line,
+    Nothing,
+}
+
 /// Whether a block takes no room at all across lines.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub(crate) enum Hollow {
@@ -350,6 +363,11 @@ impl Flow {
                 return true;
             };
             let look = &n.look;
+            if look.display == Display::Inline && !look.is_out() && !look.floats() {
+                // Among lines nothing has such a size, whatever its style says.
+                at = n.parent;
+                continue;
+            }
             let is_anonymous = matches!(n.kind, Kind::Anonymous);
             let up = self.nodes.get(n.parent as usize).map(|n| n.look.display);
             let is_given = up.is_none_or(|d| d.is_flex() || d.is_grid());
@@ -463,31 +481,41 @@ impl Flow {
                     flow.floats_along(k, near, at.line, around);
                     continue;
                 }
-                // The first block may stand in boxes along lines.
-                let Some(k) = flow.first_block(k) else { break };
-                let clear = flow.node(k).look.clear;
-                if clear.meets(near.sides) || flow.is_sent_down(k, near, at.line, around) {
-                    return true;
-                }
-                let before = *strut;
-                let ended = flow.leading(k, at, strut, near, sheds);
-                if clear.is_any() {
-                    let below = at.floats.below(clear);
-                    if below.is_some_and(|b| b > at.top + strut.sum()) {
-                        *strut = before;
+                // The first blocks may stand in boxes along lines.
+                let mut first = First {
+                    work: vec![k],
+                    closes: false,
+                };
+                loop {
+                    let k = match flow.first_block(&mut first) {
+                        Next::Block(k) => k,
+                        Next::Line => return false,
+                        Next::Nothing => break,
+                    };
+                    let clear = flow.node(k).look.clear;
+                    if clear.meets(near.sides) || flow.is_sent_down(k, near, at.line, around) {
                         return true;
                     }
-                }
-                if ended {
-                    return true;
-                }
-                if !flow.is_hollow(k, around, at.line) {
-                    break;
-                }
-                let e = flow.edges(k, Some(at.line));
-                let soft = flow.node(k).look.soft[1];
-                if !(sheds && soft) {
-                    strut.add(around.sides(e.margin).after, soft);
+                    let before = *strut;
+                    let ended = flow.leading(k, at, strut, near, sheds);
+                    if clear.is_any() {
+                        let below = at.floats.below(clear);
+                        if below.is_some_and(|b| b > at.top + strut.sum()) {
+                            *strut = before;
+                            return true;
+                        }
+                    }
+                    if ended {
+                        return true;
+                    }
+                    if !flow.is_hollow(k, around, at.line) {
+                        return false;
+                    }
+                    let e = flow.edges(k, Some(at.line));
+                    let soft = flow.node(k).look.soft[1];
+                    if !(sheds && soft) {
+                        strut.add(around.sides(e.margin).after, soft);
+                    }
                 }
             }
             false
@@ -505,34 +533,39 @@ impl Flow {
             }
         }
     }
-    /// The block that something begins with, unless there is a line before it.
-    fn first_block(&self, id: Id) -> Option<Id> {
-        let mut work = vec![id];
-        while let Some(i) = work.pop() {
+    /// The next of the blocks that something begins with, unless there is a line
+    /// before it.
+    fn first_block(&self, first: &mut First) -> Next {
+        while let Some(i) = first.work.pop() {
             let look = &self.node(i).look;
             if look.is_out() || look.floats() {
                 continue;
             }
             if !self.is_inline(i) {
-                return Some(i);
+                return Next::Block(i);
             }
             if !matches!(self.node(i).kind, Kind::Box) || look.display != Display::Inline {
                 match self.is_blank(i) {
                     true => continue,
-                    false => return None,
+                    false => return Next::Line,
                 }
             }
             // Whether there is anything in it comes out on the way. To ask at
             // each of many boxes in each other would take long.
             let e = self.edges(i, None);
             let s = look.mode.sides(e.margin);
-            let start = look.mode.sides(e.inner()).start;
-            if start != 0.0 || s.start != 0.0 {
-                return None;
+            let inner = look.mode.sides(e.inner());
+            if inner.start != 0.0 || s.start != 0.0 {
+                return Next::Line;
             }
-            work.extend(self.node(i).kids.iter().rev());
+            first.closes |= inner.end != 0.0 || s.end != 0.0;
+            first.work.extend(self.node(i).kids.iter().rev());
         }
-        None
+        // An edge where one of them ends makes a line too.
+        match first.closes {
+            true => Next::Line,
+            false => Next::Nothing,
+        }
     }
 
     /// Puts boxes into the one around them, one after the other.
@@ -710,7 +743,7 @@ impl Flow {
             size = self.resized(id, Which::Own, axis, size, Some(line), e);
         }
         let limits = self.bounds(id, axis, Some(line), e);
-        let (least, most) = self.carried(id, axis, limits, [Some(line), base], e);
+        let (least, most) = self.held_by_shape(id, axis, limits, [Some(line), base], e);
         size = size.min(most).max(least);
         if look.display.is_table() && axis == look.mode.line() {
             // It is never narrower than its columns can be.
@@ -1203,8 +1236,15 @@ impl Flow {
             return;
         }
         run.cleared = false;
-        run.first = run.first.or(out.first.map(|f| f + y));
-        run.last = out.last.map(|x| x + y).or(run.last);
+        // Only a table that stands in a line itself makes up for lines that are
+        // not there.
+        let missing = self.node(id).rare.as_ref();
+        let missing = missing.map_or([false; 2], |r| r.lineless);
+        run.first = run
+            .first
+            .or(out.first.filter(|_| !missing[0]).map(|f| f + y));
+        let last = out.last.filter(|_| !missing[1]);
+        run.last = last.map(|x| x + y).or(run.last);
         run.y = y + out.block;
         run.strut = out.trail;
         run.lead = false;
@@ -1285,7 +1325,9 @@ impl Flow {
             };
             let known = base.map(|h| h + inner.across());
             let spot = flow.enter_page(id, &e, known, most);
+            let aside = flow.aside_of(&mut run, 0.0);
             flow.flow(&mut run, &kids);
+            flow.stand_mark(&mut run, aside);
             let mark = flow.room_for_mark(id, run.first);
             if mark > 0.0 && run.y < mark {
                 run.y = mark;
@@ -1365,6 +1407,33 @@ impl Flow {
         match n.look.display == Display::ListItem && !matches!(n.kind, Kind::Anonymous) {
             true if first.is_none() => crate::text::line_height(&*self.fonts, &n.look),
             _ => 0.0,
+        }
+    }
+    /// How far floats push in a line of an item so far down in it.
+    fn aside_of(&self, run: &mut Run, at: f32) -> f32 {
+        let is_item = self.node(run.owner).look.display == Display::ListItem;
+        match is_item && run.floats.reaches(run.top + at) {
+            true => run.free(at, 0.0).0.max(0.0),
+            false => 0.0,
+        }
+    }
+    /// The mark of an item goes along with its first line. Keeps in mind how far
+    /// that is pushed in. Where there is no line, only floats that came before
+    /// the item count, which is `aside`.
+    fn stand_mark(&mut self, run: &mut Run, aside: f32) {
+        let id = run.owner;
+        if self.node(id).look.display != Display::ListItem {
+            return;
+        }
+        let aside = match run.first {
+            Some(at) => self.aside_of(run, at),
+            None => aside,
+        };
+        let n = self.node_mut(id);
+        if aside > 0.0 {
+            n.rare().aside = aside;
+        } else if let Some(r) = &mut n.rare {
+            r.aside = 0.0;
         }
     }
     /// Keeps in mind how far down lines come if that is further than `room`.
@@ -1685,7 +1754,7 @@ impl Flow {
         let size = self.resized(id, Which::Own, axis, size, ask.whole[axis], e);
         let limits = self.bounds(id, axis, ask.whole[axis], e);
         let wholes = [ask.whole[axis], ask.whole[1 - axis]];
-        let (least, most) = self.carried(id, axis, limits, wholes, e);
+        let (least, most) = self.held_by_shape(id, axis, limits, wholes, e);
         size.min(most).max(least)
     }
     /// The size a box names for itself, held to those of its limits that say so
@@ -1768,6 +1837,24 @@ impl Flow {
         let low = one(look.min[other], Which::Least).map_or(least, |x| x.min(cap).max(least));
         let high = one(look.max[other], Which::Most).map_or(most, |x| x.min(most));
         (low, high.max(low))
+    }
+    /// The same, but the most that carries over does not make the box smaller
+    /// than what is in it where that is the least it can be.
+    pub(crate) fn held_by_shape(
+        &mut self,
+        id: Id,
+        axis: usize,
+        limits: (f32, f32),
+        wholes: [Option<f32>; 2],
+        e: &Edges,
+    ) -> (f32, f32) {
+        let (least, most) = self.carried(id, axis, limits, wholes, e);
+        // That is so only where the shape says how large it is.
+        if most >= limits.1 || self.shaped(id, axis, wholes[1], e).is_none() {
+            return (least, most);
+        }
+        let own = self.past_shape(id, axis, 0.0, wholes[0], e);
+        (least, most.max(own.min(limits.1)))
     }
     /// The size along lines of a box that has a shape, which is no less than
     /// what is in it needs, or than its style makes of that.
@@ -1911,6 +1998,7 @@ impl Flow {
         } else {
             self.flow(&mut run, &kids);
         }
+        self.stand_mark(&mut run, 0.0);
         let mark = self.room_for_mark(id, run.first);
         run.strut = run.strut.at_end(&look);
         let edge = mode.sides(e.padding).after;
@@ -2132,8 +2220,13 @@ impl Flow {
                         false => held.and_then(|x| by_ratio(x, i)).or(own),
                     }
                 };
+                // One that is a share of its room asks for nothing by itself.
+                let is_loose = is_share(look.size[i]) || is_share(look.max[i]);
                 let one = |l: Len, which: Which, none: f32| {
                     let x = match l {
+                        Len::MinContent if is_loose && matches!(which, Which::Least) => {
+                            Some(edge[i])
+                        }
                         l if is_by_contents(l) => by_itself(),
                         l => self.named(id, l, i, ask.whole[i], &e),
                     };

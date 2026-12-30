@@ -171,6 +171,10 @@ impl<'a> Shown<'a> {
     pub fn kids(self, id: Id) -> &'a [Id] {
         self.d.flow.shown_kids(id)
     }
+    /// The same in the order they are painted in.
+    pub fn painted_kids(self, id: Id) -> std::borrow::Cow<'a, [Id]> {
+        self.d.flow.painted_kids(id)
+    }
     /// The boxes that the layout made for one itself.
     pub fn made(self, id: Id) -> &'a [Id] {
         self.d.flow.made(id)
@@ -252,6 +256,14 @@ impl<'a> Shown<'a> {
             // Parts of elements have styles of their own.
             _ => true,
         }
+    }
+    /// Whether a text stands right in an element that has no box, whose styles
+    /// it has all the same.
+    pub fn is_without_box_around(self, vm: &mut Vm, text: Id) -> bool {
+        let Some(Source::Text(n)) = self.source(text) else {
+            return false;
+        };
+        cascade::above(vm, (n, 0)).is_some_and(|k| !self.has_box(k.0, text))
     }
     /// What the layout knows of its style: font, alignment, how it is placed.
     pub fn look(self, id: Id) -> &'a Rc<Look> {
@@ -350,7 +362,8 @@ impl<'a> Shown<'a> {
             _ => return None,
         };
         let look = self.d.flow.look(id);
-        if !dress.item || boxes::lists::is_inside(dress) {
+        // One with a title is a frame, whatever else it is called.
+        if !dress.item || look.framed || boxes::lists::is_inside(dress) {
             return None;
         }
         let (text, kind) = match own.map(|s| &s.says) {
@@ -359,7 +372,10 @@ impl<'a> Shown<'a> {
             _ => {
                 let kind = dress.list.kind.clone();
                 // One without a sign is only an item because of its picture.
-                let odd = self.d.numbers.as_ref().and_then(|all| all.get(&n));
+                let odd = match self.source(id)? {
+                    Source::Element(_) => self.d.numbers.as_ref().and_then(|all| all.get(&n)),
+                    _ => self.d.made_numbers.get(&id),
+                };
                 let text = match odd {
                     Some(i) if boxes::lists::has_numbers(&kind) => {
                         Some(boxes::lists::numbered(vm, n, &kind, *i))
@@ -384,9 +400,10 @@ impl<'a> Shown<'a> {
                 false => across + place.border[0] + place.padding[0] + m.ascent,
             }
         });
+        let aside = self.d.flow.aside(id);
         let along = match reversed {
-            true => along + long,
-            false => along,
+            true => along + long - aside,
+            false => along + aside,
         };
         Some(Mark {
             kind,
@@ -576,7 +593,9 @@ pub(crate) mod tests {
             for (e.className of ['h', '']) all.push(high());
             return all.join() != 'true,true,true';
         }).join()";
-        assert_eq!(p.eval(script).unwrap(), "td,p");
+        // Neither words, nor what has no box, nor any part of a table can be as
+        // large as if it were empty.
+        assert_eq!(p.eval(script).unwrap(), "p");
     }
     #[test]
     fn an_item_without_a_line_is_as_high_as_its_mark() {

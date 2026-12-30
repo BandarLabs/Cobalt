@@ -114,6 +114,18 @@ pub fn zoomed_moves(t: &str, by: f64) -> String {
         Some(format!("{name}({})", all.join(", ")))
     })
 }
+/// The lengths of lines in drawings, where a number stands for as many pixels.
+fn zoomed_lines(t: &str, by: f64) -> String {
+    // In a sum numbers say how often a length is taken.
+    if t.contains('(') {
+        return zoomed(t, by);
+    }
+    let t = rewrite(t, |c| match c.next()? {
+        Token::Number(n) => Some(number(n.value * by)),
+        _ => None,
+    });
+    zoomed(&t, by)
+}
 /// What a script is told of a value: as if nothing were zoomed.
 pub fn unzoomed(name: &str, t: &str, by: f64) -> String {
     let Some((m, is_flat)) = super::matrix::read(t).filter(|_| name == "transform") else {
@@ -478,6 +490,9 @@ pub fn value(vm: &mut Vm, k: Key, p: u16, t: &str, from: &str, b: &Base) -> Stri
         false => {
             larger = match name {
                 "transform" => zoomed_moves(t, b.zoom),
+                "stroke-width" | "stroke-dasharray" | "stroke-dashoffset" => {
+                    zoomed_lines(t, b.zoom)
+                }
                 _ => zoomed(t, b.zoom),
             };
             &larger
@@ -1029,7 +1044,7 @@ fn has_items(display: &str) -> bool {
     all.contains(&display.strip_prefix("inline-").unwrap_or(display))
 }
 /// Whether a box lays out what is in it as a formula does.
-fn is_formula_part(vm: &mut Vm, k: Key, display: &str) -> bool {
+pub fn is_formula_part(vm: &mut Vm, k: Key, display: &str) -> bool {
     let e = page(vm).dom.element(k.0);
     let is_one = k.1 == 0 && e.is_some_and(|e| e.name.ns == ns!(mathml));
     is_one && matches!(display, "math" | "inline math" | "block math")
@@ -1118,8 +1133,7 @@ fn display(vm: &mut Vm, k: Key, t: &str) -> String {
             up = above(vm, u);
             continue;
         }
-        // What stands in a part of a formula is one of its items too.
-        block = has_items(&d) || is_formula_part(vm, u, &d);
+        block = has_items(&d);
         break;
     }
     if !block {
@@ -1237,7 +1251,12 @@ pub fn inherited_as(vm: &mut Vm, k: Key, p: u16, outer: Rc<str>, said: Key) -> R
                 true => t,
                 false => zoomed(&t, b.zoom).into(),
             };
-            in_range(p, line_width(&t, b.zoom, &b.env)).into()
+            let t = line_width(&t, b.zoom, &b.env);
+            let t = match own == b.zoom {
+                true => t,
+                false => zoomed(&t, own / b.zoom),
+            };
+            in_range(p, t).into()
         }
         _ => outer,
     }

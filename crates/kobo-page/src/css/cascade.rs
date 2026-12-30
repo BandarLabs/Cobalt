@@ -181,6 +181,8 @@ type OfAlike = (Rc<Group>, Option<Rc<Customs>>, Rc<Known>);
 /// See the fields; most of them are the business of [`super::matching`].
 #[derive(Default)]
 pub struct Styles {
+    /// See [`first_letters`].
+    first_letters: Option<Letters>,
     /// What is drawn by lot in this page, by what it is drawn for.
     lots: std::hash::RandomState,
     /// The tree, the states, the sheets and the window these are for.
@@ -747,8 +749,20 @@ pub fn forget_in(p: &mut Page, doc: NodeId) -> Vec<NodeId> {
 }
 /// Lengths in the size of letters go by these fonts.
 pub fn measure_by(p: &mut Page, fonts: Option<Rc<dyn Fonts>>) {
-    p.part::<Styles>().fonts = fonts;
+    let s = p.part::<Styles>();
+    (s.fonts, s.first_letters) = (fonts, None);
     forget_values(p);
+}
+/// Those of the font that a page has before it says anything of one, which is
+/// what queries about the window go by.
+pub(super) fn first_letters(vm: &mut Vm) -> Letters {
+    if let Some(known) = styles(vm).first_letters {
+        return known;
+    }
+    let family = props::long(props::id("font-family")).initial;
+    let (letters, _) = font_units(vm, family, 400.0, 16.0, None, false);
+    styles(vm).first_letters = Some(letters);
+    letters
 }
 fn font_units(
     vm: &mut Vm,
@@ -777,7 +791,14 @@ fn font_units(
         let [ex, ch, cap] = values.map(|x| (f64::from(x) * 1e6).round() / 1e6);
         Letters { ex, ch, cap }
     });
-    let mut letters = letters.unwrap_or_default();
+    // Fonts that do not say how large their letters are can still measure one.
+    let mut letters = letters.unwrap_or_else(|| Letters {
+        ch: match size > 0.0 {
+            true => f64::from(fonts.width(&font, "0")) / size,
+            false => Letters::default().ch,
+        },
+        ..Letters::default()
+    });
     let m = fonts.metrics(&font);
     if is_standing && size > 0.0 {
         // A zero that stands on a line takes as much of it as it is high.
@@ -1113,6 +1134,7 @@ pub(super) fn takes(vm: &mut Vm, which: u16, p: u16) -> bool {
                         | "direction"
                         | "unicode-bidi"
                         | "text-combine-upright"
+                        | "text-orientation"
                         | "hyphens"
                         | "line-break"
                         | "overflow-wrap"
@@ -1648,7 +1670,8 @@ pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
     fresh(vm);
     let root = page(vm).dom.root(n);
     rules_of(vm, root);
-    if containers::matter(page(vm)) {
+    // So does which mark is that of what is seen, and which button leads on.
+    if containers::matter(page(vm)) || super::steers::is_any() {
         return true;
     }
     super::value::has_shares_of_containers() && {
@@ -2246,6 +2269,10 @@ fn go_back(all: &mut Vec<Found>, word: &str) {
     let layer = |f: &Found| (f.author, f.inline, f.layer, f.depth);
     match word {
         "revert" => all.retain(|x| f.author && !x.author),
+        // The steps of a movement are above all layers.
+        "revert-layer" if matches!(f.source, Source::Frame(..)) => {
+            all.retain(|x| !matches!(x.source, Source::Frame(..)));
+        }
         // What is important in a layer comes before all that later ones say,
         // so those are gone back over with it.
         "revert-layer" if f.weight.0 => all.retain(|x| {

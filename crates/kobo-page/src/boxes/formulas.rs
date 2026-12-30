@@ -821,8 +821,10 @@ mod tests {
             "<math><mtext id=m><span id=a style='float:right'>a</span><span id=b>b</span></mtext>
              </math>",
         );
+        // Only the layout makes a block of it: scripts read what the page said,
+        // and what floats is a block anywhere.
         let said = "[a,b].map(e=>getComputedStyle(e).display).join()";
-        assert_eq!(p.eval(said).as_deref(), Ok("block,block"));
+        assert_eq!(p.eval(said).as_deref(), Ok("block,inline"));
         let [a, b] = ["a", "b"].map(|e| sides(&mut p, e));
         assert!(is_near(a[0], b[0]) && b[1] >= a[3] - 1.0, "{a:?} {b:?}");
     }

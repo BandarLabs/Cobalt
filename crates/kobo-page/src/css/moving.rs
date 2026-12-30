@@ -488,7 +488,7 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
         let ways = cascade::named(vm, k, "animation-timing-function");
         ways.contains("step")
     };
-    if a.delay == 0.0 && !is_stepped(vm) || cascade::base(vm, k).zoom != 1.0 {
+    if a.delay == 0.0 && !is_stepped(vm) {
         return None;
     }
     let (progress, is_before) = times(a).progress(0.0, false)?;
@@ -521,12 +521,18 @@ pub(super) fn held(vm: &mut Vm, k: Key, a: &Animation, names: &str) -> Option<Rc
         rounds: 0,
         usual: Easing::read(&nth(vm, k, "animation-timing-function", i)),
     };
+    let zoom = cascade::zoom(vm, k);
     for p in about {
         let names = all_names(vm, k, &p);
         let under = cascade::as_if(vm, k, &p, None);
         let v = come_to(vm, k, &p, &names, &e, &under);
+        let mut v = finished(vm, k, &p, &v);
+        if let (Name::Long(l), true) = (&p, zoom != 1.0) {
+            // It is enlarged like all that a keyframe says.
+            v = super::compute::unzoomed(super::props::long(*l).name, &v, zoom).into();
+        }
         block.list.push(super::decl::Decl {
-            val: Val::Text(finished(vm, k, &p, &v)),
+            val: Val::Text(v),
             name: p,
             important: false,
         });

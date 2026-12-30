@@ -87,7 +87,7 @@ pub enum Trade {
 }
 /// Edges are drawn in whole dots of the panel, and take as much room as is
 /// drawn. A thin one is at least one dot.
-fn whole_dots(wide: f32, scale: f32) -> f32 {
+pub(crate) fn whole_dots(wide: f32, scale: f32) -> f32 {
     let dots = wide * scale;
     // A width that is only a sum of parts may come out a little too small.
     match (dots + 0.001).floor() {
@@ -266,6 +266,8 @@ pub struct Dress {
     pub shows: Shows,
     /// What is in it stands in a flexible box or a grid.
     items: bool,
+    /// Whether what is in it is laid out as parts of a formula.
+    formula: bool,
     /// Its width and its height are kept for when what is in it is left out.
     pub remembers: [bool; 2],
     /// That is also so while nobody can see it.
@@ -701,6 +703,7 @@ fn make(
         text: Rc::default(),
         shows: Shows::Box,
         items: false,
+        formula: false,
         remembers: [false; 2],
         is_lazy: false,
         is_sized: false,
@@ -820,7 +823,8 @@ fn make(
     for p in all {
         let name = props::long(p).name;
         match name {
-            "display" | "-webkit-box-orient" => display = true,
+            // One whose lines go another way than those around it is a block.
+            "display" | "-webkit-box-orient" | "writing-mode" => display = true,
             "position" => {
                 display = true;
                 s.position = match &*c.text(name) {
@@ -834,9 +838,11 @@ fn make(
             "float" => {
                 display = true;
                 let reversed = up.is_some_and(|u| u.look.mode.reversed);
+                let upward = up.is_some_and(|u| goes_up(u));
                 s.float = match &*c.text(name) {
-                    "left" => Float::Left,
-                    "right" => Float::Right,
+                    "left" if upward => Float::Right,
+                    "right" if !upward => Float::Right,
+                    "left" | "right" => Float::Left,
                     "inline-start" if reversed => Float::Right,
                     "inline-end" if !reversed => Float::Right,
                     "inline-start" | "inline-end" => Float::Left,
@@ -852,11 +858,17 @@ fn make(
                 let t = c.text(name);
                 let start = &*t == "inline-start";
                 let end = &*t == "inline-end";
+                let sides = match up.is_some_and(|u| goes_up(u)) {
+                    true => ["right", "left"],
+                    false => ["left", "right"],
+                };
                 s.clear = Clear {
-                    left: matches!(&*t, "left" | "both")
+                    left: matches!(&*t, "both")
+                        || *t == *sides[0]
                         || (start && !reversed)
                         || (end && reversed),
-                    right: matches!(&*t, "right" | "both")
+                    right: matches!(&*t, "both")
+                        || *t == *sides[1]
                         || (end && !reversed)
                         || (start && reversed),
                 };
@@ -1433,6 +1445,10 @@ fn make(
             }
         }
     }
+    if d.spacings != [0.0; 2] {
+        font.letter += d.spacings[0] * font.size;
+        font.word += d.spacings[1] * font.size;
+    }
     if more {
         crate::fonts::read::more(&mut font, |name| c.text(name));
         let asked = c.text("font-variant-alternates");
@@ -1443,9 +1459,9 @@ fn make(
     if m.vertical || font.turned() != Turned::Mixed {
         turned(&mut c, &mut font, m.vertical);
     }
-    if font.apart().letters && font.turned() == Turned::Upright {
-        // Letters that stand are like those of Chinese themselves.
-        with_details(&mut font, |d| d.apart.letters = false);
+    if font.apart().is_any() && matches!(font.turned(), Turned::Upright | Turned::Together) {
+        // Letters and numbers that stand are like those of Chinese themselves.
+        with_details(&mut font, |d| d.apart = Default::default());
     }
     if emphasized {
         let style = c.text("text-emphasis-style");
@@ -1490,13 +1506,30 @@ fn make(
         Trade::MarkItem | Trade::PusherItem => true,
         _ => up.is_some_and(|u| u.items),
     };
-    if display || is_item || matches!(trade, Trade::Root | Trade::Pusher) {
+    if display
+        || is_item
+        || up.is_some_and(|u| u.formula)
+        || matches!(trade, Trade::Root | Trade::Pusher)
+    {
         let mut t = c.text("display");
-        if matches!(trade, Trade::MarkItem | Trade::PusherItem) {
+        // What stands in a part of a formula is laid out as a block, though its
+        // styles do not say so.
+        let is_part = up.is_some_and(|u| u.formula);
+        if is_part || matches!(trade, Trade::MarkItem | Trade::PusherItem) {
             t = crate::css::compute::as_block(&t).into();
         }
         show(&t, &mut c, &mut s, &mut d);
         s.display = trade.fit(s.display);
+        if trade == Trade::Button
+            && (s.display.is_flex() || s.display.is_grid())
+            && page(c.vm).dom.is_html(k.0, &local_name!("input"))
+        {
+            // It holds nothing but its words, which no such box lays out.
+            s.display = match s.display {
+                Display::InlineFlex | Display::InlineGrid => Display::InlineBlock,
+                _ => Display::FlowRoot,
+            };
+        }
         if s.is_out() {
             let id = props::id("display");
             let t = cascade::given(c.vm, c.k, id);
@@ -1575,6 +1608,9 @@ fn make(
         if will.level {
             d.level = d.level.or(Some(0));
         }
+    }
+    if s.display.is_table_part() && s.display != Display::Caption {
+        s.ratio = None;
     }
     // Neither a run of text nor most parts of a table or of ruby can be kept
     // apart from what is around them.
@@ -1667,6 +1703,12 @@ fn make(
             dense: g.dense || packs,
         });
     }
+    let e = page(c.vm).dom.element(k.0);
+    let is_math = k.1 == 0 && e.is_some_and(|e| e.name.ns == ns!(mathml));
+    d.formula = is_math && {
+        let shown = c.text("display");
+        compute::is_formula_part(c.vm, k, &shown)
+    } || (d.shows == Shows::Contents && up.is_some_and(|u| u.formula));
     d.items = s.display.is_flex()
         || s.display.is_grid()
         || (d.shows == Shows::Contents && up.is_some_and(|u| u.items));
@@ -1694,13 +1736,23 @@ fn make(
             s.overflow = [Overflow::Visible; 2];
         }
         Trade::Button | Trade::Pusher | Trade::PusherItem => {
-            let t = tracks!();
-            t.align_content = t.align_content.or(Some(AlignContent::Center));
+            // Tracks begin at the top, as in any other grid.
+            if !s.display.is_flex() && !s.display.is_grid() {
+                let t = tracks!();
+                t.align_content = t.align_content.or(Some(AlignContent::Center));
+            }
             s.stands = Stands::Middle;
         }
         Trade::Legend => s.title = true,
         Trade::Fieldset => s.framed = true,
-        Trade::Field => s.stands = Stands::Middle,
+        Trade::Field => {
+            s.stands = Stands::Middle;
+            // What is typed in one line is cut off whatever its style says, and
+            // never makes the field a box that scrolls.
+            if page(c.vm).dom.is_html(k.0, &local_name!("input")) {
+                s.overflow = [Overflow::Visible; 2];
+            }
+        }
         Trade::File => s.stands = Stands::Top,
         Trade::List => s.stands = Stands::Above(4.0),
         Trade::Tick | Trade::Slider => s.stands = Stands::Border,
@@ -1754,6 +1806,11 @@ fn make(
     };
     d.look = Look::new(s);
     d
+}
+/// Whether the lines in a box run from the bottom to the top, so that what is
+/// at the left of them is at its bottom.
+fn goes_up(d: &Dress) -> bool {
+    d.look.mode.vertical && d.look.style.font.turned() == Turned::Upward
 }
 /// How the letters of a font stand on lines that run downwards.
 fn turned(c: &mut Maker, font: &mut Font, vertical: bool) {

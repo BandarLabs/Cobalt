@@ -211,21 +211,49 @@ impl Painter<'_, '_> {
             return false;
         }
         let skin = self.skin(id);
-        skin.effects.as_ref().is_some_and(|e| {
+        let Some(e) = skin.effects.as_ref() else {
+            return false;
+        };
+        let turned = e.turned.as_ref();
+        e.transform.is_some()
+            || turned.is_some_and(|t| t.no_back || t.alone)
+            // One that only keeps the space lies in the plane that it is in, and
+            // is in no order with others where there are no others.
+            || turned.is_some_and(|t| t.keeps)
+                && (self.has_sheets(id, 0) || self.has_sheets(up, 0))
+    }
+    /// Whether anything in a box that keeps its space has a plane of its own.
+    fn has_sheets(&mut self, id: Id, deep: usize) -> bool {
+        if deep > DEEP {
+            return true;
+        }
+        let kids = self.lifted(id);
+        kids.into_iter().any(|(_, kid, _)| {
+            if self.d.parent(kid) != id {
+                return false;
+            }
+            let skin = self.skin(kid);
+            let Some(e) = skin.effects.as_ref().filter(|_| !self.d.is_in_lines(kid)) else {
+                return false;
+            };
             let turned = e.turned.as_ref();
-            e.transform.is_some() || turned.is_some_and(|t| t.keeps || t.no_back || t.alone)
+            e.transform.is_some()
+                || turned.is_some_and(|t| t.no_back || t.alone)
+                || turned.is_some_and(|t| t.keeps) && self.has_sheets(kid, deep + 1)
         })
     }
     /// The sheets of the space that a box opens, itself among them. Nothing
     /// for one that opens none, or is alone in it.
     pub(super) fn sheets(&mut self, id: Id) -> Option<Vec<Sheet>> {
-        if !self.keeps(id) {
+        // Those that are not seen from here must not be painted as if they were
+        // not in this space, so it does not matter what comes of them.
+        if !self.keeps(id) || !self.has_sheets(id, 0) {
             return None;
         }
         let m = self.full(id);
         let mut all = Vec::new();
         self.gather(id, &m, &mut all, 0);
-        (all.iter().any(|s| s.id != id)).then(|| in_order(all))
+        Some(in_order(all))
     }
     fn gather(&mut self, id: Id, m: &M, out: &mut Vec<Sheet>, deep: usize) {
         if depth::is_nothing(m) || out.len() >= MOST {

@@ -168,7 +168,7 @@ struct Cast {
 }
 impl Cast {
     fn of(s: &read::Shadow) -> Option<Cast> {
-        (!s.inset && s.color.0[3] > 0).then(|| Cast {
+        (!s.inset && s.color.0[3] > 0).then_some(Cast {
             offset: s.offset,
             more: s.blur + s.spread,
         })

@@ -1,7 +1,7 @@
 //! What stands in a box that is not made of the page's own text: pictures,
 //! frames and controls, and how large they are by themselves.
 
-use super::look::Dress;
+use super::look::{Dress, Shows};
 use super::looked_at;
 use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
@@ -110,7 +110,7 @@ fn with_level_lines(
     if e.name.ns == ns!(svg) {
         return match &*tag {
             "svg" => {
-                let kind = drawing(vm, n, d.look.style.font.size);
+                let kind = drawing(vm, n);
                 let inside = match super::foreign::is_around_some(&page(vm).dom, n) {
                     true => Inside::Kids,
                     false => Inside::Nothing,
@@ -123,7 +123,12 @@ fn with_level_lines(
     if e.name.ns != ns!(html) {
         return kids;
     }
-    if let Some(kind) = super::shown::kind_of(vm, n, &d.content, wait) {
+    // One without a box has no place for a picture instead of what is in it.
+    let shown = match d.shows {
+        Shows::Contents => None,
+        _ => super::shown::kind_of(vm, n, &d.content, wait),
+    };
+    if let Some(kind) = shown {
         return (enlarged(vm, n, kind), Inside::Nothing);
     }
     let p = page(vm);
@@ -172,7 +177,7 @@ fn with_level_lines(
             }
             match (shown, root) {
                 // It is as large as the drawing that it shows, like a picture.
-                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r, 16.0),
+                (_, Some(r)) if p.dom.element(r).is_some_and(is_drawing) => drawing(vm, r),
                 (Some(_), _) if has("data") => fixed(300.0, 150.0),
                 // One that names nothing stands for nothing.
                 _ if &*tag == "embed" && !has("src") && !has("type") => fixed(0.0, 0.0),
@@ -211,23 +216,26 @@ fn with_level_lines(
             // if it had none, and only that side of it.
             let is_shut = style.ignores_contents[style.mode.line()];
             let most = if is_shut { 0 } else { options.len().min(500) };
-            let mut shown = &options[..most];
-            let chosen;
+            let mut shown = options;
+            shown.truncate(most);
+            let mut listed = Vec::new();
             if is_list {
-                crate::listed::measured(page(vm), n, close + 2.0);
+                let hidden = crate::listed::hidden(vm, n);
+                shown.retain(|o| !hidden.contains(o));
+                listed = crate::listed::rows(&page(vm).dom, n, 1.0, &hidden);
+                crate::listed::measured(page(vm), n, close + 2.0, hidden);
+            }
+            if is_shut {
+                listed.clear();
             }
             let p = page(vm);
-            let listed = match is_list && !is_shut {
-                true => crate::listed::rows(&p.dom, n, 1.0),
-                false => Vec::new(),
-            };
             if is_shut {
                 // As many rows as it asks for, whatever there is.
             } else if d.fits && is_list {
                 rows = listed.len().clamp(1, 10_000) as u32;
             } else if d.fits {
-                chosen = crate::choice::chosen(p, n);
-                shown = &chosen[..chosen.len().min(1)];
+                shown = crate::choice::chosen(p, n);
+                shown.truncate(1);
             }
             let p = page(vm);
             let widest = shown.iter().map(|&o| {
@@ -404,7 +412,7 @@ fn input(
     let kind = match ty {
         // A box like any other, in which pages draw a tick of their own.
         Type::Checkbox | Type::Radio if bare => return (Kind::Box, Inside::Kids),
-        Type::Checkbox | Type::Radio => fixed(13.0 * zoom, 13.0 * zoom),
+        Type::Checkbox | Type::Radio => field(13.0 * zoom, 13.0 * zoom),
         Type::Range => field(129.0 * zoom, 16.0 * zoom),
         Type::Color => field(42.0 * zoom, 21.0 * zoom),
         Type::Image => match crate::image::words_for(p, n) {
@@ -513,20 +521,19 @@ fn picture(vm: &mut Vm, n: NodeId) -> Kind {
         }),
     }
 }
-fn drawing(vm: &mut Vm, n: NodeId, em: f32) -> Kind {
+fn drawing(vm: &mut Vm, n: NodeId) -> Kind {
     let attr = |vm: &mut Vm, name: &str| {
         let own = page(vm).dom.attr(n, &LocalName::from(name));
         own.map(|t| t.to_str().to_string())
     };
     let mut one = |name: &str| {
         let t = attr(vm, name)?;
-        let (x, unit) = crate::svg::shape::number(&t)?;
-        let each = match unit.trim() {
-            "%" => return None,
-            "em" => f64::from(em),
-            unit => crate::svg::shape::dots(vm, Some(n), unit, 0.0)?,
-        };
-        Some((x * each) as f32)
+        // What hangs on a font or a room only counts as what a style says.
+        let t = t.trim_ascii().to_ascii_lowercase();
+        let (x, unit) = crate::svg::shape::number(&t).filter(|(x, _)| *x >= 0.0)?;
+        let is_whole = matches!(unit, "" | "px" | "in" | "cm" | "mm" | "q" | "pt" | "pc");
+        let each = is_whole.then(|| crate::svg::shape::dots(vm, None, unit, 0.0));
+        Some((x * each??) as f32)
     };
     let (w, h) = (one("width"), one("height"));
     let frame = attr(vm, "viewBox").map(|t| crate::svg::numbers(&t));

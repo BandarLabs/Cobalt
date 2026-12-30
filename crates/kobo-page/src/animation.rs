@@ -11,6 +11,7 @@ use crate::css::easing::Easing;
 use crate::css::matching::Source;
 use crate::css::moving::{self, Joins, Rank, Step, Times};
 use crate::css::objects::SharedBlock;
+use crate::css::props;
 use crate::event::EVENT_TARGET;
 use crate::handler;
 use crate::idl::{construct, illegal_this, new_object, op, ro, rw, Interface, INTERFACE};
@@ -1921,11 +1922,34 @@ fn commit(vm: &mut Vm, c: &Call) -> Res<Value> {
     // written down all the same.
     let mut all = Vec::with_capacity(names.len());
     for p in names {
-        let v = moving::up_to(vm, k, &p, o, rank);
+        let mut v = moving::up_to(vm, k, &p, o, rank);
+        if matches!(p, Name::Long(l) if props::long(l).name == "transform") {
+            v = without_second_zero(&v).into();
+        }
         all.push((p, v));
     }
     crate::css::style::say(vm, n, &all)?;
     Ok(Value::UNDEFINED)
+}
+/// A style says how far something is moved in the shortest way, with the second
+/// length left out where that is zero.
+fn without_second_zero(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some((before, after)) = rest.split_once("translate(") {
+        out.push_str(before);
+        out.push_str("translate(");
+        rest = after;
+        if let Some((x, more)) = rest.split_once(", 0px)") {
+            if !x.contains([',', ')', '(']) {
+                out.push_str(x);
+                out.push(')');
+                rest = more;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 /// What an animation moves, with the names of the properties as they are for
 /// the way the text of that runs.
@@ -2091,8 +2115,10 @@ mod tests {
                  opacity: [0, 1]}, 100);
              a.pause(); a.currentTime = 50; a.commitStyles(); a.cancel();
              const out = [x.style.transform, x.style.marginLeft, x.style.opacity];
-             for (const f of [() => { x.remove(); x.animate({opacity: 0}, 9).commitStyles(); },
-                 () => x.animate({opacity: 0}, {pseudoElement: '::before'}).commitStyles()])
+             // Its id is a name of the window only as long as it is in the page.
+             const e = x;
+             for (const f of [() => { e.remove(); e.animate({opacity: 0}, 9).commitStyles(); },
+                 () => e.animate({opacity: 0}, {pseudoElement: '::before'}).commitStyles()])
                  try { f(); } catch (e) { out.push(e.name); }
              out.join('|')";
         let kept = "translate(10px)|10px|0.5|InvalidStateError|NoModificationAllowedError";
@@ -2115,7 +2141,7 @@ mod tests {
         assert_eq!(
             p.eval(code).as_deref(),
             Ok(
-                "composite,easing,offset,cssFloat,opacity,width|ease|false|1px|var(--a)|steps(2)                |TypeError|TypeError"
+                "composite,easing,offset,cssFloat,opacity,width|ease|false|1px|var(--a)|steps(2)|TypeError|TypeError"
             )
         );
     }

@@ -76,6 +76,8 @@ pub struct Doc {
     /// The numbers of the items, once a page counts them in another way than
     /// one after the other.
     pub numbers: Option<QuickMap<NodeId, i32>>,
+    /// The same for the boxes in `made` that are items.
+    pub made_numbers: QuickMap<Id, i32>,
     /// The styles of the boxes made before and after what is in an element.
     pub(crate) made: QuickMap<Id, Rc<Dress>>,
     /// Boxes that stand in a drawing, and the way from the corner of each to
@@ -471,6 +473,7 @@ impl Doc {
             initials: QuickMap::default(),
             signs: QuickMap::default(),
             numbers: None,
+            made_numbers: QuickMap::default(),
             made: HashMap::default(),
             foreign: HashMap::default(),
         }
@@ -1758,6 +1761,10 @@ impl Work<'_> {
                     None
                 }
                 (Some((dress, text, kind)), had) => {
+                    if dress.item && lists::has_numbers(&dress.list.kind) {
+                        // It takes a number from those that come after it.
+                        d.numbers.get_or_insert_with(QuickMap::default);
+                    }
                     let id = match had {
                         Some(id) => {
                             d.flow.set_look(id, dress.look.clone());

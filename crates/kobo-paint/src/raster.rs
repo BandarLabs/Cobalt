@@ -2096,6 +2096,7 @@ fn tinted<const N: usize>(s: &mut Surface<N>, all: &[Tint]) {
     };
     let mut last = ([255; N], 255);
     let mut made = work(last);
+    let count = s.color.len();
     for (i, c) in s.color.iter_mut().enumerate() {
         let a = s.alpha.as_ref().map_or(255, |a| a[i]);
         if a == 0 {
@@ -2109,6 +2110,10 @@ fn tinted<const N: usize>(s: &mut Surface<N>, all: &[Tint]) {
             made = work(last);
         }
         *c = made.0;
+        if s.alpha.is_none() && made.1 < 255 {
+            // All of it was opaque, and now something is seen through it.
+            s.alpha = Some(vec![255; count]);
+        }
         if let Some(all) = &mut s.alpha {
             all[i] = made.1;
         }

@@ -3,7 +3,7 @@
 use super::decl::{keepable, verbatim, Holds};
 use super::grammar::{escaped, plain, resolve_one, sound};
 use super::props;
-use super::value::{self, Cur, Env, Kind};
+use super::value::{self, Cur, Env, Kind, Letters};
 use kobo_dom::token::{preprocess, Tok, Token};
 use std::cell::RefCell;
 
@@ -26,6 +26,8 @@ pub struct Screen {
     pub desk: bool,
     /// Whether what moves is seen moving on it.
     pub glides: bool,
+    /// Those of the font that a page begins with.
+    pub letters: Letters,
 }
 /// Queries that a sheet gave a name.
 pub type Custom<'a> = &'a dyn Fn(&str) -> Option<Named>;
@@ -612,7 +614,7 @@ fn known(name: &str) -> Option<&'static (&'static str, bool, &'static [&'static 
 
 impl Screen {
     pub fn env(&self) -> Env {
-        // Queries know nothing of the page's fonts.
+        // Queries know nothing of the fonts that a page asks for.
         Env {
             em: 16.0,
             rem: 16.0,
@@ -620,8 +622,8 @@ impl Screen {
             rlh: 20.0,
             width: self.width,
             height: self.height,
-            letters: Default::default(),
-            root_letters: Default::default(),
+            letters: self.letters,
+            root_letters: self.letters,
             around: [self.width, self.height],
             vertical: false,
         }
@@ -1173,6 +1175,7 @@ mod tests {
         grey: 0,
         desk: false,
         glides: false,
+        letters: Letters::USUAL,
     };
     fn is(q: &str) -> bool {
         matches(&parse(q), &S, &|_| None)

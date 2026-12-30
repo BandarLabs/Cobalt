@@ -200,13 +200,18 @@ impl Painter<'_, '_> {
     }
     pub(super) fn text(&mut self, id: Id) {
         if let Some(Source::Own(n)) = self.d.source(id) {
-            // It is there for the size of the field, which paints it.
+            // It is there for the size of the field, which paints what is
+            // typed itself, as it does where its size is told.
             if crate::forms::is_text_area(&crate::page::page(self.vm).dom, n) {
-                return;
+                return self.content(self.d.parent(id));
             }
         }
         let owner = self.styled(id);
-        let skin = self.skin(owner);
+        let wearer = match self.d.is_without_box_around(self.vm, id) {
+            true => id,
+            false => owner,
+        };
+        let skin = self.skin(wearer);
         if !skin.visible {
             return;
         }
@@ -221,7 +226,7 @@ impl Painter<'_, '_> {
             Some(Source::Initial(_)) => self.initial_color(owner, skin.color),
             _ => skin.color,
         };
-        let inks = self.inks(owner);
+        let inks = self.inks(wearer);
         let seen_through = self.seen_through(owner, inks.fill.unwrap_or(skin.color));
         let along = self.along(owner);
         let line = color;
@@ -439,6 +444,7 @@ impl Painter<'_, '_> {
         if turned == Turned::Together {
             let text = text.trim();
             // They stand as near as they can.
+            let font_size = font.size;
             let font = Font {
                 letter: 0.0,
                 word: 0.0,
@@ -453,7 +459,12 @@ impl Painter<'_, '_> {
                 ..font
             });
             let at = [x.max(to.middle - width * by / 2.0), base];
-            standing.push(self.fonts.runs_along(&font, text, at, color, None));
+            let mut runs = self.fonts.runs_along(&font, text, at, color, None);
+            // All of them together are one letter with one mark.
+            if let Some(m) = marks.as_ref().filter(|_| text.chars().any(takes_mark)) {
+                runs.extend(self.mark_beside(m, font_size, &font, [to.middle, y], color));
+            }
+            standing.push(runs);
             return;
         }
         // The signs of a face that are made for lines like this.
@@ -510,21 +521,7 @@ impl Painter<'_, '_> {
                 runs.extend(own);
             }
             if let Some(m) = marks.as_ref().filter(|_| takes_mark(c)) {
-                let size = font.size * MARK;
-                let mark = Font {
-                    size,
-                    ..(**font).clone()
-                };
-                let wide = self.fonts.width(&mark, &m.sign);
-                let x = match m.below {
-                    true => to.middle - font.size / 2.0 - size / 2.0,
-                    false => to.middle + font.size / 2.0 + size / 2.0,
-                };
-                let of = self.fonts.metrics(&mark);
-                let down = (of.ascent - of.descent) / 2.0;
-                let place = [x - wide / 2.0, y + font.size / 2.0 + down];
-                let color = m.color.unwrap_or(color);
-                runs.extend(self.fonts.runs(&mark, &m.sign, place, color));
+                runs.extend(self.mark_beside(m, font.size, font, [to.middle, y], color));
             }
             // Two marks may draw nearer to each other, as they do beside one
             // another.
@@ -535,6 +532,32 @@ impl Painter<'_, '_> {
             at = end;
         }
         standing.push(runs);
+    }
+    /// The mark beside a letter that stands on a line that runs downwards, which
+    /// is so high and has the middle of its upper edge there.
+    fn mark_beside(
+        &self,
+        m: &Marks,
+        high: f32,
+        font: &Font,
+        [middle, y]: [f32; 2],
+        color: Color,
+    ) -> Vec<Run> {
+        let size = high * MARK;
+        let mark = Font {
+            size,
+            ..font.clone()
+        };
+        let wide = self.fonts.width(&mark, &m.sign);
+        let x = match m.below {
+            true => middle - high / 2.0 - size / 2.0,
+            false => middle + high / 2.0 + size / 2.0,
+        };
+        let of = self.fonts.metrics(&mark);
+        let down = (of.ascent - of.descent) / 2.0;
+        let place = [x - wide / 2.0, y + high / 2.0 + down];
+        self.fonts
+            .runs(&mark, &m.sign, place, m.color.unwrap_or(color))
     }
     /// The marks over or under the letters of a line, for `text-emphasis`.
     fn marks_along(
@@ -1331,9 +1354,13 @@ impl Painter<'_, '_> {
         // nothing is before it. What the innermost says counts most.
         for _ in 0..100 {
             let n = self.element(i);
-            // Parts of formulas are no blocks with lines.
-            let block =
-                n.filter(|n| !crate::boxes::formulas::is_in(&crate::page::page(self.vm).dom, *n));
+            // Parts of formulas are no blocks with lines, and what lays out
+            // items has none of its own.
+            let has_lines = |d: kobo_flow::style::Display| !d.is_flex() && !d.is_grid();
+            let is_open = has_lines(self.d.look(i).display);
+            let block = n.filter(|n| {
+                is_open && !crate::boxes::formulas::is_in(&crate::page::page(self.vm).dom, *n)
+            });
             let k = block.and_then(|n| cascade::styled_part(self.vm, n, "first-line"));
             if let Some(own) = k.and_then(|k| self.first_line_of(i, k, holder)) {
                 let f = first.get_or_insert(First {
@@ -1349,13 +1376,16 @@ impl Painter<'_, '_> {
                 use kobo_flow::style::Display::*;
                 n.is_none() || matches!(self.d.look(i).display, Block | ListItem | FlowRoot)
             };
-            if up == PAGE || !goes_on {
+            if up == PAGE || !goes_on || !has_lines(self.d.look(up).display) {
                 break;
             }
             if n.is_some() {
                 let is_flowing = |k: &&Id| {
                     let l = self.d.look(**k);
-                    !l.is_out() && !l.floats()
+                    // White space between two blocks shows nothing.
+                    let is_text = matches!(self.d.kind(**k), Kind::Text(_));
+                    let is_shown = !is_text || !self.d.place(**k).fragments.is_empty();
+                    !l.is_out() && !l.floats() && is_shown
                 };
                 if self.d.kids(up).iter().find(is_flowing) != Some(&i) {
                     break;

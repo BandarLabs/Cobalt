@@ -1,5 +1,6 @@
 //! Tables: which cell is where, how wide columns and how high rows are.
 
+use crate::block::across_ratio;
 use crate::style::{Baseline, Display, Look, Mode, Position, Style, Turned, VerticalAlign, Which};
 use crate::{Ask, Done, Flow, Got, Id, Kind, Len, Place, Room};
 use std::ops::Range;
@@ -123,8 +124,17 @@ impl Flow {
     }
     /// Whether this is a text with nothing in it but white space that is not
     /// shown. Other boxes count for a table even when they are empty.
+    /// Between the parts of a table that is nothing, whatever its style says.
     fn is_white(&self, id: Id) -> bool {
-        matches!(self.node(id).kind, Kind::Text(_)) && self.is_blank(id)
+        let n = self.node(id);
+        let is_white = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12);
+        matches!(&n.kind, Kind::Text(t) if t.bytes().skip(n.taken as usize).all(is_white))
+    }
+    /// Whether anything stands in a cell that is not placed on its own.
+    fn has_contents(&self, id: Id) -> bool {
+        let n = self.node(id);
+        let is_nothing = |k: Id| self.is_white(k) && self.is_blank(k);
+        (n.kids.iter()).any(|&k| !self.node(k).look.is_out() && !is_nothing(k))
     }
     /// A box is no longer laid out, so it is not where it was.
     fn leave_out(&mut self, id: Id) {
@@ -194,13 +204,21 @@ impl Flow {
             }
             stray.clear();
         };
-        for &k in kids.iter() {
-            let l = &self.node(k).look;
-            let is_box = !matches!(self.node(k).kind, Kind::Text(_) | Kind::Replaced(_));
-            if is_box && takes(l.display) && !l.is_out() {
+        let belongs = |flow: &Flow, k: Id| {
+            let n = flow.node(k);
+            let is_box = !matches!(n.kind, Kind::Text(_) | Kind::Replaced(_));
+            is_box && takes(n.look.display) && !n.look.is_out()
+        };
+        for (i, &k) in kids.iter().enumerate() {
+            // White space that is kept shows before what gets a cell of its own.
+            let is_between = |flow: &Flow| {
+                let next = kids[i..].iter().find(|&&k| !flow.is_white(k));
+                flow.is_blank(k) || next.is_none_or(|&k| belongs(flow, k))
+            };
+            if belongs(self, k) {
                 done(self, &mut stray, &mut out);
                 out.push(k);
-            } else if stray.is_empty() && self.is_white(k) {
+            } else if stray.is_empty() && self.is_white(k) && is_between(self) {
                 self.leave_out(k);
             } else {
                 stray.push(k);
@@ -613,12 +631,24 @@ impl Flow {
         let [mut least, mut most] = widths(&all);
         // Nothing is wide enough where some columns are to be all of the table
         // and there are others. One in a cell of another table does not make
-        // that one so wide.
+        // that one so wide, nor an item of a flexible box or a grid that is as
+        // wide as what is in it.
         let shares: f32 = all.iter().filter_map(|c| c.share).sum();
         let has_others = || all.iter().any(|c| c.share.is_none() && c.most > 0.0);
         if shares >= 1.0 && has_others() {
             let is_cell = |i: Id| self.node(i).look.display == Display::Cell;
-            if !self.above(id).any(is_cell) {
+            let shares_room = |i: Id| {
+                let d = self.node(i).look.display;
+                d.is_flex() || d.is_grid()
+            };
+            // Up to one that names a size itself.
+            let mut is_open = true;
+            let is_item = self.above(id).any(|i| {
+                let found = is_open && shares_room(i);
+                is_open &= self.node(i).look.size[a].is_auto();
+                found
+            });
+            if !is_item && !self.above(id).any(is_cell) {
                 most = crate::FAR;
             }
         }
@@ -680,6 +710,8 @@ impl Flow {
         left.push(x);
         width -= away;
         let span = |c: &Cell| (left[c.column + c.columns] - left[c.column] - space).max(0.0);
+        // The edges of cells are shares of all columns and the room between.
+        let shared = (left[columns.len()] - left[0] - space).max(0.0);
 
         let view_height = ask.whole[b];
         let mut y = inner.before;
@@ -717,6 +749,7 @@ impl Flow {
         // How high rows are.
         let mut heights = vec![0.0f32; g.rows.len()];
         let mut bases = vec![0.0f32; g.rows.len()];
+        let mut is_lined = vec![false; g.rows.len()];
         let mut gots = Vec::with_capacity(g.cells.len());
         let mut below = vec![0.0f32; g.rows.len()];
         // Whether anything says how high the table is, and whether that comes
@@ -749,7 +782,7 @@ impl Flow {
             let ask = Ask {
                 known: mode.of(Some(span(c)), down),
                 room: mode.of(Room::Is(span(c)), across),
-                whole: mode.of(self.told_of_width(c.id, width), None),
+                whole: mode.of(self.told_of_width(c.id, shared), None),
                 // What is in it stands above, in the middle or below in the
                 // height that it is told, so it has to be known how high that
                 // is by itself.
@@ -774,9 +807,16 @@ impl Flow {
                 self.node(c.id).look.vertical_align,
                 VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
             );
-            // One without a line has nothing that could stand beside others.
-            let up = self.lines_from(c.id, &got, mode)[0];
-            if let Some(up) = up.filter(|_| by_base && c.rows == 1) {
+            let goes_along = self.node(c.id).look.mode.vertical == mode.vertical;
+            let has_line = c.rows == 1 && goes_along && self.has_contents(c.id);
+            let up = match has_line {
+                true => self.lines_from(c.id, &got, mode)[0],
+                false => None,
+            };
+            is_lined[c.row] |= up.is_some();
+            if by_base && has_line {
+                // One without a line stands on its contents.
+                let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
                 bases[c.row] = bases[c.row].max(up);
                 below[c.row] = below[c.row].max(tall - up);
             }
@@ -816,6 +856,11 @@ impl Flow {
             let titles = captions[0] + captions[1];
             let h = match self.named_own(id, b, view_height, &e) {
                 Some(h) => h,
+                None if look.ratio.is_some() && look.size[b].is_auto() => {
+                    let r = look.ratio?;
+                    let h = across_ratio(width, r.0, b, look.border_box && !r.1, &e);
+                    self.resized(id, Which::Own, b, h, view_height, &e)
+                }
                 None if look.is_resized(Which::Own, b) => {
                     self.resized(id, Which::Own, b, height - titles, view_height, &e)
                 }
@@ -854,7 +899,7 @@ impl Flow {
             mode.of(one(a, at[0], width), one(b, at[1], height))
         };
         let carried = self.moved_rows(&g, mode, width, ask.whole[b], &look);
-        for ((c, (got, _)), &across) in g.cells.iter().zip(&gots).zip(&across) {
+        for ((c, (got, tall)), &across) in g.cells.iter().zip(&gots).zip(&across) {
             let w = span(c);
             let h = (tops[c.row + c.rows] - tops[c.row] - line_space).max(0.0);
             let is_away = (c.row..c.row + c.rows).all(|r| is_away(1, r))
@@ -876,13 +921,14 @@ impl Flow {
                 VerticalAlign::Top => 0.0,
                 VerticalAlign::Middle => free / 2.0,
                 VerticalAlign::Bottom => free,
-                _ if c.rows > 1 => 0.0,
-                _ => match self.lines_from(c.id, got, mode)[0] {
-                    Some(up) => (bases[c.row] - up).clamp(0.0, free.max(0.0)),
-                    None => 0.0,
-                },
+                _ if c.rows > 1 || !self.has_contents(c.id) => 0.0,
+                _ => {
+                    let up = self.lines_from(c.id, got, mode)[0];
+                    let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
+                    (bases[c.row] - up).clamp(0.0, free.max(0.0))
+                }
             };
-            self.stretch_cell(c.id, *got, mode, [w, h], width, (lift, across));
+            self.stretch_cell(c.id, *got, mode, [w, h], shared, (lift, across));
             let whole = self.len(self.node(g.rows[c.row]).look.size[b], None);
             let own = self.moved(c.id, mode.of(Some(width), whole));
             // It goes wherever its row goes.
@@ -971,10 +1017,18 @@ impl Flow {
                     .reduce(f32::max)
             }),
         };
+        let stands = [of_row(0), of_row(bases.len().saturating_sub(1))];
+        let ends = [is_lined.first(), is_lined.last()];
+        let lineless = ends.map(|l| l == Some(&false));
+        if lineless != [false; 2] || self.node(id).rare.is_some() {
+            let rare = self.node_mut(id).rare();
+            rare.lineless = lineless;
+            rare.has_one_row = is_lined.len() == 1;
+        }
         Got {
             size: mode.of(width, height),
-            first: of_row(0),
-            last: of_row(bases.len().saturating_sub(1)),
+            first: stands[0],
+            last: stands[1],
         }
     }
     /// How far `position: relative` takes each row, with the group it is in.
@@ -1043,7 +1097,8 @@ impl Flow {
             all.extend(n.boxes.as_ref().unwrap_or(&n.kids).iter());
         }
     }
-    /// How wide the table is, for a cell with edges that are shares of that.
+    /// How wide the columns of the table are together, for a cell with edges
+    /// that are shares of that.
     /// The others stay as they are when only the table gets wider.
     fn told_of_width(&self, id: Id, width: f32) -> Option<f32> {
         let hangs = |l: &Len| matches!(l, Len::Part(_) | Len::Math(_));

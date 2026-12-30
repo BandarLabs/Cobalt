@@ -417,6 +417,7 @@ mod tests {
         grey: 0,
         desk: false,
         glides: false,
+        letters: crate::css::value::Letters::USUAL,
     };
 
     #[test]

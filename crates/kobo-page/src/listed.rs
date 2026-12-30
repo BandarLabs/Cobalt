@@ -4,10 +4,12 @@
 //! one who draws them, for scripts that ask and for whoever presses on one.
 
 use crate::choice;
-use crate::page::{Page, Part};
+use crate::css::{cascade, props};
+use crate::page::{page, Page, Part};
 use kobo_dom::{local_name, Dom, NodeId};
+use kobo_js::Vm;
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum What {
@@ -28,9 +30,10 @@ pub struct Row {
 /// How far further that is.
 pub const INDENT: f32 = 15.0;
 
-/// How high a line is in each list that was laid out.
+/// How high a line is in each list that was laid out, and which of its options
+/// and groups the page does not show.
 #[derive(Default)]
-struct Lines(HashMap<NodeId, f32>);
+struct Lines(HashMap<NodeId, (f32, HashSet<NodeId>)>);
 impl Part for Lines {
     fn as_any(&self) -> &dyn Any {
         self
@@ -42,12 +45,42 @@ impl Part for Lines {
         self.0.retain(|&n, _| !gone(n));
     }
 }
-pub fn measured(p: &mut Page, select: NodeId, line: f32) {
-    p.part::<Lines>().0.insert(select, line);
+pub fn measured(p: &mut Page, select: NodeId, line: f32, hidden: HashSet<NodeId>) {
+    p.part::<Lines>().0.insert(select, (line, hidden));
+}
+/// The options and groups that the styles of the page take out of a list.
+pub fn hidden(vm: &mut Vm, select: NodeId) -> HashSet<NodeId> {
+    let dom = &page(vm).dom;
+    let mut all = choice::options_of(dom, select);
+    let group = local_name!("optgroup");
+    let up = |&o: &NodeId| dom.parent(o).filter(|&u| dom.is_html(u, &group));
+    let mut groups: Vec<NodeId> = all.iter().filter_map(up).collect();
+    groups.dedup();
+    let empty = |&g: &NodeId| dom.is_html(g, &group) && dom.child_elements(g).next().is_none();
+    groups.extend(dom.child_elements(select).filter(empty));
+    let display = props::id("display");
+    let mut is_out = |n: NodeId| {
+        cascade::names(vm, (n, 0)).has(display) && &*cascade::value(vm, (n, 0), display) == "none"
+    };
+    let mut out: HashSet<NodeId> = groups.into_iter().filter(|&g| is_out(g)).collect();
+    all.retain(|&o| is_out(o));
+    out.extend(all);
+    if out.is_empty() {
+        return out;
+    }
+    // With a group goes all that is in it.
+    let dom = &page(vm).dom;
+    let within = |&o: &NodeId| dom.parent(o).is_some_and(|u| out.contains(&u));
+    let more: Vec<NodeId> = choice::options_of(dom, select)
+        .into_iter()
+        .filter(within)
+        .collect();
+    out.extend(more);
+    out
 }
 /// How high a line is in a list that the program draws now.
 fn line_of(p: &Page, select: NodeId) -> Option<f32> {
-    let line = p.part_ref::<Lines>()?.0.get(&select).copied()?;
+    let line = p.part_ref::<Lines>()?.0.get(&select)?.0;
     let is_drawn = choice::is_list(&p.dom, select) && !crate::picker::is_drawn_by_page(p, select);
     is_drawn.then_some(line)
 }
@@ -59,14 +92,15 @@ pub fn is_any(p: &Page) -> bool {
     p.part_ref::<Lines>().is_some_and(|l| !l.0.is_empty())
 }
 
-/// The rows of a list whose lines are so high.
-pub fn rows(dom: &Dom, select: NodeId, line: f32) -> Vec<Row> {
+/// The rows of a list whose lines are so high, but for those that are hidden.
+pub fn rows(dom: &Dom, select: NodeId, line: f32, hidden: &HashSet<NodeId>) -> Vec<Row> {
     let mut out = Vec::new();
     let mut top = 0.0;
     let mut work: Vec<(NodeId, bool)> = Vec::new();
     let kids = |work: &mut Vec<(NodeId, bool)>, n: NodeId, within: bool| {
         let from = work.len();
-        work.extend(dom.child_elements(n).map(|c| (c, within)));
+        let shown = dom.child_elements(n).filter(|c| !hidden.contains(c));
+        work.extend(shown.map(|c| (c, within)));
         work[from..].reverse();
     };
     kids(&mut work, select, false);
@@ -105,7 +139,11 @@ pub fn rows(dom: &Dom, select: NodeId, line: f32) -> Vec<Row> {
     out
 }
 fn rows_of(p: &Page, select: NodeId) -> Vec<Row> {
-    line_of(p, select).map_or_else(Vec::new, |line| rows(&p.dom, select, line))
+    let lines = p.part_ref::<Lines>().and_then(|l| l.0.get(&select));
+    match (line_of(p, select), lines) {
+        (Some(line), Some((_, hidden))) => rows(&p.dom, select, line, hidden),
+        _ => Vec::new(),
+    }
 }
 /// How high all rows are together, whatever is seen of them.
 pub fn height(p: &Page, select: NodeId) -> f32 {

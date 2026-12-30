@@ -221,7 +221,7 @@ pub(crate) fn empty_side(c: char, at_end: bool) -> f32 {
     }
 }
 /// Signs that show something only in the first half of their room.
-fn closes_wide(c: char) -> bool {
+pub(crate) fn closes_wide(c: char) -> bool {
     matches!(
         c,
         '\u{3001}'
@@ -302,6 +302,10 @@ fn is_ideograph(c: char) -> bool {
         | '\u{30fc}'..='\u{30ff}' | '\u{31c0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}'
         | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3fffd}')
 }
+/// Whether a sign only says which way the letters go that are around it.
+pub(crate) fn is_way(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
 /// The last letter of a text, whatever marks are on it.
 pub fn last_letter(text: &str) -> Option<char> {
     text.chars()
@@ -325,6 +329,13 @@ pub(crate) fn blank_tail(text: &str) -> usize {
             | '\u{205f}' | '\u{3000}')
     };
     text.trim_end_matches(is_it).len()
+}
+/// Where a text that ends with such blanks after a wide letter may be spread
+/// between the two.
+pub(crate) fn gap_at_end(text: &str) -> Option<usize> {
+    let at = blank_tail(text);
+    let last = text.get(..at)?.chars().next_back()?;
+    (at < text.len() && is_wide(last)).then_some(at)
 }
 /// How wide a tab is that begins so far from where lines begin. The stops are
 /// those of the block that the lines are in, whatever font the tab is in.
@@ -741,6 +752,15 @@ pub(crate) fn may_split(style: &Style, before: [Option<char>; 2], next: char) ->
     if words::is_unspaced(last) && words::is_unspaced(next) {
         // Two texts meet here, of which one is a link or the like. Those begin
         // and end where words do.
+        return true;
+    }
+    // Where any letter may end a line it is treated like an ideograph, after
+    // which these may begin one in the loosest way.
+    if breaks == Breaks::All
+        && style.strict == Strict::No
+        && last.is_alphanumeric()
+        && matches!(next, '\u{2010}' | '\u{2013}')
+    {
         return true;
     }
     let is_opening = |c: char| matches!(c, '(' | '<' | '[' | '{');

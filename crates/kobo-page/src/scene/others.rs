@@ -132,13 +132,16 @@ mod tests {
     fn painted(html: &str) -> (Vec<Item>, Vec<String>) {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let net = Drawings(VecDeque::new(), asked.clone());
-        let options = crate::Options::default();
+        let options = crate::Options {
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..crate::Options::default()
+        };
         let mut p = crate::LivePage::new("https://a.test/dir/page", options, Box::new(net));
         p.read(&format!("<!DOCTYPE html>{html}"));
         p.end();
         let mut items = Vec::new();
         for _ in 0..4 {
-            items = p.scene().expect("a page").items.iter().cloned().collect();
+            items = p.scene().expect("a page").items.to_vec();
             p.run(Duration::from_millis(100));
         }
         let asked = asked.borrow().clone();

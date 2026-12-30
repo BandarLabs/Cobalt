@@ -292,6 +292,13 @@ struct Rare {
     outer_columns: Option<[f32; 3]>,
     /// What is in its columns stands in those around it already.
     is_in_outer: bool,
+    /// Whether no cell in the first row of a table has a line, and none in its
+    /// last.
+    lineless: [bool; 2],
+    /// Whether that is a table with a single row.
+    has_one_row: bool,
+    /// How far floats push in the first line of an item of a list.
+    aside: f32,
     /// What stands at the end of its last line, where more is not shown.
     end_mark: Option<clamp::Mark>,
 }
@@ -823,6 +830,25 @@ impl Flow {
             true => &[],
             false => self.kids(id),
         }
+    }
+    /// The same in the order they are painted in. The items of a flexible box or
+    /// a grid are painted as they stand there.
+    pub fn painted_kids(&self, id: Id) -> std::borrow::Cow<'_, [Id]> {
+        let kids = self.shown_kids(id);
+        let display = self.node(id).look.display;
+        let order = |k: Id| {
+            let look = &self.node(k).look;
+            match look.is_out() {
+                true => 0,
+                false => look.tracks.as_ref().map_or(0, |t| t.order),
+            }
+        };
+        if !(display.is_flex() || display.is_grid()) || kids.iter().all(|&k| order(k) == 0) {
+            return kids.into();
+        }
+        let mut kids = kids.to_vec();
+        kids.sort_by_key(|&k| order(k));
+        kids.into()
     }
     /// The boxes that were made for one because some of what it holds cannot
     /// stand there by itself, such as the table around rows in a block.
@@ -1359,6 +1385,11 @@ impl Flow {
     pub fn place(&self, id: Id) -> &Place {
         &self.node(id).place
     }
+    /// How far floats push in the first line of an item of a list, and its mark
+    /// with that.
+    pub fn aside(&self, id: Id) -> f32 {
+        self.node(id).rare.as_ref().map_or(0.0, |r| r.aside)
+    }
     /// Where the first corner of a box is on the page.
     pub fn origin(&self, id: Id) -> [f32; 2] {
         self.up_to(id, PAGE).0
@@ -1616,7 +1647,14 @@ impl Flow {
                 h => h as usize,
             };
             if let Some(down) = n.rare.as_ref().map(|r| r.lined).filter(|d| *d > 0.0) {
-                let mut r = [0.0, 0.0, p.size[0], p.size[1]];
+                // Its borders are no part of what is scrolled, and its padding
+                // is added to all of this below.
+                let mut r = [
+                    p.border[3] + p.padding[3],
+                    p.border[0] + p.padding[0],
+                    p.size[0] - p.border[1] - p.padding[1],
+                    p.size[1] - p.border[2] - p.padding[2],
+                ];
                 match (n.look.mode.vertical, n.look.mode.from_right) {
                     (false, _) => r[3] = down,
                     (_, false) => r[2] = down,

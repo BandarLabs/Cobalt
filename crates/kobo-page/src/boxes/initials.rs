@@ -319,7 +319,8 @@ mod tests {
         assert_eq!(first_letter("e\u{301}t"), Some((3, 0)));
         assert_eq!(first_letter("᜵T᜵est"), Some((7, 0)));
         assert_eq!(first_letter("A—B"), Some((1, 0)));
-        assert_eq!(first_letter("A_B"), Some((1, 0)));
+        // Of the marks after it only dashes and those that open stay out.
+        assert_eq!(first_letter("A_B"), Some((2, 0)));
         assert_eq!(first_letter("🇵🇭!abc"), Some((9, 0)));
         assert_eq!(first_letter("$5"), Some((1, 0)));
         assert_eq!(first_letter("  "), None);

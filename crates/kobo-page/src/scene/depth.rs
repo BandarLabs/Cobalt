@@ -54,8 +54,10 @@ fn tangent(p: &Plane, at: [f64; 2]) -> ([f32; 6], Option<Lean>) {
 pub fn flat(m: &M, at: [f64; 2]) -> [f32; 6] {
     tangent(&plane(m), at).0
 }
+/// Whether the eye looks at the back of a box. One that is only mirrored shows
+/// its front all the same, and one that is turned inside out does not.
 pub fn turned_away(m: &M) -> bool {
-    size(&plane(m)) < 0.0
+    size(&plane(m)) * swell(m) < 0.0
 }
 /// Whether a box has any width and height as it is seen.
 pub(super) fn is_seen(m: &M) -> bool {
@@ -64,14 +66,19 @@ pub(super) fn is_seen(m: &M) -> bool {
 /// Whether there is no way back from a move, as from one that makes all flat.
 /// Nothing of a box is painted then, also not from its edge.
 pub(super) fn is_nothing(m: &M) -> bool {
+    let size = swell(m);
+    size == 0.0 || !size.is_finite()
+}
+/// By how much a move makes everything larger, which is less than nothing where
+/// it mirrors it.
+fn swell(m: &M) -> f64 {
     let whole = |i: usize, j: usize| m[i] * m[4 + j] - m[j] * m[4 + i];
     let rest = |i: usize, j: usize| m[8 + i] * m[12 + j] - m[8 + j] * m[12 + i];
-    let size = whole(0, 1) * rest(2, 3) - whole(0, 2) * rest(1, 3)
+    whole(0, 1) * rest(2, 3) - whole(0, 2) * rest(1, 3)
         + whole(0, 3) * rest(1, 2)
         + whole(1, 2) * rest(0, 3)
         - whole(1, 3) * rest(0, 2)
-        + whole(2, 3) * rest(0, 1);
-    size == 0.0 || !size.is_finite()
+        + whole(2, 3) * rest(0, 1)
 }
 /// How a box is painted that stands in space.
 #[derive(Clone, Copy, Default)]

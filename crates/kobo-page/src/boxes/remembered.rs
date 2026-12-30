@@ -4,7 +4,6 @@
 
 use crate::page::{page, Page, Part};
 use kobo_dom::NodeId;
-use kobo_flow::style::Display;
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::any::Any;
@@ -113,7 +112,7 @@ pub fn look(vm: &mut Vm) {
             return true;
         };
         // Among lines it has no size of its own.
-        if dress.look.display == Display::Inline {
+        if (b.find(p, n)).is_none_or(|(d, id)| d.flow.is_in_lines(id)) {
             return true;
         }
         if known.is_lazy {

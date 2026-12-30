@@ -706,8 +706,8 @@ impl Boxes {
         let near = fits.clone().find(|a| p.dom.root(a.0) == root);
         near.or_else(|| fits.next())
     }
-    /// Whether nothing around `a` keeps its name to what is in there. That is
-    /// about the names of one tree only.
+    /// Whether nothing around `a` or `one` keeps the name to what is in there.
+    /// That is about the names of one tree only.
     fn is_in_reach(&self, p: &Page, a: NodeId, name: &str, tree: NodeId, one: NodeId) -> bool {
         if self.scoped.is_empty() {
             return true;
@@ -725,10 +725,9 @@ impl Boxes {
                 && said_in(n) == tree
                 && scope().is_some_and(|s| *s == *"all" || s.split(',').any(|w| w.trim() == name))
         };
-        match above(a).find(keeps) {
-            Some(around) => above(one).any(|n| n == around),
-            None => true,
-        }
+        // Neither is it seen from outside of that, nor does what is in there see
+        // the same name outside.
+        above(a).find(keeps) == above(one).find(keeps)
     }
     /// Everything that has a name, by its names and in the order of the page.
     fn by_name(&self, p: &Page, trees: &HashMap<One, NodeId>) -> Names {
@@ -1340,6 +1339,17 @@ mod tests {
             [first, same, now()].join(' ')";
         // Nothing hangs on the other box while the top is said outright.
         assert_eq!(asked(html, js), "t, t, ,");
+    }
+    #[test]
+    fn a_box_that_goes_beyond_its_room_is_put_away_without_another_one_to_go_by() {
+        let html = "<!DOCTYPE html><style>body { margin: 0 }
+            .c { position: relative; width: 200px; height: 50px }
+            .t { position: absolute; top: 0; left: 0; width: 40px; height: 60px;
+                 position-visibility: no-overflow }</style>
+            <div class=c><div class=t></div></div>
+            <div class=c><div class=t id=b style='height: 50px'></div></div>";
+        let js = "[10, 60].map(y => document.elementFromPoint(10, y).id).join()";
+        assert_eq!(asked(html, js), ",b");
     }
     #[test]
     fn a_box_does_not_go_by_one_that_has_its_place_only_later() {

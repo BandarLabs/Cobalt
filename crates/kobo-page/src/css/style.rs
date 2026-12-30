@@ -363,6 +363,11 @@ fn this_style(vm: &mut Vm, c: &Call) -> Res<Thing> {
 /// Reads the `style` attribute of an element whose page has rules for them, so
 /// that it hears at once of one that they do not allow.
 pub fn ask_about_inline(vm: &mut Vm, n: NodeId) {
+    // One that says what is remembered between frames is read before the first.
+    let dom = &page(vm).dom;
+    if let Some(t) = dom.attr(n, &local_name!("style")) {
+        super::decl::look_ahead(&t.to_str());
+    }
     if crate::csp::has_rules(vm, n) {
         inline_block(vm, n);
     }
@@ -451,7 +456,7 @@ fn wait_to_read(vm: &mut Vm, t: &Thing, name: &str) -> Res<()> {
         })
     };
     let size = matches!(name, "width" | "height" | "inline-size" | "block-size");
-    let size = size || matches!(name, "grid-template-columns" | "grid-template-rows");
+    let size = size || name == "grid" || name.starts_with("grid-template");
     match size || is_placed || edge && is_share(vm, name) || cascade::hangs_on_boxes(vm, n) {
         true => {
             wait_for(vm, What::Boxes)?;
@@ -571,7 +576,8 @@ pub(super) fn computed(vm: &mut Vm, k: cascade::Key, name: &str) -> Option<Strin
         Property::Short(i) => {
             let longs = props::longs_of(i).iter();
             let moves = super::moving::is_any(vm);
-            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e));
+            let is_edge = ["margin", "padding"].iter().any(|e| name.starts_with(e))
+                || matches!(name, "grid" | "grid-template");
             let by = cascade::zoom(vm, k);
             let mut one = |l: u16| {
                 let l = if moves { physical_of(vm, k, l) } else { l };

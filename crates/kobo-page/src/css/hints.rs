@@ -621,6 +621,17 @@ fn old(b: &mut Block, dom: &Dom, n: NodeId, name: &str, v: &str) {
             set("border-style", "solid");
         }
         "noshade" if **tag == *"hr" => set("border-style", "solid"),
+        // One that is filled is nothing but its edges.
+        "size"
+            if **tag == *"hr"
+                && ["color", "noshade"]
+                    .iter()
+                    .any(|a| dom.attr(n, &LocalName::from(*a)).is_some()) =>
+        {
+            if let Some(high) = whole(v).filter(|n| *n > 0) {
+                set("border-width", &format!("{}px", f64::from(high) / 2.0));
+            }
+        }
         "size" if **tag == *"hr" => match v.parse::<u32>() {
             Ok(0 | 1) => set("border-bottom-width", "0"),
             Ok(n) => set("height", &format!("{}px", n - 2)),
@@ -758,8 +769,9 @@ fn in_table(b: &mut Block, dom: &Dom, n: NodeId) {
     };
     b.set("border-width", "1px", false);
     b.set("border-style", style, false);
-    let color = if rules.is_some() { "black" } else { "gray" };
-    b.set("border-color", color, false);
+    if rules.is_some() {
+        b.set("border-color", "black", false);
+    }
 }
 fn is_heading(tag: &str) -> bool {
     matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")

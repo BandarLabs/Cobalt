@@ -308,7 +308,13 @@ impl Flow {
         let look = &self.node(id).look;
         let own = look.stands_at();
         let owner = self.node(id).place.still_in;
-        if own == [None; 2] || owner == PAGE {
+        // What a box of blocks says of all that is in it goes along lines only.
+        let all = match owner {
+            PAGE => None,
+            _ => self.node(owner).look.tracks.as_ref(),
+        };
+        let all = all.and_then(|t| Some((t.justify_items?, t.safe.items[0])));
+        if owner == PAGE || (own == [None; 2] && all.is_none()) {
             return None;
         }
         let safe = look.tracks.as_ref().map_or([false; 2], |t| t.safe.own);
@@ -318,13 +324,16 @@ impl Flow {
             .into_iter()
             .enumerate()
         {
-            let side = AlignItems::alone(AlignItems::of(own[i], None));
+            let of_all = all.filter(|_| i == 0 && own[0].is_none());
+            let side = AlignItems::of(own[i], of_all.map(|a| a.0));
+            let side = AlignItems::alone(side);
+            let is_safe = of_all.map_or(safe[i], |a| a.1);
             // Which column it would be in is not known here.
             if side.is_none() || (i == 0 && n.look.columns.is_some()) {
                 continue;
             }
             let way = Way::of(&n.look, axis);
-            let s = way.stance(side, safe[i], Self::turned(look));
+            let s = way.stance(side, is_safe, Self::turned(look));
             stances[axis] = if way.back { s.mirrored() } else { s };
             if i == 0 {
                 let p = &n.place;

@@ -9,6 +9,8 @@ use super::boxes::{plain, Frame};
 use super::read::{is_clear, px, CLEAR};
 use super::skin::{get, Area, P};
 use super::Painter;
+use crate::boxes::look::whole_dots;
+use crate::page::page;
 use kobo_flow::style::{Display, Mode};
 use kobo_flow::Id;
 use kobo_paint::scene::{Brush, Color, Item, LineStyle, Rect};
@@ -312,7 +314,8 @@ impl Painter<'_, '_> {
         ];
         let k = self.d.key(self.vm, id)?;
         // The layout gives each of two cells half of what they share.
-        let widths = ALL.map(|p| px(&get(self.vm, k, p)));
+        let scale = page(self.vm).options.scale as f32;
+        let widths = ALL.map(|p| whole_dots(px(&get(self.vm, k, p)), scale));
         Some(std::array::from_fn(|i| match skin.border_styles[i] {
             _ if hushed[i] => HIDDEN,
             LineStyle::None => NONE,
@@ -425,6 +428,17 @@ impl Painter<'_, '_> {
                 size: [xs[w - 1] - xs[0], ys[h - 1] - ys[0]],
             };
             wish(all, s);
+        }
+        // No line of a row or a column goes through a cell that spans several.
+        for (_, r) in &cells {
+            let (x0, x1) = (nth(&xs, r.at[0]), nth(&xs, r.at[0] + r.size[0]));
+            let (y0, y1) = (nth(&ys, r.at[1]), nth(&ys, r.at[1] + r.size[1]));
+            for y in y0..y1 {
+                (x0 + 1..x1).for_each(|x| down[y * w + x] = NONE);
+            }
+            for y in y0 + 1..y1 {
+                (x0..x1).for_each(|x| along[y * w + x] = NONE);
+            }
         }
         // Where edges cross, the stronger one goes through.
         let mut out: Vec<(Edge, Item)> = Vec::new();

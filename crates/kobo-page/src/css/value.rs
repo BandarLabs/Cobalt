@@ -248,14 +248,17 @@ pub struct Letters {
     /// The height of capitals.
     pub cap: f64,
 }
-impl Default for Letters {
+impl Letters {
     /// What most fonts have, for when none is at hand.
+    pub const USUAL: Letters = Letters {
+        ex: 0.5,
+        ch: 0.5,
+        cap: 0.7,
+    };
+}
+impl Default for Letters {
     fn default() -> Letters {
-        Letters {
-            ex: 0.5,
-            ch: 0.5,
-            cap: 0.7,
-        }
+        Letters::USUAL
     }
 }
 

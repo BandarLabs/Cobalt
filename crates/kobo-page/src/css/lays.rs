@@ -158,6 +158,7 @@ const MOVING: &[&str] = &[
     "position-area",
     "position-try-fallbacks",
     "position-try-order",
+    "position-visibility",
     "quotes",
     "reading-flow",
     "right",

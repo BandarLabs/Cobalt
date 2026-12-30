@@ -22,7 +22,7 @@ use std::any::Any;
 type At = (f64, f64);
 
 /// A hand shakes, so a press that moves less than this is only a press.
-const SHAKES: f64 = 3.0;
+pub const SHAKES: f64 = 3.0;
 
 #[derive(Default)]
 struct Mouse {

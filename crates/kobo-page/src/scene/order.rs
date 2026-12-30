@@ -22,6 +22,9 @@ use kobo_paint::raster::Blend;
 use kobo_paint::scene::{Brush, Color, Item, Layer, LineStyle, Rect, Shape, Stick};
 use std::rc::Rc;
 
+/// How far off the edge of its column a cell may begin.
+const NEAR: f32 = 0.6;
+
 #[derive(Debug)]
 pub enum Work {
     /// A box with everything in it. True for one that keeps all of it
@@ -385,8 +388,17 @@ impl Painter<'_, '_> {
             };
             self.stand_still(around);
         }
-        // What it cuts off itself moves along with it.
-        let c = self.clip_around(id);
+        // What it cuts off itself moves along with it, and cuts off as well what
+        // a filter spreads around a box that is not moved.
+        let skin = self.skin(id);
+        let spreads = |e: &skin::Effects| {
+            (e.blur > 0.0 || e.shadow.is_some()) && e.transform.is_none() && e.cut.is_none()
+        };
+        let is_first = skin.clip.is_some() && skin.effects.as_ref().is_some_and(spreads);
+        let c = match is_first {
+            true => self.clip_of(id),
+            false => self.clip_around(id),
+        };
         self.go_to(c);
         if let Some(sheets) = self.sheets(id) {
             return self.space(id, sheets);
@@ -650,26 +662,10 @@ impl Painter<'_, '_> {
         }
         out
     }
-    /// Puts what is in a box on a list, the last one first. The items of a
-    /// flexible box or a grid are painted in the order they stand in.
+    /// Puts what is in a box on a list, the last one first.
     fn kids_backwards<T>(&self, id: Id, work: &mut Vec<T>, f: impl Fn(Id) -> T) {
-        let kids = self.d.kids(id);
-        let display = self.d.look(id).display;
-        let order = |k: Id| {
-            let look = self.d.look(k);
-            match look.is_out() {
-                true => 0,
-                false => look.tracks.as_ref().map_or(0, |t| t.order),
-            }
-        };
-        let has_items = display.is_flex() || display.is_grid();
-        if has_items && kids.iter().any(|&k| order(k) != 0) {
-            let mut kids = kids.to_vec();
-            kids.sort_by_key(|&k| order(k));
-            work.extend(kids.into_iter().rev().map(f));
-        } else {
-            work.extend(kids.iter().rev().copied().map(f));
-        }
+        let kids = self.d.painted_kids(id);
+        work.extend(kids.iter().rev().copied().map(f));
     }
     fn in_flow(&mut self, id: Id) -> InFlow {
         let mut out = InFlow::default();
@@ -751,7 +747,7 @@ impl Painter<'_, '_> {
             .collect();
         let mut k = 0;
         frames.retain(|_| {
-            let base = place.fragments.get(k).map(|f| f.base);
+            let base = place.fragments.get(k).map(|f| f.base - place.moved[1]);
             k += 1;
             let part = base.and_then(|y| tops.iter().rposition(|top| *top <= y));
             part.map_or(0, |p| p + 1) == nth
@@ -857,7 +853,8 @@ impl Painter<'_, '_> {
         if matches!(self.d.kind(id), Kind::Break | Kind::MayBreak) {
             return;
         }
-        if look.display.is_group() || look.display == Display::Row {
+        let is_column = matches!(look.display, Display::Column | Display::ColumnGroup);
+        if look.display.is_group() || look.display == Display::Row || is_column {
             self.row(id, &skin);
             return;
         }
@@ -882,9 +879,7 @@ impl Painter<'_, '_> {
         let skin_is_seen = skin.visible;
         if skin.visible {
             let mut skin = skin;
-            // A column has a border only where the cells share theirs.
-            let shared = self.is_collapsed(id)
-                || matches!(look.display, Display::Column | Display::ColumnGroup);
+            let shared = self.is_collapsed(id);
             if self.canvas == Some(id) || shared {
                 let mut s = (*skin).clone();
                 if shared {
@@ -1062,7 +1057,12 @@ impl Painter<'_, '_> {
         let edge = f.shape(skin, Area::Border);
         let ends = |i: usize, r: &Rect| [r.at[i], r.at[i] + r.size[i]];
         let (line, deep) = (ends(along, &f.border), ends(across, &f.border));
-        let (gap, high) = (ends(along, &l), ends(across, &l));
+        let (gap, mut high) = (ends(along, &l), ends(across, &l));
+        // It goes through all of the edge, also where that is the wider one.
+        match is_right {
+            true => high[0] = high[0].min(deep[1] - f.widths[side]),
+            false => high[1] = high[1].max(deep[0] + f.widths[side]),
+        }
         let (strip, rest) = match is_right {
             true => ([high[0], deep[1]], [deep[0], high[0]]),
             false => ([deep[0], high[1]], [high[1], deep[1]]),
@@ -1086,13 +1086,43 @@ impl Painter<'_, '_> {
         }
         true
     }
-    /// The background of a row shows in its cells, but not between them.
+    /// The background of a row shows in its cells, but not between them. That
+    /// of a column shows in all of each cell that begins there.
     fn row(&mut self, id: Id, skin: &Rc<Skin>) {
         if !skin.visible || !skin.has_back() {
             return;
         }
         let whole = self.frame(id);
-        let mode = self.d.look(id).mode;
+        let mut table = id;
+        while matches!(
+            self.d.look(table).display,
+            Display::Column | Display::ColumnGroup
+        ) {
+            table = self.d.parent(table);
+            if table == PAGE {
+                return;
+            }
+        }
+        // How the lines of a column would go by its own style means nothing.
+        let mode = self.d.look(table).mode;
+        let of_column = (table != id).then(|| {
+            let along = 1 - mode.block();
+            let from = whole.border.at[along];
+            (
+                along,
+                mode.reversed,
+                [from, from + whole.border.size[along]],
+            )
+        });
+        let begins_here = |cell: Rect| {
+            of_column.is_none_or(|(along, is_back, [from, to])| {
+                let at = cell.at[along];
+                match is_back {
+                    true => (from + NEAR..=to + NEAR).contains(&(at + cell.size[along])),
+                    false => (from - NEAR..to - NEAR).contains(&at),
+                }
+            })
+        };
         let axis = mode.block();
         let is_back = mode.vertical && mode.from_right;
         let mut consumed = 0.0;
@@ -1115,16 +1145,20 @@ impl Painter<'_, '_> {
             })
             .collect();
         // With the cells and rows that the layout made for what needs them.
-        let mut work: Vec<Id> = self.d.made(id).to_vec();
-        work.extend(self.d.kids(id).iter().rev());
+        let mut work: Vec<Id> = self.d.made(table).to_vec();
+        work.extend(self.d.kids(table).iter().rev());
         while let Some(i) = work.pop() {
-            match self.d.look(i).display {
-                Display::Row => {
+            let d = self.d.look(i).display;
+            match d {
+                d if d == Display::Row || (table != id && d.is_group()) => {
                     work.extend(self.d.made(i));
                     work.extend(self.d.kids(i).iter().rev());
                 }
                 Display::Cell => {
                     let cell = self.frame(i).border;
+                    if !begins_here(cell) {
+                        continue;
+                    }
                     let pieces = self.d.column_pieces(i);
                     let single = pieces.is_empty().then_some([0.0, 0.0, cell.size[axis]]);
                     for [dx, dy, extent] in pieces.into_iter().chain(single) {
@@ -1158,7 +1192,7 @@ impl Painter<'_, '_> {
         }
     }
     /// Pictures and the like.
-    fn content(&mut self, id: Id) {
+    pub(super) fn content(&mut self, id: Id) {
         let skin = self.skin(id);
         if !skin.visible {
             return;

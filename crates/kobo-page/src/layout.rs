@@ -98,6 +98,7 @@ pub(crate) fn is_watched(p: &Page) -> bool {
         || crate::image::is_waiting(p)
         || crate::frame::is_waiting(p)
         || crate::boxes::is_watching_views(p)
+        || crate::css::decl::has_looked_at()
         || crate::boxes::remembered::is_any(p)
         || crate::boxes::unseen::is_any(p)
         || crate::boxes::anchors::is_any(p)

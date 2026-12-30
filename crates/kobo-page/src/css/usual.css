@@ -52,7 +52,7 @@ mark { background-color: yellow; color: black; }
 :focus-visible { outline: auto 1px; }
 q::before { content: open-quote; }
 q::after { content: close-quote; }
-hr { border: 1px inset gray; margin: 0.5em auto; overflow: hidden; color: gray; }
+hr { border: 1px inset; margin: 0.5em auto; overflow: hidden; color: gray; }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: initial; }
 caption { display: table-caption; text-align: center; }
 colgroup { display: table-column-group; }
@@ -82,7 +82,7 @@ button, input:is([type=button i], [type=submit i], [type=reset i]) { text-align:
 input:is([type=checkbox i], [type=radio i]) { margin: 3px 3px 3px 4px; }
 input[type=radio i] { margin: 3px 3px 0 5px; }
 input[type=range i] { margin: 2px; }
-input:is([type=button i], [type=submit i], [type=reset i]) { white-space: pre; }
+input:is([type=button i], [type=submit i], [type=reset i]) { white-space: pre; overflow: clip; }
 button, select, textarea, meter, progress, input:not([type=file i], [type=image i], [type=hidden i]) { appearance: auto; }
 button:disabled, select:disabled, input:is([type=button i], [type=submit i], [type=reset i]):disabled { color: rgba(16, 16, 16, 0.3); }
 img, video, audio, canvas, iframe, embed, object, svg { overflow: clip; }
