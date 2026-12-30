@@ -21,3 +21,8 @@ metres, then try the site's location button. The default is 10 km. Sites
 receive the exact point entered, so choose an approximate point to share
 a general area. Use **Stop Sharing** in the same menu to withdraw access.
 The grant lives in that document and expires on reload.
+
+**Use Mac Location** requests one estimate from macOS. The system may use
+network services. Smalt rounds to a tenth of a degree and shows a radius
+of at least 25 km. Review the suggestion and choose **Share** to send it
+to this page. Manual entry works with Location Services disabled.

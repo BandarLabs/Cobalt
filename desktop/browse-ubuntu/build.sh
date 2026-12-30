@@ -47,7 +47,7 @@ Priority: optional
 Architecture: $arch
 Maintainer: Smalt contributors <noreply@localhost>
 Depends: bubblewrap, python3 (>= 3.10), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, libegl1, libgl1, libgcc-s1, libc6 (>= 2.35)
-Recommends: fonts-noto-color-emoji
+Recommends: fonts-noto-color-emoji, gir1.2-geoclue-2.0, geoclue-2.0
 Description: Smalt browser for Ubuntu (preview)
  Native GTK desktop shell for the shared Rust browser engine.
 CONTROL

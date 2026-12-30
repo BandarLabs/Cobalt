@@ -4,13 +4,20 @@ import os
 import struct
 import time
 import unittest
+from unittest.mock import patch
 
-from browser import Browser, Window, Gtk, GLib, Gdk, address
+from browser import Browser, Window, Gtk, GLib, Gdk, address, city_point
 from tiles import Frame, Tile, shift
 from wire import read, pack
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_city_point(self):
+        self.assertEqual(city_point(-33.867, 151.213, 700), "-33.9, 151.2, 25000")
+        self.assertEqual(city_point(0, 1, 31000), "0.0, 1.0, 39000")
+        for invalid in [(1, 2, -1), (0, 0, float("nan")), (91, 0, 1), (0, 181, 1)]:
+            self.assertIsNone(city_point(*invalid))
+
     def test_messages(self):
         frame = pack("d", 123, "B", 0, b"\0\xff")
         self.assertEqual(read(BytesIO(frame)), ("d", 123, [b"B", b"0", b"\0\xff"]))
@@ -91,6 +98,27 @@ class LiveTest(unittest.TestCase):
             field.set_text("13.5, -30.45, 600")
             dlg.response(response)
 
+        self.assertEqual(geolocation(), "error1")
+        with patch("browser.system_city") as locate:
+            w.share_location(tab)
+            dlg = next(d for d in Gtk.Window.list_toplevels() if isinstance(d, Gtk.MessageDialog))
+            controls = dlg.get_content_area().get_children()
+            field = next(v for v in controls if isinstance(v, Gtk.Entry))
+            button = next(v for v in controls if isinstance(v, Gtk.Button))
+            locate.assert_not_called()
+            button.clicked()
+            locate.call_args.args[1]("13.5, -30.4, 25000")
+            self.assertEqual(field.get_text(), "13.5, -30.4, 25000")
+            self.assertEqual(geolocation(), "error1")
+            button.clicked()
+            field.set_text("1,2")
+            locate.call_args.args[1]("0,0,25000")
+            self.assertEqual(field.get_text(), "1,2")
+            button.clicked()
+            request, finish = locate.call_args.args
+            dlg.response(Gtk.ResponseType.CANCEL)
+            self.assertTrue(request.is_cancelled())
+            finish("1,1,25000")
         self.assertEqual(geolocation(), "error1")
         share(Gtk.ResponseType.CANCEL)
         self.assertEqual(geolocation(), "error1")

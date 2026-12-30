@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>NSLocationUsageDescription</key>
+<string>Smalt can suggest an approximate location for you to review before sharing it with the current page.</string>
 <key>CFBundleName</key><string>Smalt</string>
 <key>CFBundleDisplayName</key><string>Smalt</string>
 <key>CFBundleIdentifier</key><string>com.bandarlabs.smalt</string>

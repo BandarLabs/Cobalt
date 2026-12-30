@@ -66,3 +66,7 @@ Right-click the address bar on an HTTPS page and choose **Location for This
 Page…**. Enter latitude, longitude and an optional radius in metres. The
 default radius is 10 km. The site receives the exact point entered. The
 grant expires on reload. **Stop Sharing** withdraws access immediately.
+
+**Use System Location** asks GeoClue for a city estimate. The system may
+use network services. Smalt rounds to a tenth of a degree, shows at least
+a 25 km radius and waits for **Share**. Manual entry works without GeoClue.

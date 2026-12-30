@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from math import pi
+from math import ceil, isfinite, pi
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -13,10 +13,49 @@ import cairo
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from tiles import Canvas  # noqa: E402
 from wire import Broker  # noqa: E402
+
+def city_point(lat, lon, accuracy):
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180 and isfinite(accuracy) and accuracy > 0):
+        return None
+    return f"{lat:.1f}, {lon:.1f}, {max(25000, ceil(accuracy) + 8000)}"
+
+
+def system_city(cancel, done):
+    """Request one city estimate, only after a click. GeoClue is optional."""
+    try:
+        gi.require_version("Geoclue", "2.0")
+        from gi.repository import Geoclue
+    except (ImportError, ValueError):
+        done(None)
+        return
+
+    def ready(_source, result, *_):
+        point = None
+        try:
+            service = Geoclue.Simple.new_finish(result)
+            try:
+                location = service.get_location()
+                if location and not cancel.is_cancelled():
+                    fix = location.props
+                    point = city_point(fix.latitude, fix.longitude, fix.accuracy)
+            finally:
+                client = service.get_client()
+                if client:
+                    client.call_stop(None, None, None)
+        except GLib.Error:
+            pass
+        if not cancel.is_cancelled():
+            done(point)
+
+    try:
+        Geoclue.Simple.new("smalt", Geoclue.AccuracyLevel.CITY, cancel, ready)
+    except GLib.Error:
+        done(None)
+
 
 CTRL, SHIFT, ALT = (Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK,
                     Gdk.ModifierType.MOD1_MASK)
@@ -647,6 +686,53 @@ class Window(Gtk.Window):
         field = Gtk.Entry(placeholder_text="51.5, -0.12, 5000")
         dlg.get_content_area().add(field)
         dlg.add_buttons("Stop Sharing", Gtk.ResponseType.REJECT, "Cancel", Gtk.ResponseType.CANCEL, "Share", Gtk.ResponseType.OK)
+        locate = Gtk.Button(label="Use System Location…")
+        dlg.get_content_area().add(locate)
+        pending = None
+        timer = None
+
+        def cancel(*_):
+            nonlocal pending, timer
+            if timer is not None:
+                GLib.source_remove(timer)
+                timer = None
+            if pending is not None:
+                request, pending = pending, None
+                request.cancel()
+
+        def request_city(button):
+            nonlocal pending, timer
+            cancel()
+            request = pending = Gio.Cancellable()
+            button.set_sensitive(False)
+            before = field.get_text()
+
+            def finish(point):
+                nonlocal timer
+                if pending is not request:
+                    return
+                cancel()
+                button.set_sensitive(True)
+                if tab is not self.current or tab.document != document or tab.loading:
+                    dlg.destroy()
+                elif field.get_text() == before:
+                    if point:
+                        field.set_text(point)
+                        dlg.format_secondary_text("Approximate location. Check the coordinates and radius in metres before sharing.")
+                    else:
+                        dlg.format_secondary_text("System location unavailable. Enter coordinates manually or try again.")
+
+            def expired():
+                nonlocal timer
+                timer = None
+                finish(None)
+                return False
+
+            timer = GLib.timeout_add_seconds(20, expired)
+            system_city(request, finish)
+
+        locate.connect("clicked", request_city)
+        dlg.connect("destroy", cancel)
         def respond(d, response):
             text = field.get_text().strip()
             d.destroy()

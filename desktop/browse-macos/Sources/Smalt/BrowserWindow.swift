@@ -12,6 +12,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     static func forgetClosed() { closed = [] }
 
     let engine: Engine
+    private var cityEstimate: CityEstimate?
     private var tab: UInt32 = 0
     let page = PageView(frame: .zero)
     private let field = AddressField(frame: .zero)
@@ -369,6 +370,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             trail.begins(m.text(0), replaces: m.text(1) == "1")
             say("Opening \(Library.host(m.text(0)))")
         case "D":
+            cityEstimate?.cancel()
+            cityEstimate = nil
             arrivals += 1
             isCut = false
             // A file that was being printed is not there any more to ask for the
@@ -450,6 +453,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             (logins.site, loginSite) = (nil, nil)
             isLoading = false
             page.films.stop()
+            cityEstimate?.cancel()
+            cityEstimate = nil
             arrivals += 1
             sheet?(nil)
             stopped(m.text(0), byItself: m.text(1) == "1")
@@ -796,25 +801,48 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         DispatchQueue.main.async { [page] in NSMenu.popUpContextMenu(menu, with: e, for: page) }
     }
     @objc private func shareLocation() {
+        cityEstimate?.cancel()
+        cityEstimate = nil
+        showLocationEditor("", message: "Enter latitude, longitude and an optional radius in metres. The default radius is 10,000 metres.")
+    }
+
+    private func showLocationEditor(_ initial: String, message: String) {
         guard let window, let here = trail.here, let u = URL(string: here.url),
-              u.scheme == "https", let host = u.host, !isArticle else { return }
+              u.scheme == "https", let host = u.host, !isLoading, !isArticle else { return }
         let port = u.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? ""
         let site = "https://\(host)\(port)"
         let shown = arrivals
         let a = NSAlert()
         a.messageText = "Location for \(site)"
-        a.informativeText = "Share only with this page until it closes or reloads. Enter latitude, longitude and an optional radius in metres. The default radius is 10,000 metres."
+        a.informativeText = "Share only with this page until it closes or reloads. \(message)"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = initial
         field.placeholderString = "51.5, -0.12, 5000"
         a.accessoryView = field
         a.window.initialFirstResponder = field
         a.addButton(withTitle: "Share")
         a.addButton(withTitle: "Cancel")
         a.addButton(withTitle: "Stop Sharing")
+        a.addButton(withTitle: "Use Mac Location…")
         a.asks(window) { [weak self] answer in
-            guard let self, shown == self.arrivals, !self.isLoading,
-                  answer == .alertFirstButtonReturn || answer == .alertThirdButtonReturn else { return }
+            guard let self, shown == self.arrivals, !self.isLoading else { return }
             let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if answer.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3 {
+                let estimate = CityEstimate()
+                self.cityEstimate = estimate
+                estimate.start { [weak self] point in
+                    guard let self else { return }
+                    self.cityEstimate = nil
+                    guard shown == self.arrivals, !self.isLoading, self.window?.isKeyWindow == true,
+                          self.window?.attachedSheet == nil else { return }
+                    let hint = point == nil
+                        ? "Mac location unavailable. Enter coordinates manually or try again."
+                        : "Approximate Mac location. Check the coordinates and radius in metres before sharing."
+                    self.showLocationEditor(point ?? text, message: hint)
+                }
+                return
+            }
+            guard answer == .alertFirstButtonReturn || answer == .alertThirdButtonReturn else { return }
             let stop = answer == .alertThirdButtonReturn
             guard stop || !text.isEmpty else { return self.say("Enter latitude and longitude") }
             self.ask("?", [site, stop ? "" : text]) { [weak self] m in
@@ -1062,6 +1090,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     }
     func windowDidBecomeMain(_: Notification) { Self.note() }
     func windowWillClose(_: Notification) {
+        cityEstimate?.cancel()
+        cityEstimate = nil
         logins.dismiss()
         page.films.stop()
         engine.close(tab)
