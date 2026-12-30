@@ -9,6 +9,8 @@ use super::boxes::{plain, Frame};
 use super::read::{is_clear, px, CLEAR};
 use super::skin::{get, Area, P};
 use super::Painter;
+use crate::boxes::look::whole_dots;
+use crate::page::page;
 use kobo_flow::style::{Display, Mode};
 use kobo_flow::Id;
 use kobo_paint::scene::{Brush, Color, Item, LineStyle, Rect};
@@ -312,7 +314,8 @@ impl Painter<'_, '_> {
         ];
         let k = self.d.key(self.vm, id)?;
         // The layout gives each of two cells half of what they share.
-        let widths = ALL.map(|p| px(&get(self.vm, k, p)));
+        let scale = page(self.vm).options.scale as f32;
+        let widths = ALL.map(|p| whole_dots(px(&get(self.vm, k, p)), scale));
         Some(std::array::from_fn(|i| match skin.border_styles[i] {
             _ if hushed[i] => HIDDEN,
             LineStyle::None => NONE,

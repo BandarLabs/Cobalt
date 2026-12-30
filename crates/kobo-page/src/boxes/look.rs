@@ -87,7 +87,7 @@ pub enum Trade {
 }
 /// Edges are drawn in whole dots of the panel, and take as much room as is
 /// drawn. A thin one is at least one dot.
-fn whole_dots(wide: f32, scale: f32) -> f32 {
+pub(crate) fn whole_dots(wide: f32, scale: f32) -> f32 {
     let dots = wide * scale;
     // A width that is only a sum of parts may come out a little too small.
     match (dots + 0.001).floor() {
