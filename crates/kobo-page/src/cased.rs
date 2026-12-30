@@ -25,8 +25,15 @@ pub enum Tongue {
 }
 impl Tongue {
     pub fn of(tag: &str) -> Tongue {
-        let first = tag.trim().split('-').next().unwrap_or_default();
+        let mut parts = tag.trim().split('-');
+        let first = parts.next().unwrap_or_default();
         let is = |t: &str| first.eq_ignore_ascii_case(t);
+        // Written in other letters than usual it has none of those that change.
+        let script = parts.find(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_alphabetic()));
+        let usual = if is("el") { "Grek" } else { "Latn" };
+        if script.is_some_and(|s| !s.eq_ignore_ascii_case(usual)) {
+            return Tongue::Other;
+        }
         match () {
             () if is("nl") => Tongue::Dutch,
             () if is("el") => Tongue::Greek,
