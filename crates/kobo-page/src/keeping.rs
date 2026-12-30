@@ -193,9 +193,15 @@ fn hold(p: &mut Page, all: Vec<(Pane, [f64; 4])>) {
 }
 /// And when all of them are in their places again.
 pub fn after(vm: &mut Vm) {
-    let Some(k) = page(vm).part_ref::<Keeping>().filter(|k| !k.busy) else {
+    let p = page(vm);
+    // Nothing has been scrolled yet where nothing is kept.
+    if p.part_ref::<Keeping>().is_none() && p.part::<Boxes>().begins.is_empty() {
         return;
-    };
+    }
+    let k = p.part::<Keeping>();
+    if k.busy {
+        return;
+    }
     let aim = k.aim;
     let held = std::mem::take(&mut page(vm).part::<Keeping>().held);
     let shifted = std::mem::take(&mut page(vm).part::<Boxes>().shifted);
