@@ -81,8 +81,11 @@ pub(crate) fn rect_list(vm: &mut Vm, rects: &[Rect]) -> Value {
 fn this_laid_out(vm: &mut Vm, c: &Call) -> Res<NodeId> {
     layout::wait_for(vm, What::Boxes)?;
     let n = this_element(vm, c)?;
+    // Asking about skipped content refreshes layout. If it opened a
+    // subtree, finish that second layout even for a non-yielding caller.
     if crate::boxes::unseen::ask(vm, n) {
         layout::wait_for(vm, What::Boxes)?;
+        layout::refresh_for_script(vm);
     }
     Ok(n)
 }
@@ -478,7 +481,10 @@ fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
         return Ok(Value::num(all[c.data as usize].round()));
     }
     if c.data >= 2 {
-        let r = ask(vm, |b, p| b.offset_size(p, n)).unwrap_or_default();
+        // Nothing has run since this_laid_out. Borrow the current layout
+        // in place instead of taking it out of the page for each read.
+        let p = page(vm);
+        let r = p.part_ref::<Boxes>().unwrap().offset_size(p, n);
         let by = zoom_of(vm, n);
         return Ok(Value::num((r[c.data as usize - 2] / by).round()));
     }
@@ -491,7 +497,10 @@ fn offset(vm: &mut Vm, c: &Call) -> Res<Value> {
     // Places in a body that is not positioned are told from the page.
     let up = up
         .filter(|&u| Some(u) != body || p.part_ref::<Boxes>().is_some_and(|b| b.is_positioned(u)));
-    let at = ask(vm, |b, p| b.has_box(n).then(|| b.between(p, n, up))).flatten();
+    let at = p
+        .part_ref::<Boxes>()
+        .filter(|b| b.has_box(n))
+        .map(|b| b.between(p, n, up));
     let by = zoom_of(vm, n);
     Ok(Value::num(
         (at.unwrap_or_default()[c.data as usize] / by).round(),
