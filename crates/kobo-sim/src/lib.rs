@@ -1229,6 +1229,12 @@ struct AppState {
     /// back. Kept so the bar can be taken off and put back without asking the
     /// application to draw anything.
     drawn_screen: Screen,
+    /// The application's first screen, kept until it is through the answers
+    /// it asked for. The reader's own rules; see [`kobod::opening`].
+    opening: kobod::opening::Opening<Screen>,
+    /// Whether the panel still holds the screen this application was opened
+    /// from, which is then what `screen` is too. True until it draws.
+    over: bool,
     /// Whether an auto-hiding top bar is currently showing.
     top_bar: kobo_ui::TopBarState,
     app_name: String,
@@ -1392,6 +1398,8 @@ impl AppState {
             swiper: kobod::swipe::Swiper::default(),
             wash: None,
             drawn_screen: Screen::new(0, Vec::new()),
+            opening: kobod::opening::Opening::default(),
+            over: false,
             top_bar: kobo_ui::TopBarState::Hidden,
             app_name: "app".into(),
             capture_source: CaptureSource::default(),
@@ -2367,6 +2375,35 @@ impl AppState {
         }
     }
 
+    /// Asks the runtime to leave this application for the one it came from.
+    fn leave(&mut self) {
+        self.back_offer.clear();
+        self.navigation.clear();
+        self.navigation.push_back("launcher".into());
+        self.leaving = true;
+    }
+
+    /// Draws `screen`, or keeps it as the application's first; see
+    /// [`kobod::opening`]. Returns whether it is the first one kept, which
+    /// somebody then has to draw when it is due.
+    ///
+    /// Only where applications open over one another, as on a reader. One
+    /// application on its own has nothing under it to leave on the panel.
+    fn draw(&mut self, screen: Screen, now: Instant) -> bool {
+        if !self.runtime_navigation || self.app_name == "launcher" {
+            self.set_screen(screen);
+            return false;
+        }
+        let waiting = self.opening.wait(now).is_some();
+        match self.opening.drew(screen, now) {
+            Some(screen) => {
+                self.set_screen(screen);
+                false
+            }
+            None => !waiting,
+        }
+    }
+
     fn set_screen(&mut self, mut screen: Screen) {
         self.input.set_pinch_steps(screen.tracks_picture());
         self.fonts.resolve_screen(&mut screen);
@@ -2378,6 +2415,7 @@ impl AppState {
         }
         self.drawn_screen = screen.clone();
         self.screen = screen;
+        self.over = false;
         // The wash stays only if a finger is still drawing it and its words
         // are on the new screen; see [`kobod::sweep::Sweeper::redrawn`].
         self.wash = if self.sweeper.is_drawing() {
@@ -2401,6 +2439,9 @@ impl AppState {
         if self.power_state == kobod::power::State::Suspended
             || self.notice_chores.powered_off
             || (self.runtime_navigation && self.lifecycle == Lifecycle::Background)
+            // An application that has drawn nothing leaves the panel as the
+            // one before it left it.
+            || self.over
         {
             return;
         }
@@ -2624,6 +2665,11 @@ impl AppState {
         target.scenario = self.scenario;
         target.input = self.input.clone();
         target.observe_hardware();
+        if target.paints == 0 {
+            target.over = true;
+            target.drawn_screen = self.screen.clone();
+            target.compose_chrome();
+        }
         self.back_offer.clear();
         self.navigation.clear();
     }
@@ -4571,12 +4617,20 @@ fn read_app_messages(
     loop {
         let frame = read_protocol_frame(&mut stream)?;
         let request_id = frame.request_id;
+        state
+            .lock()
+            .map_err(|_| io::Error::other("app state lock poisoned"))?
+            .opening
+            .heard(Instant::now());
         match frame.message {
             Message::SetScreen(screen) => {
-                let mut state = state
+                let kept = state
                     .lock()
-                    .map_err(|_| io::Error::other("app state lock poisoned"))?;
-                state.set_screen(screen);
+                    .map_err(|_| io::Error::other("app state lock poisoned"))?
+                    .draw(screen, Instant::now());
+                if kept {
+                    draw_when_due(state);
+                }
             }
             Message::SetOrientation(orientation) => {
                 let mut state = state
@@ -4788,6 +4842,13 @@ fn read_app_messages(
                 }
             }
             Message::StoreRequest(request) => {
+                if kobod::opening::reads_what_was_saved(&request) {
+                    state
+                        .lock()
+                        .map_err(|_| io::Error::other("app state lock poisoned"))?
+                        .opening
+                        .asked();
+                }
                 answer_store(writer, request_id, &store, &shelf, &request, state)?;
             }
             Message::ShellRequest(request) => {
@@ -5188,6 +5249,27 @@ fn deliver_task_outcomes(
         )?;
     }
     Ok(())
+}
+
+/// Draws the first screen an application's session is keeping, once it is due.
+fn draw_when_due(state: &Arc<Mutex<AppState>>) {
+    let state = Arc::downgrade(state);
+    std::thread::spawn(move || loop {
+        let wait = {
+            let Some(state) = state.upgrade() else { return };
+            let Ok(mut state) = state.lock() else { return };
+            let now = Instant::now();
+            if let Some(screen) = state.opening.due(now) {
+                state.set_screen(screen);
+                return;
+            }
+            let Some(wait) = state.opening.wait(now) else {
+                return;
+            };
+            wait
+        };
+        std::thread::sleep(wait.max(Duration::from_millis(1)));
+    });
 }
 
 fn read_protocol_frame(stream: &mut channel::Stream) -> io::Result<Frame> {

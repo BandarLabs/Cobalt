@@ -46,6 +46,8 @@ pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, Pat
         shells: kobo_shell::Shells::new(&[]),
         held_answers: super::HeldAnswers::default(),
         screen: None,
+        opening: kobod::opening::Opening::at_once(),
+        under: None,
         pictures: super::PictureCache::default(),
         fonts: kobod::fonts::FontOwner::default(),
         orientation: kobo_ui::Orientation::Portrait,

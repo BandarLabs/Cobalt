@@ -61,7 +61,7 @@ final class ReaderMIDI {
     private(set) var name: String?
 
     static func accepts(manufacturer: String, product: String) -> Bool {
-        manufacturer == "Cobalt" && (product == "Kobo reader" || product.hasPrefix("Cobalt on "))
+        manufacturer == "Cobalt" && (product == ReaderUSB.legacy || product.hasPrefix("Cobalt on "))
     }
 
     func start() {
@@ -93,10 +93,39 @@ final class ReaderMIDI {
         }
     }
 
-    private func property(_ endpoint: MIDIEndpointRef, _ key: CFString) -> String {
+    private func property(_ object: MIDIObjectRef, _ key: CFString) -> String {
         var value: Unmanaged<CFString>?
-        guard MIDIObjectGetStringProperty(endpoint, key, &value) == noErr, let value else { return "" }
+        guard MIDIObjectGetStringProperty(object, key, &value) == noErr, let value else { return "" }
         return value.takeRetainedValue() as String
+    }
+
+    private func displayName(_ endpoint: MIDIEndpointRef) -> String {
+        let display = property(endpoint, kMIDIPropertyDisplayName)
+        var entity = MIDIEntityRef()
+        var device = MIDIDeviceRef()
+        guard MIDIEndpointGetEntity(endpoint, &entity) == noErr, entity != 0,
+              MIDIEntityGetDevice(entity, &device) == noErr, device != 0,
+              MIDIDeviceGetNumberOfEntities(device) == 1,
+              property(device, kMIDIPropertyManufacturer) == "Cobalt" else { return display }
+        let deviceName = property(device, kMIDIPropertyName)
+        let entityName = property(entity, kMIDIPropertyName)
+        var location: Int32 = 0
+        var offline: Int32 = 0
+        guard deviceName == ReaderUSB.legacy || entityName == ReaderUSB.legacy,
+              MIDIObjectGetIntegerProperty(device, kMIDIPropertyOffline, &offline) == noErr, offline == 0,
+              MIDIObjectGetIntegerProperty(device, "USBLocationID" as CFString, &location) == noErr,
+              let product = ReaderUSB.replacement(
+                device: deviceName, entity: entityName, location: UInt32(bitPattern: location),
+                serial: property(device, "SerialNumber" as CFString), readers: ReaderUSB.connected())
+        else { return display }
+
+        // Both ports inherit their names. Only repair the factory default.
+        // Setting a name can trigger another scan, or update the entity too.
+        for object in [device, entity] where property(object, kMIDIPropertyName) == ReaderUSB.legacy {
+            if MIDIObjectSetStringProperty(object, kMIDIPropertyName, product as CFString) != noErr { break }
+        }
+        // Keys can still show the live model if CoreMIDI refuses the change.
+        return product
     }
 
     private func scan() {
@@ -108,7 +137,14 @@ final class ReaderMIDI {
                 manufacturer: property(endpoint, kMIDIPropertyManufacturer),
                 product: property(endpoint, kMIDIPropertyName))
         }
-        if available.contains(source) { return }
+        let names = available.map { ($0, displayName($0)) }
+        if let current = names.first(where: { $0.0 == source }) {
+            if name != current.1 {
+                name = current.1
+                changed?(name)
+            }
+            return
+        }
         if source != 0 {
             MIDIPortDisconnectSource(port, source)
             source = 0
@@ -117,10 +153,10 @@ final class ReaderMIDI {
             changed?(nil)
         }
         generation += 1
-        guard let next = available.first,
+        guard let (next, label) = names.first,
               MIDIPortConnectSource(port, next, UnsafeMutableRawPointer(bitPattern: generation)) == noErr else { return }
         source = next
-        name = property(source, kMIDIPropertyDisplayName)
+        name = label
         changed?(name)
     }
 
