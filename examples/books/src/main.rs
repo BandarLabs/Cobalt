@@ -1798,6 +1798,12 @@ impl Books {
     }
 
     fn save_articles(&mut self, context: &mut Context) {
+        // Until the record has been read, what is in hand is only part of it,
+        // and saving that would drop every mark in the rest.
+        if !self.articles.loaded {
+            self.articles.changed = true;
+            return;
+        }
         // A record too large to keep stays marked as changed, so the next
         // save tries again, rather than being dropped.
         let Some(parts) = articles::encode(&self.articles.kept, MAX_STORE_VALUE) else {
@@ -1820,8 +1826,14 @@ impl Books {
     /// Takes a listing's articles into the record: new ones are added to be
     /// read for their site and date, and ones gone from the card are let go,
     /// unless the listing stopped short and cannot say what is gone.
+    ///
+    /// The record and the listing arrive in either order. The record used to
+    /// be compared with the library as soon as it was read, and one read
+    /// first was compared with a library that looked empty: every article was
+    /// let go, with whether it was read or archived, and then read again as
+    /// new, which kept the first page of the magazine waiting for a minute.
     fn take_articles(&mut self, truncated: bool) {
-        if !self.articles.loaded {
+        if !self.articles.loaded || !self.arrivals.listed {
             return;
         }
         let listed: BTreeMap<&str, u32> = self
@@ -7386,6 +7398,121 @@ mod tests {
             !said.contains("The Open Sea"),
             "a book is not an article: {said}"
         );
+    }
+
+    /// The articles of [`with_articles`] as a listing, and as the two records
+    /// Books keeps about them: what each file said, and the articles' marks.
+    fn articles_known() -> (DeviceResult, Vec<u8>, Vec<u8>) {
+        let known = [
+            ("old", "An old unread one", kept(1_000, false, false)),
+            ("read", "One already read", kept(20_000, true, false)),
+            ("away", "One archived", kept(30_000, true, true)),
+        ];
+        let id = |name: &str| format!("0/Articles/{name}.epub");
+        let entries = known
+            .iter()
+            .map(|(name, title, _)| entry(&id(name), title, 1, 100, true))
+            .collect();
+        let described = known
+            .iter()
+            .map(|(name, title, _)| {
+                let described = covers::Described {
+                    bytes: 100,
+                    listed: (*title).to_owned(),
+                    title: None,
+                    author: None,
+                    cover: covers::Cover::Missing,
+                };
+                (id(name), described)
+            })
+            .collect();
+        let marks = known
+            .into_iter()
+            .map(|(name, _, kept)| (id(name), kept))
+            .collect();
+        let most = kobo_sdk::MAX_STORE_VALUE;
+        (
+            DeviceResult::Library {
+                entries,
+                truncated: false,
+            },
+            covers::encode_described(&described, most)
+                .expect("fits")
+                .remove(0),
+            articles::encode(&marks, most).expect("fits").remove(0),
+        )
+    }
+
+    #[test]
+    fn articles_keep_their_marks_and_are_not_read_again_whichever_of_the_record_and_the_listing_comes_first(
+    ) {
+        for listed_first in [false, true] {
+            let (listing, described, marks) = articles_known();
+            let mut runner = AppRunner::new(Books::empty());
+            runner.start();
+            let mut commands = Vec::new();
+            if listed_first {
+                commands.extend(runner.device_result(listing.clone()));
+            }
+            for (key, value) in [
+                (READING, None),
+                (DESCRIBED, Some(described)),
+                (RECENT, None),
+                (articles::RECORD, Some(marks)),
+                (articles::HOSTS, None),
+                (articles::PAIRING, None),
+                (super::ORDER, None),
+                (magazine::KEY, None),
+            ] {
+                commands.extend(runner.store_result(StoreResult::Loaded {
+                    key: key.into(),
+                    value,
+                }));
+            }
+            commands.extend(nothing_printed(&mut runner));
+            for key in [
+                super::arrivals::SEEN.to_owned(),
+                covers::described_key(1),
+                articles::part_key(1),
+            ] {
+                commands.extend(runner.store_result(StoreResult::Loaded { key, value: None }));
+            }
+            assert!(runner.app().articles.loaded, "listed first: {listed_first}");
+            if !listed_first {
+                commands.extend(runner.device_result(listing));
+            }
+            assert_eq!(
+                saved(&commands, articles::RECORD),
+                None,
+                "nothing about the articles changed, listed first: {listed_first}"
+            );
+            assert!(
+                !commands.iter().any(|command| matches!(
+                    command,
+                    Command::Device(DeviceRequest::ReadLibrary { .. })
+                )),
+                "every article is known already, listed first: {listed_first}"
+            );
+            let books = runner.app();
+            assert!(books.kept("0/Articles/read.epub").read);
+            assert!(books.kept("0/Articles/away.epub").archived);
+            assert!(!books.kept("0/Articles/old.epub").read);
+            assert_eq!(titles_on(books, Shelf::Archive), ["One archived"]);
+        }
+    }
+
+    #[test]
+    fn the_articles_record_is_not_saved_over_before_it_has_been_read() {
+        let mut books = with_articles();
+        books.articles.loaded = false;
+        let mut runner = AppRunner::new(books);
+        runner.start();
+        let index = index_of(runner.app(), "An old unread one");
+        runner.action(action_id(&format!("book-{index}")));
+        runner.app_mut().articles.changed = true;
+        let commands = runner.lifecycle(kobo_sdk::Lifecycle::Background);
+        assert_eq!(saved(&commands, articles::RECORD), None);
+        assert!(runner.app().articles.changed, "it is saved once it is read");
     }
 
     #[test]
