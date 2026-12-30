@@ -51,7 +51,7 @@ impl State {
         }
         let text = vm.to_text(v).ok();
         let color = match space {
-            Space::Srgb => text.and_then(|t| super::known(&t).1),
+            Space::Srgb => text.and_then(|t| super::known(&t).seen),
             _ => text.and_then(|t| Some(spaces::numbers(&super::plain(&t)?, space))),
         };
         color.unwrap_or(usual)
