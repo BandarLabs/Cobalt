@@ -85,6 +85,21 @@ is used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 We removed comments, addresses and localhost, sorted the hosts in byte
 order and removed duplicates. The snapshot keeps its own license.
 
+## Location for this page
+
+On an HTTPS page with scripts, open **Settings → Location for this page**.
+Enter latitude, longitude and optionally an accuracy radius in metres.
+For example, `51.5, -0.12, 5000` gives the page a point with a 5 km radius.
+The default radius is 10 km. Choose a point near the centre of town if you
+only want to share a town. The site receives the coordinates exactly as
+entered, even with a large radius.
+
+Sharing starts off. The permission applies to this document only. After
+sharing, try the site's location button again. Use **Stop sharing** to
+revoke access. The site may keep data it has already read. Browse does
+not look up a position from GPS, nearby networks or your IP address.
+Embedded frames and offline copies cannot request a position.
+
 ## Pages without JavaScript
 
 Pages run their scripts on the reader. When a page is slow or misbehaves,

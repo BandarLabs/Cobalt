@@ -514,6 +514,8 @@ struct Browser {
     /// The address field. Its inline keyboard leaves the page visible.
     address: InlineField,
     form_entry: InlineField,
+    /// Origin displayed in the native location editor, never a site form.
+    location_site: Option<String>,
     /// The control of the painted page that is being filled in.
     filling: Option<filling::Filling>,
     /// Ends the time that the last letter of a password can be seen.
@@ -621,6 +623,7 @@ impl Default for Browser {
             loaded: None,
             view: View::Page,
             address: InlineField::new(kobo_ui::FieldKind::Text),
+            location_site: None,
             form_entry: InlineField::new(kobo_ui::FieldKind::Text),
             filling: None,
             peek: None,
@@ -2330,6 +2333,7 @@ impl Browser {
             paginator.break_before_place(place + lead);
         }
         self.editing = None;
+        self.location_site = None;
         self.form_entry.close();
         // Wait until the next document arrives. A failed or cancelled
         // navigation still needs the current page intact.
@@ -4242,6 +4246,39 @@ impl Browser {
     }
 
     fn handle_form_entry(&mut self, context: &mut Context, action: ActionId, text: Option<&str>) {
+        if let Some(site) = self.location_site.as_deref() {
+            if let Some(text) = text {
+                self.form_entry.insert(text);
+            } else if action == action_id("stop-sharing") {
+                if let Some(page) = &mut self.scripted {
+                    page.share_location(site, "");
+                }
+                self.form_entry.wipe();
+                self.location_site = None;
+            } else {
+                match self.form_entry.press(action) {
+                    Some(Typing::Cancelled) => self.location_site = None,
+                    Some(Typing::Submitted(mut value)) => {
+                        if !value.is_empty()
+                            && self
+                                .scripted
+                                .as_mut()
+                                .is_some_and(|p| p.share_location(site, &value))
+                        {
+                            self.location_site = None;
+                            self.view = View::Page;
+                        } else {
+                            self.form_entry.open_with(&value);
+                            self.form_entry.select_all();
+                        }
+                        kobo_page::control::wipe(&mut value);
+                    }
+                    _ => {}
+                }
+            }
+            self.show(context);
+            return;
+        }
         if text.is_none() {
             let query = self.editing_query();
             if action == action_id(if query { "query-clear" } else { "form-clear" }) {
@@ -4707,6 +4744,18 @@ impl Browser {
                 self.blocks_ads.get(),
             )
             .divider();
+        let screen = if self
+            .scripted
+            .as_ref()
+            .and_then(|p| p.location_site())
+            .is_some()
+        {
+            screen
+                .button("location", "Location for this page…")
+                .divider()
+        } else {
+            screen
+        };
         let screen = self.start_page_choice(screen);
         // Without them there is nothing to be signed out of.
         if !self.kept.cookies().are_sent() {
@@ -4743,6 +4792,11 @@ impl Browser {
             self.view = View::Settings;
         } else if self.view != View::Settings {
             return false;
+        } else if action == action_id("location") {
+            if let Some(site) = self.scripted.as_ref().and_then(|p| p.location_site()) {
+                self.location_site = Some(site);
+                self.form_entry.open_with("");
+            }
         } else if action == action_id("block-ads") {
             let on = !self.blocks_ads.get();
             self.blocks_ads.set(on);
@@ -5343,6 +5397,27 @@ impl Browser {
     )]
     fn browser_content(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
         if self.form_entry.is_open() {
+            if let Some(site) = &self.location_site {
+                return ScreenBuilder::new("browser-location")
+                    .top_bar("Share location")
+                    .top_bar_action("kb.cancel", "Cancel")
+                    .text(format!(
+                        "Share with this page at {site} until you leave or reload."
+                    ))
+                    .secondary(if self.form_entry.selection().is_some() {
+                        "Could not share. Check the coordinates and site permissions."
+                    } else {
+                        "Latitude, longitude, optional radius in metres (default 10000)."
+                    })
+                    .field(
+                        "coordinates",
+                        address_with_caret(&self.form_entry),
+                        "51.5, -0.12, 5000",
+                    )
+                    .button("stop-sharing", "Stop sharing")
+                    .fill()
+                    .keyboard(self.form_entry.keyboard(), "Share");
+            }
             if self.editing_query() {
                 return search::editor(&self.form_entry);
             }
@@ -5607,6 +5682,7 @@ impl KoboApp for Browser {
                 self.downloads = std::mem::take(&mut self.downloads).anew();
             }
             self.address.close();
+            self.location_site = None;
             self.form_entry.close();
             self.menu_open = false;
             self.zoom_panel = false;
@@ -5779,6 +5855,15 @@ impl KoboApp for Browser {
         self.refresh_painted_sheets(context);
         // The shell offers its reserved Back only on screens that declare an
         // internal destination. Match the app's named Back after that boundary.
+        if self.location_site.is_some() {
+            let key = if action == ActionId::BACK {
+                action_id("kb.cancel")
+            } else {
+                action
+            };
+            self.handle_form_entry(context, key, None);
+            return;
+        }
         if action == ActionId::BACK && self.form_entry.is_open() {
             self.form_entry.close();
             self.editing = None;
@@ -6346,6 +6431,10 @@ impl KoboApp for Browser {
     }
 
     fn on_background(&mut self, context: &mut Context) {
+        if self.location_site.take().is_some() {
+            self.form_entry.wipe();
+            self.show(context);
+        }
         if let Some(filling) = &mut self.filling {
             filling.cover();
             self.show(context);
