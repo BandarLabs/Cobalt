@@ -2649,6 +2649,35 @@ mod tests {
     }
 
     #[test]
+    fn state_selectors_follow_controls_among_ordinary_elements() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  * { margin-left: 1px }
+                  :checked + span { margin-left: 2px }
+                  :disabled + span { margin-left: 3px }
+                </style>
+                <div></div><span></span><input type=checkbox><span></span>`;
+                var input = document.querySelector('input');
+                function margins() {
+                    return [...document.querySelectorAll('span')].map(
+                        n => getComputedStyle(n).marginLeft).join(',');
+                }"#,
+        );
+        for (script, want) in [
+            ("margins()", "1px,1px"),
+            ("input.checked = true; margins()", "1px,2px"),
+            ("input.disabled = true; margins()", "1px,3px"),
+            (
+                "input.disabled = input.checked = false; margins()",
+                "1px,1px",
+            ),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
     fn state_and_structural_selectors_stay_current_across_batches() {
         let mut p = page_of(
             r#"document.body.innerHTML = `
