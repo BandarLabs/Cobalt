@@ -388,7 +388,7 @@ pub(crate) enum Led {
     /// This Cobalt cannot send requests as they are written, and nothing has
     /// gone out. The request is handed back to be sent in the old way, without
     /// cookies. [`Cookies::can_send`] says so from here on.
-    Older(Request),
+    Older(Box<Request>),
 }
 /// All that a server has answered.
 #[derive(Clone)]
@@ -700,7 +700,7 @@ impl Errand {
         if is_long(&self.url) {
             return Led::Failed(REFUSED);
         }
-        Led::Older(self.request)
+        Led::Older(Box::new(self.request))
     }
 
     /// Goes where the server has sent it, if Browse and the page's own rules

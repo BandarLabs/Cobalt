@@ -1466,7 +1466,7 @@ impl Scripted {
             Led::Older(request) => {
                 let mut desk = self.desk.borrow_mut();
                 desk.open -= 1;
-                desk.wanted.push_front((id, request));
+                desk.wanted.push_front((id, *request));
                 drop(desk);
                 return self.work_behind(context);
             }
