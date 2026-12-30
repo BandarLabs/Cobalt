@@ -64,6 +64,11 @@ strip = "none"
 [profile.checked.package.resvg]
 debug-assertions = false
 
+# Its sums for colors that are lighter than their alpha by a rounding go below
+# zero and come back, which gives the right color where that is not checked.
+[profile.checked.package.tiny-skia]
+overflow-checks = false
+
 [patch.crates-io]
 # The allocator of Browse on the reader. See vendor/dlmalloc/COBALT-CHANGES.md.
 dlmalloc = { path = "../../vendor/dlmalloc" }
