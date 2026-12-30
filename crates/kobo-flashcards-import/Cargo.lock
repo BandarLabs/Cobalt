@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.96"
+version = "0.3.97"
 dependencies = [
  "base64",
  "kobo-faces",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-flashcards-format"
-version = "0.3.96"
+version = "0.3.97"
 dependencies = [
  "flate2",
  "kobo-image",
@@ -1668,18 +1668,18 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.96"
+version = "0.3.97"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.96"
+version = "0.3.97"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-svg"
-version = "0.3.96"
+version = "0.3.97"
 dependencies = [
  "roxmltree",
  "simplecss",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-text"
-version = "0.3.96"
+version = "0.3.97"
 dependencies = [
  "fontdue",
  "kobo-faces",
@@ -1700,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.96"
+version = "0.3.97"
 dependencies = [
  "kobo-image",
  "qrcodegen",
