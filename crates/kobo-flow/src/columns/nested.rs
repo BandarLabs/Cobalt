@@ -13,27 +13,72 @@ pub(super) struct Room {
 }
 
 impl Flow {
+    /// With just one divisible, definite-height inner set the balance point
+    /// is known before laying out its contents. The outer box's height limits
+    /// each fragment, but does not force it to fill all that space.
+    fn balanced_outer_height(&self, id: Id, run: &Run) -> Option<f32> {
+        let parent = self.node(run.owner);
+        let outer = &parent.look;
+        let (Some(count), None) = outer.columns? else {
+            return None;
+        };
+        let inner = &self.node(id).look;
+        if run.mode.vertical
+            || inner.unbroken
+            || inner.ignores_contents[1]
+            || inner.column_span_all
+            || !crate::block::shows_all(inner.overflow)
+            || !inner.min[1].is_auto()
+            || !inner.max[1].is_auto()
+            || !matches!(inner.display, Display::Block | Display::FlowRoot)
+            || parent
+                .rare
+                .as_ref()
+                .is_some_and(|r| r.outer_columns.is_some())
+        {
+            return None;
+        }
+        let mut kids =
+            parent.kids.iter().copied().filter(|&k| {
+                !matches!(self.node(k).kind, crate::Kind::Text(_)) || !self.is_blank(k)
+            });
+        if kids.next() != Some(id) || kids.next().is_some() {
+            return None;
+        }
+        let edges = self.edges(id, Some(run.line));
+        if edges.inner_along(1) != 0.0 || edges.margin[0] != 0.0 || edges.margin[2] != 0.0 {
+            return None;
+        }
+        let total = self.named_own(id, 1, run.base, &edges)?;
+        let average = total / f32::from(count.clamp(1, 1000));
+        let cap = outer
+            .column_height
+            .or(run.base)
+            .or_else(|| self.len(outer.max[1], None));
+        Some(cap.map_or(average, |h| average.min(h)))
+    }
+
     /// A preceding block changes the space available in the first
     /// column without changing the size requested of this box. Include
-    /// that space and the outer gap when deciding whether to reuse layout.
+    /// that space and the outer column step when deciding whether to reuse
+    /// layout. The inner box can be narrower than the column it sits in.
     pub(crate) fn set_outer_columns(&mut self, id: Id, run: &Run, y: f32) {
         let outer = &self.node(run.owner).look;
-        let height = outer.column_height.or(run.base);
+        let height = if outer.fills {
+            outer.column_height.or(run.base)
+        } else if y == 0.0 {
+            self.balanced_outer_height(id, run)
+        } else {
+            None
+        };
         let here = height
             .filter(|&h| {
                 h > 0.0
-                    && outer.fills
                     && outer.columns.is_some()
                     && !outer.column_wrap.unwrap_or(outer.column_height.is_some())
                     && self.node(id).look.mode == run.mode
             })
-            .map(|height| {
-                let gap = self
-                    .len(outer.gap[1], None)
-                    .unwrap_or(outer.font.size)
-                    .max(0.0);
-                [height, y.max(0.0) % height, gap]
-            });
+            .map(|height| [height, y.max(0.0) % height, run.column_step]);
         let node = self.node_mut(id);
         if node.rare.as_ref().and_then(|r| r.outer_columns) != here {
             node.forget();
@@ -206,16 +251,15 @@ impl Flow {
     /// or what goes over them have to heed them.
     pub(super) fn outer_of(&self, run: &Run) -> Option<super::sets::Outer> {
         let node = self.node(run.owner);
-        let [high, used, gap] = node.rare.as_ref()?.outer_columns?;
+        let [high, used, step] = node.rare.as_ref()?.outer_columns?;
         let edge = |e: [f32; 4]| run.mode.sides(e);
         let (border, padding) = (edge(node.place.border), edge(node.place.padding));
-        let across = border.along() + padding.along();
         let first = high - used - border.before - padding.before;
         let is_fine = !run.mode.vertical && !node.look.clones && high > 1.0;
         is_fine.then_some(super::sets::Outer {
             first: if first > 1.0 { first } else { first + high },
             high,
-            step: run.line + across + gap,
+            step,
         })
     }
 
@@ -223,7 +267,7 @@ impl Flow {
     /// inner one. Explicit row layout already has its own constraint.
     pub(super) fn nested_room(&self, run: &Run, lines: bool) -> Option<Room> {
         let node = self.node(run.owner);
-        let [stride, used, gap] = node.rare.as_ref()?.outer_columns?;
+        let [stride, used, step] = node.rare.as_ref()?.outer_columns?;
         let inner = &node.look;
         if inner.column_height.is_some() || inner.column_wrap == Some(true) {
             return None;
@@ -267,7 +311,7 @@ impl Flow {
             {
                 return None;
             }
-            Some(run.line + gap)
+            Some(step)
         };
         (height > 0.0).then_some(Room {
             height,
@@ -341,6 +385,37 @@ mod tests {
         );
         f.set_root(Some(root));
         (f, root)
+    }
+
+    #[test]
+    fn nested_columns_balance_at_the_outer_breaks_and_keep_their_own_rules() {
+        let (mut f, root) = outer(0.);
+        let mut style = f.node(root).look.style.clone();
+        style.fills = false;
+        f.set_look(root, Look::new(style));
+        let inner = add(
+            &mut f,
+            root,
+            Style {
+                columns: Some((Some(2), None)),
+                gap: [Len::ZERO; 2],
+                ..block(Len::Px(160.))
+            },
+        );
+        let child = add(&mut f, inner, block(Len::Px(320.)));
+        f.lay_out();
+        assert_eq!(f.column_pieces(inner), [[0., 0., 80.], [50., 0., 80.]]);
+        assert_eq!(
+            f.column_pieces(child),
+            [
+                [0., 0., 80.],
+                [25., 0., 80.],
+                [50., 0., 80.],
+                [75., 0., 80.]
+            ]
+        );
+        assert_eq!(f.between_columns(inner), [[25., 0., 80.], [25., 80., 80.]]);
+        assert_eq!(f.between_columns(root), [[50., 0., 100.]]);
     }
 
     #[test]
@@ -464,6 +539,82 @@ mod tests {
         f.lay_out();
         assert_eq!(f.origin(child), [0., 50.]);
         assert_eq!(f.column_pieces(child), [[0., 0., 50.], [25., 0., 50.]]);
+    }
+
+    #[test]
+    fn narrow_columns_carry_their_positioned_children_by_the_outer_step() {
+        use crate::style::Position;
+        let (mut f, root) = outer(20.);
+        let inner = add(
+            &mut f,
+            root,
+            Style {
+                columns: Some((Some(2), None)),
+                fills: true,
+                size: [Len::Px(30.), Len::Auto],
+                gap: [Len::ZERO; 2],
+                ..block(Len::Auto)
+            },
+        );
+        add(&mut f, inner, block(Len::Px(200.)));
+        let holder = add(
+            &mut f,
+            inner,
+            Style {
+                position: Position::Relative,
+                ..block(Len::Px(200.))
+            },
+        );
+        let child = add(
+            &mut f,
+            holder,
+            Style {
+                position: Position::Absolute,
+                inset: [Len::ZERO, Len::Auto, Len::Auto, Len::ZERO],
+                ..block(Len::Px(200.))
+            },
+        );
+        // Changing only the outer width should move the second row, even
+        // though the inner columns still have exactly the same width.
+        for (width, step) in [(100., 60.), (160., 90.), (100., 60.)] {
+            let mut style = f.node(root).look.style.clone();
+            style.size[0] = Len::Px(width);
+            f.set_look(root, Look::new(style));
+            f.lay_out();
+            assert_eq!(f.origin(child), [step, 0.]);
+            assert_eq!(f.column_pieces(child), [[0., 0., 100.], [15., 0., 100.]]);
+        }
+    }
+
+    #[test]
+    fn wrapped_inner_rows_follow_the_resolved_outer_percentage_gap() {
+        let (mut f, root) = outer(0.);
+        let mut style = f.node(root).look.style.clone();
+        style.gap[1] = Len::Part(0.2);
+        f.set_look(root, Look::new(style));
+        let inner = add(
+            &mut f,
+            root,
+            Style {
+                columns: Some((Some(2), None)),
+                column_height: Some(60.),
+                fills: true,
+                gap: [Len::ZERO; 2],
+                size: [Len::Px(30.), Len::Auto],
+                ..block(Len::Auto)
+            },
+        );
+        let child = add(&mut f, inner, block(Len::Px(240.)));
+        f.lay_out();
+        assert_eq!(
+            f.column_pieces(child),
+            [
+                [0., 0., 60.],
+                [15., 0., 60.],
+                [60., 0., 60.],
+                [75., 0., 60.]
+            ]
+        );
     }
 
     #[test]

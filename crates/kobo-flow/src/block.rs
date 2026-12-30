@@ -139,6 +139,8 @@ pub(crate) struct Run<'a> {
     pub mode: Mode,
     /// Room along lines.
     pub line: f32,
+    /// Distance between adjacent columns of this run, including their gap.
+    pub column_step: f32,
     pub base: Option<f32>,
     pub far: Option<f32>,
     pub floats: &'a mut Floats,
@@ -1304,6 +1306,7 @@ impl Flow {
                 owner: id,
                 mode,
                 line,
+                column_step: 0.0,
                 base,
                 far,
                 floats,
@@ -1970,6 +1973,7 @@ impl Flow {
             owner: id,
             mode,
             line,
+            column_step: 0.0,
             base,
             far,
             floats: &mut floats,

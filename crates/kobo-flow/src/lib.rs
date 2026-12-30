@@ -288,7 +288,7 @@ struct Rare {
     stood_slice: Option<columns::Slice>,
     /// The rows or lanes its items stand in, for as long as the page has columns.
     seats: Option<Rc<columns::Seats>>,
-    /// Height, space used, and gap of an enclosing column.
+    /// Height, space used, and distance to the next enclosing column.
     outer_columns: Option<[f32; 3]>,
     /// What is in its columns stands in those around it already.
     is_in_outer: bool,

@@ -458,6 +458,7 @@ impl Flow {
         .min(1000.0);
         let whole = run.line;
         let each = ((whole - gap * (n - 1.0)) / n).max(0.0);
+        run.column_step = each + gap;
         let row_gap = self.len(look.gap[0], run.base).unwrap_or(0.0).max(0.0);
         let wraps = look.column_wrap.unwrap_or(look.column_height.is_some());
         let grid = (look.column_height.or(run.base).filter(|_| wraps))
