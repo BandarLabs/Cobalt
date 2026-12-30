@@ -96,9 +96,22 @@ entered, even with a large radius.
 
 Sharing starts off. The permission applies to this document only. After
 sharing, try the site's location button again. Use **Stop sharing** to
-revoke access. The site may keep data it has already read. Browse does
-not look up a position from GPS, nearby networks or your IP address.
-Embedded frames and offline copies cannot request a position.
+revoke access. The site may keep data it has already read. Embedded frames
+and offline copies cannot request a position.
+
+With the field empty, **Saved city** uses the weather city or, if unset,
+the city selected in Time Zone. It works offline on runtimes that supply
+a city when Browse starts. Restart Browse after changing that setting.
+Check the point before sharing, especially if the time-zone city is far away.
+
+Choosing the IP option contacts [ipaddress.you](https://ipaddress.you/api).
+That service sees your public IP. Browse sends no site address, page cookies
+or history. Both suggestions round to a tenth of a degree and use at least
+a 25 km radius. Neither is shared with the page until you tap **Share**.
+If the lookup fails, use the saved city or enter coordinates yourself.
+
+This product includes GeoLite Data created by MaxMind, available from
+https://www.maxmind.com.
 
 ## Pages without JavaScript
 
