@@ -713,6 +713,10 @@ impl Flow {
             if was_set || old.display != look.display {
                 self.leave_columns_in(id);
             }
+            // Only a table says this of its rows, and it may be none any more.
+            if let Some(rare) = self.node_mut(id).rare.as_mut() {
+                (rare.lineless, rare.has_one_row) = ([false; 2], false);
+            }
             self.drop_pieces(id);
             self.unmake_around(id);
             self.unmake(id);
