@@ -64,7 +64,7 @@ class LiveTest(unittest.TestCase):
         result = {}
 
         def receive(kind, ident, fields):
-            if kind == "E":
+            if kind == "E" and fields[0] == b"1":
                 result["value"] = fields[1].decode()
             else:
                 app.hear(kind, ident, fields)
@@ -77,6 +77,27 @@ class LiveTest(unittest.TestCase):
             return result.pop("value")
 
         self.assertEqual(script("document.title"), "Example Domain")
+        def geolocation():
+            script("""window.fix='waiting';navigator.geolocation.getCurrentPosition(
+                p=>window.fix=[p.coords.latitude,p.coords.longitude,p.coords.accuracy].join('/'),
+                e=>window.fix='error'+e.code)""")
+            wait(lambda: script("window.fix") != "waiting")
+            return script("window.fix")
+
+        def share(response):
+            w.share_location(tab)
+            dlg = next(d for d in Gtk.Window.list_toplevels() if isinstance(d, Gtk.MessageDialog))
+            field = next(v for v in dlg.get_content_area().get_children() if isinstance(v, Gtk.Entry))
+            field.set_text("13.5, -30.45, 600")
+            dlg.response(response)
+
+        self.assertEqual(geolocation(), "error1")
+        share(Gtk.ResponseType.CANCEL)
+        self.assertEqual(geolocation(), "error1")
+        share(Gtk.ResponseType.OK)
+        self.assertEqual(geolocation(), "13.5/-30.45/600")
+        share(Gtk.ResponseType.REJECT)
+        self.assertEqual(geolocation(), "error1")
         tab.view.grab_focus()
         event = Gdk.EventButton()
         event.button, event.state = 1, Gdk.ModifierType(0)

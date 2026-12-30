@@ -788,9 +788,41 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             add("View Source", #selector(viewSource))
         }
         line()
+        if trail.here?.url.hasPrefix("https://") == true, !isArticle {
+            add("Location for This Page…", #selector(shareLocation))
+        }
         add("Report a Problem…", #selector(reportProblem))
         // Opened once the message is dealt with, so that the page goes on.
         DispatchQueue.main.async { [page] in NSMenu.popUpContextMenu(menu, with: e, for: page) }
+    }
+    @objc private func shareLocation() {
+        guard let window, let here = trail.here, let u = URL(string: here.url),
+              u.scheme == "https", let host = u.host, !isArticle else { return }
+        let port = u.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? ""
+        let site = "https://\(host)\(port)"
+        let shown = arrivals
+        let a = NSAlert()
+        a.messageText = "Location for \(site)"
+        a.informativeText = "Share only with this page until it closes or reloads. Enter latitude, longitude and an optional radius in metres. The default radius is 10,000 metres."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "51.5, -0.12, 5000"
+        a.accessoryView = field
+        a.window.initialFirstResponder = field
+        a.addButton(withTitle: "Share")
+        a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: "Stop Sharing")
+        a.asks(window) { [weak self] answer in
+            guard let self, shown == self.arrivals, !self.isLoading,
+                  answer == .alertFirstButtonReturn || answer == .alertThirdButtonReturn else { return }
+            let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stop = answer == .alertThirdButtonReturn
+            guard stop || !text.isEmpty else { return self.say("Enter latitude and longitude") }
+            self.ask("?", [site, stop ? "" : text]) { [weak self] m in
+                guard let self, let m, shown == self.arrivals else { return }
+                if m.text(1) != "1" { self.say("Check the coordinates and the site's location policy") }
+                else { self.say(stop ? "Location sharing stopped" : "Location shared with this page") }
+            }
+        }
     }
     @objc private func openLink(_ i: NSMenuItem) {
         let url = about.text(1), hidden = engine.isPrivate || i.tag == 2

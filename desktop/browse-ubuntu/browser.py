@@ -406,7 +406,12 @@ class Tab(Gtk.Overlay):
         def text(n):
             return fields[n].decode(errors="replace").replace("\0", "") if n < len(fields) else ""
         value = text(0)
-        if kind == "N":
+        if kind == "E" and value in ("location-stop", "location-share"):
+            if text(1) != "1":
+                self.status("Check the coordinates and the site's location policy")
+            else:
+                self.status("Location sharing stopped" if value == "location-stop" else "Location shared with this page")
+        elif kind == "N":
             self.loading = True
             self.status("Opening " + (urlsplit(value).hostname or value))
             if self.target is None and text(1) == "1":
@@ -527,6 +532,7 @@ class Window(Gtk.Window):
         self.entry = Gtk.Entry(placeholder_text="Search or enter an address", hexpand=True)
         self.entry.set_max_length(8192)
         self.entry.connect("activate", self.open_address)
+        self.entry.connect("populate-popup", self.page_actions)
         self.entry.connect("button-press-event", self.click_address)
         self.entry.connect("focus-out-event", self.leave_entry)
         self.suggestions = Gtk.ListStore(str)
@@ -617,6 +623,42 @@ class Window(Gtk.Window):
     def selected(self, _, model, it):
         self.current.go(model[it][0])
         return True
+
+    def page_actions(self, _, menu):
+        tab = self.current
+        if not tab or tab.article or not tab.url.startswith("https://"):
+            return
+        item = Gtk.MenuItem(label="Location for This Page…")
+        item.connect("activate", lambda *_: self.share_location(tab))
+        menu.append(item)
+        item.show()
+
+    def share_location(self, tab):
+        if tab is not self.current or tab.loading or tab.article:
+            return
+        url = urlsplit(tab.url)
+        if url.scheme != "https" or not url.hostname:
+            return
+        host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+        site = "https://" + host + (f":{url.port}" if url.port not in (443, None) else "")
+        document = tab.document
+        dlg = Gtk.MessageDialog(transient_for=self, modal=True, text="Location for " + site)
+        dlg.format_secondary_text("Share only with this page until it closes or reloads. Enter latitude, longitude and an optional radius in metres (default 10000).")
+        field = Gtk.Entry(placeholder_text="51.5, -0.12, 5000")
+        dlg.get_content_area().add(field)
+        dlg.add_buttons("Stop Sharing", Gtk.ResponseType.REJECT, "Cancel", Gtk.ResponseType.CANCEL, "Share", Gtk.ResponseType.OK)
+        def respond(d, response):
+            text = field.get_text().strip()
+            d.destroy()
+            if tab is not self.current or tab.document != document or tab.loading:
+                return
+            if response == Gtk.ResponseType.REJECT:
+                tab.send("?", "location-stop", site, "")
+            elif response == Gtk.ResponseType.OK and text:
+                tab.send("?", "location-share", site, text)
+        dlg.connect("response", respond)
+        dlg.show_all()
+        field.grab_focus()
 
     def click_address(self, entry, event):
         if event.button == 1 and not entry.is_focus() and not event.state & Gdk.ModifierType.SHIFT_MASK:

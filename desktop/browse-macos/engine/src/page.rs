@@ -814,6 +814,10 @@ impl View {
                     self.p.fill(m.get(0), &Entry::Checked(true));
                     self.touched = true;
                 }
+                b'?' => {
+                    let shared = self.p.share_location(&m.text(1), &m.text(2));
+                    say(&Msg::new(b'E', 0).with(m.bytes(0)).num(u8::from(shared)));
+                }
                 b'e' => {
                     let (Ok(said) | Err(said)) = self.p.eval(&m.text(1));
                     say(&Msg::new(b'E', 0).with(m.bytes(0)).with(said));

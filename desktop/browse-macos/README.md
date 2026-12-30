@@ -12,3 +12,12 @@ To build and start it:
 
 It needs Apple's command line tools (`xcode-select --install`) and Rust
 (<https://rustup.rs>).
+
+## Location for this page
+
+On an HTTPS page, open the page's contextual menu and choose **Location
+for This Page…**. Enter latitude, longitude and an optional radius in
+metres, then try the site's location button. The default is 10 km. Sites
+receive the exact point entered, so choose an approximate point to share
+a general area. Use **Stop Sharing** in the same menu to withdraw access.
+The grant lives in that document and expires on reload.

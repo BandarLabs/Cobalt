@@ -59,3 +59,10 @@ xvfb-run -a ./smalt --private --screenshot /tmp/smalt.png https://example.org/
 ```
 
 The UI checks use xvfb and xauth, and the live case uses HTTPS. Xvfb can select Mesa software rendering even when the WebGL worker uses a physical GPU. For repeatable headless page benchmarks, follow [the Speedometer instructions](../../tools/browser-benchmark/speedometer/README.md). Compare builds made with the same profile, Rust version and hardware. Measure the window separately.
+
+## Location for this page
+
+Right-click the address bar on an HTTPS page and choose **Location for This
+Page…**. Enter latitude, longitude and an optional radius in metres. The
+default radius is 10 km. The site receives the exact point entered. The
+grant expires on reload. **Stop Sharing** withdraws access immediately.
