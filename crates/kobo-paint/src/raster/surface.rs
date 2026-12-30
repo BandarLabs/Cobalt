@@ -250,17 +250,24 @@ fn solid<const N: usize>(pixels: &mut [[u8; N]], color: [u8; N]) {
         pixels.as_flattened_mut().fill(color[0]);
         return;
     }
-    const BLOCK: usize = 32;
     if pixels.len() < BLOCK {
         pixels.fill(color);
         return;
     }
-    let block = [color; BLOCK];
+    repeat_block(pixels, &[color; BLOCK]);
+}
+
+const BLOCK: usize = 32;
+
+// Keep the pattern opaque to the copy loop. With ThinLTO, inlining this
+// turned each 96-byte RGB copy back into 96 individual byte stores on arm64.
+#[inline(never)]
+fn repeat_block<const N: usize>(pixels: &mut [[u8; N]], block: &[[u8; N]; BLOCK]) {
     let mut parts = pixels.chunks_exact_mut(BLOCK);
     for part in &mut parts {
-        part.copy_from_slice(&block);
+        part.copy_from_slice(block);
     }
-    parts.into_remainder().fill(color);
+    parts.into_remainder().fill(block[0]);
 }
 /// Paints one color as far as `amount` says. The processor takes many bytes at
 /// a time only where all of them are treated alike, whichever color of a pixel
@@ -398,7 +405,7 @@ mod tests {
     #[test]
     fn solid_spans_match_single_pixels_including_the_tail() {
         for color in [[33, 45, 67], [55; 3], [0; 3]] {
-            for n in [0, 1, 31, 32, 33, 63, 64, 65, 255, 8960] {
+            for n in (0..=3 * BLOCK).chain([255, 8960]) {
                 let mut pixels = vec![[255; 3]; n + 2];
                 solid(&mut pixels[1..=n], color);
                 assert_eq!(pixels[0], [255; 3]);
