@@ -3436,6 +3436,7 @@ pub trait KoboApp {
     /// The wire format for this session. An app that must also run on
     /// older readers can choose an earlier protocol if it uses only
     /// commands and screen features available at that version.
+    #[must_use]
     fn protocol_version() -> u8
     where
         Self: Sized,
