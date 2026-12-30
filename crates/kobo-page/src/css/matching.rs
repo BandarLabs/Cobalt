@@ -1935,10 +1935,18 @@ impl<'a> Catch<'a> {
                     old,
                     new,
                 } => match name {
-                    // No attribute is another one, but the element is on its
-                    // way somewhere, see `looks_otherwise`.
                     local_name!("style") if old.is_none() && new.is_none() => {
-                        self.moved.push(target);
+                        // A view transition adds or removes pseudo-elements on
+                        // its document root. A select can switch between list
+                        // and menu rules. Neither can reuse the old matches.
+                        let dom = &self.page().dom;
+                        if dom.document_element(dom.node(target).doc) == Some(target)
+                            || dom.is_html(target, &local_name!("select"))
+                        {
+                            self.suspect(target);
+                        } else {
+                            self.moved.push(target);
+                        }
                     }
                     _ => attrs.push((target, name, old, new)),
                 },

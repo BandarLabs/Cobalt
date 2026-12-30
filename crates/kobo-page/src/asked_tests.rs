@@ -79,10 +79,11 @@ fn the_pictures_of_two_views_have_styles_and_move_until_they_are_done() {
          say(all.filter(a => a.effect.pseudoElement == '::view-transition-group(it)').length); \
          say(on('-group(it)').animationName); say(on('-old(it)').animationDuration); \
          say(on('-image-pair(it)').color.replaceAll(' ', '')); say(on('-new(it)').mixBlendMode); \
-         await t.finished; say(document.getAnimations().length);";
+         await t.finished; say(document.getAnimations().length); \
+         say(on('-group(it)').animationName); say(on('-old(it)').position);";
     assert_eq!(
         told(script),
-        "absolute 5 1 -ua-view-transition-group-anim-it 0.04s rgb(255,0,0) plus-lighter 0"
+        "absolute 5 1 -ua-view-transition-group-anim-it 0.04s rgb(255,0,0) plus-lighter 0 none static"
     );
 }
 
