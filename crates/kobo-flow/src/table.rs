@@ -126,6 +126,11 @@ impl Flow {
     fn is_white(&self, id: Id) -> bool {
         matches!(self.node(id).kind, Kind::Text(_)) && self.is_blank(id)
     }
+    /// Whether anything stands in a cell that is not placed on its own.
+    fn has_contents(&self, id: Id) -> bool {
+        let n = self.node(id);
+        (n.kids.iter()).any(|&k| !self.node(k).look.is_out() && !self.is_white(k))
+    }
     /// A box is no longer laid out, so it is not where it was.
     fn leave_out(&mut self, id: Id) {
         self.node_mut(id).place = Place::default();
@@ -613,12 +618,24 @@ impl Flow {
         let [mut least, mut most] = widths(&all);
         // Nothing is wide enough where some columns are to be all of the table
         // and there are others. One in a cell of another table does not make
-        // that one so wide.
+        // that one so wide, nor an item of a flexible box or a grid that is as
+        // wide as what is in it.
         let shares: f32 = all.iter().filter_map(|c| c.share).sum();
         let has_others = || all.iter().any(|c| c.share.is_none() && c.most > 0.0);
         if shares >= 1.0 && has_others() {
             let is_cell = |i: Id| self.node(i).look.display == Display::Cell;
-            if !self.above(id).any(is_cell) {
+            let shares_room = |i: Id| {
+                let d = self.node(i).look.display;
+                d.is_flex() || d.is_grid()
+            };
+            // Up to one that names a size itself.
+            let mut is_open = true;
+            let is_item = self.above(id).any(|i| {
+                let found = is_open && shares_room(i);
+                is_open &= self.node(i).look.size[a].is_auto();
+                found
+            });
+            if !is_item && !self.above(id).any(is_cell) {
                 most = crate::FAR;
             }
         }
@@ -774,9 +791,11 @@ impl Flow {
                 self.node(c.id).look.vertical_align,
                 VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
             );
-            // One without a line has nothing that could stand beside others.
-            let up = self.lines_from(c.id, &got, mode)[0];
-            if let Some(up) = up.filter(|_| by_base && c.rows == 1) {
+            let goes_along = self.node(c.id).look.mode.vertical == mode.vertical;
+            if by_base && c.rows == 1 && goes_along && self.has_contents(c.id) {
+                // One without a line stands on its contents.
+                let up = self.lines_from(c.id, &got, mode)[0];
+                let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
                 bases[c.row] = bases[c.row].max(up);
                 below[c.row] = below[c.row].max(tall - up);
             }
@@ -854,7 +873,7 @@ impl Flow {
             mode.of(one(a, at[0], width), one(b, at[1], height))
         };
         let carried = self.moved_rows(&g, mode, width, ask.whole[b], &look);
-        for ((c, (got, _)), &across) in g.cells.iter().zip(&gots).zip(&across) {
+        for ((c, (got, tall)), &across) in g.cells.iter().zip(&gots).zip(&across) {
             let w = span(c);
             let h = (tops[c.row + c.rows] - tops[c.row] - line_space).max(0.0);
             let is_away = (c.row..c.row + c.rows).all(|r| is_away(1, r))
@@ -876,11 +895,12 @@ impl Flow {
                 VerticalAlign::Top => 0.0,
                 VerticalAlign::Middle => free / 2.0,
                 VerticalAlign::Bottom => free,
-                _ if c.rows > 1 => 0.0,
-                _ => match self.lines_from(c.id, got, mode)[0] {
-                    Some(up) => (bases[c.row] - up).clamp(0.0, free.max(0.0)),
-                    None => 0.0,
-                },
+                _ if c.rows > 1 || !self.has_contents(c.id) => 0.0,
+                _ => {
+                    let up = self.lines_from(c.id, got, mode)[0];
+                    let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
+                    (bases[c.row] - up).clamp(0.0, free.max(0.0))
+                }
             };
             self.stretch_cell(c.id, *got, mode, [w, h], width, (lift, across));
             let whole = self.len(self.node(g.rows[c.row]).look.size[b], None);
