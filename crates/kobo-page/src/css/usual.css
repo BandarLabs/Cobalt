@@ -51,7 +51,7 @@ mark { background-color: yellow; color: black; }
 :focus-visible { outline: auto 1px; }
 q::before { content: open-quote; }
 q::after { content: close-quote; }
-hr { border: 1px inset gray; margin: 0.5em auto; overflow: hidden; color: gray; }
+hr { border: 1px inset; margin: 0.5em auto; overflow: hidden; color: gray; }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: initial; }
 caption { display: table-caption; text-align: center; }
 colgroup { display: table-column-group; }

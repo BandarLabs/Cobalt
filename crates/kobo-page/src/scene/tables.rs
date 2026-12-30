@@ -429,6 +429,17 @@ impl Painter<'_, '_> {
             };
             wish(all, s);
         }
+        // No line of a row or a column goes through a cell that spans several.
+        for (_, r) in &cells {
+            let (x0, x1) = (nth(&xs, r.at[0]), nth(&xs, r.at[0] + r.size[0]));
+            let (y0, y1) = (nth(&ys, r.at[1]), nth(&ys, r.at[1] + r.size[1]));
+            for y in y0..y1 {
+                (x0 + 1..x1).for_each(|x| down[y * w + x] = NONE);
+            }
+            for y in y0 + 1..y1 {
+                (x0..x1).for_each(|x| along[y * w + x] = NONE);
+            }
+        }
         // Where edges cross, the stronger one goes through.
         let mut out: Vec<(Edge, Item)> = Vec::new();
         let mut put = |rect: Rect, e: &Edge, upright: bool| {
