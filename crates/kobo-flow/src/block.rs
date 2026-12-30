@@ -215,6 +215,19 @@ impl Run<'_> {
     }
 }
 
+/// What is still to be looked at for the blocks that a box along lines begins
+/// with.
+struct First {
+    work: Vec<Id>,
+    /// Whether one of those along lines takes room at its end.
+    closes: bool,
+}
+enum Next {
+    Block(Id),
+    Line,
+    Nothing,
+}
+
 /// Whether a block takes no room at all across lines.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub(crate) enum Hollow {
@@ -468,31 +481,41 @@ impl Flow {
                     flow.floats_along(k, near, at.line, around);
                     continue;
                 }
-                // The first block may stand in boxes along lines.
-                let Some(k) = flow.first_block(k) else { break };
-                let clear = flow.node(k).look.clear;
-                if clear.meets(near.sides) || flow.is_sent_down(k, near, at.line, around) {
-                    return true;
-                }
-                let before = *strut;
-                let ended = flow.leading(k, at, strut, near, sheds);
-                if clear.is_any() {
-                    let below = at.floats.below(clear);
-                    if below.is_some_and(|b| b > at.top + strut.sum()) {
-                        *strut = before;
+                // The first blocks may stand in boxes along lines.
+                let mut first = First {
+                    work: vec![k],
+                    closes: false,
+                };
+                loop {
+                    let k = match flow.first_block(&mut first) {
+                        Next::Block(k) => k,
+                        Next::Line => return false,
+                        Next::Nothing => break,
+                    };
+                    let clear = flow.node(k).look.clear;
+                    if clear.meets(near.sides) || flow.is_sent_down(k, near, at.line, around) {
                         return true;
                     }
-                }
-                if ended {
-                    return true;
-                }
-                if !flow.is_hollow(k, around, at.line) {
-                    break;
-                }
-                let e = flow.edges(k, Some(at.line));
-                let soft = flow.node(k).look.soft[1];
-                if !(sheds && soft) {
-                    strut.add(around.sides(e.margin).after, soft);
+                    let before = *strut;
+                    let ended = flow.leading(k, at, strut, near, sheds);
+                    if clear.is_any() {
+                        let below = at.floats.below(clear);
+                        if below.is_some_and(|b| b > at.top + strut.sum()) {
+                            *strut = before;
+                            return true;
+                        }
+                    }
+                    if ended {
+                        return true;
+                    }
+                    if !flow.is_hollow(k, around, at.line) {
+                        return false;
+                    }
+                    let e = flow.edges(k, Some(at.line));
+                    let soft = flow.node(k).look.soft[1];
+                    if !(sheds && soft) {
+                        strut.add(around.sides(e.margin).after, soft);
+                    }
                 }
             }
             false
@@ -510,34 +533,39 @@ impl Flow {
             }
         }
     }
-    /// The block that something begins with, unless there is a line before it.
-    fn first_block(&self, id: Id) -> Option<Id> {
-        let mut work = vec![id];
-        while let Some(i) = work.pop() {
+    /// The next of the blocks that something begins with, unless there is a line
+    /// before it.
+    fn first_block(&self, first: &mut First) -> Next {
+        while let Some(i) = first.work.pop() {
             let look = &self.node(i).look;
             if look.is_out() || look.floats() {
                 continue;
             }
             if !self.is_inline(i) {
-                return Some(i);
+                return Next::Block(i);
             }
             if !matches!(self.node(i).kind, Kind::Box) || look.display != Display::Inline {
                 match self.is_blank(i) {
                     true => continue,
-                    false => return None,
+                    false => return Next::Line,
                 }
             }
             // Whether there is anything in it comes out on the way. To ask at
             // each of many boxes in each other would take long.
             let e = self.edges(i, None);
             let s = look.mode.sides(e.margin);
-            let start = look.mode.sides(e.inner()).start;
-            if start != 0.0 || s.start != 0.0 {
-                return None;
+            let inner = look.mode.sides(e.inner());
+            if inner.start != 0.0 || s.start != 0.0 {
+                return Next::Line;
             }
-            work.extend(self.node(i).kids.iter().rev());
+            first.closes |= inner.end != 0.0 || s.end != 0.0;
+            first.work.extend(self.node(i).kids.iter().rev());
         }
-        None
+        // An edge where one of them ends makes a line too.
+        match first.closes {
+            true => Next::Line,
+            false => Next::Nothing,
+        }
     }
 
     /// Puts boxes into the one around them, one after the other.
