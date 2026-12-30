@@ -136,6 +136,61 @@ fn a_frame_from_elsewhere_is_fetched_once_the_page_has_loaded_if_it_is_to_be_see
 }
 
 #[test]
+fn a_collapsed_frame_from_elsewhere_loads_once_when_it_gets_room() {
+    for (attr, expand) in [
+        ("hidden", "f.removeAttribute('hidden')"),
+        ("width=1", "f.setAttribute('width','300')"),
+        ("style='height:0;border:0'", "f.style.height='100px'"),
+    ] {
+        let body = format!(
+            "<script>var heard = []; onmessage = e => heard.push(e.data)</script>
+            <iframe id=f src=https://chart.example/ {attr}></iframe>"
+        );
+        let (mut p, asked) = seen(&body);
+        assert!(asked.is_empty(), "{attr}: {asked:?}");
+        ask(&mut p, expand);
+        settle(&mut p);
+        assert_eq!(
+            ask(&mut p, "heard.join()"),
+            "https://chart.example",
+            "{attr}"
+        );
+        ask(&mut p, "f.style.height='180px'");
+        settle(&mut p);
+        assert_eq!(
+            ask(&mut p, "heard.join()"),
+            "https://chart.example",
+            "{attr}"
+        );
+        assert_eq!(ask(&mut p, "String(f.contentDocument)"), "null");
+    }
+}
+
+#[test]
+fn another_source_supersedes_the_page_of_a_collapsed_frame() {
+    let (mut p, asked) = seen(
+        "<script>var heard = []; onmessage = e => heard.push(e.data)</script>
+        <iframe id=f hidden src=https://old.example/></iframe>",
+    );
+    assert!(asked.is_empty());
+    ask(
+        &mut p,
+        "f.src='https://new.example/'; f.removeAttribute('hidden')",
+    );
+    settle(&mut p);
+    assert_eq!(ask(&mut p, "heard.join()"), "https://new.example");
+}
+
+#[test]
+fn visible_frames_get_first_use_of_the_limited_foreign_frame_budget() {
+    let hidden = "<div style='display:none'><iframe src=https://ask.example/></div>".repeat(6);
+    let body = format!("{hidden}<iframe src=https://chart.example/></iframe>");
+    let (_, asked) = seen(&body);
+    assert_eq!(asked.len(), 6);
+    assert_eq!(asked[0], "https://chart.example/");
+}
+
+#[test]
 fn a_frame_from_elsewhere_that_lies_far_down_waits_and_there_are_only_a_few() {
     let far = "<div style='height:90000px'></div><iframe src=https://far.example/></iframe>";
     assert!(seen(far).1.is_empty());
