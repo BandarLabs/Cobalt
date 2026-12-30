@@ -1,7 +1,7 @@
 //! What stands in a box that is not made of the page's own text: pictures,
 //! frames and controls, and how large they are by themselves.
 
-use super::look::Dress;
+use super::look::{Dress, Shows};
 use super::looked_at;
 use crate::css::{cascade, compute, props};
 use crate::forms::{self, Type};
@@ -123,7 +123,12 @@ fn with_level_lines(
     if e.name.ns != ns!(html) {
         return kids;
     }
-    if let Some(kind) = super::shown::kind_of(vm, n, &d.content, wait) {
+    // One without a box has no place for a picture instead of what is in it.
+    let shown = match d.shows {
+        Shows::Contents => None,
+        _ => super::shown::kind_of(vm, n, &d.content, wait),
+    };
+    if let Some(kind) = shown {
         return (enlarged(vm, n, kind), Inside::Nothing);
     }
     let p = page(vm);

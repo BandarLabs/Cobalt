@@ -1576,6 +1576,9 @@ fn make(
             d.level = d.level.or(Some(0));
         }
     }
+    if s.display.is_table_part() && s.display != Display::Caption {
+        s.ratio = None;
+    }
     // Neither a run of text nor most parts of a table or of ruby can be kept
     // apart from what is around them.
     let can_part = match s.display {
@@ -1700,7 +1703,14 @@ fn make(
         }
         Trade::Legend => s.title = true,
         Trade::Fieldset => s.framed = true,
-        Trade::Field => s.stands = Stands::Middle,
+        Trade::Field => {
+            s.stands = Stands::Middle;
+            // What is typed in one line is cut off whatever its style says, and
+            // never makes the field a box that scrolls.
+            if page(c.vm).dom.is_html(k.0, &local_name!("input")) {
+                s.overflow = [Overflow::Visible; 2];
+            }
+        }
         Trade::File => s.stands = Stands::Top,
         Trade::List => s.stands = Stands::Above(4.0),
         Trade::Tick | Trade::Slider => s.stands = Stands::Border,
