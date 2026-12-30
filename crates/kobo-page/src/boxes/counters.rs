@@ -258,6 +258,7 @@ impl Work<'_> {
             // Those of items that are gone are not kept.
             if let Some(all) = &mut d.numbers {
                 all.clear();
+                d.made_numbers.clear();
             }
         }
         let (mut c, mut work) = match had {
@@ -474,6 +475,12 @@ impl Work<'_> {
         let n = at.0;
         let k = (n, which);
         self.step(c, k, depth);
+        if let (Some(i), Some(d)) = (c.values(ITEMS).last().map(|v| v.value), self.doc_of(n)) {
+            let is_item = |d: &Rc<Dress>| d.item && lists::has_numbers(&d.list.kind);
+            if d.numbers.is_some() && d.made.get(&id).is_some_and(is_item) {
+                d.made_numbers.insert(id, i);
+            }
+        }
         let Some(dress) = all.get(&at) else {
             return;
         };

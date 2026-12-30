@@ -358,7 +358,8 @@ impl<'a> Shown<'a> {
             _ => return None,
         };
         let look = self.d.flow.look(id);
-        if !dress.item || boxes::lists::is_inside(dress) {
+        // One with a title is a frame, whatever else it is called.
+        if !dress.item || look.framed || boxes::lists::is_inside(dress) {
             return None;
         }
         let (text, kind) = match own.map(|s| &s.says) {
@@ -367,7 +368,10 @@ impl<'a> Shown<'a> {
             _ => {
                 let kind = dress.list.kind.clone();
                 // One without a sign is only an item because of its picture.
-                let odd = self.d.numbers.as_ref().and_then(|all| all.get(&n));
+                let odd = match self.source(id)? {
+                    Source::Element(_) => self.d.numbers.as_ref().and_then(|all| all.get(&n)),
+                    _ => self.d.made_numbers.get(&id),
+                };
                 let text = match odd {
                     Some(i) if boxes::lists::has_numbers(&kind) => {
                         Some(boxes::lists::numbered(vm, n, &kind, *i))
@@ -392,9 +396,10 @@ impl<'a> Shown<'a> {
                 false => across + place.border[0] + place.padding[0] + m.ascent,
             }
         });
+        let aside = self.d.flow.aside(id);
         let along = match reversed {
-            true => along + long,
-            false => along,
+            true => along + long - aside,
+            false => along + aside,
         };
         Some(Mark {
             kind,

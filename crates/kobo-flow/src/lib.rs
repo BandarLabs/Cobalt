@@ -293,6 +293,8 @@ struct Rare {
     /// Whether no cell in the first row of a table has a line, and none in its
     /// last.
     lineless: [bool; 2],
+    /// How far floats push in the first line of an item of a list.
+    aside: f32,
     /// What stands at the end of its last line, where more is not shown.
     end_mark: Option<clamp::Mark>,
 }
@@ -1337,6 +1339,11 @@ impl Flow {
     }
     pub fn place(&self, id: Id) -> &Place {
         &self.node(id).place
+    }
+    /// How far floats push in the first line of an item of a list, and its mark
+    /// with that.
+    pub fn aside(&self, id: Id) -> f32 {
+        self.node(id).rare.as_ref().map_or(0.0, |r| r.aside)
     }
     /// Where the first corner of a box is on the page.
     pub fn origin(&self, id: Id) -> [f32; 2] {

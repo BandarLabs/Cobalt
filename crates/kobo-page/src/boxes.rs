@@ -76,6 +76,8 @@ pub struct Doc {
     /// The numbers of the items, once a page counts them in another way than
     /// one after the other.
     pub numbers: Option<QuickMap<NodeId, i32>>,
+    /// The same for the boxes in `made` that are items.
+    pub made_numbers: QuickMap<Id, i32>,
     /// The styles of the boxes made before and after what is in an element.
     pub(crate) made: QuickMap<Id, Rc<Dress>>,
     /// Boxes that stand in a drawing, and the way from the corner of each to
@@ -448,6 +450,7 @@ impl Doc {
             initials: QuickMap::default(),
             signs: QuickMap::default(),
             numbers: None,
+            made_numbers: QuickMap::default(),
             made: HashMap::default(),
             foreign: HashMap::default(),
         }
