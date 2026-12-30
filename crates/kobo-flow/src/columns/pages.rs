@@ -85,6 +85,8 @@ pub(crate) struct Spot {
     aside: bool,
     /// The number of the place before the box.
     own: u32,
+    /// The last column with something in it that was there before the box.
+    most: usize,
     /// The first of what is on these lines, and how many there are.
     paragraph: Id,
     line: u32,
@@ -343,6 +345,7 @@ impl Pages {
             self.note(id, 0, appeal, to);
         }
         (self.spot.own, self.spot.box_at) = (self.seq, to);
+        self.spot.most = self.most;
         to
     }
     /// Where a line stands that is so high, and would do so at this height.
@@ -948,7 +951,10 @@ impl Flow {
             return size;
         }
         let mut goes = self.goes(id, mode);
-        let unbroken = self.node(id).look.unbroken;
+        let look = &self.node(id).look;
+        let unbroken = look.unbroken;
+        // Nobody sees what is in it further down than where it ends.
+        let clips = look.overflow[mode.block()] == Overflow::Clip;
         let is_own = goes == Goes::Own;
         let is_bare = is_own && self.is_bare(id);
         let has_breaks = is_own && self.has_breaks_within(id);
@@ -1028,7 +1034,10 @@ impl Flow {
             true => p.moved.remove(&id),
             false => p.moved.insert(id, start),
         };
-        p.most = p.most.max(page);
+        p.most = match clips {
+            true => s.most.max(page),
+            false => p.most.max(page),
+        };
         let s = &mut p.spot;
         (s.page, s.first, s.after) = (page, false, after);
         (s.fresh, s.slid) = (false, false);
@@ -1160,7 +1169,11 @@ impl Flow {
             let high = got.size[b];
             let crosses = page < outer.last && top + high > end + SLACK;
             let may_go = page < outer.last && deep && turn < 100;
-            if may_go && (is_early || (crosses && (goes != Goes::Parts || look.unbroken))) {
+            // One that comes to its end in a column has room for its margin too.
+            let bottom = top + high;
+            let hangs = !crosses && m.after > 0.0 && bottom + m.after > end + SLACK;
+            let is_whole = goes != Goes::Parts || look.unbroken;
+            if may_go && (is_early || hangs || (crosses && is_whole)) {
                 p.wanted = None;
                 p.found.truncate(found);
                 p.tall.truncate(tall);
