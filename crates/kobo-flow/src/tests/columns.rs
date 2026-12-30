@@ -1079,6 +1079,68 @@ fn a_gap_that_a_column_ends_in_is_in_neither_piece_of_a_grid() {
 }
 
 #[test]
+fn suppressing_a_subgrid_gap_does_not_shorten_the_parent_tracks() {
+    use crate::style::{List, Most, Spot, Template, Track, Tracks};
+    let (mut f, root) = columns(2, Len::Px(80.), true);
+    let track = Track {
+        least: Len::Auto,
+        most: Most::Part(1.),
+    };
+    let rows = Template {
+        before: List {
+            tracks: vec![track; 5],
+            names: vec![Vec::new(); 6],
+        },
+        ..Template::default()
+    };
+    let grid = add(
+        &mut f,
+        root,
+        Style {
+            display: Display::Grid,
+            has_lines: true,
+            size: [Len::Auto, Len::Px(140.)],
+            gap: [Len::Px(10.); 2],
+            tracks: Some(Rc::new(Tracks {
+                rows,
+                ..Tracks::default()
+            })),
+            ..Style::default()
+        },
+    );
+    let subgrid = add(
+        &mut f,
+        grid,
+        Style {
+            display: Display::Grid,
+            has_lines: true,
+            gap: [Len::Auto; 2],
+            tracks: Some(Rc::new(Tracks {
+                row: [Spot::Line(2), Spot::Line(5)],
+                rows: Template {
+                    follows: true,
+                    ..Template::default()
+                },
+                ..Tracks::default()
+            })),
+            ..Style::default()
+        },
+    );
+    f.lay_out();
+    // The subgrid's third row starts at the top of the new column.
+    // The parent's next gutter stays at 110..120 in the unsliced grid.
+    assert_eq!(f.column_pieces(subgrid), [[0., 0., 50.], [100., -30., 20.]]);
+    let pieces = f.gaps_in_pieces(grid);
+    let rows: Vec<f32> = pieces[1]
+        .0
+        .iter()
+        .filter(|g| g.is_row)
+        .map(|g| g.middle)
+        .collect();
+    assert_eq!(rows, [115.]);
+}
+
+#[test]
 fn a_box_as_narrow_as_its_columns_has_room_for_all_and_for_what_goes_over_them() {
     for (wide, over, expected) in [
         (Len::MinContent, 50.0, 210.0),

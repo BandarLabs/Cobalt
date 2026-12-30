@@ -1788,13 +1788,25 @@ impl<'f> Strip<'f> {
                 };
                 end = end.min(stop.max(put.end));
             }
+            // A subgrid can lose a gutter at a column break while it still
+            // spans that gutter in the parent. Keep its original contribution
+            // to the parent tracks. Stretching its own box back to the track
+            // edge would put the discarded gutter below its last row.
+            let original = to + (b - a);
+            let lost_gap = s.to > s.from + 1
+                && put.end < original - NEAR
+                && self.columns.index(to) != self.columns.index(original - NEAR)
+                && flow.follows_around(s.id)[1];
+            if lost_gap {
+                end += original - put.end;
+            }
             open.push(Open {
                 cut: mark.cuts,
                 until: s.to,
                 natural: b + margin.after,
                 end,
                 after: margin.after,
-                stretches: s.stretches,
+                stretches: s.stretches && !lost_gap,
             });
         }
         let floor = start + size;

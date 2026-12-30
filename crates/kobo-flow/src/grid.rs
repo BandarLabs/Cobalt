@@ -322,7 +322,7 @@ impl Flow {
     }
     /// The same as `follows`, but for the columns and the rows of the grid that
     /// a box is in.
-    fn follows_around(&self, id: Id) -> [bool; 2] {
+    pub(crate) fn follows_around(&self, id: Id) -> [bool; 2] {
         let own = self.follows(id);
         let n = self.node(id);
         match self.nodes.get(n.parent as usize) {
