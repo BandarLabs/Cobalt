@@ -1099,3 +1099,24 @@ fn what_is_soft_looks_the_same_painted_at_once_and_row_by_row() {
         }
     }
 }
+/// A page may have any number of layers with a word in each that is so soft
+/// that nothing is left of it. To lay each of them over the whole screen took
+/// longer than all else.
+#[test]
+fn layers_too_soft_to_be_seen_are_no_work() {
+    let soft = |sigma: f32, w: f32| {
+        let l = Layer {
+            blur: sigma,
+            ..Layer::default()
+        };
+        let items = layer(l, vec![box_of(at(100.0, 100.0, w, 3.0), BLACK)]);
+        let all = (0..200).flat_map(|_| items.clone()).collect();
+        both_ways(300, 300, all)[0].clone()
+    };
+    let (screen, over) = soft(500.0, 2.0);
+    assert!(screen.iter().all(|v| *v == 255));
+    assert!(over < 500.0, "{over}");
+    // This much of it is seen.
+    let (screen, _) = soft(20.0, 60.0);
+    assert!(screen[101 * 300 + 130] < 200);
+}
