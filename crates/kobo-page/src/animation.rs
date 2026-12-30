@@ -1917,9 +1917,8 @@ fn commit(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (Some(o), Some((k, names))) = (c.this.as_object(), about(vm, c.this)) else {
         return Ok(Value::UNDEFINED);
     };
-    if eased(vm, o).is_none() {
-        return Ok(Value::UNDEFINED);
-    }
+    // One that is over and does not stay leaves what is under it, which is
+    // written down all the same.
     let mut all = Vec::with_capacity(names.len());
     for p in names {
         let v = moving::up_to(vm, k, &p, o, rank);

@@ -922,14 +922,14 @@ pub(super) fn change(vm: &mut Vm, t: &Thing, f: impl FnOnce(&mut Block) -> bool)
     crate::changes::settle(vm)
 }
 /// Has the `style` attribute of an element say these values. It is written once
-/// for all of them, and not at all if it says so already.
+/// for all of them.
 pub fn say(vm: &mut Vm, n: NodeId, all: &[(Name, Rc<str>)]) -> Res<()> {
     change(vm, &Thing::Inline(n), |b| {
-        let mut is_new = false;
         for (name, v) in all {
-            is_new |= b.set(&name.text(), v, false);
+            b.set(&name.text(), v, false);
         }
-        is_new
+        // The attribute is written even if it says the same as before.
+        !all.is_empty()
     })
 }
 /// The names in a block, as its numbered properties give them.
