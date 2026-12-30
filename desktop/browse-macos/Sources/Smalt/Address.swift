@@ -79,13 +79,22 @@ final class AddressField: NSTextField, NSTableViewDataSource, NSTableViewDelegat
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override func mouseDown(with event: NSEvent) {
+        // Let the editor handle subsequent clicks, including caret placement.
+        if currentEditor() == nil, event.clickCount == 1,
+           !event.modifierFlags.contains(.shift), window?.makeFirstResponder(self) == true {
+            currentEditor()?.selectAll(nil)
+            return
+        }
+        super.mouseDown(with: event)
+    }
     override func becomeFirstResponder() -> Bool {
         let done = super.becomeFirstResponder()
         (superview as? AddressBox)?.isFocused = done
         typed = ""
         Library.prepare()
         // All of it is chosen, so that typing begins anew.
-        DispatchQueue.main.async { [weak self] in self?.currentEditor()?.selectAll(nil) }
+        if done { currentEditor()?.selectAll(nil) }
         return done
     }
     func controlTextDidChange(_: Notification) {
@@ -211,5 +220,8 @@ final class AddressBox: NSView {
         layer?.borderWidth = isFocused ? 2 : 0
         layer?.borderColor = NSColor.keyboardFocusIndicatorColor.cgColor
     }
-    override func mouseDown(with _: NSEvent) { window?.makeFirstResponder(subviews.first) }
+    override func mouseDown(with _: NSEvent) {
+        guard let field = subviews.first as? NSTextField else { return }
+        if window?.makeFirstResponder(field) == true { field.currentEditor()?.selectAll(nil) }
+    }
 }

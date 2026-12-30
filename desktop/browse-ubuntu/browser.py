@@ -527,6 +527,7 @@ class Window(Gtk.Window):
         self.entry = Gtk.Entry(placeholder_text="Search or enter an address", hexpand=True)
         self.entry.set_max_length(8192)
         self.entry.connect("activate", self.open_address)
+        self.entry.connect("button-press-event", self.click_address)
         self.entry.connect("focus-out-event", self.leave_entry)
         self.suggestions = Gtk.ListStore(str)
         completion = Gtk.EntryCompletion(text_column=0, minimum_key_length=2)
@@ -616,6 +617,12 @@ class Window(Gtk.Window):
     def selected(self, _, model, it):
         self.current.go(model[it][0])
         return True
+
+    def click_address(self, entry, event):
+        if event.button == 1 and not entry.is_focus() and not event.state & Gdk.ModifierType.SHIFT_MASK:
+            self.location()
+            return True
+        return False
 
     def location(self):
         self.update_suggestions()

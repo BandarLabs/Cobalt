@@ -311,7 +311,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     @objc func stopLoading(_: Any?) { engine.send(Msg("X", tab)) }
     @objc private func reloaded() { isLoading ? stopLoading(nil) : reloadPage(nil) }
     @objc private func stepped() { step(steps.selectedSegment == 0 ? -1 : 1) }
-    @objc func openLocation(_: Any?) { window?.makeFirstResponder(field) }
+    @objc func openLocation(_: Any?) {
+        if window?.makeFirstResponder(field) == true { field.currentEditor()?.selectAll(nil) }
+    }
     @objc override func newWindowForTab(_: Any?) { BrowserWindow.show(nil, beside: window, private: engine.isPrivate) }
     @objc func duplicateTab(_: Any?) { if let url = trail.here?.url { BrowserWindow.show(url, beside: window, private: engine.isPrivate) } }
     @objc func zoomIn(_: Any?) { zoom(min(page.zoom * 1.1, 4)) }

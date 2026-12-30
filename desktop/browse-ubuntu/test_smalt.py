@@ -77,6 +77,17 @@ class LiveTest(unittest.TestCase):
             return result.pop("value")
 
         self.assertEqual(script("document.title"), "Example Domain")
+        tab.view.grab_focus()
+        event = Gdk.EventButton()
+        event.button, event.state = 1, Gdk.ModifierType(0)
+        self.assertTrue(w.click_address(w.entry, event))
+        self.assertEqual(w.entry.get_selection_bounds(), (0, len(tab.url)))
+        w.entry.emit("backspace")
+        self.assertEqual(w.entry.get_text(), "")
+        w.entry.insert_text("example.com", 0)
+        self.assertEqual(w.entry.get_text(), "example.com")
+        self.assertFalse(w.click_address(w.entry, event))
+        tab.view.grab_focus()
         script("""document.head.innerHTML='<style>body{margin:0;height:3000px}button,input{display:block;width:200px;height:70px}</style>';
             document.body.innerHTML='<button>Click</button><input>';
             document.querySelector('button').onclick=()=>document.title='Clicked'""")
@@ -94,6 +105,24 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(script("scrollY"), "600")
         tab.wheel(300, 300, 0, -600)
         self.assertEqual(script("scrollY"), "0")
+        # The root controls viewport scrolling even with a clipped body
+        # and a fixed overlay covering more than a quarter of the screen.
+        script("""document.documentElement.style.overflow='auto';
+            document.body.style.overflow='hidden';
+            document.body.insertAdjacentHTML('beforeend',
+              '<div style="position:fixed;inset:0 0 60%;background:gray"></div>')""")
+        wait(lambda: script("getComputedStyle(document.body).overflowY") == "hidden")
+        script("document.documentElement.style.overflow='hidden'")
+        wait(lambda: tab.frame.locked)
+        tab.wheel(300, 500, 0, 400)
+        self.assertEqual(script("scrollY"), "0")
+        script("document.documentElement.style.overflow='auto'")
+        wait(lambda: not tab.frame.locked)
+        tab.wheel(300, 500, 0, 400)
+        self.assertEqual(script("scrollY"), "400")
+        tab.wheel(300, 500, 0, -400)
+        self.assertEqual(script("scrollY"), "0")
+        script("document.body.lastElementChild.remove()")
         w.find.set_text("Click")
         w.look(0)
         wait(lambda: "of 1" in w.count.get_text())
