@@ -120,7 +120,11 @@ impl Boxes {
             return vec![rect(start + x - shift, y, w)];
         }
         let [aside, up] = self.scrolled_by(n);
-        let along = if look.space.wrap { room[0] } else { f32::INFINITY };
+        let along = if look.space.wrap {
+            room[0]
+        } else {
+            f32::INFINITY
+        };
         let mut lines = crate::boxes::typed::wrapped(fonts, font, &text, along);
         if lines.is_empty() {
             lines.push((0, 0));

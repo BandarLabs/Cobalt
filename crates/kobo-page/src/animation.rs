@@ -1450,11 +1450,13 @@ fn changed(vm: &mut Vm) {
 fn show(vm: &mut Vm) {
     let mut now: HashMap<NodeId, Vec<Decl>> = HashMap::new();
     let mut held = Vec::new();
+    let mut is_held = false;
     for o in page(vm).part::<Running>().all.clone() {
         // What goes by scrolling is seen where it is: see [`crate::driven`].
         let by_scrolling = playing::is_scrolled(vm, o.into());
         let state = playing::state(vm, o.into());
         let time = playing::current(vm, o.into());
+        is_held |= stands_still(vm, o, state) && !by_scrolling;
         let Some(a) = vm.host_data::<Animation>(o.into()) else {
             continue;
         };
@@ -1512,6 +1514,8 @@ fn show(vm: &mut Vm) {
         own.extend(block.list.iter().filter(|d| !is_own(d)).cloned());
     }
     page(vm).part::<Running>().held = held;
+    let by_style = page(vm).part::<Running>().by_style;
+    crate::driven::held(page(vm), is_held, by_style);
     let old = &page(vm).part::<Running>().shown;
     let is_same = |n: &NodeId, l: &Vec<Decl>| old.get(n).is_some_and(|b| b.borrow().list == *l);
     let mut stirred: Vec<NodeId> = old
@@ -1580,6 +1584,7 @@ fn all_of(vm: &mut Vm, c: &Call) -> Res<Value> {
         || is_element && crate::css::cascade::hangs_on_a_frame(vm, n)
     {
         crate::boxes::steps::wait_for(vm, crate::boxes::steps::What::Boxes)?;
+        crate::layout::refresh_for_script(vm);
     }
     let doc = page(vm).dom.node(n).doc;
     if crate::frame::frame_of(page(vm), doc).is_some() {
@@ -1792,6 +1797,22 @@ pub fn goes_by_clock(vm: &mut Vm, o: Obj) {
 pub fn driven(vm: &mut Vm) -> Vec<Obj> {
     let all = page(vm).part::<Running>().all.clone();
     let is_one = |o: &Obj| playing::is_scrolled(vm, (*o).into());
+    all.into_iter().filter(is_one).collect()
+}
+/// Whether an animation stands still where none of its keyframes may be.
+fn stands_still(vm: &Vm, o: Obj, state: &str) -> bool {
+    let e = vm.host_data::<Animation>(o.into()).map(|a| a.effect);
+    let e = e.and_then(|e| vm.host_data::<Effect>(e));
+    state == "paused" || state == "finished" && e.is_some_and(|e| e.piles_up)
+}
+/// Those that go by the clock and are held somewhere.
+pub fn held_ones(vm: &mut Vm) -> Vec<Obj> {
+    let all = page(vm).part::<Running>().all.clone();
+    let is_one = |o: &Obj| {
+        let v = (*o).into();
+        let state = playing::state(vm, v);
+        !playing::is_scrolled(vm, v) && stands_still(vm, *o, state)
+    };
     all.into_iter().filter(is_one).collect()
 }
 pub fn timeline_of(vm: &Vm, o: Obj) -> Option<Obj> {

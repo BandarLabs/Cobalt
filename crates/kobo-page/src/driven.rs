@@ -26,6 +26,8 @@ struct Driven {
     is_on: bool,
     /// A script has changed one since they were painted last.
     is_stale: bool,
+    /// Some are held between two keyframes by a script, or were a moment ago.
+    holds: bool,
     /// What the elements look like by those that go by scrolling.
     seen: HashMap<Key, SharedBlock>,
     /// What an animation of a style was doing when its events were told last:
@@ -148,18 +150,42 @@ pub fn changed(p: &mut Page) {
         p.tasks.draw();
     }
 }
+/// Hears whether any animation is held where a script has sent it. Nothing is
+/// drawn anew while one stands still, so it can be seen exactly where it is,
+/// and what is in its element goes by that. `by_style` where the styles are
+/// being looked at, after which the page is drawn without being told.
+pub fn held(p: &mut Page, is_held: bool, by_style: bool) {
+    if !is_held && !p.part_ref::<Driven>().is_some_and(|d| d.holds) {
+        return;
+    }
+    let d = p.part::<Driven>();
+    (d.is_stale, d.holds) = (true, true);
+    if !by_style {
+        p.tasks.draw();
+    }
+}
 /// Paints them again if a script has changed any.
 pub fn catch_up(vm: &mut Vm) {
     if page(vm).part_ref::<Driven>().is_some_and(|d| d.is_stale) {
-        let all = animation::driven(vm);
+        let all = match page(vm).options.glides {
+            true => animation::driven(vm),
+            false => Vec::new(),
+        };
         paint(vm, &all);
     }
 }
 fn paint(vm: &mut Vm, all: &[Obj]) {
+    let mut all = all.to_vec();
+    let holds = page(vm).part::<Driven>().holds;
     page(vm).part::<Driven>().is_stale = false;
+    if holds {
+        let held = animation::held_ones(vm);
+        page(vm).part::<Driven>().holds = !held.is_empty();
+        all.extend(held);
+    }
     // What each element has to say something of.
     let mut of: Vec<(Key, Vec<Name>)> = Vec::new();
-    for &o in all {
+    for o in all {
         if playing::progress(vm, o.into()).is_none() {
             continue;
         }

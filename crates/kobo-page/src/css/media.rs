@@ -24,6 +24,8 @@ pub struct Screen {
     pub whole: bool,
     /// There is a mouse, and what changes is seen at once.
     pub desk: bool,
+    /// Whether what moves is seen moving on it.
+    pub glides: bool,
 }
 /// Queries that a sheet gave a name.
 pub type Custom<'a> = &'a dyn Fn(&str) -> Option<Named>;
@@ -594,6 +596,7 @@ const FEATURES: &[(&str, bool, &[&str])] = &[
             "standalone",
             "minimal-ui",
             "browser",
+            "application",
             "picture-in-picture",
             "window-controls-overlay",
         ],
@@ -629,7 +632,7 @@ impl Screen {
             "orientation" => "landscape",
             // Only a television has lines that are drawn by turns or not.
             "scan" => "none",
-            "update" if self.desk => "fast",
+            "update" if self.desk || self.glides => "fast",
             // Paper that shows ink: it changes, but slowly.
             "update" => "slow",
             "overflow-block" | "overflow-inline" => "scroll",
@@ -687,7 +690,11 @@ fn read(name: &str, text: &str, env: &Env) -> Option<f64> {
             (n >= 0.0 || s.starts_with("calc(")).then_some(n.max(0.0))
         };
         return match slash {
-            Some(i) => Some(num(&toks[..i])? / num(&toks[i + 1..])?),
+            Some(i) => {
+                let ratio = num(&toks[..i])? / num(&toks[i + 1..])?;
+                // Nothing by nothing counts as something without any height.
+                Some(if ratio.is_nan() { f64::INFINITY } else { ratio })
+            }
             None => num(&toks),
         };
     }
@@ -1085,7 +1092,7 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names, holds: Holds) -> Op
                     let l = kobo_dom::select::parse(arg, names);
                     yes(l.is_ok_and(|l| !l.forgave() && l.all.len() == 1))
                 }
-                "font-format" | "font-tech" | "at-rule" => {
+                "font-format" | "font-tech" | "at-rule" | "named-feature" => {
                     let mut inner = inner;
                     let one = inner.next();
                     let is_alone = inner.done();
@@ -1096,6 +1103,10 @@ pub fn supports(text: &str, names: &kobo_dom::select::Names, holds: Holds) -> Op
                                 known.iter().any(|w| s.eq_ignore_ascii_case(w))
                             }
                             ("font-tech", Some(Token::Ident(s))) => crate::fonts::read::is_tech(s),
+                            // What no property tells of by itself.
+                            ("named-feature", Some(Token::Ident(s))) => {
+                                s.eq_ignore_ascii_case("anchor-position-follows-transforms")
+                            }
                             ("at-rule", Some(Token::At(s))) => {
                                 super::rules::is_at_rule(&s.to_ascii_lowercase())
                             }
@@ -1161,6 +1172,7 @@ mod tests {
         scripts: true,
         grey: 0,
         desk: false,
+        glides: false,
     };
     fn is(q: &str) -> bool {
         matches(&parse(q), &S, &|_| None)
@@ -1212,6 +1224,7 @@ mod tests {
         let mouse = Screen { desk: true, ..S };
         let is = |q: &str| matches(&parse(q), &mouse, &|_| None);
         assert!(is("(hover: hover) and (any-hover) and (pointer: fine)"));
+        assert!(is("(update: fast)") && !is("(update: slow)"));
         assert!(!is("(any-pointer: coarse)") && !is("(hover: none)"));
     }
 
@@ -1262,6 +1275,15 @@ mod tests {
         assert_eq!(s("at-rule(@nothing) or font-format(woff2)"), Some(true));
         assert_eq!(s("at-rule(@charset)"), Some(false));
         assert_eq!(s("font-format(opentype, truetype)"), Some(false));
+        assert_eq!(
+            s("named-feature(anchor-position-follows-transforms)"),
+            Some(true)
+        );
+        assert_eq!(s("named-feature(anything)"), Some(false));
+        assert_eq!(s("selector(::details-content::before)"), Some(true));
+        assert_eq!(s("selector(::details-content:lang(en))"), Some(true));
+        assert_eq!(s("selector(::details-content:has(a))"), Some(false));
+        assert_eq!(s("selector(::details-content::part(a))"), Some(false));
         assert_eq!(s("(--a: )"), Some(true));
         assert_eq!(s("color: red"), None);
         assert_eq!(s("(color: red) and"), None);

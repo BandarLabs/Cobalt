@@ -837,6 +837,10 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
         l.head.url = l.url.clone();
     }
     let n = l.group.owner;
+    // What did not come is a sheet all the same, with nothing in it. What the
+    // page itself does not want is none.
+    let is_missing = !l.refused && (failed || !(200..300).contains(&l.head.status));
+    let is_unanswered = failed;
     if !failed && crate::csp::went_on(&l.url, &l.head.url) {
         let what = crate::csp::What::Sheet;
         failed = !crate::csp::may_go_on(vm, Some(n), what, (&l.head.url, &l.url));
@@ -846,7 +850,11 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
             // A sheet that one of its imports is missing from has failed too,
             // though all that is there of it counts.
             l.group.failed.set(true);
-            if matches!(l.whose, Whose::Link) {
+            if matches!(l.whose, Whose::Link) && is_missing {
+                let sheet = blank(vm, n, &l, is_unanswered);
+                let alternate = is_sheet_link(vm, n).unwrap_or(false);
+                adopt(vm, n, Rc::new(sheet), alternate);
+            } else if matches!(l.whose, Whose::Link) {
                 if let Some(s) = sheets(vm).of.remove(&n) {
                     s.owner.set(None);
                     sheets(vm).order.of = None;
@@ -875,6 +883,24 @@ fn finish(vm: &mut Vm, mut l: Load, mut failed: bool) -> Res<()> {
         }
     }
     end_of_one(vm, &l.group)
+}
+/// The sheet of a link whose file could not be had. Whether that is there is
+/// nobody's business if another site was asked or none answered.
+fn blank(vm: &mut Vm, n: NodeId, l: &Load, is_unanswered: bool) -> Sheet {
+    let own = crate::handler::page_origin(vm);
+    let mut sheet = Sheet::new("", &l.head.url);
+    sheet.href = Some(l.url.clone());
+    sheet.closed = is_unanswered || l.head.is_foreign_to(&own) || has_been_away(l, &own);
+    let dom = &page(vm).dom;
+    sheet.is_old = crate::document::is_old(dom, dom.node(n).doc);
+    sheet.title = RefCell::new(attr(vm, n, "title").unwrap_or_default());
+    let list = attr(vm, n, "media").unwrap_or_default();
+    *sheet.media.borrow_mut() = media::parse(&list);
+    sheet
+}
+/// Whether another site was asked first and sent it back here.
+fn has_been_away(l: &Load, own: &str) -> bool {
+    l.url != l.head.url && !l.url.starts_with("data:") && crate::url::origin(&l.url) != own
 }
 /// Whether somebody asks for the file of a sheet over leave from its site, and
 /// the digest that it is to have.
@@ -917,7 +943,7 @@ fn read(vm: &mut Vm, n: NodeId, l: &Load) -> Option<Sheet> {
     if !good || !(200..300).contains(&l.head.status) {
         return None;
     }
-    let mut closed = !same;
+    let mut closed = !same || has_been_away(l, &own);
     if let Some((is_across, integrity)) = asked_how(vm, n, &l.whose) {
         closed &= !is_across;
         if crate::fetch::sha::names_any(&integrity)

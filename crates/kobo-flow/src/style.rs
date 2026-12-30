@@ -782,6 +782,8 @@ pub struct Style {
     pub holds_fixed: bool,
     /// Nothing outside stands on its lines.
     pub apart: bool,
+    /// Floats and margins in it do not reach out, nor those outside into it.
+    pub closed: bool,
     pub float: Float,
     pub clear: Clear,
     /// Width and height, `Auto` in the largest ones for `none`.
@@ -859,9 +861,6 @@ pub struct Style {
     /// Columns of text: how many, and how wide.
     pub columns: Option<(Option<u16>, Option<f32>)>,
     pub column_span_all: bool,
-    /// Floats and margins stay in it, although it is laid out as a block that
-    /// has a mark.
-    pub closed: bool,
     /// There are lines in the gaps between what is in it.
     pub has_lines: bool,
     /// Forced column boundaries before and after the box.
@@ -1050,6 +1049,7 @@ impl Default for Style {
             holds: false,
             holds_fixed: false,
             apart: false,
+            closed: false,
             float: Float::None,
             clear: Clear::default(),
             size: [Len::Auto; 2],
@@ -1098,7 +1098,6 @@ impl Default for Style {
             caption_below: false,
             columns: None,
             column_span_all: false,
-            closed: false,
             has_lines: false,
             column_breaks: [false; 2],
             avoid_column_before: false,

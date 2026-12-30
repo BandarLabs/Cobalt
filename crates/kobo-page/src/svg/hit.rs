@@ -100,7 +100,16 @@ fn walk(vm: &mut Vm, mut work: Vec<Work>, at: P) -> Vec<NodeId> {
         let told = stands_for.unwrap_or(n);
         let touch = value(vm, n, "pointer-events").to_ascii_lowercase();
         if touch == "bounding-box" {
-            let r = shape::bounds(vm, n);
+            let r = match &*tag {
+                // One within another has the place that it was given.
+                "svg" => {
+                    let (w, h) = shape::size_of(vm, n);
+                    let x = length(vm, n, "x").unwrap_or(0.0);
+                    let y = length(vm, n, "y").unwrap_or(0.0);
+                    Some(crate::rect::Rect::new(x, y, w, h))
+                }
+                _ => shape::bounds(vm, n),
+            };
             let is_in = back(&m, at).zip(r).is_some_and(|((x, y), r)| {
                 (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
             });
@@ -250,6 +259,46 @@ fn is_on_shape(vm: &mut Vm, n: NodeId, tag: &str, touch: &str, m: &M, at: P) -> 
 pub(super) fn line_width(vm: &mut Vm, n: NodeId) -> f64 {
     let wide = value(vm, n, "stroke-width");
     shape::read(vm, n, "stroke-width", &wide).map_or(1.0, |w| w.max(0.0))
+}
+/// Where all that is drawn of a part of a drawing is seen, its line included.
+pub fn painted_in_view(vm: &mut Vm, n: NodeId) -> Option<crate::rect::Rect> {
+    const LINED: [&str; 9] = [
+        "rect", "circle", "ellipse", "line", "path", "polygon", "polyline", "text", "tspan",
+    ];
+    let (m, mut r) = super::place_in_view(vm, n)?;
+    let has_line = LINED.iter().any(|t| is(&page(vm).dom, n, t));
+    if has_line && value(vm, n, "stroke") != "none" {
+        r = r.grown([line_width(vm, n) / 2.0; 4]);
+    }
+    Some(super::around(&m, r))
+}
+/// The rectangle around what the clip path that a part of a drawing names lets
+/// through, in view. `None` in it is nothing, and `None` alone means that there
+/// is none.
+pub fn left_by_clip(vm: &mut Vm, n: NodeId) -> Option<Option<crate::rect::Rect>> {
+    let clip = own(vm, n, "clip-path").filter(|c| c.starts_with("url("))?;
+    let by = named_by(vm, n, &clip)?;
+    let mut m = super::to_screen(vm, n, true);
+    let units = page(vm).dom.attr(by, &LocalName::from("clipPathUnits"));
+    if units.is_some_and(|t| t.to_str() == "objectBoundingBox") {
+        let b = shape::bounds(vm, n)?;
+        let mut into = crate::css::matrix::ONE;
+        (into[0], into[5], into[12], into[13]) = (b.width, b.height, b.x, b.y);
+        m = times(&m, &into);
+    }
+    let kids: Vec<NodeId> = page(vm).dom.children(by).collect();
+    let mut all: Option<crate::rect::Rect> = None;
+    for k in kids {
+        let Some(r) = shape::bounds(vm, k) else {
+            continue;
+        };
+        let r = match moved_by(vm, k) {
+            Some(own) => super::around(&times(&m, &own), r),
+            None => super::around(&m, r),
+        };
+        all = Some(all.map_or(r, |a| crate::boxes::query::joined(&[a, r])));
+    }
+    Some(all)
 }
 /// Whether a point is nowhere near a path, which is known without reading it
 /// once more.

@@ -148,4 +148,25 @@ mod tests {
         p.eval("document.querySelector('map').id = 'x'").unwrap();
         assert_eq!(p.eval(&at(25, 15)).as_deref(), Ok("a"));
     }
+
+    #[test]
+    fn a_place_in_a_picture_belongs_to_the_area_that_its_map_has_there() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.com/", options, net);
+        p.read(
+            "<!doctype html><style>body{margin:0}</style>
+            <img id=i usemap=#m style='display:block;width:200px;height:100px'>
+            <map name=m><area id=a coords=0,0,50,50 href=/a>
+            <area id=b shape=circle coords='100 50 20' href=/b>
+            <area id=c shape=poly coords='150,0,200,0,200,50' href=/c></map>",
+        );
+        p.end();
+        let ask = "[[10, 10], [100, 60], [195, 10], [155, 40], [60, 90]]
+            .map(([x, y]) => document.elementFromPoint(x, y).id).join()";
+        assert_eq!(p.eval(ask).as_deref(), Ok("a,b,c,i,i"));
+    }
 }

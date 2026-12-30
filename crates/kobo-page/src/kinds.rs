@@ -264,6 +264,7 @@ events! {
     TOGGLE_EVENT "ToggleEvent": EVENT NEW [
         ("oldState", Ty::Text), ("newState", Ty::Text), ("source", Ty::Element),
     ]
+    AUTO_STATE_EVENT "ContentVisibilityAutoStateChangeEvent": EVENT NEW [("skipped", Ty::Bool)]
     COMMAND_EVENT "CommandEvent": EVENT NEW [("source", Ty::Element), ("command", Ty::Text)]
     ANIMATION_EVENT "AnimationEvent": EVENT NEW [
         ("animationName", Ty::Text), ("elapsedTime", Ty::Double), ("pseudoElement", Ty::Text),

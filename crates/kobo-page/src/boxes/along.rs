@@ -323,6 +323,48 @@ fn word(t: &str) -> String {
 /// `margin` is what is around the box, and `zoom` enlarges a path that is
 /// written out.
 pub fn is_within(clip: &str, zoom: f64, env: &Env, own: &Around, margin: [f64; 4], at: P) -> bool {
+    let (from, size, shape) = cut_from(clip, own, margin);
+    let (x, y) = (at[0] - from[0], at[1] - from[1]);
+    let Some(shape) = shape else {
+        return (0.0..size[0]).contains(&x) && (0.0..size[1]).contains(&y);
+    };
+    let args = shape.split_once('(').map_or("", |a| a.1);
+    let odd = args.trim_start().starts_with("evenodd");
+    // What we cannot read hides nothing.
+    outline_of(&shape, zoom, env, size).is_none_or(|o| o.takes(x, y, odd))
+}
+/// The rectangle around all that a `clip-path` leaves, from the corner of the
+/// box: left, top, width and height. `None` for one that we cannot read.
+pub fn bounds(
+    clip: &str,
+    zoom: f64,
+    env: &Env,
+    own: &Around,
+    margin: [f64; 4],
+) -> Option<[f64; 4]> {
+    let (from, size, shape) = cut_from(clip, own, margin);
+    let Some(shape) = shape else {
+        return Some([from[0], from[1], size[0], size[1]]);
+    };
+    let all = outline_of(&shape, zoom, env, size)?;
+    let mut out = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for &(x, y) in all.0.iter().flatten() {
+        out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+    }
+    let [left, top, right, bottom] = out;
+    if left > right || top > bottom {
+        return Some([from[0], from[1], 0.0, 0.0]);
+    }
+    Some([left + from[0], top + from[1], right - left, bottom - top])
+}
+/// Which box a `clip-path` is measured by, as its corner and its size, and the
+/// shape if it says more than that.
+fn cut_from(clip: &str, own: &Around, margin: [f64; 4]) -> (P, P, Option<String>) {
     let mut area = Area::Border;
     let mut shape = None;
     let (mut from, mut size) = ([0.0; 2], own.size);
@@ -342,19 +384,20 @@ pub fn is_within(clip: &str, zoom: f64, env: &Env, own: &Around, margin: [f64; 4
     if area != Area::Border {
         (from, size) = own.area(area);
     }
-    let (x, y) = (at[0] - from[0], at[1] - from[1]);
-    let Some(shape) = shape else {
-        return (0.0..size[0]).contains(&x) && (0.0..size[1]).contains(&y);
-    };
-    let args = shape.split_once('(').map_or("", |a| a.1);
-    let odd = args.trim_start().starts_with("evenodd");
+    (from, size, shape.map(|w| w.to_string()))
+}
+/// The outline of a shape in a box of some size.
+fn outline_of(shape: &str, zoom: f64, env: &Env, size: P) -> Option<Outline> {
     if let Some(args) = shape.strip_prefix("path(") {
         let d = string(args.strip_suffix(')').unwrap_or(args)).unwrap_or_default();
-        return Outline::of_path(&d).takes(x / zoom, y / zoom, odd);
+        let mut line = Outline::of_path(&d);
+        for p in line.0.iter_mut().flatten() {
+            *p = (p.0 * zoom, p.1 * zoom);
+        }
+        return Some(line);
     }
     let middle = [size[0] / 2.0, size[1] / 2.0];
-    // What we cannot read hides nothing.
-    outline(&shape, &Room { env, size }, middle).is_none_or(|o| o.takes(x, y, odd))
+    outline(shape, &Room { env, size }, middle)
 }
 
 impl Along {

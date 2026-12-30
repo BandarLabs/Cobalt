@@ -1,9 +1,12 @@
 //! What stands before the items of a list.
 
-use super::look::Dress;
-use super::numerals::Numerals;
+use super::look::{Case, Dress, Shows};
+use super::numerals::{usual_name, Numerals};
+use crate::css::{cascade, props};
 use crate::page::{page, Part};
+use kobo_dom::token::Token;
 use kobo_dom::{local_name, Dom, LocalName, NodeId};
+use kobo_flow::style::{Bidi, Display, Look};
 use kobo_js::shape::QuickMap;
 use kobo_js::Vm;
 use std::any::Any;
@@ -98,49 +101,8 @@ pub fn written(i: i32, kind: &str) -> String {
         "upper-alpha" | "upper-latin" => letters('A', 26),
         "lower-roman" => roman(i).to_lowercase(),
         "upper-roman" => roman(i),
-        "lower-greek" => {
-            // Without the form of sigma that ends words.
-            const ALL: &str = "αβγδεζηθικλμνξοπρστυφχψω";
-            match usize::try_from(i - 1).ok().and_then(|i| ALL.chars().nth(i)) {
-                Some(c) => c.to_string(),
-                None => i.to_string(),
-            }
-        }
-        "cjk-ideographic" | "trad-chinese-informal" | "simp-chinese-informal" => spoken(i, true),
-        "japanese-informal" => spoken(i, false),
         _ => i.to_string(),
     }
-}
-/// A number below ten thousand as it is said in Chinese or in Japanese, where
-/// a one before a ten and a gap between digits are not spoken.
-fn spoken(i: i32, chinese: bool) -> String {
-    const DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
-    if i == 0 {
-        return if chinese { "零" } else { "〇" }.into();
-    }
-    let mut out = String::new();
-    let mut gap = false;
-    for (tens, name) in [(1000, "千"), (100, "百"), (10, "十"), (1, "")] {
-        let digit = (i / tens % 10) as usize;
-        if digit == 0 {
-            gap = !out.is_empty();
-            continue;
-        }
-        if gap && chinese {
-            out.push_str(DIGITS[0]);
-        }
-        gap = false;
-        let is_silent = digit == 1
-            && match chinese {
-                true => tens == 10 && out.is_empty(),
-                false => tens > 1,
-            };
-        if !is_silent {
-            out.push_str(DIGITS[digit]);
-        }
-        out.push_str(name);
-    }
-    out
 }
 fn roman(i: i32) -> String {
     const ALL: [(i32, &str); 13] = [
@@ -185,25 +147,86 @@ pub enum Says {
     Text(String),
 }
 
+/// The sign of the marks that are the same for every item.
+pub fn shape(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "disc" => "\u{2022}",
+        "circle" => "\u{25e6}",
+        "square" => "\u{25aa}",
+        "disclosure-open" => "\u{25be}",
+        "disclosure-closed" => "\u{25b8}",
+        _ => return None,
+    })
+}
+/// Whether the marks of a list tell the numbers of its items.
+pub fn has_numbers(kind: &str) -> bool {
+    kind != "none" && shape(kind).is_none() && !kind.starts_with(['"', '\''])
+}
 /// The mark of an item with the space after it, `None` for one without.
 pub fn mark(vm: &mut Vm, n: NodeId, kind: &str) -> Option<String> {
+    if let Some(t) = shape(kind) {
+        return Some(format!("{t} "));
+    }
     Some(match kind {
         "none" => return None,
-        "disc" => "\u{2022} ".into(),
-        "circle" => "\u{25e6} ".into(),
-        "square" => "\u{25aa} ".into(),
-        "disclosure-open" => "\u{25be} ".into(),
-        "disclosure-closed" => "\u{25b8} ".into(),
-        t if t.starts_with(['"', '\'']) => t[1..t.len() - 1].to_string(),
+        t if t.starts_with(['"', '\'']) => said(t),
         t => {
-            let doc = page(vm).dom.node(n).doc;
             let i = number(vm, n);
-            match Numerals::named(vm, doc, t) {
-                Some(own) => own.mark(vm, doc, i),
-                None => format!("{}. ", written(i, t)),
-            }
+            numbered(vm, n, t, i)
         }
     })
+}
+/// Whether the mark of an item stands in its first line. One that is itself
+/// only a part of a line has no place beside it.
+pub fn is_inside(dress: &Dress) -> bool {
+    dress.list.inside || dress.look.display == Display::Inline
+}
+/// The looks of a mark, where `dress` is what the rules for it come to, or that
+/// of the item if there are none. It keeps to itself in the text of the item.
+pub fn dress(vm: &mut Vm, own: Option<cascade::Key>, dress: &Dress) -> Rc<Dress> {
+    let names = own.map(|k| cascade::names(vm, k));
+    let has = |name: &str| names.is_some_and(|n| n.has(props::id(name)));
+    let mut new = dress.clone();
+    if !has("text-transform") {
+        new.case = Case::AsIs;
+    }
+    let mut look = new.text.style.clone();
+    look.display = Display::Inline;
+    look.bidi = match has("unicode-bidi") {
+        true => dress.look.bidi,
+        false => Bidi::Isolate,
+    };
+    new.look = Look::new(look);
+    Rc::new(new)
+}
+/// Whether the numbers of a list cannot be told by where its items stand.
+pub fn is_odd(vm: &mut Vm, n: NodeId, dress: &Dress) -> bool {
+    if dress.counts {
+        return true;
+    }
+    // Items that do not show have no number, and others may be items too.
+    let is_item = dress.shows == Shows::Box && dress.item;
+    let dom = &page(vm).dom;
+    has_numbers(&dress.list.kind)
+        && is_item != dom.is_html(n, &local_name!("li"))
+        // The sign of a summary is no number unless it is asked for.
+        && dom.is_element(n)
+}
+/// The mark of an item with this number.
+pub fn numbered(vm: &mut Vm, n: NodeId, kind: &str, i: i32) -> String {
+    let doc = page(vm).dom.node(n).doc;
+    match Numerals::named(vm, doc, kind) {
+        Some(own) => own.mark(vm, doc, i),
+        None => format!("{}. ", written(i, &usual_name(kind))),
+    }
+}
+/// What a mark that is given in quotes says.
+fn said(t: &str) -> String {
+    let toks = crate::css::value::tokens(t);
+    match toks.first().map(|t| &t.t) {
+        Some(Token::Str(s)) => s.to_string(),
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -234,18 +257,5 @@ mod tests {
         assert_eq!(written(1994, "upper-roman"), "MCMXCIV");
         assert_eq!(written(0, "lower-roman"), "0");
         assert_eq!(written(7, "decimal-leading-zero"), "07");
-        let all = [10, 11, 25, 101, 110, 2024].map(|i| written(i, "cjk-ideographic"));
-        assert_eq!(
-            all,
-            [
-                "十",
-                "十一",
-                "二十五",
-                "一百零一",
-                "一百一十",
-                "二千零二十四"
-            ]
-        );
-        assert_eq!(written(1111, "japanese-informal"), "千百十一");
     }
 }

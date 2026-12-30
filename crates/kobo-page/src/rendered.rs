@@ -543,7 +543,8 @@ fn keeps_text(dom: &Dom, n: NodeId) -> bool {
 }
 /// Whether an element shows nothing of what it holds.
 fn is_shut_inside(vm: &mut Vm, n: NodeId) -> bool {
-    crate::css::value(vm, n, "content-visibility") == "hidden"
+    crate::boxes::unseen::is_shut(page(vm), n)
+        || crate::css::value(vm, n, "content-visibility") == "hidden"
 }
 /// Elements whose insides are only shown when they themselves are not.
 fn skips_inside(dom: &Dom, n: NodeId) -> bool {
@@ -568,7 +569,10 @@ fn skips_inside(dom: &Dom, n: NodeId) -> bool {
 pub fn inner_text(vm: &mut Vm, c: &Call) -> Res<Value> {
     crate::layout::wait_for(vm, crate::layout::What::Styles)?;
     let n = html_this(vm, c)?;
-    let t = match crate::boxes::unseen::is_left_out(page(vm), n) {
+    // What one around it leaves out is not laid out, though it has styles.
+    let is_shut = crate::boxes::unseen::is_left_out(page(vm), n)
+        || !crate::css::is_shown(vm, n) && crate::css::cascade::would_show(vm, n);
+    let t = match is_shut {
         true => Text::default(),
         false => text(vm, n),
     };

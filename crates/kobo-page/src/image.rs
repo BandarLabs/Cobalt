@@ -425,7 +425,8 @@ fn natural(vm: &mut Vm, c: &Call, side: u8) -> Res<Value> {
     let (w, h) = size_of(page(vm), n);
     Ok(Value::from_u32(if side == 0 { w } else { h }))
 }
-/// `x` and `y`: where its border box is on the page.
+/// `x` and `y`: where its border box is on the page, as if nothing were turned
+/// or scrolled.
 fn place(vm: &mut Vm, c: &Call, side: usize) -> Res<Value> {
     use crate::layout::{wait_for, What};
     let n = this_is(vm, c, &IMAGE)?;

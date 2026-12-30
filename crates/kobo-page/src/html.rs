@@ -394,6 +394,7 @@ pub fn connected(vm: &mut Vm, n: NodeId) -> Res<()> {
         crate::csp::meta(vm, n);
         crate::fetch::policy::meta(vm, n);
         crate::css::scheme::meta(vm, n);
+        crate::frame::sizing::meta(vm, n);
         crate::css::sheets::meta(vm, n);
         return crate::refresh::meta(vm, n);
     }
@@ -498,6 +499,7 @@ pub fn attribute_changed(
             // The one that was changed last counts, wherever it stands.
             crate::fetch::policy::meta(vm, n);
             crate::css::scheme::meta(vm, n);
+            crate::frame::sizing::meta(vm, n);
         }
         _ => {}
     }

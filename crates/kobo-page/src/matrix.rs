@@ -369,6 +369,20 @@ pub fn quad(vm: &mut Vm, r: Rect) -> Value {
     let corners = corners.map(|(x, y)| point(vm, [x, y, 0.0, 1.0]));
     new_object(vm, &DOM_QUAD, Quad(corners)).into()
 }
+/// The same for any four points of the plane.
+pub fn quad_of(vm: &mut Vm, all: [(f64, f64); 4]) -> Value {
+    let corners = all.map(|(x, y)| point(vm, [x, y, 0.0, 1.0]));
+    new_object(vm, &DOM_QUAD, Quad(corners)).into()
+}
+/// The four points of a `DOMQuad`, or of what is written like one.
+pub fn quad_from_dict(vm: &mut Vm, v: Value) -> Res<[[f64; 4]; 4]> {
+    let mut out = [[0.0; 4]; 4];
+    for (corner, name) in out.iter_mut().zip(CORNERS) {
+        let v = conv::member(vm, v, name)?.unwrap_or(Value::UNDEFINED);
+        *corner = point_from_dict(vm, v)?;
+    }
+    Ok(out)
+}
 fn corners(vm: &mut Vm, c: &Call) -> Res<[[f64; 4]; 4]> {
     let Some(q) = vm.host_data::<Quad>(c.this) else {
         return illegal_this(vm);

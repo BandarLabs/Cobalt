@@ -360,6 +360,13 @@ impl Selector {
     pub fn is_invalid(&self) -> bool {
         self.invalid.is_some()
     }
+    /// Whether it picks pseudo-elements or what stands in slots, and not
+    /// elements by themselves.
+    fn is_beside(&self) -> bool {
+        let beside =
+            |p: &Part| matches!(p, Part::Element(_) | Part::Slotted(_) | Part::PartNames(_));
+        self.subject().iter().any(beside)
+    }
     /// The parts of the compound that picks the element.
     pub fn subject(&self) -> &[Part] {
         let end = self.parts.iter().position(|p| matches!(p, Part::Comb(_)));
@@ -371,6 +378,12 @@ impl Selector {
             Part::Element(e) => Some(e),
             _ => None,
         })
+    }
+    /// Whether it is for a box within a pseudo-element, which nothing here has.
+    pub fn is_deeper(&self) -> bool {
+        // What is in a picker is named by itself, and the picker does not count.
+        let is_one = |p: &&Part| matches!(p, Part::Element(e) if &*e.name != "picker");
+        self.subject().iter().filter(is_one).nth(1).is_some()
     }
     /// Whether what is written after a [button or mark that
     /// scrolls](PseudoElement::steers) is so. The matcher leaves that open, as
@@ -518,18 +531,37 @@ impl SelectorList {
     /// rule around it, or `None` at the top, where it is `:scope`.
     #[must_use]
     pub fn nested_in(&self, outer: Option<&Rc<SelectorList>>) -> SelectorList {
-        self.placed(outer, false)
+        // A pseudo-element is nothing that `&` could stand for. Such a selector
+        // neither picks anything nor counts.
+        let whole = outer.filter(|l| l.all.iter().any(Selector::is_beside));
+        let elements = whole.map(|l| {
+            let all = l.all.iter().filter(|s| !s.is_beside()).cloned();
+            Rc::new(SelectorList { all: all.collect() })
+        });
+        self.placed(elements.as_ref().or(outer), false)
     }
     /// `is_asked` in `:has()`, where a selector starts from who is asked.
     fn placed(&self, outer: Option<&Rc<SelectorList>>, is_asked: bool) -> SelectorList {
         let deeper = |l: &Rc<SelectorList>| Rc::new(l.placed(outer, is_asked));
+        let twice = |l: &SelectorList| {
+            l.has_nest() && outer.is_some_and(|o| o.uses(&|p| matches!(p, Part::Has(_))))
+        };
         let all = self.all.iter().map(|s| {
+            if s.is_invalid() {
+                // What it was about is only known to see that there was an `&`.
+                return Selector {
+                    parts: Vec::new(),
+                    ..s.clone()
+                };
+            }
             let parts = s.parts.iter().map(|p| match p {
                 Part::Nest => outer.map_or_else(root_of_scope, |l| Part::Is(l.clone())),
                 Part::Anchor if !is_asked => root_of_scope(),
                 Part::Is(l) => Part::Is(deeper(l)),
                 Part::Where(l) => Part::Where(deeper(l)),
                 Part::Not(l) => Part::Not(deeper(l)),
+                // One `:has()` may not stand in another, not even this way.
+                Part::Has(l) if twice(l) => Part::Never(""),
                 Part::Has(l) => Part::Has(Rc::new(l.placed(outer, true))),
                 Part::Host(Some(l)) => Part::Host(Some(deeper(l))),
                 Part::HostContext(l) => Part::HostContext(deeper(l)),
@@ -743,7 +775,11 @@ impl<'a, 'b> Parser<'a, 'b> {
                         [] => "",
                         [a, ..] => &self.text[a.from..toks[toks.len() - 1].to],
                     };
+                    // An `&` in it still says where the selector is to stand.
+                    let is_nest = |t: &Tok| t.t == Token::Delim('&');
+                    let nest = toks.iter().any(is_nest).then_some(Part::Nest);
                     Selector {
+                        parts: nest.into_iter().collect(),
                         invalid: Some(text.into()),
                         ..Selector::default()
                     }
@@ -1081,12 +1117,15 @@ impl<'a, 'b> Parser<'a, 'b> {
                 }
                 split.push((parts.len(), Comb::Slotted));
                 parts.push(Part::Slotted(Rc::new(list)));
-                // Only `::before` and its like, but no state, may follow.
+                // Only `::before` and its like may follow, but no state other
+                // than among choices, which are passed over if they are wrong.
                 rules.after_element = true;
                 if self.peek() == Some(&Token::Colon) && self.peek_at(1) != Some(&Token::Colon) {
                     let legacy = matches!(self.peek_at(1), Some(Token::Ident(n))
                         if matches!(&*n.to_ascii_lowercase(), "before" | "after" | "first-line" | "first-letter"));
-                    if !legacy {
+                    let logical = matches!(self.peek_at(1), Some(Token::Function(n))
+                        if matches!(&*n.to_ascii_lowercase(), "is" | "where"));
+                    if !legacy && !logical {
                         return Err(Invalid);
                     }
                 }
@@ -1190,12 +1229,14 @@ impl<'a, 'b> Parser<'a, 'b> {
                 return Err(Invalid);
             }
         }
+        // This one is an element like any other, only that no page made it.
+        let is_whole = name == "details-content";
         parts.push(Part::Element(Rc::new(PseudoElement {
             name: name.into(),
             arg,
         })));
-        rules.after_part = false;
-        rules.after_element = true;
+        rules.after_part = is_whole;
+        rules.after_element = !is_whole;
         rules.steers = parts.last().is_some_and(Part::steers);
         Ok(())
     }
@@ -2586,6 +2627,7 @@ impl<'a> Matcher<'a> {
         host.into_iter()
             .flat_map(|h| self.dom.children(h))
             .filter(move |&c| self.dom.assigned_slot(c) == Some(slot))
+            .flat_map(|c| self.dom.handed_on(c))
     }
 
     fn attribute(&self, a: &AttrTest, n: NodeId) -> bool {
@@ -3124,6 +3166,33 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_rule_is_never_about_a_pseudo_element_around_it() {
+        let within = |outer: &str, inner: &str| {
+            let outer = Rc::new(parse(outer, &Names::default()).expect("good"));
+            let inner = parse_nested(inner, &Names::default()).expect("good");
+            let whole = inner.nested_in(Some(&outer));
+            (whole.to_string(), whole.specificity())
+        };
+        assert_eq!(within("*, #a::before", "& b"), (":is(*) b".into(), TYPE));
+        assert_eq!(within("a::before", "&").1, 0);
+        // Nor does it look for something within what is looked for already.
+        let outer = Rc::new(parse("a:has(b)", &Names::default()).expect("good"));
+        let inner = parse_nested(":has(> &)", &Names::default()).expect("good");
+        let whole = inner.nested_in(Some(&outer));
+        assert!(whole.uses(&|p| matches!(p, Part::Never(_))));
+    }
+
+    #[test]
+    fn a_wrong_argument_with_the_rule_around_still_says_where_it_stands() {
+        let shown = |s: &str| {
+            let list = parse_nested(s, &Names::default()).expect("good");
+            list.to_string()
+        };
+        assert_eq!(shown(":is(.a, !&)"), ":is(.a, !&)");
+        assert_eq!(shown(":is(.a, !b)"), "& :is(.a, !b)");
+    }
+
+    #[test]
     fn buttons_and_marks_that_scroll_have_states_that_other_parts_do_not() {
         let is_good = |s: &str| parse(s, &Names::default()).is_ok();
         for s in [
@@ -3156,6 +3225,8 @@ mod tests {
         assert_eq!(shown("*|*.a:nth-child( +1N - 0 )>b"), ".a:nth-child(n) > b");
         assert_eq!(shown("a:has(>b ,c)"), "a:has(> b, c)");
         assert_eq!(shown("x::slotted( a )::BEFORE"), "x::slotted(a)::before");
+        assert_eq!(shown("::slotted(*):is(#a)"), "::slotted(*):is()");
+        assert!(parse("::slotted(*):hover", &Names::default()).is_err());
         assert_eq!(shown("::part(a  b):hover"), "::part(a b):hover");
     }
 

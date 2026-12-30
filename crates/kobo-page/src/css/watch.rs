@@ -43,6 +43,7 @@ pub fn screen(vm: &mut Vm) -> Screen {
         scripts: o.scripting,
         grey: o.grey,
         desk: o.desk,
+        glides: o.glides,
     }
 }
 /// The same for a document, which may be in a frame.
@@ -62,6 +63,15 @@ pub fn screen_of(vm: &mut Vm, doc: NodeId) -> Screen {
         return Screen {
             width,
             height,
+            ..whole
+        };
+    }
+    let has_boxes = crate::boxes::is_on(page(vm));
+    if has_boxes && !super::cascade::is_shown(vm, n) && !super::cascade::would_show(vm, n) {
+        // Nothing of it is seen, however large it says it is.
+        return Screen {
+            width: 0.0,
+            height: 0.0,
             ..whole
         };
     }

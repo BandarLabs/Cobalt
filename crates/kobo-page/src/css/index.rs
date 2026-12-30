@@ -499,7 +499,9 @@ impl Builder<'_> {
                         all.or_default().push(f);
                     }
                     What::CounterStyle { name, .. } => {
-                        add(&mut self.index.counts, &name.borrow(), layer, &r);
+                        let name = name.borrow();
+                        let name = crate::boxes::usual_name(&name);
+                        add(&mut self.index.counts, &name, layer, &r);
                     }
                     What::Keyframes { name, .. } => {
                         add(&mut self.index.frames, &name.borrow(), layer, &r);
@@ -613,7 +615,7 @@ impl Builder<'_> {
             false => list,
         };
         for (i, s) in list.all.iter().enumerate() {
-            if s.is_invalid() {
+            if s.is_invalid() || s.is_deeper() {
                 continue;
             }
             // Nobody waits for a change in what these are for.

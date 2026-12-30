@@ -15,6 +15,7 @@ pub mod contact;
 mod kept;
 pub mod popup;
 pub mod reveal;
+pub mod sizing;
 
 use crate::ask::Navigation;
 use crate::charset::{of_type, Bytes};
@@ -397,7 +398,8 @@ pub fn is_strange(p: &Page) -> bool {
     all.last()
         .is_some_and(|&d| origin_of_doc(p, d) != origin_of_doc(p, p.doc()))
 }
-fn origin_of_doc(p: &Page, doc: NodeId) -> Option<&Origin> {
+/// Whose a document is that is shown.
+pub fn origin_of_doc(p: &Page, doc: NodeId) -> Option<&Origin> {
     match frame_of(p, doc) {
         Some(n) => origin_of_frame(p, n),
         None => p.origin_of(MAIN),
@@ -633,6 +635,7 @@ pub fn disconnected(vm: &mut Vm, top: NodeId) {
 /// Takes a frame out of the page, with those inside it.
 fn remove(vm: &mut Vm, n: NodeId) {
     crate::focus::windows::removed(vm, n);
+    sizing::gone(vm, n);
     let mut left = vec![n];
     while let Some(n) = left.pop() {
         kept::forget(vm, n);
@@ -1322,6 +1325,8 @@ fn put(vm: &mut Vm, n: NodeId, doc: NodeId, terms: Terms) -> Option<RealmId> {
         crate::ui::carry_touch(page(vm), old_doc, doc);
     }
     let above = all_above(vm, n, &origin, wish);
+    let is_same_site = frame(page(vm), n)?.origin == origin;
+    sizing::turned(vm, n, is_same_site);
     if popup::of(page(vm), n).is_none() {
         let p = page(vm);
         let led_by = frame(p, n).and_then(|f| f.led_by.as_ref());
@@ -1591,7 +1596,8 @@ fn tell(vm: &mut Vm, n: NodeId) {
         return;
     };
     f.quiet = false;
-    let turn = f.turn;
+    let (turn, doc) = (f.turn, f.doc);
+    sizing::ready(vm, doc);
     in_realm_of(vm, n, |vm| {
         let node = wrap(vm, n);
         let job = vm.new_array(vec![node, Value::from_u32(turn)]);

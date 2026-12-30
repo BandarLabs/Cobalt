@@ -104,7 +104,8 @@ impl Flow {
                 let gap = self.len(look.gap[1], Some(0.0)).unwrap_or(look.font.size);
                 let n = f32::from(count.unwrap_or(1).max(1));
                 let all = width.unwrap_or(0.0) * n + gap * (n - 1.0);
-                return [inner + if axis == look.mode.line() { all } else { 0.0 }; 2];
+                let along = axis == look.mode.line();
+                return [inner, inner + if along { all } else { 0.0 }];
             }
             return [inner + look.instead[axis]; 2];
         }
@@ -553,7 +554,8 @@ impl Flow {
     }
     fn wide_lines(&mut self, id: Id, kids: &[Id], axis: usize, mut floats: f32) -> [f32; 2] {
         let owner = self.node(id).look.clone();
-        let indent = self.len(owner.indent, None).unwrap_or(0.0);
+        // Shares are of nothing as long as nobody knows of what.
+        let indent = self.len(owner.indent, Some(0.0)).unwrap_or(0.0);
         // That of the first line, of one after a break and of the others.
         let [indent, broken, others] = [
             owner.indents(true, false),

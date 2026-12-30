@@ -123,6 +123,10 @@ fn with_level_lines(
     if e.name.ns != ns!(html) {
         return kids;
     }
+    if let Some(kind) = super::shown::kind_of(vm, n, &d.content, wait) {
+        return (enlarged(vm, n, kind), Inside::Nothing);
+    }
+    let p = page(vm);
     let style = &d.look.style;
     let em = style.font.size;
     let line = text::line_height(fonts, &d.look);
@@ -146,7 +150,11 @@ fn with_level_lines(
         }
         "video" => poster(vm, n, wait).unwrap_or_else(|| fixed(300.0, 150.0)),
         "audio" => fixed(300.0, 54.0),
-        "iframe" => fixed(300.0, 150.0),
+        "iframe" => {
+            let axis = d.fits_frame.map(|fit| fit.axis(d.look.mode.vertical));
+            let [w, h] = crate::frame::sizing::natural(p, n, axis);
+            fixed(w as f32, h as f32)
+        }
         "embed" | "object" => {
             let has = |a: &str| p.dom.has_attr(n, &LocalName::from(a));
             let shown = crate::frame::shown_in(p, n);
@@ -199,20 +207,23 @@ fn with_level_lines(
             let several = p.dom.has_attr(n, &local_name!("multiple"));
             let mut rows = count(p, n, "size", if several { 4 } else { 1 }, 10_000);
             let is_list = rows > 1 || several;
-            let mut shown = &options[..options.len().min(500)];
-            if d.look.ignores_contents != [false; 2] {
-                shown = &[];
-            }
+            // One that is kept from growing with its contents is as large as
+            // if it had none, and only that side of it.
+            let is_shut = style.ignores_contents[style.mode.line()];
+            let most = if is_shut { 0 } else { options.len().min(500) };
+            let mut shown = &options[..most];
             let chosen;
             if is_list {
                 crate::listed::measured(page(vm), n, close + 2.0);
             }
             let p = page(vm);
-            let listed = match is_list {
+            let listed = match is_list && !is_shut {
                 true => crate::listed::rows(&p.dom, n, 1.0),
                 false => Vec::new(),
             };
-            if d.fits && is_list {
+            if is_shut {
+                // As many rows as it asks for, whatever there is.
+            } else if d.fits && is_list {
                 rows = listed.len().clamp(1, 10_000) as u32;
             } else if d.fits {
                 chosen = crate::choice::chosen(p, n);
@@ -224,8 +235,7 @@ fn with_level_lines(
                 text::width(fonts, &style.font, &d.cased(&t, false))
             });
             let mut widest = widest.fold(0.0, f32::max).ceil();
-            let is_empty = d.look.ignores_contents != [false; 2];
-            if !is_empty && listed.iter().any(|r| r.within) {
+            if listed.iter().any(|r| r.within) {
                 // Those in groups stand further in, and the groups have names.
                 for r in listed.iter().take(500) {
                     let t = crate::listed::text(&page(vm).dom, r);
@@ -448,11 +458,22 @@ fn input(
 /// A picture that styles put before or after an element.
 pub fn picture_at(vm: &mut Vm, address: &str) -> Kind {
     use crate::scene::pictures::{Gallery, Of};
-    let art = Of(vm).art(address);
+    of_art(Of(vm).art(address))
+}
+/// A picture that is not there yet takes no room.
+pub fn of_art(art: Option<crate::scene::pictures::Art>) -> Kind {
     let (size, ratio) = art.map_or(([Some(0.0); 2], None), |a| a.natural());
     Kind::Replaced(Natural {
         size,
         ratio,
+        is_field: false,
+    })
+}
+/// What is painted as large as it is told to be.
+pub fn any_size() -> Kind {
+    Kind::Replaced(Natural {
+        size: [None; 2],
+        ratio: None,
         is_field: false,
     })
 }
