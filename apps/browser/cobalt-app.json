@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
-  "version": "0.1.35",
-  "release_notes": "Tap the address to replace it or clear it at once. See your search as you type. More pages keep their layout, and pictures work again on older Cobalt readers.",
+  "version": "0.1.36",
+  "release_notes": "Long pages open faster when the site adds labels or numbers before each paragraph.",
   "glyph": "reader",
   "capabilities": [
     "network",

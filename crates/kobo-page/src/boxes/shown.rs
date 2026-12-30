@@ -17,7 +17,7 @@ use kobo_js::Vm;
 pub fn picture(content: &str) -> Option<Picture> {
     // A leading string is text even when a counter or a URL follows.
     // A single long rule may otherwise be tokenized for every matching box.
-    if content.starts_with(['"', '\'']) || !content.contains('(') {
+    if content.trim_start().starts_with(['"', '\'']) || !content.contains('(') {
         return None;
     }
     let toks = tokens(content);
@@ -109,11 +109,28 @@ mod tests {
         assert_eq!(is("url(\"a.png\") / \"a sign\""), "a.png");
         assert_eq!(is("linear-gradient(red, blue)"), "a gradient");
         assert_eq!(is("'item' counter(a)"), "");
+        assert_eq!(is(r#"  "cover" attr(title)"#), "");
+        assert_eq!(is(r#"  url(cover.png) / "cover""#), "cover.png");
         assert_eq!(is(r#""image" url(a.png)"#), "");
         for t in ["none", "normal", "\"url(a)\"", "url(a) \"b\"", "counter(a)"] {
             assert_eq!(is(t), "", "{t}");
         }
     }
+    #[test]
+    fn quoted_text_stays_text_before_a_function() {
+        for text in [
+            "'chapter ' counter(section)",
+            r#" "url(cover.png)" attr(title)"#,
+            "'text' linear-gradient(red, blue)",
+        ] {
+            assert!(picture(text).is_none(), "{text}");
+        }
+        assert!(matches!(
+            picture("  url(cover.png) / 'cover'"),
+            Some(Picture::Address(_))
+        ));
+    }
+
     #[test]
     fn a_picture_in_the_place_of_an_element_is_fetched_and_gives_it_its_size() {
         let options = Options {
