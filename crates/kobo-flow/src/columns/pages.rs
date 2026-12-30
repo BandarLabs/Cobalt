@@ -760,7 +760,8 @@ impl Flow {
             None => y,
         }
     }
-    /// Keeps in mind the column of a box out of the flow that would stand here.
+    /// Keeps in mind the column of something without a height that stands here, or
+    /// would if it were in the flow.
     pub(crate) fn stands_in_page(&mut self, id: Id, y: f32) {
         let Some(p) = self.pages.as_deref_mut() else {
             return;
@@ -808,7 +809,7 @@ impl Flow {
     }
     /// How far down from the upper edge of a box the lowest thing in it reaches
     /// that is in the flow and can be seen.
-    fn deepest_in(&self, id: Id, mode: Mode) -> f32 {
+    pub(super) fn deepest_in(&self, id: Id, mode: Mode) -> f32 {
         let b = mode.block();
         let mut deepest = 0.0f32;
         let mut work = vec![(id, 0.0)];
@@ -925,6 +926,11 @@ impl Flow {
         };
         if is_hollow {
             let before = self.asks_break(id, 0);
+            let y = self
+                .pages
+                .as_deref()
+                .map_or(0.0, |p| p.spot.box_at - p.spot.at);
+            self.stands_in_page(id, y);
             if let Some(p) = self.pages.as_deref_mut() {
                 let s = &mut p.spot;
                 s.first = false;

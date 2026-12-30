@@ -1459,6 +1459,7 @@ impl Flow {
                 for (id, ..) in std::mem::take(&mut line.stood) {
                     let p = &mut self.node_mut(id);
                     p.place.still = [if p.look.was_inline { x } else { 0.0 }, y];
+                    self.stands_in_page(id, y);
                     run.placed.push(id);
                 }
             }
@@ -1869,6 +1870,8 @@ impl Flow {
                 false if solid => [0.0, y + height],
                 false => [0.0, y],
             };
+            let y = p.place.still[1];
+            self.stands_in_page(id, y);
             run.placed.push(id);
         }
         // Where the white space begins that nobody has to scroll to.
