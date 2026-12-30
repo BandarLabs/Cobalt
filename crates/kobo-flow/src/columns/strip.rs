@@ -894,10 +894,9 @@ impl<'f> Strip<'f> {
                 let mut kids = flow.inner(id).iter().copied().filter(|&k| {
                     let c = flow.node(k);
                     let is_track = matches!(c.look.display, Display::Column | Display::ColumnGroup);
-                    !c.look.is_out()
-                        && !c.look.floats()
-                        && !(is_table && is_track)
-                        && (!flow.is_in_lines(k) || !c.place.fragments.is_empty())
+                    let is_empty = flow.is_in_lines(k) && c.place.fragments.is_empty();
+                    let is_aside = c.look.is_out() || c.look.floats() || is_table && is_track;
+                    !(is_aside || is_empty)
                 });
                 let kid = match edge {
                     0 => kids.next(),

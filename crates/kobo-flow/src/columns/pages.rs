@@ -574,10 +574,7 @@ impl Flow {
             Display::Block | Display::ListItem | Display::FlowRoot
         ) && look.columns.is_none()
             && look.trim == [None; 2]
-            && !look
-                .tracks
-                .as_ref()
-                .is_some_and(|t| t.align_content.is_some())
+            && (look.tracks.as_ref()).is_none_or(|t| t.align_content.is_none())
             && !repeats_edges;
         match is_plain {
             true => Goes::Parts,
@@ -602,7 +599,8 @@ impl Flow {
             }
             let counts = |k: &&Id| {
                 let look = &self.node(**k).look;
-                !look.is_out() && !look.floats() && !(self.is_inline(**k) && self.is_blank(**k))
+                let is_space = self.is_inline(**k) && self.is_blank(**k);
+                !(look.is_out() || look.floats() || is_space)
             };
             let next = match edge {
                 0 => n.kids.iter().find(counts),

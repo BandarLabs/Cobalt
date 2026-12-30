@@ -894,7 +894,7 @@ impl Flow {
                 is_last: last,
                 margins: &margins,
             };
-            plan.sets(&split_in, &fit)
+            plan.sets(split_in, fit)
         });
         // Sequential fill already knows its column size. Skip the
         // balancing search (and its temporary break lists) entirely.
