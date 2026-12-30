@@ -130,10 +130,13 @@ pub struct Felt {
 }
 #[derive(Clone, Default, Debug)]
 pub struct Far {
-    /// Those in it.
+    /// Its children, and for a deeper selector their descendants too.
     pub within: Whom,
-    /// Those that come after it in the same parent, and those in them.
+    pub deep: bool,
+    /// Its next sibling, possibly further siblings and their descendants.
     pub after: Whom,
+    pub later: bool,
+    pub inside: bool,
 }
 impl Felt {
     pub fn far(&self) -> Option<&Far> {
@@ -142,19 +145,42 @@ impl Felt {
     fn add(&mut self, at: At, subject: Name) {
         match at {
             At::Own => self.own = true,
-            At::Within => self.far.get_or_insert_default().within.add(subject),
-            At::After => self.far.get_or_insert_default().after.add(subject),
+            At::Within { deep } => {
+                let far = self.far.get_or_insert_default();
+                far.within.add(subject);
+                far.deep |= deep;
+            }
+            At::After { later, inside } => {
+                let far = self.far.get_or_insert_default();
+                far.after.add(subject);
+                far.later |= later;
+                far.inside |= inside;
+            }
         }
     }
 }
-/// Where the element that a rule is for is, seen from the one a compound is
-/// about. Only the step next to that compound counts: whatever is beside or
-/// within something in an element is in that element too.
+/// Where the subject may be, seen from the current compound as the
+/// selector is read from right to left.
 #[derive(Clone, Copy, PartialEq)]
 enum At {
     Own,
-    Within,
-    After,
+    Within { deep: bool },
+    After { later: bool, inside: bool },
+}
+impl At {
+    fn across(self, c: Comb) -> Self {
+        match c {
+            Comb::Next | Comb::Later => Self::After {
+                // A + B + C can reach beyond A's immediate neighbour.
+                later: c == Comb::Later || matches!(self, Self::After { .. }),
+                // A + B C reaches into B but never into a sibling of B.
+                inside: matches!(self, Self::Within { .. } | Self::After { inside: true, .. }),
+            },
+            _ => Self::Within {
+                deep: c != Comb::Child || self != Self::Own,
+            },
+        }
+    }
 }
 
 pub type Asked = (Option<AttrTest>, Felt);
@@ -241,7 +267,7 @@ impl Speaks {
         end: Option<&SelectorList>,
     ) {
         for l in start.into_iter().chain(end) {
-            for at in [At::Own, At::Within] {
+            for at in [At::Own, At::Within { deep: true }] {
                 let seen = Seen {
                     at,
                     subject: name_in(s.subject()),
@@ -301,7 +327,7 @@ impl Speaks {
                     self.has_beside |= beside && seen.has;
                     seen.out |= seen.loose;
                     leads |= seen.loose;
-                    seen.at = if beside { At::After } else { At::Within };
+                    seen.at = seen.at.across(*c);
                     from = i + 1;
                 }
                 Part::Id(t) => add(self.ids.entry(t.loose_key()).or_default(), &seen),
@@ -325,7 +351,7 @@ impl Speaks {
                     leads |= out;
                     self.list(l, seen);
                     let inner = Seen {
-                        at: At::Within,
+                        at: At::Within { deep: true },
                         subject: ANY,
                         ..seen
                     };

@@ -2210,8 +2210,21 @@ impl<'a> Catch<'a> {
             self.suspect(n);
         }
         let Some(far) = f.far() else { return };
+        // A host and its slots can carry a change across trees. Keep the
+        // full walk in that case, including assigned nodes.
+        let shadows = self.page().dom.shadows;
         if !far.within.is_empty() {
-            self.within(n, &far.within);
+            if far.deep || shadows {
+                self.within(n, &far.within);
+            } else {
+                let mut at = self.page().dom.child_elements(n).next();
+                while let Some(k) = at.filter(|_| self.bears(1)) {
+                    if far.within.includes(&self.page().dom, k) {
+                        self.suspect(k);
+                    }
+                    at = next_element(&self.page().dom, k);
+                }
+            }
         }
         if !far.after.is_empty() {
             let mut at = next_element(&self.page().dom, n);
@@ -2219,7 +2232,12 @@ impl<'a> Catch<'a> {
                 if far.after.includes(&self.page().dom, s) {
                     self.suspect(s);
                 }
-                self.within(s, &far.after);
+                if far.inside || shadows {
+                    self.within(s, &far.after);
+                }
+                if !(far.later || shadows) {
+                    break;
+                }
                 at = next_element(&self.page().dom, s);
             }
         }
@@ -3027,6 +3045,110 @@ mod tests {
                 .as_deref(),
             Ok("8px/3px,179px/3px")
         );
+    }
+
+    #[test]
+    fn direct_combinators_stop_at_the_children_and_the_next_element() {
+        let mut p = page_of(
+            r#"const repeated = '<span><b></b></span>'.repeat(256);
+               document.body.innerHTML = '<div id=x><span>' + repeated +
+                   '</span>text<span></span></div><!--gap-->text' + repeated;"#,
+        );
+        let page = super::page(&mut p.vm);
+        let n = page
+            .dom
+            .by_id(page.main_doc(), &super::Text::from("x"))
+            .unwrap();
+        let selectors = ".near > span, .near + span, .later ~ span, .inside + span b";
+        let list = kobo_dom::select::parse(selectors, &Default::default()).unwrap();
+        let mut rules = super::speaks::Speaks::default();
+        for s in &list.all {
+            rules.add(s);
+        }
+        let mut visits = |name: &str| {
+            let mut c = super::Catch::new(&mut p.vm);
+            let before = c.patience;
+            c.feel(n, &rules.classes[&super::Text::from(name).loose_key()]);
+            before - c.patience
+        };
+        assert_eq!(visits("near"), 3);
+        assert_eq!(visits("later"), 256);
+        assert_eq!(visits("inside"), 2);
+    }
+
+    #[test]
+    fn direct_and_longer_paths_from_the_same_class_stay_current() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  .on > span { order:1 }
+                  .on em { order:2 }
+                  .on + section { order:3 }
+                  .on + section b { order:4 }
+                  .on + section + section { order:5 }
+                  .on ~ section i { order:6 }
+                  :is(.near + section) > b { z-index:7 }
+                </style>
+                <div id=x><span><em></em></span></div>text<!--gap-->
+                <section><b></b></section><section><i></i></section>`;
+                function see() {
+                    return [...document.querySelectorAll('span, em, section, b, i')].map(
+                        n => getComputedStyle(n).order).join('') + '/' +
+                        getComputedStyle(document.querySelector('b')).zIndex;
+                }"#,
+        );
+        for (script, want) in [
+            ("see()", "000000/auto"),
+            ("x.className='on near'; see()", "123456/7"),
+            ("x.className='near'; see()", "000000/7"),
+            ("x.className=''; see()", "000000/auto"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_class_in_nested_sibling_selectors_and_filtered_counts() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = `
+                <style>
+                  :is(.hot + section) > b { order:1 }
+                  :where(.hot + section + section) > b { order:2 }
+                  section:has(+ .hot) > b { z-index:3 }
+                  section:nth-child(2 of .hot, .tail) > b { z-index:4 }
+                </style>
+                <div><section id=a><b></b></section>
+                     <section id=b><b></b></section>
+                     <section class=tail><b></b></section></div>`;
+                function see() {
+                    return [...document.querySelectorAll('b')].map(n => {
+                        const s = getComputedStyle(n);
+                        return s.order + '/' + s.zIndex;
+                    }).join();
+                }"#,
+        );
+        for (script, want) in [
+            ("see()", "0/auto,0/auto,0/auto"),
+            ("a.className='hot'; see()", "0/auto,1/auto,2/4"),
+            ("a.className=''; b.className='hot'; see()", "0/3,0/auto,1/4"),
+            ("b.className=''; see()", "0/auto,0/auto,0/auto"),
+        ] {
+            assert_eq!(p.eval(script).as_deref(), Ok(want), "{script}");
+        }
+    }
+
+    #[test]
+    fn the_next_slot_can_style_its_assigned_nodes() {
+        let mut p = page_of(
+            r#"document.body.innerHTML = '<div id=x><span></span></div>';
+                const root = x.attachShadow({mode:'open'});
+                root.innerHTML = '<style>.on + slot::slotted(span) { order:5 }</style><i></i><slot></slot>';
+                const marker = root.querySelector('i');
+                function see() { return getComputedStyle(x.firstChild).order; }"#,
+        );
+        assert_eq!(p.eval("see()").as_deref(), Ok("0"));
+        assert_eq!(p.eval("marker.className='on'; see()").as_deref(), Ok("5"));
+        assert_eq!(p.eval("marker.className=''; see()").as_deref(), Ok("0"));
     }
 
     #[test]
