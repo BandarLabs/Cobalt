@@ -511,13 +511,16 @@ pub fn option_value(vm: &mut Vm, n: NodeId) -> Res<Value> {
 }
 pub fn label_of(dom: &Dom, option: NodeId) -> Text {
     let own = dom.attr(option, &local_name!("label"));
-    match own {
+    match own.filter(|t| !t.is_empty()) {
         Some(t) => t.clone(),
         None => option_text(dom, option),
     }
 }
+/// What scripts read is the attribute, also where it is empty.
 pub fn option_label(vm: &mut Vm, n: NodeId) -> Res<Value> {
-    let t = label_of(&page(vm).dom, n);
+    let dom = &page(vm).dom;
+    let own = dom.attr(n, &local_name!("label")).cloned();
+    let t = own.unwrap_or_else(|| option_text(dom, n));
     Ok(conv::value(vm, &t))
 }
 /// `new Option(text, value, defaultSelected, selected)`

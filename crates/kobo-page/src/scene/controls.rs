@@ -746,10 +746,11 @@ impl Painter<'_, '_> {
         }
     }
     fn list(&mut self, id: Id, n: NodeId, skin: &Skin, f: &Frame) {
-        let p = page(self.vm);
         let m = self.d.metrics(id);
         let line = m.ascent.round() + m.descent.round() + 2.0;
-        let rows = crate::listed::rows(&p.dom, n, line);
+        let hidden = crate::listed::hidden(self.vm, n);
+        let rows = crate::listed::rows(&page(self.vm).dom, n, line, &hidden);
+        crate::listed::measured(page(self.vm), n, line, hidden);
         let case = crate::cased::of_control(self.vm, n);
         let room = f.area(Area::Padding);
         self.push(Item::layer(Layer {

@@ -183,8 +183,9 @@ pub fn describe(vm: &mut Vm, n: NodeId) -> Option<Control> {
         _ => forms::value_of(p, n).to_str(),
     };
     let hint = attr("placeholder").unwrap_or_default();
-    let (label, options) = (label(p, n), options(p, n));
+    let label = label(p, n);
     let suggestions = suggestions(&p.dom, n);
+    let options = options(vm, n);
     let value = match kind {
         Kind::File => file_names(vm, n).join(", "),
         _ => value,
@@ -393,12 +394,15 @@ fn suggestions(dom: &kobo_dom::Dom, n: NodeId) -> Vec<Suggestion> {
     };
     all.filter_map(one).take(MOST).collect()
 }
-fn options(p: &mut Page, n: NodeId) -> Vec<Choice> {
-    if !choice::is_select(&p.dom, n) {
+fn options(vm: &mut Vm, n: NodeId) -> Vec<Choice> {
+    if !choice::is_select(&page(vm).dom, n) {
         return Vec::new();
     }
+    let hidden = crate::listed::hidden(vm, n);
+    let p = page(vm);
     let all = choice::options_of(&p.dom, n);
     all.into_iter()
+        .filter(|o| !hidden.contains(o))
         .map(|o| {
             let dom = &p.dom;
             let above = dom

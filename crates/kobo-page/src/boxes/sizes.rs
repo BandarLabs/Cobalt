@@ -216,23 +216,26 @@ fn with_level_lines(
             // if it had none, and only that side of it.
             let is_shut = style.ignores_contents[style.mode.line()];
             let most = if is_shut { 0 } else { options.len().min(500) };
-            let mut shown = &options[..most];
-            let chosen;
+            let mut shown = options;
+            shown.truncate(most);
+            let mut listed = Vec::new();
             if is_list {
-                crate::listed::measured(page(vm), n, close + 2.0);
+                let hidden = crate::listed::hidden(vm, n);
+                shown.retain(|o| !hidden.contains(o));
+                listed = crate::listed::rows(&page(vm).dom, n, 1.0, &hidden);
+                crate::listed::measured(page(vm), n, close + 2.0, hidden);
+            }
+            if is_shut {
+                listed.clear();
             }
             let p = page(vm);
-            let listed = match is_list && !is_shut {
-                true => crate::listed::rows(&p.dom, n, 1.0),
-                false => Vec::new(),
-            };
             if is_shut {
                 // As many rows as it asks for, whatever there is.
             } else if d.fits && is_list {
                 rows = listed.len().clamp(1, 10_000) as u32;
             } else if d.fits {
-                chosen = crate::choice::chosen(p, n);
-                shown = &chosen[..chosen.len().min(1)];
+                shown = crate::choice::chosen(p, n);
+                shown.truncate(1);
             }
             let p = page(vm);
             let widest = shown.iter().map(|&o| {
@@ -409,7 +412,7 @@ fn input(
     let kind = match ty {
         // A box like any other, in which pages draw a tick of their own.
         Type::Checkbox | Type::Radio if bare => return (Kind::Box, Inside::Kids),
-        Type::Checkbox | Type::Radio => fixed(13.0 * zoom, 13.0 * zoom),
+        Type::Checkbox | Type::Radio => field(13.0 * zoom, 13.0 * zoom),
         Type::Range => field(129.0 * zoom, 16.0 * zoom),
         Type::Color => field(42.0 * zoom, 21.0 * zoom),
         Type::Image => picture(vm, n),
