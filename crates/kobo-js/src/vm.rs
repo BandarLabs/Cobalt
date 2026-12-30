@@ -2031,9 +2031,9 @@ impl Vm {
     /// The same for a list that may be very long. A copy takes as much again as
     /// the array has, so there has to be room for it.
     pub fn plain_copy(&mut self, o: Obj) -> Res<Option<Vec<Value>>> {
-        let len = self.heap.obj(o).elems().len();
-        if len > MANY {
-            self.reserve(len * size_of::<Value>())?;
+        let all = self.heap.obj(o).elems();
+        if all.len() > MANY {
+            self.reserve(size_of_val(all))?;
         }
         Ok(self.plain_elems(o))
     }

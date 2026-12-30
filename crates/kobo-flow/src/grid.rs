@@ -401,18 +401,18 @@ impl Flow {
         // Where the styles alone say how large all tracks are, grids within are
         // told so at once. They may be asked how wide they are before the rows
         // are sized, and that can depend on how high those are.
-        for i in 0..2 {
+        for (i, early) in early.iter_mut().enumerate() {
             if let (true, Some(all)) = (frame.sizes[i].is_empty(), self.fixed(&frame, i)) {
                 frame.sizes[i] = all;
-                early[i] = true;
+                *early = true;
             }
         }
         for n in 0..frame.plan.items.len() {
             self.hand_down(&frame, n);
         }
-        for i in 0..2 {
-            if early[i] {
-                frame.sizes[i].clear();
+        for (sizes, early) in frame.sizes.iter_mut().zip(early) {
+            if early {
+                sizes.clear();
             }
         }
         frame
