@@ -272,15 +272,56 @@ pub fn read(dom: &mut Dom, context: NodeId, text: &str) -> Option<NodeId> {
     let before = dom.changes.len();
     let doc = dom.node(context).doc;
     let fragment = dom.make_fragment(doc);
+    populate(dom, doc, fragment, all);
+    // Nobody is to hear how the fragment came about.
+    crate::parse::fragment_changes(dom, before);
+    Some(fragment)
+}
+
+/// Tries to fill an empty, inert HTML document. A plain start tag puts
+/// the parser straight into the body, with an implied html and empty head.
+/// Anything that could change that (even leading whitespace) takes the
+/// full path. On false, nothing has been made.
+pub fn plain_document(dom: &mut Dom, doc: NodeId, text: &str) -> bool {
+    // Keep the uninterrupted work and temporary storage small.
+    if text.len() > 32 * 1024 || !text.starts_with('<') || dom.is_full() || dom.first(doc).is_some()
+    {
+        return false;
+    }
+    let Some(d) = dom.document(doc) else {
+        return false;
+    };
+    if !d.html || d.has_window || d.content_type != "text/html" || d.url == "about:srcdoc" {
+        return false;
+    }
+    let Some(all) = look_through(text) else {
+        return false;
+    };
+    if all.depth + 2 >= DEEPEST || !matches!(all.steps.first(), Some(Step::Open { .. })) {
+        return false;
+    }
+    // No doctype. Unlike a fragment, this tree keeps all its changes.
+    dom.document_mut(doc).expect("the empty document").quirks = crate::Quirks::Quirks;
+    let html = dom.make_element(doc, html_name("html"));
+    dom.append(html, doc);
+    let head = dom.make_element(doc, html_name("head"));
+    dom.append(head, html);
+    let body = dom.make_element(doc, html_name("body"));
+    dom.append(body, html);
+    populate(dom, doc, body, all);
+    true
+}
+
+fn populate(dom: &mut Dom, doc: NodeId, root: NodeId, all: Steps<'_>) {
     let mut attrs = all.attrs.into_iter();
     let mut open = Vec::with_capacity(all.depth + 1);
-    open.push(fragment);
+    open.push(root);
     for step in all.steps {
         if dom.is_full() {
             dom.cut_short();
             break;
         }
-        let parent = *open.last()?;
+        let parent = *open.last().expect("balanced markup");
         match step {
             Step::Text(t) => {
                 let n = dom.make_text(doc, Text::from(t));
@@ -305,7 +346,7 @@ pub fn read(dom: &mut Dom, context: NodeId, text: &str) -> Option<NodeId> {
                             node: None,
                         }
                     });
-                    dom.element_mut(n)?.attrs = own.collect();
+                    dom.element_mut(n).expect("just made").attrs = own.collect();
                     if handlers {
                         dom.changes.push(Change::Handlers(n));
                     }
@@ -320,9 +361,6 @@ pub fn read(dom: &mut Dom, context: NodeId, text: &str) -> Option<NodeId> {
             }
         }
     }
-    // Nobody is to hear how the fragment came about.
-    crate::parse::fragment_changes(dom, before);
-    Some(fragment)
 }
 
 #[cfg(test)]
@@ -442,6 +480,97 @@ mod tests {
         }
         assert!(count > 1500, "{count}");
     }
+    fn inert() -> (Dom, NodeId) {
+        let (mut dom, page) = crate::tests::page("");
+        let mut data = dom.document(page).unwrap().clone();
+        data.has_window = false;
+        data.registry = crate::NO_REGISTRY;
+        data.quirks = crate::Quirks::No;
+        let doc = dom.make_document(data);
+        dom.changes.clear();
+        (dom, doc)
+    }
+
+    #[test]
+    fn plain_documents_keep_the_same_tree_mode_and_notifications() {
+        use crate::parse::{HtmlParser, Step};
+        let mut accepted = 0;
+        for start in ["<li id=x>", "<div>", "<span>", "<p>", "<button>", "<ul>"] {
+            let tag = start[1..].split([' ', '>']).next().unwrap();
+            for child in [
+                "<input checked type=checkbox>",
+                "<img src=x>",
+                "é &amp; &#39;",
+                "<li>two</li>",
+                "<label onclick='go()'>one</label>",
+                "<button></button>",
+                "<br> ",
+                "<b>i</b>",
+            ] {
+                for end in ["", " <hr>", "tail", "<p>x</p>"] {
+                    let text = format!("{start}{child}</{tag}>{end}");
+                    let (mut dom, doc) = inert();
+                    if !plain_document(&mut dom, doc, &text) {
+                        assert!(dom.first(doc).is_none() && dom.changes.is_empty());
+                        continue;
+                    }
+                    accepted += 1;
+                    let (mut other, root) = inert();
+                    let mut parser = HtmlParser::new(
+                        root,
+                        Reading {
+                            inert: true,
+                            shadows: true,
+                            ..Reading::default()
+                        },
+                    );
+                    parser.push(&text);
+                    parser.finish();
+                    while parser.step(&mut other) != Step::Hungry {}
+                    parser.end(&mut other);
+                    let [mut a, mut b] = [String::new(), String::new()];
+                    told(&dom, doc, 0, &mut a);
+                    told(&other, root, 0, &mut b);
+                    assert_eq!(a, b, "{text}");
+                    assert_eq!(
+                        dom.document(doc).unwrap().quirks,
+                        other.document(root).unwrap().quirks,
+                        "{text}"
+                    );
+                    assert_eq!(
+                        format!("{:?}", dom.changes),
+                        format!("{:?}", other.changes),
+                        "{text}"
+                    );
+                }
+            }
+        }
+        assert!(accepted > 140);
+    }
+
+    #[test]
+    fn whole_document_fallback_leaves_an_empty_document() {
+        let (mut dom, doc) = inert();
+        for text in [
+            "",
+            " <div></div>",
+            "<!doctype html>",
+            "<p>a<p>b",
+            "<html></html>",
+            "<template></template>",
+            "<i></i><script></script>",
+            "<svg></svg>",
+            "<ul><li></ul>",
+            "<div is='x-y'></div>",
+            "<span>&copy;</span>",
+        ] {
+            assert!(!plain_document(&mut dom, doc, text));
+        }
+        assert!(!plain_document(&mut dom, doc, &"<br>".repeat(8193)));
+        assert!(dom.first(doc).is_none() && dom.changes.is_empty());
+        assert_eq!(dom.document(doc).unwrap().quirks, crate::Quirks::No);
+    }
+
     /// What a change is about, without which node.
     fn kind(c: Change) -> String {
         let all = format!("{c:?}");
