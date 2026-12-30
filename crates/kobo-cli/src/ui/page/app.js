@@ -258,6 +258,13 @@ function languageDialog(first) {
       language = draft;
       applyLanguage();
       dialog.close();
+      // These are otherwise drawn again only when the reader's state changes,
+      // so the page in front would keep the words of the language left behind.
+      if (view.state) {
+        drawReader();
+        drawSend();
+        drawApps();
+      }
       show(view);
     } catch {
       apply.textContent = translated("Try again", draft);
@@ -654,20 +661,20 @@ function drawSidebar() {
   const target = appsReader();
   const installed = target && (target.wifi || target.saved_as) === selected() && view.apps.installed;
   const active = view.place === "tools" && !view.lost ? desk.tool : null;
-  const key = JSON.stringify([active, installed && installed.map(app => app.id)]);
+  const key = JSON.stringify([language, active, installed && installed.map(app => app.id)]);
   if (key === desk.sidebar) return;
   desk.sidebar = key;
   const links = document.getElementById("tool-links");
   const connections = ["mirror", "sidekick", "deck", "paperterm", "sync"];
   const render = ({ id, title }) => h("a", {
     href: "#tools/" + id, "aria-current": id === active ? "page" : null,
-  }, symbol(id), title);
+  }, symbol(id), translated(title));
   // Keep every tool accessible in the picker, even with no catalog or an older Kobo.
   const visible = panels.filter(tool => tool.id === active || !installed ||
     ["accounts", "access", "receive", "files"].includes(tool.id) ||
     installed.some(app => app.id === (tool.app || tool.id)));
   const content = visible.filter(tool => !connections.includes(tool.id))
-    .sort((a, b) => a.title.localeCompare(b.title));
+    .sort((a, b) => translated(a.title).localeCompare(translated(b.title), language));
   const devices = connections.map(id => visible.find(tool => tool.id === id)).filter(Boolean);
   links.replaceChildren(h("div", { class: "nav-heading" }, translated("Reader Tools")), ...content.map(render));
   if (devices.length) links.append(h("div", { class: "nav-heading" }, translated("Connections")), ...devices.map(render));
@@ -711,7 +718,7 @@ function openPanel() {
   const setting = place === "settings";
   const what = setting ? desk.section : desk.tool;
   const spec = place === "tools" && panels.find(item => item.id === what);
-  if (spec) document.getElementById("title-tools").textContent = spec.title;
+  if (spec) document.getElementById("title-tools").textContent = translated(spec.title);
   const content = h("div");
   const message = h("div", { role: "status", class: "feedback" });
   const form = h("fieldset", { class: "controls" },
@@ -2111,7 +2118,7 @@ function drawApps() {
   drawSidebar();
   const chosen = view.state ? chosenReader(view.state.readers, view.volume) : { kind: "none" };
   const busy = Boolean(local.job?.running);
-  const needs = reader ? "" : local.target ? translated("The previous reader is unavailable. Choose a reader to continue.") : installingNeeds(chosen, view.state);
+  const needs = reader ? "" : local.target ? translated("The previous reader is unavailable. Choose a reader to continue.") : translated(installingNeeds(chosen, view.state));
   reloadApps.disabled = busy || local.loading;
   appsHead.replaceChildren(...[
     appsPicker(reader),

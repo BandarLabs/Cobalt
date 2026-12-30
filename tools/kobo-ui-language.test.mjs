@@ -33,6 +33,10 @@ test("web controls and task labels have catalog entries", () => {
   for (const file of ["app.js", "panels.mjs", "logic.mjs", "path.mjs", "recording.mjs"]) {
     for (const [, key] of read("crates/kobo-cli/src/ui/page/" + file).matchAll(/\b(?:message|translated|formatMessage)\("([^"]+)"/g)) check(key);
   }
+  // The shelves' filters are named in a list, and the store's one-line reason
+  // is chosen in another file, so neither is written next to a lookup.
+  for (const key of ["All", "On Reader", "Updates"]) check(key);
+  for (const [, key] of read("crates/kobo-cli/src/ui/page/logic.mjs").matchAll(/return "([A-Z][^"]* apps\.)"/g)) check(key);
   for (const panel of panels) {
     check(panel.title);
     for (const task of panel.tasks || []) {
