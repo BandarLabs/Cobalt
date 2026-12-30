@@ -253,6 +253,14 @@ impl<'a> Shown<'a> {
             _ => true,
         }
     }
+    /// Whether a text stands right in an element that has no box, whose styles
+    /// it has all the same.
+    pub fn is_without_box_around(self, vm: &mut Vm, text: Id) -> bool {
+        let Some(Source::Text(n)) = self.source(text) else {
+            return false;
+        };
+        cascade::above(vm, (n, 0)).is_some_and(|k| !self.has_box(k.0, text))
+    }
     /// What the layout knows of its style: font, alignment, how it is placed.
     pub fn look(self, id: Id) -> &'a Rc<Look> {
         self.d.flow.look(id)
@@ -576,7 +584,9 @@ pub(crate) mod tests {
             for (e.className of ['h', '']) all.push(high());
             return all.join() != 'true,true,true';
         }).join()";
-        assert_eq!(p.eval(script).unwrap(), "td,p");
+        // Neither words, nor what has no box, nor any part of a table can be as
+        // large as if it were empty.
+        assert_eq!(p.eval(script).unwrap(), "p");
     }
     #[test]
     fn an_item_without_a_line_is_as_high_as_its_mark() {

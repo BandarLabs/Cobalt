@@ -206,7 +206,11 @@ impl Painter<'_, '_> {
             }
         }
         let owner = self.styled(id);
-        let skin = self.skin(owner);
+        let wearer = match self.d.is_without_box_around(self.vm, id) {
+            true => id,
+            false => owner,
+        };
+        let skin = self.skin(wearer);
         if !skin.visible {
             return;
         }
@@ -221,7 +225,7 @@ impl Painter<'_, '_> {
             Some(Source::Initial(_)) => self.initial_color(owner, skin.color),
             _ => skin.color,
         };
-        let inks = self.inks(owner);
+        let inks = self.inks(wearer);
         let seen_through = self.seen_through(owner, inks.fill.unwrap_or(skin.color));
         let along = self.along(owner);
         let line = color;
