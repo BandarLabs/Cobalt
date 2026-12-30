@@ -27,6 +27,8 @@ public final class LiveWindow: NSObject, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    public var isPlayingOrgan: Bool { link.running && link.tool == .organ }
+
     public func stop() { link.stop() }
     public func windowWillClose(_ notification: Notification) { stop() }
 }
