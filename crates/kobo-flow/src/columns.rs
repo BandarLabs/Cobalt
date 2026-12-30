@@ -238,6 +238,47 @@ impl Flow {
         Some(piece)
     }
 
+    /// A positioned box can start in a column before its containing block.
+    /// There is no block-axis overflow clip from that holder in those columns.
+    /// Only return it when the entire box being painted is before its first
+    /// fragment, leaving boxes spanning the boundary to the ordinary clip.
+    pub fn absent_column_clip(&self, id: Id) -> Option<Id> {
+        if !self.has_columns || !self.has_out {
+            return None;
+        }
+        let node = self.node(id);
+        let p = &node.place;
+        let positioned = if node.look.is_out() { id } else { p.holder };
+        if positioned == crate::PAGE || !self.node(positioned).look.is_out() {
+            return None;
+        }
+        let slice = self.slice(positioned)?;
+        let out = &self.node(positioned).place;
+        let holder = out.holder;
+        if holder == crate::PAGE || self.is_in_lines(id) || self.is_in_lines(holder) {
+            return None;
+        }
+        let area = self.slice(holder)?;
+        let block = area.mode.block();
+        let overflow = self.node(holder).look.overflow;
+        if slice.owner != area.owner
+            || overflow[block] != Overflow::Clip
+            || overflow[area.mode.line()] != Overflow::Visible
+            || slice.first() >= area.first()
+        {
+            return None;
+        }
+        let size = p.size[block];
+        let start = match self.slice(id) {
+            Some(s) if s.owner == area.owner => s.start,
+            Some(_) => return None,
+            // An unsplit child is still relative to the positioned box.
+            None => slice.start + Axes::in_box(area.mode, out.size).in_flow(p.at, p.moved, size),
+        };
+        let edge = area.breaks[area.first()][0];
+        (start >= area.breaks[0][0] && start + size <= edge + 0.01).then_some(holder)
+    }
+
     fn slice(&self, id: Id) -> Option<&Slice> {
         self.node(id).rare.as_ref()?.column_slice.as_ref()
     }

@@ -124,6 +124,9 @@ impl<'a> Shown<'a> {
     pub fn column_repeats(self, table: Id) -> &'a [(Id, [f32; 2])] {
         self.d.flow.column_repeats(table)
     }
+    pub(crate) fn absent_column_clip(self, id: Id) -> Option<Id> {
+        self.d.flow.absent_column_clip(id)
+    }
     pub(crate) fn column_ancestor_piece(
         self,
         ancestor: Id,

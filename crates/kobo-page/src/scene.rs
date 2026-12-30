@@ -462,6 +462,19 @@ impl<'a, 'v> Painter<'a, 'v> {
 
     // ---- Clips ----
 
+    /// Drop only the holder's own overflow clip, keeping its CSS clip and
+    /// all outer clips. An intervening clip must never be removed with it.
+    fn inherited_clip(&self, id: Id, c: u32) -> u32 {
+        if c != 0 {
+            if let Some(holder) = self.d.absent_column_clip(id) {
+                if self.inside.get(&holder) == Some(&c) {
+                    return self.clips[c as usize - 1].up;
+                }
+            }
+        }
+        c
+    }
+
     /// What of the insides of a box is seen, by the boxes that hold it.
     fn clip_in(&mut self, id: Id) -> u32 {
         let mut way = Vec::new();
@@ -479,6 +492,8 @@ impl<'a, 'v> Painter<'a, 'v> {
         while let Some(i) = way.pop() {
             if self.d.is_title(i) {
                 c = self.around_title(i);
+            } else {
+                c = self.inherited_clip(i, c);
             }
             c = self.cut_in(i, c);
             if let Some((shape, corners)) = self.own_clip(i) {
@@ -503,7 +518,7 @@ impl<'a, 'v> Painter<'a, 'v> {
         let c = self.clip_in(holder);
         match self.d.is_title(id) {
             true => self.around_title(id),
-            false => c,
+            false => self.inherited_clip(id, c),
         }
     }
     /// The clips around a title: the box whose border it stands on cuts off its

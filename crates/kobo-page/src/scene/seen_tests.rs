@@ -1545,6 +1545,27 @@ fn the_head_of_a_column_goes_where_the_table_says_and_else_to_the_middle() {
     assert!(head("text-align:left") > 0);
 }
 #[test]
+fn an_earlier_column_has_no_overflow_clip_from_a_later_holder() {
+    for contain in ["", "contain:size;"] {
+        let seen = Seen::of(&format!(
+            "<div style='overflow:clip;width:80px'>
+             <div style='columns:2;column-fill:auto;gap:0;width:100px;height:100px'>
+              <div style='height:120px'></div>
+              <div style='position:relative;overflow-y:clip;height:50px'>
+               <div style='position:absolute;top:-50px;width:100%;height:300px;{contain}'>
+                <div style='margin-left:100%;width:100%;height:30px;background:black'></div>
+               </div>
+               <div style='position:absolute;top:-10px;width:100%;height:10px;background:black'></div>
+              </div>
+             </div></div>"
+        ));
+        // The first child comes from the previous column. Its ink still
+        // stops at the outer clip. The sibling starts in the holder's column.
+        assert_eq!(seen.ink([50, 70, 50, 30]), 30 * 30, "{contain}");
+        assert_eq!(seen.ink([50, 10, 50, 10]), 0, "{contain}");
+    }
+}
+#[test]
 fn each_piece_of_a_box_in_columns_shows_as_much_around_it_as_the_margin_says() {
     let page = Seen::of(
         "<div style='width:100px;columns:2;column-gap:0'>
