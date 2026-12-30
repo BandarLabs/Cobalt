@@ -1648,7 +1648,8 @@ pub fn hangs_on_boxes(vm: &mut Vm, n: NodeId) -> bool {
     fresh(vm);
     let root = page(vm).dom.root(n);
     rules_of(vm, root);
-    if containers::matter(page(vm)) {
+    // So does which mark is that of what is seen, and which button leads on.
+    if containers::matter(page(vm)) || super::steers::is_any() {
         return true;
     }
     super::value::has_shares_of_containers() && {
