@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CORE = ('kobo-dom', 'kobo-flow', 'kobo-js', 'kobo-page', 'kobo-paint')
 # The last pair reviewed together. Desktop carries additional capabilities
 # (e.g. WebGL and video), so comparing just the two tips would hide drift.
-BROWSE = '94cb168f35a71145b756099a4857afcf13d716c6'
-SMALT = '5e1f0f4f276a684daf6f7081b928e2ff3b49af8e'
+BROWSE = '1356a156dfb41f857e1fe63de0b9900a29dfd82a'
+SMALT = '287bd942199afcccd149610a831e18303be043d5'
 
 
 def git(repo, *args, **kwargs):
