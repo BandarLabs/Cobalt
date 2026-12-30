@@ -1825,20 +1825,22 @@ impl Flow {
             align,
             TextAlign::Justify | TextAlign::Around | TextAlign::Between
         ) {
-            for (i, p) in line.parts.iter().enumerate() {
-                if let (Some(q), What::Text { from, .. }) = (i.checked_sub(1), p.what) {
-                    let q = line.parts[q];
-                    let first = self.letter_at(p.id, from);
-                    let last = match q.what {
-                        What::Text { to, .. } => self.letters_before(q.id, to)[1],
-                        _ => None,
-                    };
-                    if let (Some(a), Some(b)) = (last, first) {
+            let mut before = None;
+            for p in &line.parts {
+                if let (What::Text { from, to }, Kind::Text(t)) = (p.what, &self.node(p.id).kind) {
+                    // Signs that only say which way letters go are none.
+                    let t = t.get(from as usize..to as usize).unwrap_or_default();
+                    let mut seen = t.chars().filter(|c| !text::is_way(*c));
+                    if let Some(b) = seen.next() {
+                        let last = seen.next_back().unwrap_or(b);
                         let by_word = owner.justify == Justify::Words;
-                        if !by_word && (text::is_wide(a) || text::is_wide(b)) {
+                        let is_wide = |a: char| text::is_wide(a) || text::is_wide(b);
+                        if !by_word && before.replace(last).is_some_and(is_wide) {
                             between.push(p.x);
                         }
                     }
+                } else {
+                    before = None;
                 }
                 match p.what {
                     // Each of those that are kept gets wider for itself.

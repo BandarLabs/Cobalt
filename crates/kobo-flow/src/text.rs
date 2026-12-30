@@ -302,6 +302,10 @@ fn is_ideograph(c: char) -> bool {
         | '\u{30fc}'..='\u{30ff}' | '\u{31c0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}'
         | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3fffd}')
 }
+/// Whether a sign only says which way the letters go that are around it.
+pub(crate) fn is_way(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
 /// The last letter of a text, whatever marks are on it.
 pub fn last_letter(text: &str) -> Option<char> {
     text.chars()
