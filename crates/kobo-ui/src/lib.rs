@@ -1702,6 +1702,15 @@ pub fn bar_holds_open_panel(screen: &Screen) -> bool {
         .is_some_and(|bar| bar.actions.iter().any(|action| action.action == anchor))
 }
 
+/// How far down from the top edge a touch asks for a bar that is hidden.
+///
+/// There is nothing to aim at, so this is deeper than the bar itself. It was
+/// 13.5 mm, which fingers still landed under; 14.9 is about 176 pixels on a
+/// 300 ppi reader.
+fn hidden_bar_strip(metrics: &DisplayMetrics) -> i32 {
+    metrics.top_bar_height().max(metrics.tenth_mm(149))
+}
+
 /// What a touch at `y` means for an auto-hiding top bar, if anything.
 ///
 /// With no visible target, allow a finger to land just below the bar.
@@ -1725,8 +1734,7 @@ pub fn top_bar_touch(
         return None;
     }
     let height = match state {
-        // 13.5 mm is about 160 pixels on a 300 ppi reader.
-        TopBarState::Hidden => metrics.top_bar_height().max(metrics.tenth_mm(135)),
+        TopBarState::Hidden => hidden_bar_strip(metrics),
         TopBarState::Shown => metrics.top_bar_height(),
     };
     let within_band = (0..height).contains(&y);
@@ -1762,7 +1770,7 @@ pub fn top_bar_touch_at(
     if meant != TopBarState::Shown || x < metrics.width * 2 / 5 {
         return Some(meant);
     }
-    let band = metrics.top_bar_height().max(metrics.tenth_mm(135));
+    let band = hidden_bar_strip(metrics);
     let menu = matches!(
         screen.overlay.as_ref().map(|overlay| overlay.kind),
         Some(OverlayKind::Popover { .. })
@@ -20240,6 +20248,44 @@ fn draw_picture(surface: &mut Surface, rect: Rect, pixels: PicturePixels<'_>, cl
             } else {
                 for (out, &x) in dest.iter_mut().zip(&columns) {
                     *out = src[x];
+                }
+            }
+        }
+        return;
+    }
+    // A page drawn at the panel's own size in colour, or a grey one on a
+    // surface that has colour elsewhere: whole rows, for the same reason.
+    if target_width == source_width
+        && target_height == source_height
+        && visible.x >= 0
+        && visible.y >= 0
+        && (visible.x + visible.width) as usize <= surface.width
+        && (visible.y + visible.height) as usize <= surface.height
+    {
+        let across = surface.width;
+        let left = (visible.x - rect.x) as usize;
+        let width = visible.width as usize;
+        surface.chroma_mut();
+        let Surface {
+            pixels: greys,
+            chroma,
+            ..
+        } = surface;
+        let Some(chroma) = chroma else { return };
+        for y in visible.y..visible.y + visible.height {
+            let from = (y - rect.y) as usize * source_width + left;
+            let to = y as usize * across + visible.x as usize;
+            let grey = &mut greys[to..to + width];
+            let rgb = &mut chroma[to * 3..(to + width) * 3];
+            if let Some(colour) = colour {
+                rgb.copy_from_slice(&colour[from * 3..(from + width) * 3]);
+                for (grey, rgb) in grey.iter_mut().zip(rgb.chunks_exact(3)) {
+                    *grey = luma([rgb[0], rgb[1], rgb[2]]);
+                }
+            } else {
+                grey.copy_from_slice(&pixels.grey[from..from + width]);
+                for (rgb, grey) in rgb.chunks_exact_mut(3).zip(grey) {
+                    rgb.fill(*grey);
                 }
             }
         }
