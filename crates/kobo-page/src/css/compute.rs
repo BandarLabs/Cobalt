@@ -138,6 +138,35 @@ pub fn unzoomed(name: &str, t: &str, by: f64) -> String {
     }
     super::matrix::write(&m, is_flat)
 }
+/// A length with constant pixel and percentage terms. Only accept sums
+/// reduced to those terms. Sampling a few widths cannot distinguish a
+/// percentage from e.g. rounding that percentage to the nearest pixel.
+pub fn linear_length(text: &str, env: &Env) -> Option<(f64, f64)> {
+    use v::{Calc, Cur, Kind};
+    let tokens = v::tokens(text);
+    let mut cur = Cur::new(&tokens);
+    let (expr, Kind::Length) = Calc::read(&mut cur, Some(Kind::Length))? else {
+        return None;
+    };
+    if !cur.done() {
+        return None;
+    }
+    let expr = expr.resolve(env);
+    let terms = match &expr {
+        Calc::Sum(terms) => terms.as_slice(),
+        term => std::slice::from_ref(term),
+    };
+    let (mut px, mut percent) = (0.0, 0.0);
+    for term in terms {
+        match term {
+            Calc::Num(n, "px") => px += n,
+            Calc::Num(n, "%") => percent += n,
+            _ => return None,
+        }
+    }
+    (px.is_finite() && percent.is_finite()).then_some((px, percent / 100.0))
+}
+
 /// A length with percentages of a whole, in pixels.
 pub fn share(t: &str, env: &Env, whole: f64) -> Option<f64> {
     let t = resolve_math(t, env);
