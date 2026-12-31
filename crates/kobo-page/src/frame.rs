@@ -3052,10 +3052,6 @@ pub fn show_again(vm: &mut Vm, n: NodeId, url: &str, stand: Option<Stand>, numbe
     if number.is_some_and(|number| kept::begins(vm, n, number)) {
         return;
     }
-    let to = Navigation {
-        replace: true,
-        ..Navigation::get(url)
-    };
     if url.starts_with("about:srcdoc") {
         let _ = load(vm, n, false);
         if let Some(f) = frames(vm).of.get_mut(&n) {
@@ -3063,10 +3059,20 @@ pub fn show_again(vm: &mut Vm, n: NodeId, url: &str, stand: Option<Stand>, numbe
         }
         return;
     }
-    go_as(vm, n, to, None, stand, None);
+    replace_page(vm, n, url, stand, None);
+}
+fn replace_page(vm: &mut Vm, n: NodeId, url: &str, stand: Option<Stand>, from: Option<RealmId>) {
+    let to = Navigation {
+        replace: true,
+        ..Navigation::get(url)
+    };
+    go_as(vm, n, to, from, stand, None);
 }
 /// Loads the page of a frame once more.
 pub fn reload(vm: &mut Vm, n: NodeId) -> Res<()> {
+    reload_from(vm, n, None)
+}
+pub(crate) fn reload_from(vm: &mut Vm, n: NodeId, from: Option<RealmId>) -> Res<()> {
     let p = page(vm);
     let url = frame(p, n).and_then(|f| page_url_of(p, f.doc));
     match url {
@@ -3074,7 +3080,7 @@ pub fn reload(vm: &mut Vm, n: NodeId) -> Res<()> {
             if let Some(f) = frames(vm).of.get_mut(&n) {
                 f.again = true;
             }
-            show_again(vm, n, &u, None, None);
+            replace_page(vm, n, &u, None, from);
             if let Some(f) = frames(vm).of.get_mut(&n) {
                 f.again = false;
             }

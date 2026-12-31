@@ -1379,6 +1379,9 @@ fn ancestor_origins(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 /// Loads the page of the running window once more.
 pub fn reload(vm: &mut Vm) -> Res<()> {
+    reload_from(vm, None)
+}
+pub(crate) fn reload_from(vm: &mut Vm, from: Option<RealmId>) -> Res<()> {
     let m = Move::new(Kind::Reload, &crate::handler::page_url(vm));
     if navigation::announce(vm, m)?.is_none() {
         return Ok(());
@@ -1391,7 +1394,7 @@ pub fn reload(vm: &mut Vm) -> Res<()> {
         Some(n) => {
             leaves(vm);
             histories(vm).coming.insert(n, Kind::Reload);
-            crate::frame::reload(vm, n)
+            crate::frame::reload_from(vm, n, from)
         }
         None => Ok(()),
     }
