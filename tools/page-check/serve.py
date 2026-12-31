@@ -48,6 +48,9 @@ CONFIG = {
 }
 
 if __name__ == "__main__":
+    # WPT handlers can open fixtures relative to the checkout root.
+    os.chdir(suite)
+
     # Only an interrupt makes the server take its own processes along, and a
     # shell may have told what it runs in the background to ignore those.
     for sig in (signal.SIGTERM, signal.SIGINT):
