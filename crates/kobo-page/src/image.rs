@@ -390,6 +390,10 @@ pub fn words_for(p: &Page, n: NodeId) -> Option<String> {
 }
 /// The address of the picture a film shows before it runs.
 pub fn poster(vm: &mut Vm, n: NodeId) -> Option<String> {
+    poster_address(vm, n).filter(|url| !defer_poster(vm, n, url))
+}
+/// Resolve again when the video comes near. Its poster or base may have changed.
+pub fn poster_address(vm: &mut Vm, n: NodeId) -> Option<String> {
     let p = page(vm);
     let t = p.dom.attr(n, &LocalName::from("poster"))?.to_str();
     let t = t.trim().to_string();
@@ -399,6 +403,23 @@ pub fn poster(vm: &mut Vm, n: NodeId) -> Option<String> {
     }
     let base = crate::document::base_url(vm, doc);
     crate::url::resolve(&base, &t)
+}
+/// A poster can be the only resource on a video. Wait with the images,
+/// independently of the media player and its source selection.
+pub fn defer_poster(vm: &mut Vm, n: NodeId, url: &str) -> bool {
+    use crate::scene::pictures;
+    let p = page(vm);
+    if !is_lazy(&p.dom, n) || pictures::has_entry(p, url) {
+        return false;
+    }
+    if p.dom.node(n).connected && pictures::is_on(vm) {
+        let s = images(vm);
+        if !s.waiting.contains(&n) {
+            s.waiting.push(n);
+            page(vm).tasks.draw();
+        }
+    }
+    true
 }
 /// The address of the picture an element shows.
 pub fn address(p: &Page, n: NodeId) -> Option<&str> {
@@ -983,15 +1004,27 @@ pub fn look_near(vm: &mut Vm) -> Res<()> {
     let all = std::mem::take(&mut images(vm).waiting);
     let mut left = Vec::new();
     for n in all {
-        let still = images(vm).all.get(&n).map(|i| i.phase);
-        if still != Some(Phase::Waiting) {
+        let p = page(vm);
+        let video = p.dom.is_html(n, &local_name!("video"));
+        if video {
+            if !p.dom.node(n).connected || !p.dom.has_attr(n, &LocalName::from("poster")) {
+                continue;
+            }
+        } else if image_of(p, n).is_none_or(|i| i.phase != Phase::Waiting) {
             continue;
         }
-        let p = page(vm);
         let far = crate::intersection::ahead(p).max(2.0);
-        match is_near(p, n, far) {
-            true => crate::windows::in_realm_of(vm, n, |vm| load(vm, n, None))?,
-            false => left.push(n),
+        if (!video || is_lazy(&p.dom, n)) && !is_near(p, n, far) {
+            left.push(n);
+        } else if video {
+            crate::windows::in_realm_of(vm, n, |vm| {
+                use crate::scene::pictures::{For, Gallery};
+                if let Some(url) = poster_address(vm, n) {
+                    For(vm, n).art(&url);
+                }
+            });
+        } else {
+            crate::windows::in_realm_of(vm, n, |vm| load(vm, n, None))?;
         }
     }
     images(vm).waiting.append(&mut left);

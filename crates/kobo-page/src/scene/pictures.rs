@@ -293,6 +293,11 @@ pub fn is_broken(p: &Page, address: &str) -> bool {
     let e = p.part_ref::<Pictures>().and_then(|p| p.files.get(address));
     e.is_some_and(|e| matches!(e.file, File::Broken))
 }
+/// Whether asking for the picture has already started, even if it failed.
+pub fn has_entry(p: &Page, address: &str) -> bool {
+    p.part_ref::<Pictures>()
+        .is_some_and(|pictures| pictures.files.contains_key(address))
+}
 /// Whether the file of a picture is there.
 pub fn has_come(p: &Page, address: &str) -> bool {
     let e = p.part_ref::<Pictures>().and_then(|p| p.files.get(address));
