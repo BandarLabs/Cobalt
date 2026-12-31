@@ -38,14 +38,16 @@ pub fn functions(a: &str, b: &str, op: Op) -> Option<String> {
         };
         let Some(made) = made else {
             let rest = |l: &[String]| matrix::read(&l.get(i..).unwrap_or_default().join(" "));
-            let ((m, flat), (n, other)) = (rest(&a)?, rest(&b)?);
-            let flat = flat && other;
-            out.push(matrix::write(&matrices(&m, &n, flat, op)?, flat));
+            out.push(by_matrix(rest(&a)?, rest(&b)?, op)?);
             break;
         };
         out.push(made);
     }
     Some(out.join(" "))
+}
+fn by_matrix((p, flat): (M, bool), (q, other): (M, bool), op: Op) -> Option<String> {
+    let flat = flat && other;
+    Some(matrix::write(&matrices(&p, &q, flat, op)?, flat))
 }
 /// A custom property that holds one function, or several with commas between
 /// them. None is put behind another there.
@@ -56,6 +58,10 @@ pub fn alone(a: &str, b: &str, op: Op) -> Option<String> {
     }
     let is_one = |f: &str| words(f).len() == 1;
     let all = a.iter().zip(&b).map(|(x, y)| match is_one(x) && is_one(y) {
+        // Different functions can still interpolate as a single matrix.
+        true if matches!(op, Op::Mix(_)) => {
+            one(x, y, op).or_else(|| by_matrix(matrix::read(x)?, matrix::read(y)?, op))
+        }
         true => one(x, y, op),
         false => None,
     });
@@ -249,6 +255,11 @@ fn turns(a: Turn, b: Turn, op: Op) -> Turn {
     if let Op::Mix(_) = op {
         let is_whole = |angle: f64| angle % 360.0 == 0.0;
         if is_whole(a.1) {
+            // With different axes two full turns both give the identity.
+            // On the same axis the number of turns matters, as above.
+            if is_whole(b.1) {
+                return ([0.0, 0.0, 1.0], 0.0);
+            }
             return (v, op.numbers(0.0, b.1));
         }
         if is_whole(b.1) {
@@ -599,6 +610,43 @@ mod tests {
             b
         ));
         assert!(near(&mix(a, "rotateY(10deg)", 0.0), a));
+    }
+    #[test]
+    fn full_turns_keep_their_count_only_on_a_common_axis() {
+        assert_eq!(
+            mix(
+                "rotateX(360deg) translateX(100px)",
+                "rotateY(-720deg) translateY(200px)",
+                0.25
+            ),
+            "matrix(1, 0, 0, 1, 75, 50)"
+        );
+        assert_eq!(
+            mix("rotateY(-720deg)", "rotateX(360deg)", 0.75),
+            "matrix(1, 0, 0, 1, 0, 0)"
+        );
+        assert_eq!(
+            turns(([1., 0., 0.], 360.), ([2., 0., 0.], -720.), Op::Mix(0.25)),
+            ([1., 0., 0.], 90.)
+        );
+    }
+    #[test]
+    fn single_transform_functions_can_mix_as_one_matrix() {
+        let halfway = Op::Mix(0.5);
+        assert_eq!(
+            alone("translateZ(100px)", "scale(4)", halfway).as_deref(),
+            Some("matrix3d(2.5, 0, 0, 0, 0, 2.5, 0, 0, 0, 0, 1, 0, 0, 0, 50, 1)")
+        );
+        assert_eq!(alone("none", "scale(4)", halfway), None);
+        assert_eq!(alone("translateX(50%)", "scale(4)", halfway), None);
+        assert_eq!(
+            alone("translateZ(100px)", "scale(4) scale(2)", halfway),
+            None
+        );
+        assert_eq!(
+            alone("translateX(20px), scale(2)", "scale(3), scale(4)", halfway).as_deref(),
+            Some("matrix(2, 0, 0, 2, 10, 0), scale(3)")
+        );
     }
     #[test]
     fn turning_goes_the_shortest_way_from_one_line_to_another() {
