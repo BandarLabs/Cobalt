@@ -725,10 +725,16 @@ fn length_at(vm: &mut Vm, n: NodeId, attr: &str, depth: u32) -> Option<f64> {
 /// as a share. `None` for any other element and for one that is not shown.
 pub fn used_side(vm: &mut Vm, n: NodeId, name: &str, said: &str) -> Option<f64> {
     let e = page(vm).dom.element(n).filter(|e| e.name.ns == ns!(svg))?;
-    let is_image = &*e.name.local == "image";
-    if !is_image && !matches!(&*e.name.local, "rect" | "foreignObject") {
-        return None;
-    }
+    let is_image = match &*e.name.local {
+        "image" => true,
+        "rect" => false,
+        // Definitions have no box in which to resolve percentages or auto.
+        "foreignObject" => {
+            crate::boxes::foreign::drawing_of(&page(vm).dom, n)?;
+            false
+        }
+        _ => return None,
+    };
     if !cascade::is_shown(vm, n) {
         return None;
     }

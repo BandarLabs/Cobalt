@@ -661,7 +661,10 @@ impl<const N: usize> Job<'_, N> {
         let layer = end.layer;
         // A page may have thousands of layers with nothing in them on this
         // screen, and each would be gone through pixel by pixel.
-        if top.laid.is_empty() && !matches!(layer.blend, Blend::Keep | Blend::Beyond) {
+        let may_be_empty = !matches!(layer.blend, Blend::Keep | Blend::Beyond);
+        let sigma = layer.blur * space.even();
+        let is_lost = layer.blur > 0.0 && blur::is_lost(top.laid.pixels(), sigma);
+        if (top.laid.is_empty() || is_lost) && may_be_empty {
             return;
         }
         if let Some(f) = &layer.filter {
@@ -669,7 +672,7 @@ impl<const N: usize> Job<'_, N> {
         }
         if layer.blur > 0.0 {
             self.looked_at(&top.area, SOFT);
-            top = blurred(&top, top.area, layer.blur * space.even(), false);
+            top = blurred(&top, top.area, sigma, false);
         }
         if let Some(t) = layer.tint.as_ref().filter(|t| tints::<N>(t)) {
             self.looked_at(&top.area, SOFT);
@@ -703,7 +706,15 @@ impl<const N: usize> Job<'_, N> {
             }
         }
         let spreads = layer.blur > 0.0 || layer.shadow.is_some();
-        let mut seen = if spreads { top.area } else { top.laid };
+        let mut seen = top.laid;
+        if spreads {
+            seen = top.covered();
+            if seen.is_empty() && may_be_empty {
+                return;
+            }
+            // Between two pixels there is something of both.
+            seen = seen.grown(1).and(&top.area);
+        }
         if let Some((m, lean)) = &end.turn {
             // Each word of a text that runs down is turned by itself.
             let within = match reached(&seen, m, lean.as_ref()) {

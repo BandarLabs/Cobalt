@@ -401,6 +401,24 @@ fn ready_in(vm: &mut Vm, whose: RealmId) -> Res<bool> {
     rest::offered(vm, ours, |vm| vm.in_realm(realm, |vm| run(vm, v)))?;
     Ok(true)
 }
+/// Even when loading needs to yield to a timer, an older ready task gets
+/// its turn first. New tasks join the back, so they cannot keep an already
+/// due timer waiting indefinitely.
+pub fn run_timer_turn(vm: &mut Vm) -> Res<bool> {
+    let tasks = &page(vm).tasks;
+    let line = &tasks.page;
+    let Some((&(at, turn), _)) = line.timers.first_key_value() else {
+        return Ok(false);
+    };
+    if at > tasks.now() {
+        return Ok(false);
+    }
+    if line.ready.front().is_some_and(|task| task.2 < turn) {
+        return run_ready(vm);
+    }
+    run_timer(vm)
+}
+
 /// Runs the first timer of the page that is due. False when none is.
 pub fn run_timer(vm: &mut Vm) -> Res<bool> {
     run_timer_before(vm, MAIN, u64::MAX)

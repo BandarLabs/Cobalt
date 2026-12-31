@@ -86,7 +86,39 @@ impl Painter<'_, '_> {
         let look = self.d.look(id);
         let has_columns =
             look.columns.is_some() && !look.display.is_flex() && !look.display.is_grid();
-        let mut say = |name: &str| cascade::named(self.vm, k, name).to_string();
+        let rules = Rules::read(self.vm, k, has_columns);
+        let letters = self.skin(id).color;
+        let mut from = self.at(id);
+        if let Some(n) = self.element(id) {
+            let by = self.d.scrolled(n);
+            from = [from[0] - by[0], from[1] - by[1]];
+        }
+        // They are within the box, and cut off where that is.
+        let within = self.clip_in(id);
+        let around = self.clip_of(id);
+        if within != around {
+            self.go_to(within);
+        }
+        for (gaps, by) in &pieces {
+            let at = [from[0] + by[0], from[1] + by[1]];
+            rules.each(gaps, letters, at, |r, axis, style, color| {
+                self.gap_line(r, axis, style, color);
+            });
+        }
+        if within != around {
+            self.go_to(around);
+        }
+    }
+}
+
+/// Share the geometry of painted lines with visibility observers.
+pub(crate) struct Rules {
+    looks: [Look; 2],
+    is_over: bool,
+}
+impl Rules {
+    pub(crate) fn read(vm: &mut kobo_js::Vm, k: cascade::Key, has_columns: bool) -> Self {
+        let mut say = |name: &str| cascade::named(vm, k, name).to_string();
         let is_over = say("rule-overlap") == "column-over-row";
         let looks = ["column", "row"].map(|way| {
             let mut own = |name: &str| say(&format!("{way}-rule-{name}"));
@@ -116,34 +148,17 @@ impl Painter<'_, '_> {
             }
             look
         });
-        let letters = self.skin(id).color;
-        let mut from = self.at(id);
-        if let Some(n) = self.element(id) {
-            let by = self.d.scrolled(n);
-            from = [from[0] - by[0], from[1] - by[1]];
-        }
-        // They are within the box, and cut off where that is.
-        let within = self.clip_in(id);
-        let around = self.clip_of(id);
-        if within != around {
-            self.go_to(within);
-        }
-        for (gaps, by) in &pieces {
-            let at = [from[0] + by[0], from[1] + by[1]];
-            self.lines_in(gaps, &looks, letters, is_over, at);
-        }
-        if within != around {
-            self.go_to(around);
-        }
+        Self { looks, is_over }
     }
-    fn lines_in(
-        &mut self,
+    pub(crate) fn each(
+        &self,
         gaps: &[Gap],
-        looks: &[Look; 2],
         letters: Color,
-        is_over: bool,
         from: [f32; 2],
+        mut draw: impl FnMut(Rect, usize, LineStyle, Color),
     ) {
+        let looks = &self.looks;
+        let is_over = self.is_over;
         let lines = lines(gaps, looks, letters);
         let own: Vec<Vec<Stretch>> = (gaps.iter().zip(&lines))
             .map(|(g, line)| match line {
@@ -172,7 +187,7 @@ impl Painter<'_, '_> {
                     r.at[1 - g.axis] += a.min(b);
                     r.size[1 - g.axis] = (b - a).abs();
                     if r.size[1 - g.axis] > 0.0 {
-                        self.gap_line(r, g.axis, line.style, line.color);
+                        draw(r, g.axis, line.style, line.color);
                     }
                 }
             }

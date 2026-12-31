@@ -731,6 +731,9 @@ fn arrive(vm: &mut Vm, id: i32) -> Res<Option<NodeId>> {
         p.over = to;
         page(vm).states += 1;
     }
+    if shot.primary && shot.kind != Some(PointerKind::Touch) {
+        crate::boxes::markers::hover(vm, to.filter(|_| capture.is_none()), shot.at);
+    }
     let shot = shot.crossing();
     cross(vm, &POINTER_EVENT, POINTER_NAMES, over, to, shot)?;
     // What was crossed may have been taken away by that, and it is over what

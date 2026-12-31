@@ -252,6 +252,14 @@ pub fn size_beside(vm: &mut Vm, k: Key, whole: bool) -> Option<([f64; 2], bool)>
     Some((size, d.flow.look(id).mode.vertical))
 }
 
+/// The parts of a container where a gap decoration could cover the target.
+pub(crate) struct VisibleGaps {
+    pub pieces: Vec<(Vec<kobo_flow::gaps::Gap>, [f32; 2])>,
+    pub columns: bool,
+    pub way: Way,
+    pub area: Rect,
+}
+
 impl Boxes {
     pub(super) fn doc(&self, p: &Page, n: NodeId) -> Option<&Doc> {
         self.docs.get(&p.dom.node(n).doc)
@@ -1282,10 +1290,32 @@ impl Boxes {
             }
         }
     }
+    pub(crate) fn visible_gaps(&self, p: &Page, n: NodeId, area: &Rect) -> Option<VisibleGaps> {
+        let (d, id) = self.find(p, n)?;
+        let look = d.flow.look(id);
+        if !look.has_lines {
+            return None;
+        }
+        let doc = p.dom.node(n).doc;
+        // The lines scroll with the contents, so the container itself can clip them.
+        let area = self.shown_from(p, d, doc, id, area)?;
+        let pieces = d.flow.gaps_in_pieces(id);
+        if pieces.is_empty() {
+            return None;
+        }
+        Some(VisibleGaps {
+            pieces,
+            columns: look.columns.is_some() && !look.display.is_flex() && !look.display.is_grid(),
+            way: self.way(p, d, doc, id, true),
+            area,
+        })
+    }
     /// What is left of an area by all that cuts a box off.
     fn shown_part(&self, p: &Page, d: &Doc, doc: NodeId, id: Id, area: &Rect) -> Option<Rect> {
+        self.shown_from(p, d, doc, d.flow.place(id).holder, area)
+    }
+    fn shown_from(&self, p: &Page, d: &Doc, doc: NodeId, mut at: Id, area: &Rect) -> Option<Rect> {
         let mut left = *area;
-        let mut at = d.flow.place(id).holder;
         let mut steps = 0;
         while at != PAGE && steps < 100_000 {
             steps += 1;
@@ -1637,6 +1667,10 @@ impl Boxes {
         self.find(p, n).is_some_and(|(d, id)| {
             d.flow.look(id).position == Position::Fixed && d.flow.place(id).holder == PAGE
         })
+    }
+    pub fn is_rendered_legend(&self, p: &Page, n: NodeId) -> bool {
+        self.find(p, n)
+            .is_some_and(|(d, id)| d.flow.stands_on_border(id))
     }
     pub fn is_plain_inline(&self, p: &Page, n: NodeId) -> bool {
         self.find(p, n).is_some_and(|(d, id)| {

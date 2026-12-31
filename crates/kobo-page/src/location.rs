@@ -1294,6 +1294,14 @@ pub fn to_part(vm: &mut Vm, new: &str, replace: bool, source: Option<NodeId>) ->
     passage::take(page(vm), doc, whole);
     settle(vm, new.into(), None, replace, false)?;
     arrived(vm, &here, new, None)?;
+    // A script can name text the parser has not reached. Leave the
+    // directive for show_first instead of consuming it on a partial page.
+    if whole.len() != new.len()
+        && page(vm).ready_state == "loading"
+        && passage::waits_for_text(page(vm), doc)
+    {
+        return Ok(());
+    }
     show_fragment(vm, new)
 }
 /// A `javascript:` address that the running window wants to send somebody to,
@@ -1379,6 +1387,9 @@ fn ancestor_origins(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 /// Loads the page of the running window once more.
 pub fn reload(vm: &mut Vm) -> Res<()> {
+    reload_from(vm, None)
+}
+pub(crate) fn reload_from(vm: &mut Vm, from: Option<RealmId>) -> Res<()> {
     let m = Move::new(Kind::Reload, &crate::handler::page_url(vm));
     if navigation::announce(vm, m)?.is_none() {
         return Ok(());
@@ -1391,7 +1402,7 @@ pub fn reload(vm: &mut Vm) -> Res<()> {
         Some(n) => {
             leaves(vm);
             histories(vm).coming.insert(n, Kind::Reload);
-            crate::frame::reload(vm, n)
+            crate::frame::reload_from(vm, n, from)
         }
         None => Ok(()),
     }

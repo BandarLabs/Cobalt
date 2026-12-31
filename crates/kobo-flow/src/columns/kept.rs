@@ -106,7 +106,17 @@ impl Flow {
                 node.look.display,
                 Display::Block | Display::ListItem | Display::FlowRoot
             );
-            if !p.divided || !is_plain || node.look.columns.is_some() {
+            if !p.divided || !is_plain {
+                continue;
+            }
+            // Inner columns can put siblings side by side. Their order
+            // describes both edges only for a single indivisible part.
+            // Whitespace that produced no fragments doesn't count.
+            if node.look.columns.is_some()
+                && (first.part != last.part
+                    || parts[first.part].divided
+                    || self.goes(parts[first.part].id, run.mode) != super::pages::Goes::Whole)
+            {
                 continue;
             }
             // Lines know by themselves how many of them stay together.

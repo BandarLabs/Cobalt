@@ -29,6 +29,22 @@ fn seen(p: &mut LivePage, id: &str) -> String {
 }
 
 #[test]
+fn a_foreign_object_in_a_definition_has_no_used_width() {
+    let mut p = page_of(
+        "<svg width=400 height=300><defs id=store><pattern><foreignObject id=f>\
+         <div id=a></div></foreignObject></pattern></defs><g id=g></g></svg>",
+    );
+    let size = "const widths = () => [f,a].map(e => getComputedStyle(e).width).join(); widths()";
+    assert_eq!(says(&mut p, size), "auto,auto");
+    assert_eq!(says(&mut p, "f.style.width = '50%'; widths()"), "50%,auto");
+    assert_eq!(
+        says(&mut p, "f.style.height = '40px'; g.append(f); widths()"),
+        "200px,200px"
+    );
+    assert_eq!(says(&mut p, "store.append(f); widths()"), "50%,auto");
+}
+
+#[test]
 fn what_stands_in_a_drawing_is_laid_out_in_a_room_of_its_own() {
     let mut p = page_of(
         "<svg width=400 height=300><foreignObject id=f x=20 y=10 width=200 height=100>\

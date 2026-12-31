@@ -978,7 +978,7 @@ impl LivePage {
         // Nor does what has not been read of it wait, or a timer. Each has a turn
         // of its own: a frame that loads again and again always has something
         // left to read, and no timer would run.
-        if self.in_a_row == MANY / 2 && self.did(crate::task::run_timer) {
+        if self.in_a_row == MANY / 2 && self.did(crate::task::run_timer_turn) {
             return Status::Busy;
         }
         if self.in_a_row == MANY + MANY / 2
@@ -1718,6 +1718,44 @@ mod tests {
         fn busy(&self) -> bool {
             !self.0.is_empty()
         }
+    }
+
+    #[test]
+    fn a_timer_turn_preserves_the_order_of_control_selection_events() {
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = LivePage::new("https://example.org/", Options::default(), net);
+        p.read("<!doctype html><input id=a value=hello><textarea id=b>world</textarea>");
+        p.end();
+        p.run(Duration::from_millis(50));
+        p.eval(
+            "var log = [];
+             for (const field of [a, b]) {
+                 field.addEventListener('selectionchange', () => log.push(field.id));
+             }",
+        )
+        .unwrap();
+        // Put the forced turn at different points among the select and
+        // selectionchange tasks. Changes to one field coalesce independently.
+        for offset in 1..=6 {
+            p.eval(
+                "log.length = 0;
+                 a.setSelectionRange(1, 2);
+                 a.setSelectionRange(2, 3);
+                 b.setSelectionRange(1, 2);
+                 b.setSelectionRange(2, 3);
+                 setTimeout(() => log.push('timer'), 0)",
+            )
+            .unwrap();
+            assert_eq!(p.eval("log.length").as_deref(), Ok("0"));
+            p.in_a_row = super::MANY / 2 - offset;
+            p.run(Duration::from_millis(50));
+            assert_eq!(p.eval("log.join()").as_deref(), Ok("a,b,timer"));
+        }
+        p.eval("log.length = 0; setTimeout(() => log.push('timer'), 0); a.setSelectionRange(0, 1)")
+            .unwrap();
+        p.in_a_row = super::MANY / 2 - 1;
+        p.run(Duration::from_millis(50));
+        assert_eq!(p.eval("log.join()").as_deref(), Ok("timer,a"));
     }
 
     #[test]

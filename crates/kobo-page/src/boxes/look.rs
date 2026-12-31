@@ -537,15 +537,23 @@ impl Maker<'_> {
             return *l;
         }
         let env = self.env;
-        let of = |whole: f64| compute::share(t, &env, whole);
-        let Some(all) = of(100.0) else {
+        if t.contains('%') {
+            if let Some((px, part)) = compute::linear_length(t, &env) {
+                // Tables need to see a plain fraction. For a mixed length
+                // keep just the coefficients instead of parsing on each pass.
+                let length = if px == 0.0 {
+                    Len::Part(part.clamp(-FAR, FAR) as f32)
+                } else {
+                    self.flow.math(Rc::new(move |whole| {
+                        (px + part * f64::from(whole)).clamp(-FAR, FAR) as f32
+                    }))
+                };
+                self.sums.insert(key, length);
+                return length;
+            }
+        }
+        if compute::share(t, &env, 100.0).is_none() {
             return Len::Auto;
-        };
-        // A sum that comes to a plain share is one, which counts for more in
-        // tables than one that nobody can look into.
-        let is_plain = |whole: f64| of(whole).is_some_and(|x| x == all * whole / 100.0);
-        if t.contains('%') && is_plain(0.0) && is_plain(50.0) && is_plain(20_000.0) {
-            return Len::Part((all / 100.0).clamp(-FAR, FAR) as f32);
         }
         let text = t.to_string();
         let sum = move |whole: f32| {

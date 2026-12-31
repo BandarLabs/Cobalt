@@ -74,6 +74,41 @@ fn focus_goes_to_the_middle_only_of_what_is_out_of_sight() {
     );
 }
 #[test]
+fn a_script_can_link_to_a_passage_still_to_be_read() {
+    let with = |next: &str| {
+        let mut p = page(&format!(
+            "<script>
+             window.early = document.readyState === 'loading' && !document.getElementById('target');
+             location.hash = ':~:text=some%20words';
+             {next}
+             </script>
+             <div style='height:1800px'></div>
+             <p id=target>There are some words here.</p>
+             <div style='height:1800px'></div>"
+        ));
+        p.pass(std::time::Duration::from_millis(500));
+        assert_eq!(says(&mut p, "early"), "true");
+        p
+    };
+    let mut p = with("");
+    assert_eq!(says(&mut p, "scrollY > 0"), "true");
+    assert_eq!(
+        says(
+            &mut p,
+            "const pos = document.getElementById('target').getBoundingClientRect();
+             pos.top >= 0 && pos.bottom <= innerHeight"
+        ),
+        "true"
+    );
+    assert_eq!(says(&mut p, "location.href.includes('some')"), "false");
+
+    // A newer navigation before the end of the document wins.
+    let mut p = with("location.hash = 'top'");
+    assert_eq!(says(&mut p, "scrollY"), "0");
+    assert_eq!(says(&mut p, "location.hash"), "#top");
+}
+
+#[test]
 fn a_place_in_the_page_stops_below_the_bar_that_stays_at_the_top() {
     let mut p = page(
         "<style>html { scroll-padding-top: 60px } h2 { margin: 0; scroll-margin-top: 1em;

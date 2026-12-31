@@ -749,7 +749,8 @@ impl Flow {
         // How high rows are.
         let mut heights = vec![0.0f32; g.rows.len()];
         let mut bases = vec![0.0f32; g.rows.len()];
-        let mut is_lined = vec![false; g.rows.len()];
+        let mut fixed = vec![false; g.rows.len()];
+        let mut lineless = [!g.rows.is_empty(); 2];
         let mut gots = Vec::with_capacity(g.cells.len());
         let mut below = vec![0.0f32; g.rows.len()];
         // Whether anything says how high the table is, and whether that comes
@@ -813,7 +814,14 @@ impl Flow {
                 true => self.lines_from(c.id, &got, mode)[0],
                 false => None,
             };
-            is_lined[c.row] |= up.is_some();
+            if up.is_some() {
+                if c.row == 0 {
+                    lineless[0] = false;
+                }
+                if c.row + 1 == g.rows.len() {
+                    lineless[1] = false;
+                }
+            }
             if by_base && has_line {
                 // One without a line stands on its contents.
                 let up = up.unwrap_or(tall - self.edge_below(c.id, mode));
@@ -822,6 +830,7 @@ impl Flow {
             }
             if c.rows == 1 {
                 heights[c.row] = heights[c.row].max(tall);
+                fixed[c.row] |= matches!(self.node(c.id).look.size[b], Len::Px(_));
             }
             gots.push((got, tall));
         }
@@ -833,13 +842,19 @@ impl Flow {
                 None => self.len(look.size[b], None).unwrap_or(0.0),
             };
             heights[i] = heights[i].max(own);
+            // A percentage on a row lets it grow with the table even if
+            // a cell in it has a fixed minimum.
+            fixed[i] = match look.size[b] {
+                Len::Px(_) => true,
+                Len::Part(_) => false,
+                _ => fixed[i],
+            };
         }
         for (c, (_, tall)) in g.cells.iter().zip(&gots) {
             if c.rows > 1 {
                 let gaps = line_space * (c.rows - 1) as f32;
-                let have: f32 = heights[c.row..c.row + c.rows].iter().sum();
-                let lacks = tall - gaps - have;
-                self.fill_span(&g, b, &mut heights, c.row..c.row + c.rows, lacks);
+                let rows = c.row..c.row + c.rows;
+                fill_span(&mut heights[rows.clone()], &fixed[rows], tall - gaps);
             }
         }
         for &(k, from, to) in &g.groups {
@@ -1018,12 +1033,10 @@ impl Flow {
             }),
         };
         let stands = [of_row(0), of_row(bases.len().saturating_sub(1))];
-        let ends = [is_lined.first(), is_lined.last()];
-        let lineless = ends.map(|l| l == Some(&false));
         if lineless != [false; 2] || self.node(id).rare.is_some() {
             let rare = self.node_mut(id).rare();
             rare.lineless = lineless;
-            rare.has_one_row = is_lined.len() == 1;
+            rare.has_one_row = g.rows.len() == 1;
         }
         Got {
             size: mode.of(width, height),
@@ -1141,29 +1154,6 @@ impl Flow {
             false => 0.0,
         });
         contents.max(named)
-    }
-    /// What a cell over several rows is higher than those goes to the rows that
-    /// say nothing of their height, by how high they are. If there is nothing
-    /// in any of these the last one takes it.
-    fn fill_span(&self, g: &Grid, axis: usize, heights: &mut [f32], of: Range<usize>, by: f32) {
-        if by <= 0.0 {
-            return;
-        }
-        // A share of a height that nobody knows says nothing.
-        let is_free = |n: &usize| !matches!(self.node(g.rows[*n]).look.size[axis], Len::Px(_));
-        let mut rows: Vec<usize> = of.clone().filter(is_free).collect();
-        if rows.iter().all(|&i| heights[i] == 0.0) {
-            if let Some(&last) = rows.last() {
-                heights[last] += by;
-                return;
-            }
-            rows = of.collect();
-        }
-        let mut some: Vec<f32> = rows.iter().map(|&i| heights[i]).collect();
-        stretch(&mut some, by);
-        for (i, h) in rows.into_iter().zip(some) {
-            heights[i] = h;
-        }
     }
     /// Shares out what a table is higher than its rows. Groups that are to be a
     /// share of it come first, then the bodies that nothing was said about, and
@@ -1423,6 +1413,37 @@ fn room_below(p: &Place) -> f32 {
 fn gaps(n: usize, space: f32) -> f32 {
     space * if n == 0 { 0.0 } else { (n + 1) as f32 }
 }
+/// Give a spanning cell's extra height to nonempty rows, preferring
+/// those without a height on the row or a single-row cell. Only when
+/// the entire span is empty does the last row take it all.
+fn fill_span(heights: &mut [f32], fixed: &[bool], need: f32) {
+    let have = heights.iter().sum::<f32>();
+    let by = need - have;
+    if by <= 0.0 {
+        return;
+    }
+    if have == 0.0 {
+        if let Some(last) = heights.last_mut() {
+            *last = by;
+        }
+        return;
+    }
+    let free: f32 = heights
+        .iter()
+        .zip(fixed)
+        .filter_map(|(&h, &f)| (!f).then_some(h))
+        .sum();
+    if free == 0.0 {
+        stretch(heights, by);
+        return;
+    }
+    for (h, &told) in heights.iter_mut().zip(fixed) {
+        if !told {
+            *h += by * *h / free;
+        }
+    }
+}
+
 fn stretch(heights: &mut [f32], by: f32) {
     if by <= 0.0 || heights.is_empty() {
         return;
