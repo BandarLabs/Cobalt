@@ -448,13 +448,14 @@ impl Flow {
             _ => return None,
         };
         // Only for columns side by side that begin at the same height.
+        // The box itself can start above them. Keep its negative offset
+        // in the first column so its children meet the usual breaks.
         let is_plain = |(i, b): (usize, &[f32; 3])| {
             let is_there = i <= page || (b[0] + b[2] - top).abs() < 0.01;
             is_there && (b[1] - i as f32 * step).abs() < 0.01
         };
         if !(height > 0.0 && height.is_finite())
             || breaks[0][2].abs() > 0.01
-            || slice.start < top - 0.01
             || !breaks.iter().enumerate().all(is_plain)
         {
             return None;

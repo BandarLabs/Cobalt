@@ -99,6 +99,42 @@ fn positioned_child_can_reach_a_column_before_its_unsplit_holder() {
 }
 
 #[test]
+fn a_positioned_stack_above_the_first_column_keeps_the_column_breaks() {
+    let (mut flow, root) = columns(2, Len::Px(100.), true);
+    let holder = add(
+        &mut flow,
+        root,
+        Style {
+            position: Position::Relative,
+            overflow: [Overflow::Visible, Overflow::Clip],
+            ..block(200.)
+        },
+    );
+    add(&mut flow, holder, block(150.));
+    let stack = add(
+        &mut flow,
+        holder,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::Px(-100.), Len::Auto, Len::Auto, Len::ZERO],
+            size: [Len::Px(100.), Len::Px(300.)],
+            ..block(300.)
+        },
+    );
+    add(&mut flow, stack, block(100.));
+    let middle = add(&mut flow, stack, block(200.));
+    add(&mut flow, stack, block(200.));
+    add(&mut flow, holder, block(1000.));
+    flow.lay_out();
+    assert_eq!(flow.origin(stack), [0., -100.]);
+    assert_eq!(flow.origin(middle), [0., 0.]);
+    assert_eq!(
+        flow.column_pieces(middle),
+        [[0., 0., 100.], [100., 0., 100.]]
+    );
+}
+
+#[test]
 fn forced_breaks_can_produce_more_columns_than_requested() {
     for fills in [false, true] {
         let (mut f, root) = columns(2, Len::Auto, fills);
