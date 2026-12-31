@@ -146,6 +146,10 @@ impl Audiobook {
         let StoreResult::Loaded { key, value } = result else {
             return false;
         };
+        if key == TABS_KEY {
+            self.tabs_read(context, value.as_deref());
+            return true;
+        }
         let value = value.as_deref().unwrap_or_default();
         let named = |words: &[u8]| OnHome::decode_all(words).into_iter().next();
         if *key == on_home::cover_key(0) {

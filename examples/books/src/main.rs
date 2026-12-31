@@ -48,7 +48,7 @@ use kobo_read::Outcome;
 use kobo_reading_stats::grouped;
 use kobo_sdk::clock::Clock as _;
 use kobo_sdk::keyboard::{TextEntry, Typing};
-use kobo_sdk::places::AUDIOBOOKS;
+use kobo_sdk::places::{LibraryTabs, AUDIOBOOKS};
 use kobo_sdk::{
     action_id, document_preview, ActionId, BandAlign, BannerLevel, Context, DeviceRequest,
     DeviceResult, Glyph, KoboApp, LibraryEntry, PictureHandle, Position, Screen, ScreenBuilder,
@@ -3522,8 +3522,10 @@ impl Books {
 
 /// What opens another app, or an app's page in the Store. The Store opens the
 /// app itself where it is already installed.
-fn goes_elsewhere(context: &mut Context, action: ActionId) -> bool {
-    if action == action_id(BROWSE) {
+fn goes_elsewhere(context: &mut Context, action: ActionId, tabs: LibraryTabs) -> bool {
+    if action == action_id(AUDIOBOOKS) {
+        tabs.open_audiobooks(context);
+    } else if action == action_id(BROWSE) {
         context.launch_at("store", "app-browser");
     } else if action == action_id(CLASSICS) {
         context.launch_at("store", "app-gutenbird");
@@ -3864,11 +3866,7 @@ impl KoboApp for Books {
         if matches!(self.view, View::Home | View::Shelf(_) | View::Stats) {
             self.sent = false;
         }
-        if action == action_id(AUDIOBOOKS) {
-            self.tabs(context).open_audiobooks(context);
-            return;
-        }
-        if goes_elsewhere(context, action) {
+        if goes_elsewhere(context, action, self.tabs(context)) {
             return;
         }
         if self.place_action(context, action)

@@ -2124,9 +2124,6 @@ impl KoboApp for Audiobook {
                     self.show(context);
                 }
             }
-            StoreResult::Loaded { key, value } if key == TABS_KEY => {
-                self.tabs_read(context, value.as_deref());
-            }
             StoreResult::Loaded { key, value } if key == PLACES_KEY => {
                 self.places = parse_places(value.as_deref().unwrap_or_default());
                 self.left.places_read();
