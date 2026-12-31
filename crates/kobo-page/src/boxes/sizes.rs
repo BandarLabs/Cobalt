@@ -501,8 +501,11 @@ pub fn any_size() -> Kind {
 /// The picture that a film shows before it runs, once it is there.
 fn poster(vm: &mut Vm, n: NodeId, wait: &mut QuickSet<NodeId>) -> Option<Kind> {
     use crate::scene::pictures::{is_on, For, Gallery};
-    let address = crate::image::poster(vm, n).filter(|_| is_on(vm))?;
+    let address = crate::image::poster_address(vm, n).filter(|_| is_on(vm))?;
     wait.insert(n);
+    if crate::image::defer_poster(vm, n, &address) {
+        return None;
+    }
     let (size, ratio) = For(vm, n).art(&address)?.natural();
     let whole = Natural {
         size,
@@ -569,25 +572,30 @@ mod tests {
     use crate::scene::pictures::Decoder;
     use crate::{LivePage, Options};
     use kobo_paint::scene::Image;
+    use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
 
     /// Every address is that of a picture, but those that say otherwise.
     #[derive(Default)]
-    struct Pictures(Vec<(u64, Arrival)>);
+    struct Pictures {
+        pending: Vec<(u64, Arrival)>,
+        requests: Rc<RefCell<Vec<String>>>,
+    }
     impl Net for Pictures {
         fn start(&mut self, id: u64, request: Request) {
-            self.0.push(match request.url.ends_with("none") {
+            self.requests.borrow_mut().push(request.url.to_string());
+            self.pending.push(match request.url.ends_with("none") {
                 true => (id, Arrival::Failed("it is not there".into())),
                 false => (id, Arrival::Picture(40, 20)),
             });
         }
         fn cancel(&mut self, _: u64) {}
         fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
-            self.0.pop()
+            self.pending.pop()
         }
         fn busy(&self) -> bool {
-            !self.0.is_empty()
+            !self.pending.is_empty()
         }
     }
     #[test]
@@ -694,6 +702,49 @@ mod tests {
             .map(r => r.width + ' ' + r.height).join()";
         assert_eq!(p.eval(ask).as_deref(), Ok("600 300,60 20,600 300,60 300"));
     }
+    #[test]
+    fn a_lazy_film_only_requests_the_current_poster_when_it_comes_near() {
+        let options = Options {
+            fonts: Some(Rc::new(kobo_flow::Average)),
+            ..Options::default()
+        };
+        let net = Pictures::default();
+        let requests = net.requests.clone();
+        let mut p = LivePage::new("https://example.com/", options, Box::new(net));
+        p.set_decoder(Box::new(Nobody));
+        p.read(
+            "<!doctype html><div style='height:90000px'></div>
+                <video id=v loading=lazy poster=old></video>
+                <video id=w loading=lazy poster=early></video>
+                <video id=u loading=lazy poster=gone></video>",
+        );
+        p.end();
+        let mut sizes = |change: &str| {
+            let ask = "[v, w].map(e => e.offsetWidth).join()";
+            p.eval(&format!("{change}; {ask}")).unwrap();
+            p.run(Duration::from_millis(200));
+            p.eval(ask).unwrap()
+        };
+        assert_eq!(sizes(""), "300,300");
+        assert!(requests.borrow().is_empty());
+        assert_eq!(
+            sizes("v.poster = 'new'; u.remove(); w.loading = 'eager'"),
+            "300,40"
+        );
+        assert_eq!(&*requests.borrow(), &["https://example.com/early"]);
+        assert_eq!(
+            sizes("v.scrollIntoView()"),
+            "40,40",
+            "{:?}",
+            requests.borrow()
+        );
+        assert_eq!(sizes("scrollTo(0,0); v.scrollIntoView()"), "40,40");
+        assert_eq!(
+            &*requests.borrow(),
+            &["https://example.com/early", "https://example.com/new"]
+        );
+    }
+
     #[test]
     fn a_film_has_the_usual_size_until_the_picture_before_it_is_there() {
         let options = Options {
