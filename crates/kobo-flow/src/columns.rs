@@ -1786,11 +1786,23 @@ impl Flow {
             *bottom = bottom.max(whole[1]);
             let divided = self.is_divided(id, run, limit);
             if divided {
-                // Keep each block border intact. A break through the top
-                // border has to move back to the start of the block.
+                // Keep the border and padding on each block edge together.
+                // If an edge cannot fit even in a fresh column, allow a
+                // break in the padding but keep the border intact.
                 let border = run.mode.sides(p.border);
-                if border.before > 0.0 {
-                    let mut first_end = at + border.before;
+                let padding = run.mode.sides(p.padding);
+                let edge = |border: f32, padding: f32| {
+                    let size = border + padding;
+                    if limit.is_some_and(|h| size > h) {
+                        border
+                    } else {
+                        size
+                    }
+                };
+                let before = edge(border.before, padding.before);
+                let after = edge(border.after, padding.after);
+                if before > 0.0 {
+                    let mut first_end = at + before;
                     let node = self.node(id);
                     if node.look.clones {
                         // A break after a cloned border and before the
@@ -1814,8 +1826,8 @@ impl Flow {
                     }
                     rows.push([at, first_end]);
                 }
-                if border.after > 0.0 {
-                    rows.push([whole[1] - border.after, whole[1]]);
+                if after > 0.0 {
+                    rows.push([whole[1] - after, whole[1]]);
                 }
             }
             let mut kids = match divided {
