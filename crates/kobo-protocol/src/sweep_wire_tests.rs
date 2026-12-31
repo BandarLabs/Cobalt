@@ -73,7 +73,10 @@ fn spans_of(screen: &Screen) -> Vec<RichTextSpan> {
 #[test]
 fn a_screen_that_takes_sweeps_says_so_and_names_the_colour_of_its_wash() {
     for tint in [None, Some(Accent::Amber), Some(Accent::Purple)] {
-        let screen = page(None).with_hold(ActionId(9)).with_sweep(tint);
+        let screen = page(None)
+            .with_hold(ActionId(9))
+            .with_sweep(tint)
+            .with_typography(kobo_ui::Typography::Fine);
         assert_eq!(round_trip(SWEEP_VERSION, &screen), screen);
     }
 }

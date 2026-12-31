@@ -1558,7 +1558,26 @@ fn version_12_folio_fields_round_trip() {
         panic!("expected screen");
     };
     assert_eq!(decoded, screen);
-    assert_eq!(decoded.typography, kobo_ui::Typography::Fine);
+    assert_eq!(decoded.typography, kobo_ui::Typography::Bound);
+}
+
+#[test]
+fn a_book_from_an_app_at_the_previous_protocol_keeps_the_margins_it_was_measured_at() {
+    let mut screen = Screen::new(1, Vec::new()).with_reading(true);
+    screen.book_margins = true;
+    let read = |version| {
+        let frame = Frame {
+            version,
+            request_id: 1,
+            message: Message::SetScreen(screen.clone()),
+        };
+        match decode(&encode(&frame).unwrap()).unwrap().message {
+            Message::SetScreen(decoded) => decoded.typography,
+            other => panic!("expected a screen, got {other:?}"),
+        }
+    };
+    assert_eq!(read(BOOK_MARGIN_VERSION - 1), kobo_ui::Typography::Fine);
+    assert_eq!(read(BOOK_MARGIN_VERSION), kobo_ui::Typography::Bound);
 }
 
 #[test]
@@ -2207,7 +2226,9 @@ fn compact_actions_keep_their_emphasis_on_the_wire() {
 
 #[test]
 fn pinch_actions_round_trip_with_or_without_a_hold() {
-    let plain = Screen::new(1, Vec::new()).with_pinch_zoom(ActionId(41), ActionId(42));
+    let plain = Screen::new(1, Vec::new())
+        .with_pinch_zoom(ActionId(41), ActionId(42))
+        .with_typography(kobo_ui::Typography::Fine);
     for screen in [plain.clone(), plain.clone().with_hold(ActionId(43))] {
         let mut frame = Frame {
             version: PINCH_VERSION,

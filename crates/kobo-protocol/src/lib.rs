@@ -74,7 +74,8 @@ pub const MAGIC: [u8; 4] = *b"KOBO";
 /// Version 21 lets a held word be drawn out across more words, reports the
 /// run on a new message tag, and gives a highlighted run one more byte for
 /// the colour of its wash; see [`SWEEP_VERSION`]. Version 20 remains readable
-/// and is written exactly as it was.
+/// and is written exactly as it was. Version 23 changes no byte: a book page
+/// is set with wider margins; see [`BOOK_MARGIN_VERSION`].
 ///
 /// A colour picture travels the same way: a grey picture still uses the tags it
 /// always did, byte for byte, and a colour one uses tags of its own that an
@@ -502,6 +503,7 @@ pub const ACCEPTED_VERSIONS: [u8; 13] = [
     PINCH_VERSION,
     PDF_VERSION,
     SWEEP_VERSION,
+    BOOK_TYPE_VERSION,
     VERSION,
 ];
 
