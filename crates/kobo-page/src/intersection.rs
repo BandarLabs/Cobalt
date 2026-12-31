@@ -672,7 +672,11 @@ pub fn look(vm: &mut Vm, now: f64) {
                 t.last = Some(news);
             }
             let mark = vm.mark();
-            let e = entry(vm, now, &s, shared, (ratio, is_in, visible), n);
+            // The observer, its callback and its target may all come from
+            // different windows. The entry uses the observer's clock.
+            let e = vm.in_realm(vm.realm_of(o), |vm| {
+                entry(vm, now, &s, shared, (ratio, is_in, visible), n)
+            });
             if let Some(o) = vm.host_data_mut::<Observer>(o.into()) {
                 o.queue.push(e);
             }

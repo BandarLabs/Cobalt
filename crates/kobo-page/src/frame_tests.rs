@@ -1077,6 +1077,27 @@ fn a_page_that_takes_care_shows_no_frame_whose_page_does_not() {
 }
 
 #[test]
+fn intersection_entries_belong_to_the_observer_window() {
+    let (mut p, _) = shown(Frames::All, "", "<p>inside</p>");
+    let before = "const from = performance.now(); while (performance.now() < from + 30);
+        const f = document.createElement('iframe'); f.src = '/near'; document.body.append(f)";
+    ask(&mut p, before);
+    settle(&mut p);
+    let watch = "const w = f.contentWindow, target = f.contentDocument.body;
+        let here, there;
+        const a = new IntersectionObserver(entries => here = entries[0]);
+        const b = new w.IntersectionObserver(entries => there = entries[0]);
+        a.observe(target); b.observe(target)";
+    assert_eq!(ask(&mut p, watch), "undefined");
+    settle(&mut p);
+    let seen = "const gap = w.performance.timeOrigin - performance.timeOrigin;
+        [here instanceof IntersectionObserverEntry, there instanceof w.IntersectionObserverEntry,
+         gap >= 30, Math.abs(here.time - there.time - gap) < 1,
+         here.target === target, there.target === target].join()";
+    assert_eq!(ask(&mut p, seen), "true,true,true,true,true,true");
+}
+
+#[test]
 fn the_clock_of_a_frame_begins_with_its_page() {
     let (mut p, _) = shown(Frames::All, "", "");
     let before = "const from = performance.now(); while (performance.now() < from + 30);
