@@ -658,7 +658,7 @@ fn the_address_field_searches_for_words() {
     assert!(!runner.app().address.is_open());
     assert_eq!(
         runner.app().view,
-        View::Loading(Url::parse("https://kagi.com/search?q=e+ink").expect("url"))
+        View::Loading(Url::parse("https://html.duckduckgo.com/html/?q=e+ink").expect("url"))
     );
 }
 
@@ -1979,12 +1979,12 @@ fn start_search_submits_words_and_library_returns_to_start() {
     }
     assert_eq!(
         runner.app().pending.as_ref().unwrap().url.to_string(),
-        "https://kagi.com/search?q=e+ink"
+        "https://html.duckduckgo.com/html/?q=e+ink"
     );
     runner.action(action_id("edit-address"));
     assert_eq!(
         runner.app().address.text(),
-        "https://kagi.com/search?q=e+ink"
+        "https://html.duckduckgo.com/html/?q=e+ink"
     );
 }
 
@@ -2306,7 +2306,7 @@ fn address_hardware_keys_edit_unicode_select_cancel_and_submit() {
     runner.key(KeyPress::plain(Key::Enter));
     assert_eq!(
         runner.app().pending.as_ref().unwrap().url.to_string(),
-        "https://kagi.com/search?q=e+ink"
+        "https://html.duckduckgo.com/html/?q=e+ink"
     );
 }
 
@@ -8132,9 +8132,14 @@ fn raw_tex_uses_the_existing_typesetter_without_losing_the_export_source() {
 }
 
 #[test]
-fn launch_opens_the_saved_home_or_kagi_unless_a_link_arrives_first() {
+fn launch_opens_the_saved_home_or_duckduckgo_unless_a_link_arrives_first() {
     for (saved, incoming, expected) in [
-        (None, None, "https://kagi.com/"),
+        (None, None, "https://html.duckduckgo.com/html/"),
+        (
+            Some("https://duckduckgo.com/"),
+            None,
+            "https://html.duckduckgo.com/html/",
+        ),
         (Some("https://www.bing.com/"), None, "https://www.bing.com/"),
         (
             Some("https://example.org/home"),
@@ -8176,8 +8181,8 @@ fn choosing_a_start_page_changes_home_and_the_address_bar_for_good() {
     for (action, home, search) in [
         (
             "start-duckduckgo",
-            "https://duckduckgo.com/",
-            "https://duckduckgo.com/?q=",
+            "https://html.duckduckgo.com/html/",
+            "https://html.duckduckgo.com/html/?q=",
         ),
         (
             "start-bing",
@@ -8209,7 +8214,8 @@ fn choosing_a_start_page_changes_home_and_the_address_bar_for_good() {
 #[test]
 fn settings_marks_the_page_that_opens_whoever_chose_it() {
     for (home, marked) in [
-        (None, "Kagi"),
+        (None, "DuckDuckGo"),
+        (Some("https://html.duckduckgo.com/html/"), "DuckDuckGo"),
         (Some("https://www.bing.com/"), "Bing"),
         (Some("https://kagi.com/"), "Kagi"),
         (Some("https://example.org/news"), "example.org"),
