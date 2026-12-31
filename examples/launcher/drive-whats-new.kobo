@@ -7,25 +7,25 @@
 #
 #   seed=target/sim-check-before-update
 #   mkdir -p "$seed/cobalt-sim-state/launcher"
-#   printf %s 0.3.97 > "$seed/cobalt-sim-state/launcher/whats-new-seen"
-#   KOBO_LAUNCHER_NOTES_VERSION=0.3.98 python3 scripts/check-apps-sim.py launcher \
+#   printf %s 0.3.98 > "$seed/cobalt-sim-state/launcher/whats-new-seen"
+#   KOBO_LAUNCHER_NOTES_VERSION=0.3.99 python3 scripts/check-apps-sim.py launcher \
 #     --bare --seed-root "$seed" --route examples/launcher/drive-whats-new.kobo \
 #     --out target/sim-check-whats-new
 #
 # The version and the leads below are this release's. Rewrite them with the
 # file.
-wait-for What's new in Cobalt 0.3.98
-expect Books:
-expect Opening apps:
-expect USB MIDI:
+wait-for What's new in Cobalt 0.3.99
+expect Page turns:
+expect Top bar:
+expect Restarting:
 shot whats-new
 # One tap puts it away, and the grid under it is where it was.
 tap Done
 wait-idle
 expect-missing What's new in Cobalt
-expect-missing Books:
-expect-missing Opening apps:
-expect-missing USB MIDI:
+expect-missing Page turns:
+expect-missing Top bar:
+expect-missing Restarting:
 expect-missing Done
 wait-for-id open-store
 shot whats-new-put-away

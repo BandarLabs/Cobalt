@@ -20,3 +20,6 @@ apps/needles/patterns/*.md text eol=lf
 
 # The language data is split at every line feed when the engine is built.
 crates/kobo-js/words/** text eol=lf
+
+# The lists of what Browse leaves out are searched line by line, as bytes.
+apps/browser/data/*.txt text eol=lf
