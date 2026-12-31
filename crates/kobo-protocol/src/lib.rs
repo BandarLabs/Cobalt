@@ -424,7 +424,14 @@ pub const SWEEP_VERSION: u8 = 21;
 pub const PDF_REGION_VERSION: u8 = 22;
 /// Rich runs can select an embedded face, small capitals and fixed pitch.
 pub const BOOK_TYPE_VERSION: u8 = 22;
-pub const VERSION: u8 = 22;
+/// The protocol whose screens are laid out in [`kobo_ui::Typography::Bound`],
+/// with wider margins beside a page of a book.
+///
+/// Like [`FINE_TYPE_VERSION`], a promise about measurement and not a byte on
+/// the wire. An application at an earlier version broke its books into pages
+/// at the narrower margin, and set wider they would lose their last lines.
+pub const BOOK_MARGIN_VERSION: u8 = 23;
+pub const VERSION: u8 = 23;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -9404,8 +9411,10 @@ fn decode_screen(
         kobo_ui::Typography::Folio
     } else if version < FINE_TYPE_VERSION {
         kobo_ui::Typography::Quiet
-    } else {
+    } else if version < BOOK_MARGIN_VERSION {
         kobo_ui::Typography::Fine
+    } else {
+        kobo_ui::Typography::Bound
     };
     Ok(screen)
 }

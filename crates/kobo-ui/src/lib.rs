@@ -893,11 +893,16 @@ impl DisplayMetrics {
     }
 
     // As much paper beside the text as a printed page has. On wide screens
-    // centre the same capped measure as the other reading views.
+    // centre the same capped measure as the other reading views. A book
+    // broken into pages by an application at an earlier protocol keeps the
+    // narrower margin its lines were measured against.
     fn book_margin(&self) -> i32 {
-        self.tenth_mm(65)
-            .min(self.width / 12)
-            .max((self.width - self.readable_width()) / 2)
+        let paper = if typography() < Typography::Bound {
+            self.tenth_mm(45)
+        } else {
+            self.tenth_mm(65).min(self.width / 12)
+        };
+        paper.max((self.width - self.readable_width()) / 2)
     }
 
     /// A rule parts one thing from the next and is not itself a thing to
@@ -14575,12 +14580,16 @@ impl FontSize {
         match (self, typography()) {
             (Self::Terminal, _) => 18,
             (Self::Caption, _) => 24,
-            (Self::Note, Typography::Quiet | Typography::Fine) if !room_given_up() => 27,
+            (Self::Note, Typography::Quiet | Typography::Fine | Typography::Bound)
+                if !room_given_up() =>
+            {
+                27
+            }
             (Self::Note, _) => 24,
             (Self::Body, _) => 31,
-            (Self::Title, Typography::Quiet | Typography::Fine) => 38,
+            (Self::Title, Typography::Quiet | Typography::Fine | Typography::Bound) => 38,
             (Self::Title, _) => 42,
-            (Self::Heading, Typography::Quiet | Typography::Fine) => 46,
+            (Self::Heading, Typography::Quiet | Typography::Fine | Typography::Bound) => 46,
             (Self::Heading, _) => 54,
         }
     }
@@ -15042,11 +15051,14 @@ pub enum Typography {
     /// own italic where the typesetter has one, measured as it is drawn.
     /// See [`Typesetter::has_italic`].
     Fine,
+    /// Protocol 23: Fine, with as much paper beside a page of a book as a
+    /// printed one has. See [`Screen::book_margins`].
+    Bound,
 }
 
 impl Typography {
     /// The edition applications built against this crate measure in.
-    pub const CURRENT: Self = Self::Fine;
+    pub const CURRENT: Self = Self::Bound;
 }
 
 impl Default for Typography {
