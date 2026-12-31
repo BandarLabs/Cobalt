@@ -1476,3 +1476,63 @@ fn a_page_of_another_site_is_not_asked_where_a_link_sends_it() {
         assert_eq!(ask(&mut p, "told.join()"), told, "{of}");
     }
 }
+
+#[test]
+fn an_svg_object_measured_before_its_root_arrives_takes_the_drawings_ratio() {
+    use std::cell::Cell;
+    struct Drawing {
+        head: Option<(u64, Head)>,
+        sent: Rc<Cell<Option<u64>>>,
+    }
+    impl Net for Drawing {
+        fn start(&mut self, id: u64, request: Request) {
+            self.head = Some((
+                id,
+                Head {
+                    status: 200,
+                    reason: "OK".into(),
+                    url: request.url,
+                    headers: vec![("Content-Type".into(), "image/svg+xml".into())],
+                },
+            ));
+        }
+        fn cancel(&mut self, _: u64) {}
+        fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+            let (id, head) = self.head.take()?;
+            self.sent.set(Some(id));
+            Some((id, Arrival::Head(head)))
+        }
+        fn busy(&self) -> bool {
+            self.head.is_some()
+        }
+    }
+    let sent = Rc::new(Cell::new(None));
+    let net = Drawing {
+        head: None,
+        sent: sent.clone(),
+    };
+    let options = Options {
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://example.com/", options, Box::new(net));
+    p.read("<!doctype html><object id=o height=100 data='/picture.svg'></object>");
+    p.end();
+    for _ in 0..32 {
+        if sent.get().is_some() {
+            break;
+        }
+        p.step(Duration::ZERO);
+    }
+    let id = sent.get().expect("the headers arrived");
+    assert_eq!(ask(&mut p, "o.offsetWidth"), "300");
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 200"/>"#;
+    for arrival in [Arrival::Data(svg.to_vec()), Arrival::Done] {
+        assert!(crate::frame::arrived(&mut p.vm, id, &arrival));
+    }
+    p.pass(Duration::from_millis(100));
+    assert_eq!(
+        ask(&mut p, "[o.offsetWidth, o.offsetHeight].join()"),
+        "50,100"
+    );
+}

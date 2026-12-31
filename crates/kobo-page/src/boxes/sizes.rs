@@ -306,7 +306,7 @@ fn enlarged(vm: &mut Vm, n: NodeId, mut kind: Kind) -> Kind {
     }
     kind
 }
-fn is_drawing(e: &kobo_dom::tree::Element) -> bool {
+pub(crate) fn is_drawing(e: &kobo_dom::tree::Element) -> bool {
     e.name.ns == ns!(svg) && &*e.name.local == "svg"
 }
 /// The words that a field shows: what was typed, or what it asks for.
