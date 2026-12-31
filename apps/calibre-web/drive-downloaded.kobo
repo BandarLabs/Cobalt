@@ -78,7 +78,9 @@ tap Layout
 wait-for 110%
 tap-id reader-controls
 wait-idle
-# Read to the end. The sample is 40 markers; at 110% it is 14 pages.
+# Read to the end. The sample is 40 markers; at 110% it is 15 pages.
+tap-id reader-forward
+wait-idle
 tap-id reader-forward
 wait-idle
 tap-id reader-forward

@@ -2406,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-reading-stats"
-version = "0.3.98"
+version = "0.3.99"
 dependencies = [
  "kobo-image",
  "kobo-sdk",
@@ -2617,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-store-art"
-version = "0.3.98"
+version = "0.3.99"
 dependencies = [
  "kobo-image",
 ]
