@@ -15,6 +15,17 @@ pub enum JsStr {
     Wide(Rc<[u16]>),
 }
 
+impl JsStr {
+    /// The memory it takes, with the counts in front of the characters.
+    fn bytes(&self) -> usize {
+        let characters = match self {
+            JsStr::Latin1(s) => s.len(),
+            JsStr::Wide(s) => 2 * s.len(),
+        };
+        characters + 3 * size_of::<usize>()
+    }
+}
+
 /// Borrowed characters of a string.
 #[derive(Clone, Copy, Debug)]
 pub enum View<'a> {
@@ -355,7 +366,9 @@ impl Atoms {
             View::Latin1(s) => JsStr::Latin1(s.into()),
             View::Wide(s) => JsStr::from_units(s),
         };
-        self.bytes += s.len() + 40;
+        // A list has room for up to twice what is in it, and of the table up to
+        // three in four are empty.
+        self.bytes += owned.bytes() + 2 * (size_of::<JsStr>() + size_of::<u32>()) + 16;
         self.strings.push(owned);
         self.hashes.push(h);
         self.table[at] = n + 1;
@@ -446,12 +459,16 @@ impl Atoms {
         private: bool,
     ) -> Atom {
         let n = self.symbols.len() as u32;
+        self.bytes += description.as_ref().map_or(0, JsStr::bytes) + 2 * size_of::<Symbol>();
+        if registered {
+            // It is found by its description, in a table with room to spare.
+            self.bytes += 3 * size_of::<(JsStr, Atom)>();
+        }
         self.symbols.push(Symbol {
             description,
             registered,
             private,
         });
-        self.bytes += 40;
         Atom::from_symbol_number(n)
     }
 

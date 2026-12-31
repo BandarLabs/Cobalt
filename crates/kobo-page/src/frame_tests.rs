@@ -1077,6 +1077,27 @@ fn a_page_that_takes_care_shows_no_frame_whose_page_does_not() {
 }
 
 #[test]
+fn intersection_entries_belong_to_the_observer_window() {
+    let (mut p, _) = shown(Frames::All, "", "<p>inside</p>");
+    let before = "const from = performance.now(); while (performance.now() < from + 30);
+        const f = document.createElement('iframe'); f.src = '/near'; document.body.append(f)";
+    ask(&mut p, before);
+    settle(&mut p);
+    let watch = "const w = f.contentWindow, target = f.contentDocument.body;
+        let here, there;
+        const a = new IntersectionObserver(entries => here = entries[0]);
+        const b = new w.IntersectionObserver(entries => there = entries[0]);
+        a.observe(target); b.observe(target)";
+    assert_eq!(ask(&mut p, watch), "undefined");
+    settle(&mut p);
+    let seen = "const gap = w.performance.timeOrigin - performance.timeOrigin;
+        [here instanceof IntersectionObserverEntry, there instanceof w.IntersectionObserverEntry,
+         gap >= 30, Math.abs(here.time - there.time - gap) < 1,
+         here.target === target, there.target === target].join()";
+    assert_eq!(ask(&mut p, seen), "true,true,true,true,true,true");
+}
+
+#[test]
 fn the_clock_of_a_frame_begins_with_its_page() {
     let (mut p, _) = shown(Frames::All, "", "");
     let before = "const from = performance.now(); while (performance.now() < from + 30);
@@ -1290,6 +1311,44 @@ fn a_page_of_another_origin_is_not_told_where_it_is_sent() {
 }
 
 #[test]
+fn a_frame_refreshing_itself_uses_its_own_referrer_policy() {
+    for (inner, expected) in [
+        ("<p>inside", "https://example.com/near?item=5"),
+        ("<meta name=referrer content=no-referrer>", ""),
+        (
+            "<meta name=referrer content=origin>",
+            "https://example.com/",
+        ),
+    ] {
+        let body = "<iframe id=a src='/near?item=5#section'></iframe>";
+        let (mut p, _) = shown(Frames::All, body, inner);
+        assert_eq!(
+            ask(&mut p, "a.contentDocument.referrer"),
+            "https://example.com/"
+        );
+        ask(
+            &mut p,
+            "const old = a.contentDocument;
+             const m = old.createElement('meta');
+             m.setAttribute('http-equiv', 'refresh');
+             m.setAttribute('content', '0');
+             old.head.appendChild(m); ''",
+        );
+        settle(&mut p);
+        assert_eq!(ask(&mut p, "old !== a.contentDocument"), "true");
+        assert_eq!(ask(&mut p, "a.contentDocument.referrer"), expected);
+        assert_eq!(ask(&mut p, "a.contentWindow.location.hash"), "#section");
+        assert_eq!(
+            ask(
+                &mut p,
+                "a.contentWindow.performance.getEntriesByType('navigation')[0].type"
+            ),
+            "reload"
+        );
+    }
+}
+
+#[test]
 fn a_page_knows_whether_it_was_loaded_again() {
     let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", "");
     let script = "a.contentWindow.performance.getEntriesByType('navigation')[0].type";
@@ -1475,4 +1534,64 @@ fn a_page_of_another_site_is_not_asked_where_a_link_sends_it() {
         p.run(Duration::from_millis(100));
         assert_eq!(ask(&mut p, "told.join()"), told, "{of}");
     }
+}
+
+#[test]
+fn an_svg_object_measured_before_its_root_arrives_takes_the_drawings_ratio() {
+    use std::cell::Cell;
+    struct Drawing {
+        head: Option<(u64, Head)>,
+        sent: Rc<Cell<Option<u64>>>,
+    }
+    impl Net for Drawing {
+        fn start(&mut self, id: u64, request: Request) {
+            self.head = Some((
+                id,
+                Head {
+                    status: 200,
+                    reason: "OK".into(),
+                    url: request.url,
+                    headers: vec![("Content-Type".into(), "image/svg+xml".into())],
+                },
+            ));
+        }
+        fn cancel(&mut self, _: u64) {}
+        fn poll(&mut self, _: Duration) -> Option<(u64, Arrival)> {
+            let (id, head) = self.head.take()?;
+            self.sent.set(Some(id));
+            Some((id, Arrival::Head(head)))
+        }
+        fn busy(&self) -> bool {
+            self.head.is_some()
+        }
+    }
+    let sent = Rc::new(Cell::new(None));
+    let net = Drawing {
+        head: None,
+        sent: sent.clone(),
+    };
+    let options = Options {
+        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://example.com/", options, Box::new(net));
+    p.read("<!doctype html><object id=o height=100 data='/picture.svg'></object>");
+    p.end();
+    for _ in 0..32 {
+        if sent.get().is_some() {
+            break;
+        }
+        p.step(Duration::ZERO);
+    }
+    let id = sent.get().expect("the headers arrived");
+    assert_eq!(ask(&mut p, "o.offsetWidth"), "300");
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 200"/>"#;
+    for arrival in [Arrival::Data(svg.to_vec()), Arrival::Done] {
+        assert!(crate::frame::arrived(&mut p.vm, id, &arrival));
+    }
+    p.pass(Duration::from_millis(100));
+    assert_eq!(
+        ask(&mut p, "[o.offsetWidth, o.offsetHeight].join()"),
+        "50,100"
+    );
 }

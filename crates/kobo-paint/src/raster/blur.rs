@@ -171,6 +171,13 @@ pub fn soften_any(m: &mut Mask, sigma: f32) {
     let soft = small(&across, &down, sigma, |x, y| m.pixels[y * wide + x]);
     large(&soft, &across, &down, |i, v| m.pixels[i] = v);
 }
+/// Whether nothing is left of so many pixels in a layer once they are this soft.
+/// Even if all of them go into the same small one, that is no more than half a
+/// step from being empty.
+pub fn is_lost(pixels: usize, sigma: f32) -> bool {
+    let step = step(sigma.clamp(0.0, SOFTEST).max(0.0));
+    pixels.saturating_mul(2 * 255) < step * step
+}
 /// An area of a picture made as soft as a bell curve of this width. Beyond its
 /// edges there is more of the same where it `goes_on`, or else nothing.
 pub fn blurred<const N: usize>(
@@ -287,6 +294,29 @@ mod tests {
             let alpha = b.alpha.expect("it is seen through");
             assert!(alpha[30 * 60 + 30] < 200 && alpha[30 * 60 + 23] > 0);
         }
+    }
+    #[test]
+    fn what_is_said_to_be_lost_leaves_nothing_behind() {
+        let area = Area::new(0, 0, 400, 400);
+        let (mut lost, mut kept) = (0, 0);
+        for sigma in [2.0, 13.0, 25.0, 60.0, 500.0] {
+            for side in [1, 2, 4, 9] {
+                let mut s = Surface::<1>::clear(area);
+                for i in 0..side * side {
+                    let at = s.at(200 + i % side, 200 + i / side);
+                    s.color[at] = [255];
+                    s.alpha.as_mut().expect("it is seen through")[at] = 255;
+                }
+                let is_lost = is_lost((side * side) as usize, sigma);
+                begin();
+                let b = blurred(&s, area, sigma, false);
+                let is_any = !b.covered().is_empty();
+                assert!(!(is_lost && is_any), "{side} at {sigma}");
+                lost += i32::from(is_lost);
+                kept += i32::from(is_any);
+            }
+        }
+        assert!(lost > 1 && kept > 5, "{lost} {kept}");
     }
     #[test]
     fn a_page_with_more_soft_pixels_than_anyone_needs_has_hard_edges_after_that() {

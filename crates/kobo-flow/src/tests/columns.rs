@@ -99,6 +99,42 @@ fn positioned_child_can_reach_a_column_before_its_unsplit_holder() {
 }
 
 #[test]
+fn a_positioned_stack_above_the_first_column_keeps_the_column_breaks() {
+    let (mut flow, root) = columns(2, Len::Px(100.), true);
+    let holder = add(
+        &mut flow,
+        root,
+        Style {
+            position: Position::Relative,
+            overflow: [Overflow::Visible, Overflow::Clip],
+            ..block(200.)
+        },
+    );
+    add(&mut flow, holder, block(150.));
+    let stack = add(
+        &mut flow,
+        holder,
+        Style {
+            position: Position::Absolute,
+            inset: [Len::Px(-100.), Len::Auto, Len::Auto, Len::ZERO],
+            size: [Len::Px(100.), Len::Px(300.)],
+            ..block(300.)
+        },
+    );
+    add(&mut flow, stack, block(100.));
+    let middle = add(&mut flow, stack, block(200.));
+    add(&mut flow, stack, block(200.));
+    add(&mut flow, holder, block(1000.));
+    flow.lay_out();
+    assert_eq!(flow.origin(stack), [0., -100.]);
+    assert_eq!(flow.origin(middle), [0., 0.]);
+    assert_eq!(
+        flow.column_pieces(middle),
+        [[0., 0., 100.], [100., 0., 100.]]
+    );
+}
+
+#[test]
 fn forced_breaks_can_produce_more_columns_than_requested() {
     for fills in [false, true] {
         let (mut f, root) = columns(2, Len::Auto, fills);
@@ -1048,6 +1084,30 @@ fn columns_before_what_goes_over_them_are_balanced_although_others_are_filled() 
 }
 
 #[test]
+fn balanced_columns_keep_each_border_with_its_padding() {
+    for (top, bottom) in [(40., 0.), (0., 40.), (40., 40.)] {
+        let (mut f, root) = columns(2, Len::Auto, false);
+        add(
+            &mut f,
+            root,
+            Style {
+                display: Display::Block,
+                border: [top, 0., bottom, 0.],
+                padding: [
+                    Len::Px(top * 1.5),
+                    Len::ZERO,
+                    Len::Px(bottom * 1.5),
+                    Len::ZERO,
+                ],
+                ..Style::default()
+            },
+        );
+        f.lay_out();
+        assert_eq!(f.place(root).size[1], 100.0);
+    }
+}
+
+#[test]
 fn a_column_does_not_end_between_a_block_and_the_first_or_last_thing_in_it() {
     let (mut f, root) = columns(2, Len::Auto, false);
     let around = add(
@@ -1069,6 +1129,37 @@ fn a_column_does_not_end_between_a_block_and_the_first_or_last_thing_in_it() {
     );
     f.lay_out();
     assert_eq!(f.place(root).size[1], 100.0);
+}
+
+#[test]
+fn a_nested_column_border_stays_with_its_only_indivisible_child() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let inner = add(
+        &mut f,
+        root,
+        Style {
+            columns: Some((Some(2), None)),
+            gap: [Len::ZERO; 2],
+            fills: false,
+            border: [3.0, 0.0, 0.0, 0.0],
+            display: Display::Block,
+            ..Style::default()
+        },
+    );
+    let child = add(
+        &mut f,
+        inner,
+        Style {
+            ignores_contents: [true; 2],
+            ..block(97.0)
+        },
+    );
+    let before = f.add(Kind::Text("\n   ".into()), Look::new(Style::default()));
+    let after = f.add(Kind::Text("\n ".into()), Look::new(Style::default()));
+    f.set_kids(inner, vec![before, child, after]);
+    f.lay_out();
+    assert_eq!(f.place(root).size[1], 100.0);
+    assert_eq!(f.place(inner).size[1], 100.0);
 }
 
 #[test]

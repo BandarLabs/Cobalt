@@ -327,6 +327,8 @@ pub fn differs(p: &mut LivePage) -> Option<String> {
         const all = [...document.querySelectorAll('*')], top = document.documentElement;
         scrollTo(0, 0);
         for (const e of all) if (e.scrollTop || e.scrollLeft) e.scrollTop = e.scrollLeft = 0;
+        // What moves in a drawing is elsewhere a moment later.
+        for (const e of all) if (e instanceof SVGSVGElement) e.pauseAnimations();
         const look = () => all.map(e => {
             const r = e.getBoundingClientRect();
             return [r.x, r.y, r.width, r.height].map(Math.fround);

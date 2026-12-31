@@ -2417,6 +2417,58 @@ fn a_body_takes_what_a_table_is_higher_and_the_head_stays() {
 }
 
 #[test]
+fn a_spanning_cell_shares_height_between_nonempty_rows_first() {
+    for (first, second, expected) in [
+        (Len::Px(10.), Len::Auto, [60., 0.]),
+        (Len::Auto, Len::Px(10.), [0., 60.]),
+        (Len::Px(10.), Len::Px(10.), [30., 30.]),
+        (Len::Auto, Len::Auto, [0., 60.]),
+        (Len::ZERO, Len::ZERO, [0., 60.]),
+    ] {
+        let mut p = Page::new(block());
+        let table = p.add(p.root, part(Display::Table));
+        let mut row = part(Display::Row);
+        row.size[1] = first;
+        let top = p.add(table, row);
+        p.add(top, part(Display::Cell));
+        let span = p.add(top, part(Display::Cell));
+        p.flow.set_spans(span, [1, 2]);
+        p.add(span, sized(10., 60.));
+        let bottom = p.add(table, part(Display::Row));
+        let mut cell = part(Display::Cell);
+        cell.size[1] = second;
+        p.add(bottom, cell);
+        assert_eq!([p.at(top)[3], p.at(bottom)[3]], expected);
+    }
+}
+
+#[test]
+fn a_row_given_a_share_can_grow_past_its_cells() {
+    for (first, second, expected) in [
+        (Len::Px(10.), Len::Part(0.5), [10., 50.]),
+        (Len::Part(0.5), Len::Auto, [50., 10.]),
+        (Len::Part(0.5), Len::Part(0.5), [30., 30.]),
+    ] {
+        let mut p = Page::new(block());
+        let table = p.add(p.root, part(Display::Table));
+        let mut row = part(Display::Row);
+        row.size[1] = first;
+        let top = p.add(table, row);
+        let mut cell = part(Display::Cell);
+        cell.size[1] = Len::Px(10.);
+        p.add(top, cell.clone());
+        let span = p.add(top, part(Display::Cell));
+        p.flow.set_spans(span, [1, 2]);
+        p.add(span, sized(10., 60.));
+        let mut row = part(Display::Row);
+        row.size[1] = second;
+        let bottom = p.add(table, row);
+        p.add(bottom, cell);
+        assert_eq!([p.at(top)[3], p.at(bottom)[3]], expected);
+    }
+}
+
+#[test]
 fn a_cell_over_rows_leaves_those_that_are_told_their_height() {
     let mut p = Page::new(block());
     let t = p.add(p.root, part(Display::Table));

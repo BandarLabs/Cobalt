@@ -121,6 +121,18 @@ pub fn meta(vm: &mut Vm, n: NodeId) {
 /// The page in a frame has been read, or has loaded, so that it can be measured.
 pub fn ready(vm: &mut Vm, doc: NodeId) {
     let p = page(vm);
+    // An object can have been measured as an empty frame between the
+    // response headers and the SVG root providing its natural dimensions.
+    if !p.dom.is_html_doc(doc)
+        && p.dom
+            .document_element(doc)
+            .and_then(|r| p.dom.element(r))
+            .is_some_and(crate::boxes::sizes::is_drawing)
+    {
+        if let Some(n) = around(p, doc).filter(|&n| super::is_object(&p.dom, n)) {
+            crate::boxes::resized(p, n);
+        }
+    }
     if p.part_ref::<Sizes>().is_none_or(|s| s.0.is_empty()) {
         return;
     }

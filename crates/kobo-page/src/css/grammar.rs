@@ -634,6 +634,53 @@ fn position(mut words: Vec<String>) -> (Vec<String>, Vec<String>) {
     }
 }
 
+/// A linked parameter without a colon takes its value from the element.
+/// After a colon the value may be empty, or may contain commas of its own.
+fn link_param(cur: &mut Cur) -> Option<String> {
+    let mut out = match cur.peek()? {
+        Token::Ident(name) if name.starts_with("--") => {
+            cur.at += 1;
+            let mut name = escaped(name);
+            let ty = match cur.peek() {
+                Some(Token::Function(f)) if f.eq_ignore_ascii_case("type") => {
+                    Some(plain(cur.enter()?.toks))
+                }
+                Some(Token::Delim('<')) => {
+                    let start = cur.at;
+                    cur.at += 1;
+                    if !matches!(cur.next()?, Token::Ident(_)) || !cur.take(&Token::Delim('>')) {
+                        return None;
+                    }
+                    Some(plain(&cur.toks[start..cur.at]))
+                }
+                _ => None,
+            };
+            if let Some(ty) = ty {
+                if !super::registry::is_syntax(&ty) {
+                    return None;
+                }
+                name.push(' ');
+                if ty.starts_with('<') && ty.ends_with('>') && !ty.contains('|') {
+                    name += &ty;
+                } else {
+                    name += &format!("type({ty})");
+                }
+            }
+            name
+        }
+        _ if cur.take_word("color") => "color".into(),
+        _ if cur.take_word("accent-color") => "accent-color".into(),
+        _ => return None,
+    };
+    if cur.take(&Token::Colon) {
+        if !super::decl::keepable(&cur.toks[cur.at..]) {
+            return None;
+        }
+        out += ": ";
+        out += &anything(cur)?;
+    }
+    Some(out)
+}
 /// Everything up to the end, as it is written, with what is out of place in
 /// any value refused.
 fn anything(cur: &mut Cur) -> Option<String> {
@@ -911,6 +958,7 @@ fn kind(k: &str, cur: &mut Cur) -> Option<String> {
             let n = value::single(t);
             n.is_none_or(|n| n.0 <= 100.0)
         }),
+        "link-param" => link_param(cur),
         "any" => anything(cur),
         "display" => display(cur),
         "counter" => counter(cur),
@@ -1436,6 +1484,42 @@ mod tests {
 
     fn text(g: &'static str, s: &str) -> Option<String> {
         parse(g, s).map(|o| o.text())
+    }
+
+    #[test]
+    fn link_parameters_distinguish_omitted_values_from_empty_ones() {
+        let g = super::super::props::grammar_of("link-parameters").unwrap();
+        for valid in [
+            "none",
+            "param(--theme)",
+            "param(--theme: )",
+            "param(--: --)",
+            "param(color), param(accent-color: blue)",
+            "param(--Theme <color>: currentcolor)",
+            "param(--theme type(<color> | <length>): orange)",
+            "param(--theme: red, blue)",
+            "param(color: 10px)",
+        ] {
+            assert_eq!(text(g, valid).as_deref(), Some(valid), "{valid}");
+        }
+        assert_eq!(
+            text(g, "param(--a type(<color>): red)").as_deref(),
+            Some("param(--a <color>: red)")
+        );
+        for bad in [
+            "param(-theme: red)",
+            "param(--theme red)",
+            "param(--theme, red)",
+            "param(color red)",
+            "param(color <color>: red)",
+            "param(--theme <notatype>: red)",
+            "param(--theme <color> <length>: red)",
+            "param(--theme: red !important)",
+            "param(--theme: red; blue)",
+            "param(--a: red) param(--b: blue)",
+        ] {
+            assert!(text(g, bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

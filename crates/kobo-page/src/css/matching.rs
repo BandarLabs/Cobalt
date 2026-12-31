@@ -536,6 +536,9 @@ fn hear_of_containers(vm: &mut Vm, runs: &[Rc<Index>]) {
     if runs.iter().any(|r| r.asks) {
         page(vm).part::<Containers>().asks = true;
     }
+    if runs.iter().any(|r| r.speaks.steers) {
+        styles(vm).has_steering = true;
+    }
     if runs.iter().any(|r| r.has_starting()) {
         styles(vm).has_starting = true;
     }

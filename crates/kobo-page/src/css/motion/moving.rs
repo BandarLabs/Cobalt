@@ -247,14 +247,37 @@ pub fn remember(vm: &mut Vm) {
     }
     motions(vm).is_looking = true;
     let over = page(vm).over.take();
+    let mut began = false;
     for k in std::mem::take(&mut all(vm).new) {
         if all(vm).watched.get(&k).is_some_and(Option::is_none) && has_box(vm, k) {
-            let (_, seen) = see(vm, k);
+            let (slow, seen) = see(vm, k);
+            began |= first_look(vm, k, &slow, &seen);
             all(vm).watched.insert(k, Some(seen));
         }
     }
     page(vm).over = over;
+    if began {
+        sample(vm);
+    }
     motions(vm).is_looking = false;
+}
+/// Both layout and a script reading styles can see a new box first.
+fn first_look(vm: &mut Vm, k: Key, slow: &[Way], seen: &Seen) -> bool {
+    if slow.is_empty() || !matching::has_starting(vm) {
+        return false;
+    }
+    let Some(was) = starting_values(vm, k, slow, &seen.values) else {
+        return false;
+    };
+    let now = page(vm).time();
+    let mut began = false;
+    for ((way, (_, from)), (_, to)) in slow.iter().zip(was).zip(&seen.values) {
+        if from.text != to.text && !(from.by_letters && to.by_letters) {
+            pass(vm, k, way.clone(), from, to.clone(), now);
+            began = true;
+        }
+    }
+    began
 }
 /// What takes time to change on an element. Many are ruled by the same, and most
 /// stay so when something else about them changes.
@@ -353,6 +376,8 @@ fn compare(vm: &mut Vm) -> bool {
                     has_begun = true;
                 }
             }
+        } else {
+            has_begun |= first_look(vm, k, &slow, &seen);
         }
         all(vm).watched.insert(k, Some(seen));
     }
@@ -792,6 +817,41 @@ mod tests {
         said(p, code).parse().expect("a number")
     }
     const WIDTH: &str = "document.getElementById('a').getBoundingClientRect().width";
+
+    #[test]
+    fn a_generated_box_appears_from_its_starting_style() {
+        let mut p = page(
+            "<style>#a::before { content: ''; background-color: white;
+                transition: background-color 1s steps(2, start) }
+             @starting-style { #a::before { background-color: black } }
+             </style><div id=a></div>",
+        );
+        let color = "getComputedStyle(a, '::before').backgroundColor";
+        assert_eq!(said(&mut p, color), "rgb(128, 128, 128)");
+        p.run(Duration::from_millis(1200));
+        assert_eq!(said(&mut p, color), "rgb(255, 255, 255)");
+        said(&mut p, "a.hidden=true; a.offsetWidth");
+        p.run(Duration::from_millis(40));
+        said(&mut p, "a.hidden=false; a.offsetWidth");
+        p.run(Duration::from_millis(40));
+        assert_eq!(said(&mut p, color), "rgb(128, 128, 128)");
+    }
+
+    #[test]
+    fn a_generated_box_moves_between_padding_values() {
+        let mut p = page(
+            "<style>#a::before { content: 'x'; padding-left: 0; transition: padding-left 1s linear }
+             #a.on::before { padding-left: 100px }</style><div id=a></div>",
+        );
+        let left = "parseFloat(getComputedStyle(a, '::before').paddingLeft)";
+        assert_eq!(number(&mut p, left), 0.);
+        said(&mut p, "a.className='on'; a.offsetWidth");
+        p.run(Duration::from_millis(500));
+        let halfway = number(&mut p, left);
+        assert!((40.0..60.0).contains(&halfway), "{halfway}");
+        p.run(Duration::from_millis(600));
+        assert_eq!(number(&mut p, left), 100.);
+    }
 
     #[test]
     fn a_change_that_takes_time_is_seen_on_its_way_and_ends_where_it_should() {

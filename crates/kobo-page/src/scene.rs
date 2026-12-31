@@ -16,7 +16,7 @@ pub mod drawing;
 mod extreme;
 pub mod filters;
 mod foreign;
-mod gaps;
+pub(crate) mod gaps;
 #[cfg(any(test, feature = "helpers"))]
 pub mod helpers;
 #[cfg(not(any(test, feature = "helpers")))]

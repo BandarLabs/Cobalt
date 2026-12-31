@@ -628,6 +628,29 @@ pub(crate) mod tests {
         assert_eq!(elsewhere, [""; 0]);
     }
     #[test]
+    fn only_the_rendered_legend_tells_its_used_size_when_inline() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>legend { width:auto }</style>
+             <fieldset><legend id=ref>x</legend></fieldset>
+             <fieldset><legend id=a>x</legend><legend id=b>x</legend></fieldset>
+             <div><legend id=c>x</legend></div>",
+        );
+        let script = "
+            const wanted = getComputedStyle(ref).width;
+            const style = e => getComputedStyle(e);
+            const shows = (e, d) => style(e).display === d && style(e).width === wanted;
+            let ok = wanted !== 'auto';
+            for (const d of ['inline', 'ruby', 'ruby-base', 'ruby-text',
+                             'ruby-base-container', 'ruby-text-container']) {
+                for (const e of [a, b, c]) e.style.display = d;
+                ok = ok && shows(a, d) && style(b).width === 'auto' && style(c).width === 'auto';
+                a.style.display = 'none';
+                ok = ok && shows(b, d);
+            }
+            ok";
+        assert_eq!(p.eval(script).unwrap(), "true");
+    }
+    #[test]
     fn a_look_that_is_the_same_by_its_styles_is_not_shared_with_other_kinds() {
         let mut p = page_of(
             "<!DOCTYPE html><style>.t { display: table-cell } p { margin: 0 }</style>

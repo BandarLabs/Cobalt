@@ -45,7 +45,6 @@ fn construct(vm: &mut Vm, c: &Call) -> Res<Value> {
         let s = vm.to_string(v)?;
         Some(owned(vm, s))
     };
-    vm.heap.note(40);
     Ok(Value::symbol(vm.heap.atoms.new_symbol(
         description,
         false,
@@ -60,7 +59,6 @@ fn symbol_for(vm: &mut Vm, c: &Call) -> Res<Value> {
     if let Some(&a) = vm.registry.get(&key) {
         return Ok(Value::symbol(a));
     }
-    vm.heap.note(80 + key.view().len());
     let a = vm.heap.atoms.new_symbol(Some(key.clone()), true, false);
     vm.registry.insert(key, a);
     Ok(Value::symbol(a))

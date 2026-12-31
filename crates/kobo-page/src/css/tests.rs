@@ -42,6 +42,25 @@ fn all_say(body: &str, cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn fractional_widths_are_rounded_at_the_actual_containing_size() {
+    all_say(
+        "<div style='width:75px'><div id=t></div></div>",
+        &[
+            ("t.style.width='round(10%, 1px)'; cs.width", "8px"),
+            ("t.style.width='mod(10%, 1px)'; cs.width", "0.5px"),
+            ("t.style.width='rem(10%, 1px)'; cs.width", "0.5px"),
+            ("t.style.width='calc(50% - 2px)'; cs.width", "35.5px"),
+            ("t.style.width='calc(50% + 0px)'; cs.width", "37.5px"),
+            (
+                "t.style.width='round(10%, 1px)'; var first=cs.width;
+                 t.parentNode.style.width='86px'; first + '/' + cs.width",
+                "8px/9px",
+            ),
+        ],
+    );
+}
+
+#[test]
 fn numbers_with_units_are_added_and_turned_into_other_units() {
     all_say(
         "",

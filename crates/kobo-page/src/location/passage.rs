@@ -74,6 +74,17 @@ pub fn begins_at_top(p: &Page, doc: NodeId) -> bool {
     p.part_ref::<Asked>()
         .is_some_and(|a| a.from_top.contains(&doc))
 }
+/// While parsing, the first scroll can still find text later in the document.
+/// With force-load-at-top only an explicit navigation can show the passage.
+pub(super) fn waits_for_text(p: &Page, doc: NodeId) -> bool {
+    let Some(a) = p.part_ref::<Asked>() else {
+        return false;
+    };
+    !a.from_top.contains(&doc)
+        && a.of
+            .get(&doc)
+            .is_some_and(|asked| asked.split('&').any(|s| s.starts_with("text=")))
+}
 /// The passage that a document has been asked for and that nobody has been
 /// brought to so far. It is looked for once.
 pub fn find(vm: &mut Vm, doc: NodeId) -> Option<(Place, Place)> {

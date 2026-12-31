@@ -302,8 +302,9 @@ impl Call {
         let find = |n| head.header(n).unwrap_or("").to_ascii_lowercase();
         let (mut packed, mut whole) = (Vec::new(), Vec::new());
         let encoding = find("content-encoding");
+        let compressed = needs_unpacking(&encoding);
         let mut give = |d: Vec<u8>| {
-            if !matches!(&*encoding, "gzip" | "x-gzip" | "deflate" | "br") {
+            if !compressed {
                 whole.extend_from_slice(&d);
                 self.tell(Arrival::Data(d));
             } else {
@@ -427,6 +428,11 @@ fn unpack_brotli(mut d: &[u8]) -> Option<Vec<u8>> {
     }
     Some(all)
 }
+/// Keep compressed data out of the stream until decoding succeeds.
+/// The response headers have already been delivered at this point.
+fn needs_unpacking(encoding: &str) -> bool {
+    matches!(encoding, "gzip" | "x-gzip" | "deflate" | "br") || crate::zstd::is_zstd(encoding)
+}
 /// Undoes what a server has packed with. Of gzip and deflate it looks which it
 /// is.
 pub fn unpack(encoding: &str, d: &[u8]) -> Option<Vec<u8>> {
@@ -456,4 +462,20 @@ pub fn unpack(encoding: &str, d: &[u8]) -> Option<Vec<u8>> {
         at += 2;
     }
     decompress_to_vec(d.get(at..)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn zstd_responses_wait_for_decoding_before_delivering_data() {
+        for encoding in ["gzip", "x-gzip", "deflate", "br", "zstd", " ZSTD "] {
+            assert!(super::needs_unpacking(encoding), "{encoding}");
+        }
+        for encoding in ["", "identity", "unknown"] {
+            assert!(!super::needs_unpacking(encoding), "{encoding}");
+        }
+        assert!(super::unpack("zstd", b"not a zstd response").is_none());
+        let body = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 2, 0x11, 0, 0, b'o', b'k'];
+        assert_eq!(super::unpack("zstd", &body).unwrap(), b"ok");
+    }
 }
