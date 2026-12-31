@@ -65,6 +65,41 @@ pub(crate) fn keep(rect: Rect) {
     });
 }
 
+/// Says that something in ink on paper is about to be laid over `rect`: what
+/// was kept under it is no longer what is seen there, and it turns with the
+/// rest of a dark screen.
+pub(crate) fn cover(rect: Rect) {
+    KEPT.with(|kept| {
+        if let Some(kept) = kept.borrow_mut().as_mut() {
+            *kept = kept.iter().flat_map(|&under| beside(under, rect)).collect();
+        }
+    });
+}
+
+/// The parts of `under` that `over` leaves to be seen: above it, below it,
+/// and to its left and right.
+fn beside(under: Rect, over: Rect) -> impl Iterator<Item = Rect> {
+    let (right, foot) = (under.x + under.width, under.y + under.height);
+    let left_of = over.x.clamp(under.x, right);
+    let right_of = (over.x + over.width).clamp(left_of, right);
+    let top = over.y.clamp(under.y, foot);
+    let bottom = (over.y + over.height).clamp(top, foot);
+    let part = |x, y, to_x, to_y| Rect {
+        x,
+        y,
+        width: to_x - x,
+        height: to_y - y,
+    };
+    [
+        part(under.x, under.y, right, top),
+        part(under.x, bottom, right, foot),
+        part(under.x, top, left_of, bottom),
+        part(right_of, top, right, bottom),
+    ]
+    .into_iter()
+    .filter(|part| part.width > 0 && part.height > 0)
+}
+
 /// The grey under a highlight on a screen that is about to be reversed.
 ///
 /// Reversed, the surface grey a highlight takes on paper lies a few steps off
@@ -282,6 +317,33 @@ mod tests {
             width: i32::try_from(surface.width).unwrap(),
             height: i32::try_from(surface.height).unwrap(),
         }
+    }
+
+    #[test]
+    fn a_dialog_over_a_picture_turns_and_the_picture_round_it_does_not() {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let mut surface = Surface::new(8, 8);
+        let area = whole(&surface);
+        painted(Scheme::Dark, &mut surface, area, |surface| {
+            surface.pixels.fill(tone::MUTED);
+            keep(rect(1, 1, 6, 6));
+            cover(rect(3, 4, 9, 2));
+            crate::fill_clipped(surface, rect(3, 4, 9, 2), tone::PAPER, area);
+        });
+        let at = |x: usize, y: usize| surface.pixels[y * 8 + x];
+        assert_eq!(at(4, 4), tone::INK, "the dialog");
+        assert_eq!(at(0, 0), u8::MAX - tone::MUTED, "the page");
+        for (x, y) in [(1, 1), (6, 3), (2, 4), (1, 5), (6, 6)] {
+            assert_eq!(at(x, y), tone::MUTED, "the picture at {x},{y}");
+        }
+        // One that lies beside a picture takes nothing from it.
+        let apart: Vec<Rect> = beside(rect(0, 0, 4, 4), rect(5, 5, 2, 2)).collect();
+        assert_eq!(apart, [rect(0, 0, 4, 4)]);
     }
 
     #[test]

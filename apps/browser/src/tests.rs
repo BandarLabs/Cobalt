@@ -19,18 +19,22 @@ fn browse_picture_matches_the_installed_pdf_runtime() {
     let frame = Frame {
         version: Browser::protocol_version(),
         request_id: 1,
-        message: Message::SetScreen(Screen::new(
-            1,
-            vec![Node::Picture {
-                id: NodeId(1),
-                handle: PictureHandle(1),
-                source: (100, 100),
-                max_height_tenths_mm: 400,
-                framed: false,
-                bleed: false,
-                links: vec![],
-            }],
-        )),
+        message: Message::SetScreen(
+            Screen::new(
+                1,
+                vec![Node::Picture {
+                    id: NodeId(1),
+                    handle: PictureHandle(1),
+                    source: (100, 100),
+                    max_height_tenths_mm: 400,
+                    framed: false,
+                    bleed: false,
+                    links: vec![],
+                }],
+            )
+            // What a runtime of that version has a page set in.
+            .with_typography(kobo_ui::Typography::Fine),
+        ),
     };
     assert_eq!(encode(&frame).expect("send picture"), installed);
     assert_eq!(decode(&installed).expect("read installed picture"), frame);
@@ -216,7 +220,7 @@ fn form_control_screen_fits_on_three_profiles_and_sizes() {
 
 #[test]
 fn the_reader_start_page_and_saved_places_have_no_walkthroughs() {
-    let start = format!("{:?}", Browser::start_screen(false).build());
+    let start = format!("{:?}", Browser::default().start_screen(false).build());
     for name in ["Bookmarks", "History", "Downloads"] {
         assert!(start.contains(name));
     }
@@ -8171,6 +8175,50 @@ fn launch_opens_the_saved_home_or_duckduckgo_unless_a_link_arrives_first() {
             runner.app().pending.as_ref().unwrap().url.to_string(),
             expected
         );
+    }
+}
+
+/// From the bar Browse begins on a page of its own, whichever of the saved
+/// home and the place comes first, and a page the owner chose still wins.
+#[test]
+fn its_place_on_the_bar_opens_browses_own_page_unless_the_owner_chose_one() {
+    for (saved, expected) in [
+        (None, None),
+        (Some("https://www.bing.com/"), None),
+        (
+            Some("https://example.org/home"),
+            Some("https://example.org/home"),
+        ),
+    ] {
+        for place_first in [true, false] {
+            let mut runner = AppRunner::with_metrics(
+                Browser {
+                    opening_home: true,
+                    ..Browser::default()
+                },
+                kobo_ui::CLARA_BW_METRICS,
+            );
+            runner.start();
+            let place = "place:start".to_owned();
+            if place_first {
+                runner.open_document(place.clone());
+            }
+            runner.store_result(StoreResult::Loaded {
+                key: "browser-home".into(),
+                value: saved.map(|url| url.as_bytes().to_vec()),
+            });
+            if !place_first {
+                runner.open_document(place);
+            }
+            let app = runner.app();
+            let opening = app.pending.as_ref().map(|page| page.url.to_string());
+            assert_eq!(opening.as_deref(), expected, "{saved:?} {place_first}");
+            if expected.is_none() {
+                assert_eq!(app.view, View::Start);
+                let commands = runner.action(action_id("place-library"));
+                assert!(commands.contains(&kobo_sdk::Command::Launch("books#shelf-library".into())));
+            }
+        }
     }
 }
 

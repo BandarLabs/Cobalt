@@ -1,7 +1,7 @@
 use super::{
-    archive_name, parse_index, parse_places, play_action, read_checkpoint, readable_file_title,
-    resume_from, size_on_disk, write_checkpoint, write_places, Audiobook, Book, Checkpoint, Place,
-    Stage, CHECK, CHECKPOINT_KEY, FREE, NOW_PLAYING, PLACES_KEY, SECRETS,
+    archive_name, parse_index, parse_places, play_action, read_checkpoint, resume_from,
+    size_on_disk, write_checkpoint, write_places, Audiobook, Book, Checkpoint, Place, Stage, CHECK,
+    CHECKPOINT_KEY, FREE, NOW_PLAYING, PLACES_KEY, SECRETS,
 };
 use crate::pipeline;
 use kobo_sdk::{action_id, AudioEntry, StandardState, CLARA_BW_METRICS, MAX_ROWS};
@@ -49,16 +49,22 @@ fn a_long_title_is_saved_under_whole_words() {
 #[test]
 fn a_book_with_no_title_is_listed_by_its_file_name_as_words() {
     assert_eq!(
-        readable_file_title("a-string-into-the-sky-the-story-and-science-of"),
+        kobo_sdk::on_home::readable_title("a-string-into-the-sky-the-story-and-science-of"),
         "A string into the sky the story and science of"
     );
     assert_eq!(
-        readable_file_title("audio_test_native"),
+        kobo_sdk::on_home::readable_title("audio_test_native"),
         "Audio test native"
     );
     // Somebody's own file name is theirs to spell.
-    assert_eq!(readable_file_title("Dune - Part 1"), "Dune - Part 1");
-    assert_eq!(readable_file_title("Middlemarch"), "Middlemarch");
+    assert_eq!(
+        kobo_sdk::on_home::readable_title("Dune - Part 1"),
+        "Dune - Part 1"
+    );
+    assert_eq!(
+        kobo_sdk::on_home::readable_title("Middlemarch"),
+        "Middlemarch"
+    );
 }
 
 #[test]

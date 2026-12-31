@@ -162,6 +162,8 @@ fn every_device_request_round_trips() {
         DeviceRequest::UninstallApp {
             id: "word-count".to_owned(),
         },
+        DeviceRequest::ReadAppInstall,
+        DeviceRequest::StopAppInstall,
         DeviceRequest::ReadAppLink,
         DeviceRequest::BeginAppLink,
         DeviceRequest::PollAppLink,
@@ -265,6 +267,11 @@ fn every_device_result_round_trips() {
             charging: false,
         },
         DeviceResult::Frontlight { percent: 42 },
+        DeviceResult::AppInstall { done: 0, total: 0 },
+        DeviceResult::AppInstall {
+            done: 70_000,
+            total: 900_000,
+        },
         DeviceResult::Warmth {
             percent: 40,
             steps: 11,
@@ -2246,4 +2253,29 @@ fn pinch_actions_round_trip_with_or_without_a_hold() {
         message: Message::SetScreen(plain.with_pinch_zoom(ActionId::BACK, ActionId(42))),
     };
     assert!(encode(&frame).is_err());
+}
+
+#[test]
+fn how_far_an_install_is_never_passes_its_size_or_travels_at_an_earlier_protocol() {
+    let frame = |version, message| Frame {
+        version,
+        request_id: 3,
+        message,
+    };
+    let more_than_all = DeviceResult::AppInstall { done: 2, total: 1 };
+    assert!(encode(&frame(VERSION, Message::DeviceResult(more_than_all))).is_err());
+    let mut whole = encode(&frame(
+        VERSION,
+        Message::DeviceResult(DeviceResult::AppInstall { done: 9, total: 9 }),
+    ))
+    .expect("encode");
+    *whole.last_mut().expect("a size") = 8;
+    assert!(decode(&whole).is_err());
+    for message in [
+        Message::DeviceRequest(DeviceRequest::ReadAppInstall),
+        Message::DeviceRequest(DeviceRequest::StopAppInstall),
+        Message::DeviceResult(DeviceResult::AppInstall { done: 1, total: 2 }),
+    ] {
+        assert!(encode(&frame(APP_PROGRESS_VERSION - 1, message)).is_err());
+    }
 }

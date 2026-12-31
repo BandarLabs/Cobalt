@@ -1,7 +1,7 @@
 //! What Home is left to show, when it is written down, and where a tap there
 //! or on the bar comes out.
 use super::super::shelf::Cover;
-use super::super::{action_id, Book, Place as Kept};
+use super::super::{action_id, Book, Place as Kept, NOW_PLAYING, SHELF};
 use super::*;
 use kobo_sdk::{
     AppRunner, AudioPlaybackState, AudioSource, Command, DeviceRequest, DeviceResult, KoboApp,
@@ -249,6 +249,60 @@ fn a_tap_on_the_book_at_home_opens_that_book() {
 }
 
 #[test]
+fn back_from_a_book_home_opened_leaves_and_from_one_the_library_opened_does_not() {
+    let runner = AppRunner::new(Audiobook::default());
+    let mut context = runner.context();
+    let mut app = Audiobook::default();
+    let owns = |context: &mut Context| {
+        context
+            .take_commands()
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                Command::SetScreen(screen) => Some(screen.owns_back),
+                _ => None,
+            })
+    };
+    app.on_open_place(&mut context, "home-0");
+    answered(&mut app, &mut context, NIGHT);
+    app.on_device_result(
+        &mut context,
+        DeviceRequest::ListAudio,
+        listing(&[DAY, NIGHT]),
+    );
+    assert_eq!(app.stage, Stage::Player);
+    app.show(&mut context);
+    assert_eq!(
+        owns(&mut context),
+        Some(false),
+        "Home is where it came from"
+    );
+
+    app.on_action(&mut context, action_id(SHELF));
+    assert_eq!(app.stage, Stage::Library);
+    app.on_action(&mut context, action_id(NOW_PLAYING));
+    assert_eq!(app.stage, Stage::Player);
+    app.show(&mut context);
+    assert_eq!(owns(&mut context), Some(true), "the library is, this time");
+}
+
+#[test]
+fn a_book_whose_file_says_no_more_than_its_own_name_is_still_called_by_words() {
+    let mut place = heard(NIGHT, 2_880_000, 500);
+    let mut app = reader(Vec::new());
+    let mut book = app.library.as_ref().expect("books")[0].clone();
+    book.id = NIGHT.to_owned();
+    book.title = "a-string-into-the-sky".to_owned();
+    place.title.clone_from(&book.title);
+    app.places = vec![place.clone()];
+    assert_eq!(app.title_of(&book), "A string into the sky");
+
+    place.title = "Catch-22".to_owned();
+    app.places = vec![place];
+    assert_eq!(app.title_of(&book), "Catch-22", "a title it has is kept");
+}
+
+#[test]
 fn a_book_that_is_gone_and_any_other_place_come_out_at_the_library() {
     let runner = AppRunner::new(Audiobook::default());
     for (place, id) in [("home-0", NIGHT), ("home-1", DAY), ("somewhere", DAY)] {
@@ -278,9 +332,30 @@ fn the_bar_goes_to_the_other_places_and_back_to_the_first_page_of_this_one() {
     }
     app.page = 1;
     app.stage = Stage::Classic(3);
-    app.on_action(&mut context, action_id(Place::Audio.action()));
+    // The tabs over the page are the Library's, and this one is its own.
+    app.on_action(&mut context, action_id("shelf-audio"));
     assert_eq!((app.stage, app.page), (Stage::Library, 0));
     assert_eq!(launched(&mut context), Vec::<String>::new());
+    app.on_action(&mut context, action_id("shelf-library"));
+    assert_eq!(launched(&mut context), ["books#shelf-library"]);
+}
+
+#[test]
+fn the_tabs_library_named_stay_over_the_books_and_are_kept() {
+    let runner = AppRunner::new(Audiobook::default());
+    let mut context = runner.context();
+    let mut app = reader(vec![heard(NIGHT, 2_880_000, 500)]);
+    app.on_open_place(&mut context, "shelf-audio-r-p");
+    let names = |app: &Audiobook| -> Vec<_> {
+        let tabs = app.tabs.all();
+        tabs.into_iter().map(|(_, label)| label).collect()
+    };
+    let expected = ["Books", "Recent", "Audiobooks", "Printed"];
+    assert_eq!(names(&app), expected);
+    // From a book of the shelf back to it, as Back goes.
+    app.stage = Stage::Classic(3);
+    app.on_action(&mut context, action_id("shelf-audio"));
+    assert_eq!(names(&app), expected);
 }
 
 #[test]

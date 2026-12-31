@@ -221,18 +221,25 @@ fn every_book_and_every_free_one_can_be_tapped_on_the_page_it_is_drawn_on() {
 }
 
 #[test]
-fn a_page_of_the_library_says_which_it_is_only_where_there_are_more() {
+fn a_page_of_the_library_leads_only_to_the_pages_there_are() {
+    // Not by what a tap does: the margins of a page turn it, whichever it is.
+    let ways = |app: &mut Audiobook, context: &mut Context| {
+        let screen = app.drawn_library(context).expect("a drawn page");
+        let shown = format!("{screen:?}");
+        [LIBRARY_BACK, LIBRARY_NEXT].map(|way| {
+            let link = format!("PictureLink {{ action: {:?}", action_id(way));
+            shown.contains(&link)
+        })
+    };
     let (mut context, mut app) = library(CLARA_BW_METRICS, 40);
-    let screen = app.drawn_library(&mut context).expect("a drawn page");
-    assert!(answers(&screen, &context).contains(&action_id(LIBRARY_NEXT)));
+    assert_eq!(ways(&mut app, &mut context), [false, true]);
+    app.page = 1;
+    assert_eq!(ways(&mut app, &mut context), [true, true]);
     app.page = app.pages.len() - 1;
-    let screen = app.drawn_library(&mut context).expect("a drawn page");
-    let last = answers(&screen, &context);
-    assert!(last.contains(&action_id(LIBRARY_BACK)) && !last.contains(&action_id(LIBRARY_NEXT)));
+    assert_eq!(ways(&mut app, &mut context), [true, false]);
     app.pages.truncate(1);
     app.page = 0;
-    let screen = app.drawn_library(&mut context).expect("a drawn page");
-    assert!(!answers(&screen, &context).contains(&action_id(LIBRARY_BACK)));
+    assert_eq!(ways(&mut app, &mut context), [false, false]);
 }
 
 #[test]
@@ -248,7 +255,7 @@ fn a_book_on_the_reader_is_not_listed_with_its_size_and_a_free_one_is() {
     assert_eq!(app.entry(0, &books[0]).state, "40 min left");
     let free = app.offer_entry(Offer::Classic(0));
     assert!(free.author.ends_with(" MB"), "{}", free.author);
-    assert!(matches!(free.get, Get::Button(0)));
+    assert!(matches!(free.get, Get::Button { .. }));
 }
 
 #[test]
@@ -257,14 +264,17 @@ fn get_goes_to_the_page_of_the_book_and_starts_it_coming() {
     app.on_action(&mut context, action_id(&get_action(4)));
     assert_eq!(app.stage, Stage::Classic(4));
     let getting = app.getting.as_ref().expect("a download");
-    assert!(getting.nth == 4 && getting.is_running());
+    assert!(getting.is_for(CLASSICS[4].file) && getting.is_running());
     let screen = app.drawn_classic(&mut context).expect("a drawn page");
     let found = answers(&screen, &context);
     assert!(found.contains(&action_id(STOP)) && !found.contains(&action_id(GET)));
     // On another, the first is not let go of for it.
     app.on_action(&mut context, action_id(&get_action(2)));
     assert_eq!(app.stage, Stage::Classic(2));
-    assert_eq!(app.getting.as_ref().map(|getting| getting.nth), Some(4));
+    assert!(app
+        .getting
+        .as_ref()
+        .is_some_and(|getting| getting.is_for(CLASSICS[4].file)));
 }
 
 #[test]
@@ -278,7 +288,10 @@ fn a_download_that_stopped_is_carried_on_from_its_row() {
         },
     );
     let row = app.offer_entry(Offer::Classic(1));
-    assert!(matches!(row.get, Get::Resume(1)), "{row:?}");
+    assert!(
+        matches!(&row.get, Get::Resume(action) if *action == get_action(1)),
+        "{row:?}"
+    );
     assert!(row.state.starts_with("Resume"), "{}", row.state);
     app.on_action(&mut context, action_id(&get_action(1)));
     assert!(app.getting.as_ref().is_some_and(Getting::is_running));

@@ -1,7 +1,7 @@
 # Audiobooks
 
 Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your
-place kept. Has free classics to download.
+place kept. Search LibriVox for free ones to download.
 
 <table>
 <tr>
@@ -52,8 +52,12 @@ place kept. Has free classics to download.
 - *The Gift of the Magi* by O. Henry comes with the app, ready to play with no
   account, computer or Wi-Fi.
 - Eight well-known books to download, 13 to 96 MB each, with **Get** beside
-  each one. A download carries on where it stopped after losing Wi-Fi or
-  closing the app.
+  each one.
+- **+** searches everything LibriVox has recorded, by title or author. Each
+  book has a page with its cover, who reads it, how long it is and how large
+  the file is. A long book comes in parts, each downloaded by itself.
+- A download carries on where it stopped after losing Wi-Fi or closing the
+  app. There is one at a time.
 - The book you are listening to leads the library with its cover, and plays,
   pauses, skips half a minute and moves along its line from there.
 - Everything plays offline. Nothing on the reader is uploaded anywhere.
@@ -63,6 +67,11 @@ whose volunteers give them to the public domain. The files come from the
 [Internet Archive](https://archive.org).
 
 ### Making a book
+
+The app can also write a book on a topic and have it read aloud, on your own
+accounts with three services. No button leads there at present: **+** adds
+audiobooks that exist. What follows describes the code that is kept, and the
+checks that still run on it.
 
 - Type a topic. Exa researches it, OpenAI writes an original script and
   ElevenLabs narrates it. Before anything is spent, it shows what a book
@@ -78,7 +87,7 @@ whose volunteers give them to the public domain. The files come from the
 ## Setup
 
 1. Open Audiobooks. *The Gift of the Magi* is ready to play, and there are
-   eight free classics under it to download.
+   eight free classics under it to download. Tap **+** to search for others.
 2. To add your own, send a file over Wi-Fi with `kobo send story.m4b` or from
    the Mac app, and tap its notification when it arrives. Files already on the
    reader are found by themselves, wherever its own books go, including an SD
@@ -87,7 +96,7 @@ whose volunteers give them to the public domain. The files come from the
 3. Open Audiobooks and tap a book. Connect headphones or a speaker when
    asked.
 
-To make a book from a topic, create an API key with Exa (research), OpenAI
+To work on making a book from a topic, create an API key with Exa (research), OpenAI
 (writing) and ElevenLabs (narration), save them in `~/.exa`, `~/.openai` and
 `~/.elevenlabs`, and install the three keys:
 
@@ -121,7 +130,9 @@ come back.
 
 ## Permissions
 
-- `network`: calls Exa, OpenAI and ElevenLabs when making a book.
+- `network`: searches and downloads from the Internet Archive, which is where
+  LibriVox keeps its recordings. Making a book also calls Exa, OpenAI and
+  ElevenLabs.
 - `audio`: lists and plays the audiobooks on the reader.
 - `bluetooth-audio`, `bluetooth-control`: finds and connects headphones or
   speakers.

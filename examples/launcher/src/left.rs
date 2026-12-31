@@ -4,7 +4,7 @@
 use crate::landing::{Covers, Stands, Thing};
 use crate::{opening, Cover};
 use kobo_sdk::on_home::{self, OnHome};
-use kobo_sdk::{Context, Glyph, Place, StoreResult};
+use kobo_sdk::{Context, Glyph, StoreResult};
 use kobo_ui::cover_ground;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,6 +14,8 @@ const AUDIO: &str = "audiobook";
 pub const CLASSICS: &str = "home-classics";
 /// The same for the browser, which is where an article is saved from.
 pub const SAVING: &str = "home-saving";
+/// Opens the audiobooks, at the one that comes with them.
+pub const AUDIOBOOKS: &str = "home-audiobooks";
 /// The audiobook that comes with Cobalt, and its picture.
 const SAMPLE: &str = "sample";
 const SAMPLE_COVER: &[u8] = include_bytes!("../../audiobook/assets/the-gift-of-the-magi.jpg");
@@ -36,6 +38,23 @@ impl Left {
                 context.store().load(key.clone());
                 self.waiting.insert(key);
             }
+        }
+    }
+
+    /// With one book, `read` of it out of a thousand.
+    #[cfg(test)]
+    pub fn with_book(read: Option<u16>) -> Self {
+        let book = OnHome {
+            id: "0/emma.epub".to_owned(),
+            title: "Emma".to_owned(),
+            author: "Jane Austen".to_owned(),
+            state: "Page 12 of 400".to_owned(),
+            read,
+            opened: 0,
+        };
+        Self {
+            things: BTreeMap::from([(BOOKS, vec![book])]),
+            ..Self::default()
         }
     }
 
@@ -99,7 +118,7 @@ impl Left {
                 (_, true) => "Continue reading",
                 (_, false) => "In your library",
             },
-            title: left.title.clone(),
+            title: on_home::readable_title(&left.title),
             author: left.author.clone(),
             state: left.state.clone(),
             read: left.read,
@@ -115,12 +134,22 @@ impl Left {
 
     /// Everything else there is to open, what matters most first. `here` says
     /// whether an app is on this reader.
-    pub fn others(&mut self, colour: bool, here: impl Fn(&str) -> bool) -> Vec<Thing> {
+    pub fn others(
+        &mut self,
+        colour: bool,
+        plays_audio: bool,
+        here: impl Fn(&str) -> bool,
+    ) -> Vec<Thing> {
         let mut others: Vec<Thing> = (0..on_home::MOST)
             .filter_map(|nth| self.thing(BOOKS, nth))
             .filter(|book| book.read.is_none_or(|read| read == 1000))
             .collect();
-        others.extend(self.thing(AUDIO, 0).or_else(|| self.sample(colour)));
+        if plays_audio {
+            others.extend(
+                self.thing(AUDIO, 0)
+                    .or_else(|| self.sample(colour, here(AUDIO))),
+            );
+        }
         let start = |title: &str, state: &str, glyph, app: &str, away: &str| Thing {
             cover: None,
             stands: Stands::Glyph(glyph),
@@ -152,7 +181,7 @@ impl Left {
         others
     }
 
-    fn sample(&mut self, colour: bool) -> Option<Thing> {
+    fn sample(&mut self, colour: bool, here: bool) -> Option<Thing> {
         if !self.covers.contains_key(SAMPLE) {
             let picture = if colour {
                 kobo_image::decode_colour(SAMPLE_COVER)
@@ -165,12 +194,16 @@ impl Left {
         Some(Thing {
             cover: Some(SAMPLE.to_owned()),
             stands: Stands::Glyph(Glyph::Headphones),
-            why: "Already on your Kobo",
+            why: if here {
+                "Already on your Kobo"
+            } else {
+                "Comes with Audiobooks"
+            },
             title: "The Gift of the Magi".to_owned(),
             author: "O. Henry".to_owned(),
             state: "Audiobook, 13 min".to_owned(),
             read: None,
-            action: Place::Audio.action().to_owned(),
+            action: AUDIOBOOKS.to_owned(),
         })
     }
 }

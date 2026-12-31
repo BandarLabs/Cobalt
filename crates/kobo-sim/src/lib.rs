@@ -880,6 +880,7 @@ impl AppServer {
                     pixels_per_inch: layout_density(),
                     text_scale: profile_metrics().text_scale,
                     colour_panel: PROFILE.colour_panel,
+                    plays_audio: std::env::var_os(NO_AUDIO).is_none(),
                 },
             },
         )?;
@@ -4177,6 +4178,16 @@ fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_prot
         return None;
     };
     let state = simulated_state_root("");
+    // A newer Cobalt is never found here, so one is said to be there by
+    // whoever wants to see Home with it: `ready 1.2.3`, or `published 1.2.3`.
+    if key == kobo_ui::on_home::UPDATE {
+        return Some(kobo_protocol::StoreResult::Loaded {
+            key: key.clone(),
+            value: std::env::var("KOBO_SIM_UPDATE")
+                .ok()
+                .map(String::into_bytes),
+        });
+    }
     // The same for what Books and Audiobooks leave for Home.
     if let Some((app, kept)) = kobo_ui::on_home::answered_by(key) {
         return Some(kobo_protocol::StoreResult::Loaded {
@@ -5147,7 +5158,8 @@ fn simulated_app_request(
         | DeviceRequest::ReadAppCatalog
         | DeviceRequest::RefreshAppCatalog
         | DeviceRequest::InstallApp { .. } => matches!(caller, "launcher" | "store"),
-        DeviceRequest::UninstallApp { .. } => caller == "store",
+        DeviceRequest::ReadAppInstall => true,
+        DeviceRequest::UninstallApp { .. } | DeviceRequest::StopAppInstall => caller == "store",
         _ => return Ok(None),
     };
     if !authorized || scenario == Scenario::PermissionDenied {
@@ -5175,6 +5187,8 @@ fn simulated_app_request(
                 .cloned()
                 .collect(),
         },
+        DeviceRequest::ReadAppInstall => DeviceResult::AppInstall { done: 0, total: 0 },
+        DeviceRequest::StopAppInstall => DeviceResult::Done,
         DeviceRequest::ReadAppCatalog => DeviceResult::Apps {
             entries: apps.catalog.clone(),
         },
@@ -5343,6 +5357,10 @@ const SIM_SECRETS: &str = "cobalt-sim-secrets";
 /// how a developer runs it deliberately, instead of the simulator refusing
 /// everything all the time and teaching nothing.
 pub const OFFLINE: &str = "KOBO_SIM_OFFLINE";
+
+/// Set to anything, applications are told that this reader cannot play sound,
+/// as one without Bluetooth tells them.
+pub const NO_AUDIO: &str = "KOBO_SIM_NO_AUDIO";
 
 /// Routes requests the way the simulator does: to the local fixture named by
 /// `KOBO_SIM_HTTP_FIXTURE`, trusting the owner roots in `KOBO_SIM_TRUST_DIR`.
@@ -7982,6 +8000,7 @@ mod tests {
                     pixels_per_inch: layout_density(),
                     text_scale: kobo_ui::TextScale::Default,
                     colour_panel: PROFILE.colour_panel,
+                    plays_audio: true,
                 }
             );
             write_protocol_frame(

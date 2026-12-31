@@ -18,7 +18,7 @@
 use super::lettering::{Cut, Style};
 use super::wallpaper::{ground, put};
 use super::{
-    luma, typesetter, vector, ActionId, DisplayMetrics, Face, Glyph, PictureLink, Surface,
+    luma, typesetter, vector, Accent, ActionId, DisplayMetrics, Face, Glyph, PictureLink, Surface,
 };
 use kobo_image::Picture;
 
@@ -579,6 +579,169 @@ impl Drawing {
             let along = x.midpoint(y).clamp(start, end);
             let handle = (x - along).hypot(y - along) - half * 1.2;
             rim.min(handle)
+        });
+    }
+
+    /// How tall the part [`Self::turn`] is given has to be.
+    pub const TURN: i32 = 100;
+
+    /// Where the line under [`Self::headed`] is.
+    pub const UNDER_TITLE: i32 = 168;
+
+    /// The way to the other pages of a list, across the page at `part`: Back
+    /// and More, each where there is a page that way, and between them how far
+    /// along this one is. Gives back where a tap means either, which is more
+    /// than the button.
+    ///
+    /// For a list that is not plainly a book. Somebody holding a book turns
+    /// its pages unasked, and the same person takes a list that ends at the
+    /// bottom of the panel for the whole of it.
+    pub fn turn(&mut self, part: Part, at: usize, of: usize) -> (Option<Part>, Option<Part>) {
+        const MARGIN: i32 = 48;
+        const WIDE: i32 = 176;
+        const HIGH: i32 = 72;
+        self.rule((part.x + MARGIN, part.y), part.width - 2 * MARGIN);
+        let words = format!("{} of {of}", at + 1);
+        let x = part.x + (part.width - self.width(&words, Letters::Plain, 30)) / 2;
+        self.words((x, part.y + 32), &words, Letters::Plain, 30, [85; 3]);
+        let y = part.y + (Self::TURN - HIGH) / 2 + 2;
+        let (back, more) = Self::ways(part, at, of);
+        if back.is_some() {
+            let button = Part::new(part.x + MARGIN, y, WIDE, HIGH);
+            self.button(button, "Back", 32, None);
+        }
+        if more.is_some() {
+            let right = part.x + part.width;
+            let button = Part::new(right - MARGIN - WIDE, y, WIDE, HIGH);
+            self.button(button, "More", 32, None);
+        }
+        (back, more)
+    }
+
+    /// Where a tap means the page before and the page after on what
+    /// [`Self::turn`] draws at `part`, for a page that was drawn earlier.
+    #[must_use]
+    pub fn ways(part: Part, at: usize, of: usize) -> (Option<Part>, Option<Part>) {
+        let third = part.width / 3;
+        let there = |x| Part::new(x, part.y, third, part.height);
+        (
+            (at > 0).then(|| there(part.x)),
+            (at + 1 < of).then(|| there(part.x + part.width - third)),
+        )
+    }
+
+    /// The foot of a page `size` large, where [`Self::listed`] puts the way to
+    /// the others.
+    #[must_use]
+    pub fn turned(size: Room) -> Part {
+        Part::new(0, size.down() - Self::TURN, size.across, Self::TURN)
+    }
+
+    /// The title of one of Cobalt's own pages, what can be done to it from the
+    /// right, and the line under it with a tab for each of its parts. Returns
+    /// what of it can be tapped, by the names given.
+    ///
+    /// Library is drawn by two applications, and somebody going from the
+    /// books to the audiobooks should see nothing of it move.
+    pub fn headed<T: Copy>(
+        &mut self,
+        title: &str,
+        marks: &[(T, Glyph)],
+        tabs: &[(T, &str)],
+        at: usize,
+    ) -> Vec<(Part, T)> {
+        const EDGE: i32 = 48;
+        let mut links = Vec::new();
+        let mut right = self.across() - EDGE;
+        for (action, glyph) in marks {
+            self.glyph((right - 52, 24), *glyph, 52, [0; 3]);
+            links.push((Part::new(right - 74, 0, 96, 100), *action));
+            right -= 100;
+        }
+        let title = self.shortened(title, Letters::Title, 56, right - 20 - EDGE);
+        self.words((EDGE, 12), &title, Letters::Title, 56, [0; 3]);
+        let line = Self::UNDER_TITLE;
+        self.rule((EDGE, line), self.across() - 2 * EDGE);
+        let mut x = EDGE;
+        for (nth, (action, label)) in tabs.iter().enumerate() {
+            let width = self.width(label, Letters::Plain, 31);
+            let ink = if nth == at { [0; 3] } else { [85; 3] };
+            self.words((x, line - 54), label, Letters::Plain, 31, ink);
+            if nth == at {
+                self.fill(Part::new(x, line - 4, width, 6), [0; 3]);
+            }
+            links.push((Part::new(x - 22, line - 70, width + 44, 82), *action));
+            x += width + 48;
+        }
+        links
+    }
+
+    /// Both of what says that a list has more pages, [`Self::turn`] at the
+    /// foot of this one and [`Self::how_far`] beside the list from `top` down
+    /// to it, or neither where the list is all here.
+    pub fn listed(&mut self, top: i32, at: usize, of: usize) {
+        if of < 2 {
+            return;
+        }
+        let foot = Self::turned(self.room());
+        self.how_far(Part::new(0, top, foot.width, foot.y - top), at, of);
+        self.turn(foot, at, of);
+    }
+
+    /// The links of a page of `size` pixels that [`Self::listed`] drew on.
+    #[must_use]
+    pub fn listed_links(
+        size: Room,
+        (at, of): (usize, usize),
+        (back, more): (ActionId, ActionId),
+    ) -> Vec<PictureLink> {
+        let ways = Self::ways(Self::turned(size), at, of);
+        [(ways.0, back), (ways.1, more)]
+            .into_iter()
+            .filter_map(|(part, action)| Some(Self::link(size, part?, action)))
+            .collect()
+    }
+
+    /// A fine line down the right margin beside the list at `part`, with the
+    /// part of the list that is up marked on it: as much of it as the page is
+    /// of the whole, and moved by a page at a time, as the list is.
+    pub fn how_far(&mut self, part: Part, at: usize, of: usize) {
+        const LEAST: i32 = 24;
+        let whole = |count: usize| i32::try_from(count).unwrap_or(1);
+        let (at, of) = (whole(at), whole(of).max(1));
+        let (top, tall) = (part.y + 16, part.height - 32);
+        let x = part.x + part.width - 28;
+        self.fill(Part::new(x + 3, top, 2, tall), [170; 3]);
+        let (mut from, to) = (tall * at / of, tall * (at + 1) / of);
+        // Of hundreds of pages, one is too small a piece to be seen.
+        let long = (to - from).max(LEAST.min(tall));
+        if long > to - from {
+            from = (tall - long) * at / (of - 1).max(1);
+        }
+        let mark = if self.shows_colour() {
+            Accent::Cobalt.shades().strong
+        } else {
+            [34; 3]
+        };
+        self.fill(Part::new(x, top + from, 8, long), mark);
+    }
+
+    /// A tick, from one end of `part` to the other.
+    pub fn tick(&mut self, part: Part, thick: i32, rgb: [u8; 3]) {
+        let (x0, y0) = (part.x as f32, part.y as f32);
+        let across = part.width as f32;
+        let half = thick as f32 / 2.0;
+        let near = |(x, y): (f32, f32), from: (f32, f32), to: (f32, f32)| {
+            let (wide, tall) = (to.0 - from.0, to.1 - from.1);
+            let along = ((x - from.0) * wide + (y - from.1) * tall) / wide.hypot(tall).powi(2);
+            let along = along.clamp(0.0, 1.0);
+            (x - from.0 - along * wide).hypot(y - from.1 - along * tall)
+        };
+        let at = |x: f32, y: f32| (x * across, y * across);
+        let (start, turn, end) = (at(0.1, 0.52), at(0.4, 0.8), at(0.92, 0.2));
+        self.shape(part, rgb, |x, y| {
+            let here = (x - x0, y - y0);
+            near(here, start, turn).min(near(here, turn, end)) - half
         });
     }
 

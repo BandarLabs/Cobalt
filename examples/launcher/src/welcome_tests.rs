@@ -164,7 +164,11 @@ impl Reader {
     }
 
     pub(crate) fn tap(&mut self, name: &str) {
-        let commands = self.runner.action(tap(name));
+        self.press(tap(name));
+    }
+
+    pub(crate) fn press(&mut self, action: ActionId) {
+        let commands = self.runner.action(action);
         self.take(commands);
     }
 
@@ -759,7 +763,7 @@ fn an_owner_who_has_opened_an_app_never_sees_the_welcome_and_is_asked_nothing_mo
     let answers = first.len();
     reader.remembers(&[(RECENT, "rss")]);
     assert!(
-        reader.asked.is_empty() && answers <= 6,
+        reader.asked.is_empty() && answers <= 8,
         "a settled reader was asked more: {:?} after {first:?}",
         reader.asked
     );

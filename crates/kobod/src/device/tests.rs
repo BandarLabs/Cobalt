@@ -2125,8 +2125,15 @@ fn open_applications_are_listed_under_the_names_their_owner_knows_them_by() {
     let mut screen = kobo_ui::Screen::new(1, Vec::new());
     screen.top_bar = Some(kobo_ui::TopBar::new(kobo_ui::NodeId(1), "Almanac"));
     titled.screen = Some(screen);
+    for app in [&mut launcher, &mut labelled, &mut titled] {
+        app.painted = 1;
+    }
+    // Made ready while nobody asked for it, and never shown to anyone.
+    let (mut ready, _ready_end, ready_root) = hosted_peer(kobo_protocol::VERSION);
+    ready.id = 4;
+    ready.label = Some("Settings".into());
 
-    let listed = super::running(&[launcher, labelled, titled], &home);
+    let listed = super::running(&[launcher, labelled, titled, ready], &home);
 
     assert_eq!(
         listed
@@ -2139,7 +2146,7 @@ fn open_applications_are_listed_under_the_names_their_owner_knows_them_by() {
             (3, "Almanac", false)
         ]
     );
-    for root in [launcher_root, labelled_root, titled_root] {
+    for root in [launcher_root, labelled_root, titled_root, ready_root] {
         let _ignored = std::fs::remove_dir_all(root);
     }
 }

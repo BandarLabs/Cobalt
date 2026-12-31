@@ -326,19 +326,26 @@ impl Field {
                 text: self.hint.clone(),
             });
         }
-        for line in self.field_lines(shape.tail) {
+        let mut caret = None;
+        for (nth, line) in self.field_lines(shape.tail).into_iter().enumerate() {
+            // After the entry itself, which is the first line: a secret's
+            // count under it is about the entry and not part of it.
+            let line_id = id();
+            if nth == 0 {
+                caret = Some(line_id);
+            }
             nodes.push(match line {
                 Line::Plain(text) => Node::Text {
-                    id: id(),
+                    id: line_id,
                     text,
                     links: Vec::new(),
                 },
-                Line::Quiet(text) => Node::Secondary { id: id(), text },
+                Line::Quiet(text) => Node::Secondary { id: line_id, text },
                 // One run over the whole line, so the placeholder is the same
                 // paragraph at the same size as the words that replace it and
                 // the rule under the field does not move on the first key.
                 Line::Placeholder(text) => Node::RichText {
-                    id: id(),
+                    id: line_id,
                     spans: vec![RichTextSpan {
                         start: 0,
                         end: text.len(),
@@ -377,6 +384,7 @@ impl Field {
         let mut screen = Screen::new(ActionId::from_name(SCREEN_NAME).0, nodes);
         screen.top_bar = Some(bar);
         screen.owns_back = true;
+        screen.caret = caret;
         screen
     }
 
@@ -768,6 +776,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_bar_stands_where_the_next_character_goes_from_the_moment_the_field_opens() {
+        let bar = |field: &Field| {
+            let screen = field.screen(Some(&app_screen()), &kobo_ui::CLARA_BW_METRICS);
+            screen
+                .layout()
+                .nodes
+                .iter()
+                .find(|node| matches!(node.kind, kobo_ui::LayoutKind::Caret))
+                .map(|node| node.rect)
+                .expect("a caret")
+        };
+        let mut field = open(FieldKind::Text);
+        let waiting = bar(&field);
+        tap(&mut field, "kb.r0c0");
+        let one = bar(&field);
+        tap(&mut field, "kb.r0c0");
+        let two = bar(&field);
+        assert!(
+            waiting.x < one.x && one.x < two.x,
+            "{waiting:?} {one:?} {two:?}"
+        );
+        assert_eq!(one.y, two.y);
+        // Past the end of the line it goes on with the words.
+        for _ in 0..90 {
+            tap(&mut field, "kb.r0c0");
+        }
+        assert!(bar(&field).y > two.y);
     }
 
     #[test]

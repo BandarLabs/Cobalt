@@ -14,7 +14,7 @@ pub mod welcome;
 
 pub use art::{Art, Picture};
 
-use kobo_sdk::Capability;
+use kobo_sdk::{AppInfo, Capability};
 
 /// One app in a bundle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -193,6 +193,18 @@ pub const BUNDLES: &[Bundle] = &[
 #[must_use]
 pub fn bundle(id: &str) -> Option<&'static Bundle> {
     BUNDLES.iter().find(|bundle| bundle.id == id)
+}
+
+/// Whether an app is of no use on a reader that cannot play sound. The
+/// browser asks to play it as well, for the pages that have some, and is a
+/// browser without it.
+#[must_use]
+pub fn plays_only_sound(app: &AppInfo) -> bool {
+    app.id != kobo_sdk::places::BROWSER
+        && app
+            .capabilities
+            .iter()
+            .any(|name| Capability::parse(name) == Some(Capability::BluetoothAudio))
 }
 
 /// What some apps may do, as the end of a sentence that begins "Can", or

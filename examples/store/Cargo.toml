@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 kobo-bundles = { path = "../../crates/kobo-bundles" }
+kobo-store-art = { path = "../../crates/kobo-store-art" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
 kobo-ui = { path = "../../crates/kobo-ui" }
 qrcodegen = "1.8"

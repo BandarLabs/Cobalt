@@ -277,6 +277,10 @@ impl Audiobook {
         let player = self.player.as_ref()?;
         let mut said = Said::on(&player.screen())?;
         let id = self.playing.clone()?;
+        // The library, Home and this page call a book by one name.
+        if let Some(book) = self.library.iter().flatten().find(|book| book.id == id) {
+            said.title = self.title_of(book);
+        }
         let place = self.where_in(&id).filter(|_| !player.duration().is_zero());
         if place.is_some() && player.playback() != kobo_sdk::AudioPlaybackState::Loading {
             // Said by the two ends of the line, which change less often.
@@ -316,7 +320,7 @@ impl Audiobook {
         Some(
             ScreenBuilder::new("audio-player")
                 .top_bar("Now playing")
-                .owns_back(true)
+                .owns_back(!self.sent)
                 .full_bleed_picture(picture, 500)
                 .picture_links(links)
                 .build(),

@@ -7,11 +7,14 @@
 //! It leads with the book somebody is in the middle of. The page then stays
 //! white and the cover is what there is to look at. Only where an app leads,
 //! which has no picture of its own, does it stand on a block of Cobalt blue.
+//! With no book open, that place takes turns: what is already here, then an
+//! app there is to get. A newer Cobalt goes before either.
 //! On a reader with few apps or no books the same places hold something to
 //! start with, so the page is never empty and never of another shape.
 
 use kobo_bundles::groups::{self, GROUPS, TOOLS};
 use kobo_bundles::Pick;
+use kobo_sdk::on_home::Newer;
 use kobo_sdk::{
     logo, Accent, AppInfo, Art, Drawing, Glyph, Inks, Jacket, Letters, Part, PictureLink, Room,
 };
@@ -59,6 +62,74 @@ pub struct Lead {
 pub enum First {
     Book(Thing),
     App(Lead),
+    News(News),
+}
+
+/// Something there is to get: an app from the Store, or a newer Cobalt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct News {
+    pub glyph: Glyph,
+    /// What it is, over the name.
+    pub kind: &'static str,
+    pub title: String,
+    pub words: String,
+    pub button: &'static str,
+    /// What the button does.
+    pub action: String,
+    /// Whether the card does the same all over. Not where it closes Cobalt,
+    /// which nobody should do by brushing a card.
+    pub all: bool,
+}
+
+impl News {
+    pub fn app(app: &AppInfo, new: bool) -> Self {
+        Self {
+            glyph: app.glyph,
+            kind: if new {
+                "New in the Store"
+            } else {
+                "In the Store"
+            },
+            title: app.title.clone(),
+            words: app.summary.clone(),
+            button: "View",
+            action: about(&app.id),
+            all: true,
+        }
+    }
+
+    pub fn cobalt(newer: &Newer) -> Self {
+        let (kind, version, words, button, action) = match newer {
+            Newer::Ready(version) => (
+                "Update installed",
+                version,
+                "Close Cobalt and open it again to start using it.".to_owned(),
+                "Close Cobalt",
+                RESTART,
+            ),
+            Newer::Published(version) => (
+                "Update available",
+                version,
+                format!("This Kobo has {}.", env!("CARGO_PKG_VERSION")),
+                "Update",
+                UPDATE,
+            ),
+        };
+        Self {
+            glyph: Glyph::Refresh,
+            kind,
+            title: format!("Cobalt {version}"),
+            words,
+            button,
+            action: action.to_owned(),
+            all: action == UPDATE,
+        }
+    }
+}
+
+/// What opens the page of an app in the Store.
+pub fn about(name: &str) -> String {
+    format!("news-{name}")
 }
 
 /// One app.
@@ -110,6 +181,8 @@ pub struct Section {
 pub enum Foot {
     /// Now and then, an app from the Store that is not on this reader.
     App(AppInfo),
+    /// A newer Cobalt, while a book has the large place.
+    Update(News),
     /// The list of apps could not be fetched, and there is little without it.
     Unreachable,
     /// The reader starts with Books, and this puts it back.
@@ -138,11 +211,17 @@ pub enum Page {
     Apps {
         sections: Vec<Section>,
         /// Whether another page follows this one.
-        more: bool,
+        /// Which of the pages of every app this is, and how many there are.
+        at: usize,
+        of: usize,
     },
 }
 
 pub const OFFER: &str = "landing-offer";
+/// Closes Cobalt, for the newer one to start next time.
+pub const RESTART: &str = "home-restart";
+/// Goes where a newer Cobalt is installed from.
+pub const UPDATE: &str = "home-get-update";
 pub const AGAIN: &str = "landing-again";
 pub const WIFI: &str = "landing-wifi";
 pub const CLOSE: &str = "landing-close";
@@ -169,15 +248,16 @@ const FOOT: i32 = 150;
 /// What the picture at the foot has to itself.
 const MARK: i32 = 150;
 const BUTTON: i32 = 200;
-/// The name of a group on the pages of every app, a row under it, and the
-/// line that leads to the next page.
+/// The name of a group on the pages of every app, and a row under it.
 const NAME: i32 = 74;
 const ROW: i32 = 184;
-const MORE: i32 = 96;
 const PAPER: [u8; 3] = [255; 3];
 const INK: [u8; 3] = [0; 3];
 const QUIET: [u8; 3] = [85; 3];
 const DARK: [u8; 3] = [51; 3];
+
+/// Leaves the pages of every app for Home, from whichever is up.
+pub const LEAVE: &str = "apps-leave";
 
 /// How many apps fit side by side on a page `across` units wide.
 pub fn abreast(across: i32) -> usize {
@@ -245,8 +325,8 @@ pub fn draw(on: &mut Drawing, page: &Page, covers: &Covers) -> Vec<Place> {
             head(on, *bell, new.as_deref(), &mut places);
             (first, beside, items, foot)
         }
-        Page::Apps { sections, more } => {
-            every(on, sections, *more, &mut places);
+        Page::Apps { sections, at, of } => {
+            every(on, sections, (*at, *of), &mut places);
             return places;
         }
     };
@@ -256,6 +336,7 @@ pub fn draw(on: &mut Drawing, page: &Page, covers: &Covers) -> Vec<Place> {
     match first {
         First::Book(book) => leading(on, book, part, covers, &mut places),
         First::App(app) => lead(on, app, part, &mut places),
+        First::News(news) => self::news(on, news, part, &mut places),
     }
     y += part.height + GAP;
     let many = self::beside(on.across());
@@ -435,6 +516,55 @@ fn leading(on: &mut Drawing, book: &Thing, part: Part, covers: &Covers, places: 
     places.push((part, book.action.clone()));
 }
 
+/// Something to get, laid out as a book is, with its icon for a cover.
+fn news(on: &mut Drawing, news: &News, part: Part, places: &mut Vec<Place>) {
+    const PAD: i32 = 34;
+    const TALL: i32 = 84;
+    on.card(part);
+    let tall = part.height - 2 * PAD;
+    let icon = Part::new(part.x + PAD, part.y + PAD, tall * 3 / 4, tall);
+    on.plate(icon, blue(on.shows_colour(), DARK));
+    let glyph = icon.width * 60 / 100;
+    on.glyph(
+        (
+            icon.x + (icon.width - glyph) / 2,
+            icon.y + (icon.height - glyph) / 2,
+        ),
+        news.glyph,
+        glyph,
+        PAPER,
+    );
+    let x = icon.x + icon.width + 40;
+    let room = part.x + part.width - PAD - 6 - x;
+    let mut y = part.y + PAD - 6;
+    on.words((x, y), news.kind, Letters::Plain, 28, QUIET);
+    y += 44;
+    let size = on.unbroken(&news.title, Letters::Title, 46, room);
+    let title = on.shortened(&news.title, Letters::Title, size, room);
+    on.words((x, y), &title, Letters::Title, size, INK);
+    y += size * 12 / 10 + 10;
+    let button = Part::new(
+        x,
+        part.y + part.height - PAD - TALL,
+        on.width(news.button, Letters::Plain, 31) + 88,
+        TALL,
+    );
+    let most = whole((button.y - 12 - y) / 38).clamp(1, 3);
+    on.lines(
+        (x, y),
+        &news.words,
+        Letters::Plain,
+        30,
+        (room, 38),
+        most,
+        INK,
+    );
+    let ground = blue(on.shows_colour(), [34; 3]);
+    on.button(button, news.button, 31, Some(ground));
+    let place = if news.all { part } else { button };
+    places.push((place, news.action.clone()));
+}
+
 /// The app to go back to. It has no cover, so it has the colour.
 fn lead(on: &mut Drawing, app: &Lead, part: Part, places: &mut Vec<Place>) {
     on.plate(part, blue(on.shows_colour(), DARK));
@@ -528,11 +658,16 @@ fn offer(on: &mut Drawing, group: &Group, part: Part, places: &mut Vec<Place>) {
 }
 
 /// A page of every app, by kind.
-fn every(on: &mut Drawing, sections: &[Section], more: bool, places: &mut Vec<Place>) {
+fn every(
+    on: &mut Drawing,
+    sections: &[Section],
+    (at, of): (usize, usize),
+    places: &mut Vec<Place>,
+) {
     let across = on.across();
     on.glyph((MARGIN - 14, 26), Glyph::Previous, 56, INK);
     on.words((MARGIN + 54, 12), "Apps", Letters::Title, 56, INK);
-    places.push((Part::new(0, 0, 300, HEAD), "previous".to_owned()));
+    places.push((Part::new(0, 0, 300, HEAD), LEAVE.to_owned()));
     let columns = abreast(across);
     let mut y = HEAD;
     for (nth, section) in sections.iter().enumerate() {
@@ -553,14 +688,10 @@ fn every(on: &mut Drawing, sections: &[Section], more: bool, places: &mut Vec<Pl
             y += ROW;
         }
     }
-    if more {
-        let y = on.height() - MORE;
-        on.rule((MARGIN, y), across - 2 * MARGIN);
-        let right = across - MARGIN;
-        on.glyph((right - 44, y + 26), Glyph::Next, 44, INK);
-        on.words_to((right - 60, y + 28), "More apps", Letters::Plain, 30, INK);
-        places.push((Part::new(0, y, across, MORE), "next".to_owned()));
-    }
+    on.listed(HEAD, at, of);
+    let (back, more) = Drawing::ways(Drawing::turned(on.room()), at, of);
+    places.extend(back.map(|part| (part, "previous".to_owned())));
+    places.extend(more.map(|part| (part, "next".to_owned())));
 }
 
 /// A summary cut to one line: at the end of a clause where one fits, and
@@ -652,6 +783,17 @@ fn foot(on: &mut Drawing, foot: &Foot, places: &mut Vec<Place>) {
             places.push((again, AGAIN.to_owned()));
             places.push((settings, WIFI.to_owned()));
         }
+        Foot::Update(news) => {
+            mark(on, news.glyph);
+            let wide = BUTTON + 40;
+            let button = Part::new(button.x + BUTTON - wide, button.y, wide, 88);
+            let room = button.x - 20 - x;
+            let title = on.shortened(&news.title, Letters::Title, 36, room);
+            on.words((x, middle - 58), news.kind, Letters::Plain, 26, QUIET);
+            on.words((x, middle - 28), &title, Letters::Title, 36, INK);
+            on.button(button, news.button, 29, Some(ground));
+            places.push((button, news.action.clone()));
+        }
         Foot::StartHere => {
             mark(on, Glyph::Book);
             let button = Part::new(button.x - 60, button.y, BUTTON + 60, 88);
@@ -687,15 +829,21 @@ pub fn missing(
 pub fn to_show(catalog: &[AppInfo], here: impl Fn(&str) -> bool, turn: u64) -> Option<&AppInfo> {
     let could: Vec<&AppInfo> = catalog
         .iter()
-        .filter(|app| {
-            !here(&app.id)
-                && !app.is_installed()
-                && groups::group_of(&app.id) != TOOLS
-                && app.is_compatible_with(env!("CARGO_PKG_VERSION"))
-        })
+        .filter(|app| could_show(app, &here))
         .collect();
     let nth = turn.checked_rem(u64::try_from(could.len()).ok()?)?;
     could.get(usize::try_from(nth).ok()?).copied()
+}
+
+/// Whether an app of the Store is worth showing to somebody without it.
+pub fn could_show(app: &AppInfo, here: impl Fn(&str) -> bool) -> bool {
+    !here(&app.id)
+        && !app.is_installed()
+        && groups::group_of(&app.id) != TOOLS
+        && app.is_compatible_with(env!("CARGO_PKG_VERSION"))
+        // An app that says it needs an account or a computer would lead most
+        // of those who meet it here to a page they can do nothing on.
+        && !app.summary.contains("Needs ")
 }
 
 /// The groups none of whose apps are here, with what marks each app.
@@ -768,8 +916,16 @@ pub fn grid(tiles: Vec<Tile>, groups: Vec<Group>, size: (i32, i32), foot: bool) 
 /// Every app by kind, over as many pages as they need. A kind that does not
 /// fit is carried on over the page under its name again.
 pub fn every_app(tiles: Vec<Tile>, across: i32, height: i32) -> Vec<Vec<Section>> {
+    let room = height - HEAD;
+    let pages = by_kind(tiles.clone(), across, room);
+    if pages.len() < 2 {
+        return pages;
+    }
+    by_kind(tiles, across, room - Drawing::TURN)
+}
+
+fn by_kind(tiles: Vec<Tile>, across: i32, room: i32) -> Vec<Vec<Section>> {
     let columns = abreast(across);
-    let room = height - HEAD - MORE;
     let mut pages: Vec<Vec<Section>> = vec![Vec::new()];
     let mut used = 0;
     let mut tiles = tiles;

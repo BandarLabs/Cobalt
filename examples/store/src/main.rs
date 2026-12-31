@@ -4,10 +4,12 @@
 //! `kobod`. This process receives display metadata and submits app identities;
 //! it never receives a package URL or chooses an installation path.
 
+use kobo_sdk::places::{BROWSER, GET_BROWSER};
 use kobo_sdk::{
     action_id, ActionId, AppInfo, AppLinkState, BannerLevel, Capability, Context, DenyReason,
     DeviceError, DeviceRequest, DeviceResult, Glyph, Heartbeat, KoboApp, PictureHandle,
-    RemoteInstallOutcome, RowLead, Screen, ScreenBuilder, TaskId, TaskOutcome, TilePicture,
+    RemoteInstallOutcome, RowLead, Screen, ScreenBuilder, StoreResult, TaskId, TaskOutcome,
+    TilePicture,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::process::ExitCode;
@@ -15,6 +17,10 @@ use std::process::ExitCode;
 mod bundles;
 #[cfg(test)]
 mod bundles_tests;
+mod facts;
+mod shop;
+#[cfg(test)]
+mod shop_tests;
 
 const REFRESH: &str = "refresh";
 const APP_LINK: &str = "app-link";
@@ -52,6 +58,8 @@ enum View {
         from_catalog: bool,
     },
     AppLink,
+    /// The apps that match what was typed, on a drawn page.
+    Search,
 }
 
 /// Which apps the catalog lists.
@@ -65,6 +73,9 @@ enum View {
 enum Filter {
     #[default]
     All,
+    /// Every app in the order of its name. Only the drawn Store has this one:
+    /// where the page is laid out instead, All is already in that order.
+    Every,
     Installed,
     Updates,
     Available,
@@ -76,6 +87,7 @@ impl Filter {
     const fn action(self) -> &'static str {
         match self {
             Self::All => "filter-all",
+            Self::Every => "filter-every",
             Self::Installed => "filter-installed",
             Self::Updates => "filter-updates",
             Self::Available => "filter-available",
@@ -84,7 +96,7 @@ impl Filter {
 
     fn admits(self, entry: &AppInfo) -> bool {
         match self {
-            Self::All => true,
+            Self::All | Self::Every => true,
             Self::Installed => entry.is_installed() || is_system_app(&entry.id),
             Self::Updates => has_compatible_update(entry),
             Self::Available => !entry.is_installed() && !is_system_app(&entry.id),
@@ -165,9 +177,9 @@ impl Notice {
 fn refresh_failure(error: DeviceError) -> String {
     match error {
         DeviceError::Unreachable | DeviceError::NotFound | DeviceError::TimedOut => {
-            "Showing the last saved catalog. Connect to Wi-Fi and refresh.".to_owned()
+            "Could not look for updates. Connect to Wi-Fi and try again.".to_owned()
         }
-        _ => "Showing the last saved catalog. Try refreshing later.".to_owned(),
+        _ => "Could not look for updates. Try again later.".to_owned(),
     }
 }
 
@@ -217,8 +229,20 @@ struct Store {
     /// The app another application asked for the page of, until the catalog
     /// that has it is here.
     asked_for: Option<String>,
+    /// The app that is to be got as soon as the catalog has it, because the
+    /// owner said so on Home, and the one to open once it is here.
+    gets: Option<String>,
+    opens: Option<String>,
+    /// Whether no sound can be played on this reader.
+    silent: bool,
+    /// Whether Home sent the owner to it, and Back leads there.
+    sent: bool,
     bundle_page: usize,
     pictures: Vec<(kobo_bundles::Art, TilePicture)>,
+    /// What the drawn pages keep.
+    shop: shop::Shop,
+    /// How often a download is asked how far it is.
+    download_beat: Heartbeat,
 }
 
 impl Default for Store {
@@ -249,23 +273,40 @@ impl Default for Store {
             top: None,
             from_bundle: None,
             asked_for: None,
+            gets: None,
+            opens: None,
+            silent: false,
+            sent: false,
             bundle_page: 0,
             pictures: Vec::new(),
+            shop: shop::Shop::default(),
+            download_beat: Heartbeat::every(2),
         }
     }
 }
 
 impl Store {
     fn show(&mut self, context: &mut Context) {
+        if let Some(screen) = self.drawn(context) {
+            context.set_screen(screen);
+            return;
+        }
         let screen = match self.view.clone() {
-            View::Catalog => self.catalog_led(context),
+            View::Catalog | View::Search => self.catalog_led(context),
             View::Bundle(id) => self.bundle(context, id),
             View::Detail(id) => self.detail_for(context, &id),
             View::ConfirmUninstall(id) => self.confirm_uninstall_for(context, &id),
             View::Working { id, action, .. } => self.working(&id, action),
             View::AppLink => self.app_link(),
         };
-        context.set_screen(screen);
+        // Somebody sent here from Home to read about one app goes back there,
+        // and not to a list they never opened.
+        let passing = self.sent && matches!(self.view, View::Detail(_));
+        context.set_screen(if passing {
+            screen.with_own_back(false)
+        } else {
+            screen
+        });
     }
 
     /// The apps the current filter lists, in the order an owner wants them.
@@ -324,8 +365,8 @@ impl Store {
                 .map(|(filter, label)| (filter.action(), label)),
         );
         let title = match (self.filter, self.refreshing) {
-            (Filter::All, false) => "Apps",
-            (Filter::All, true) => "Apps · refreshing",
+            (Filter::All | Filter::Every, false) => "Apps",
+            (Filter::All | Filter::Every, true) => "Apps · refreshing",
             (Filter::Installed, _) => "Installed",
             (Filter::Updates, _) => "Updates",
             (Filter::Available, _) => "Available to install",
@@ -493,7 +534,7 @@ impl Store {
         let metrics = context.metrics();
         let shapes = listed
             .iter()
-            .map(|entry| RowShape::of(entry, self.updates_quietly(entry), &metrics))
+            .map(|entry| self.shape(entry, &metrics))
             .collect::<Vec<_>>();
         let rows = listed
             .iter()
@@ -524,7 +565,7 @@ impl Store {
         let mut screen = self.page_head(&metrics, page, pages, compact);
         if listed.is_empty() {
             screen = screen.text(match self.filter {
-                Filter::All => "No apps are in the catalog.",
+                Filter::All | Filter::Every => "No apps are in the catalog.",
                 Filter::Installed => {
                     "No apps are installed yet. Choose All to see what you can install."
                 }
@@ -969,6 +1010,8 @@ impl Store {
                 );
             }
             screen.action_bar_marked(actions)
+        } else if self.is_silent_here(entry) {
+            screen.secondary(format!("{}. {}", shop::NOT_HERE, shop::WITHOUT_SOUND))
         } else if retry {
             screen
         } else if again {
@@ -1025,6 +1068,34 @@ impl Store {
             .owns_back(true)
             .splash(Some(Glyph::Download), format!("{action} {title}"), detail)
             .build()
+    }
+
+    /// Whether an app is of no use here because it only plays sound, which
+    /// this reader cannot.
+    fn is_silent_here(&self, entry: &AppInfo) -> bool {
+        self.silent && kobo_bundles::plays_only_sound(entry)
+    }
+
+    /// An app's row as it is on this reader.
+    fn shape(&self, entry: &AppInfo, metrics: &kobo_ui::DisplayMetrics) -> RowShape {
+        RowShape::of(
+            entry,
+            self.updates_quietly(entry),
+            self.is_silent_here(entry),
+            metrics,
+        )
+    }
+
+    /// Whether an app can be installed on this reader and is of use there.
+    fn runs(&self, entry: &AppInfo) -> bool {
+        entry.is_compatible_with(env!("CARGO_PKG_VERSION")) && !self.is_silent_here(entry)
+    }
+
+    /// Takes the catalog as it was just read.
+    fn catalog_read(&mut self, context: &mut Context, entries: Vec<AppInfo>) {
+        self.replace_entries(entries);
+        self.note_versions(context);
+        self.get_asked_for(context);
     }
 
     fn replace_entries(&mut self, mut entries: Vec<AppInfo>) {
@@ -1188,6 +1259,11 @@ impl Store {
     }
 
     fn request_install(&mut self, context: &mut Context, id: &str) {
+        let refused =
+            |entry: &AppInfo| entry.id == id && !entry.is_installed() && self.is_silent_here(entry);
+        if self.entries.iter().any(refused) {
+            return;
+        }
         let action = self
             .entries
             .iter()
@@ -1285,6 +1361,7 @@ impl Store {
     fn take_filter(&mut self, context: &mut Context, action: ActionId) -> bool {
         let Some(filter) = Filter::ALL
             .into_iter()
+            .chain([Filter::Every])
             .find(|filter| action == action_id(filter.action()))
         else {
             return false;
@@ -1308,25 +1385,42 @@ impl KoboApp for Store {
     }
 
     fn on_start(&mut self, context: &mut Context) {
+        self.silent = !context.plays_audio();
         self.refreshing = true;
         self.refresh_after_cache = true;
         self.show(context);
         context.applications().cached_catalog();
         context.store().read_link();
         context.applications().installed();
+        context.store().load(shop::SEEN);
     }
 
-    /// Home names an app here: `app/` and its identifier.
+    /// Home names an app here: `app-` and its identifier.
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
-        let Some(id) = place.strip_prefix("app/") else {
+        let gets = place == GET_BROWSER;
+        let Some(id) = place.strip_prefix("app-").or(gets.then_some(BROWSER)) else {
             return;
         };
+        self.gets = gets.then(|| id.to_owned());
         self.asked_for = Some(id.to_owned());
+        self.sent = true;
+        self.from_bundle = None;
+        self.forget_trail();
         self.show_asked_for();
+        self.get_asked_for(context);
         self.show(context);
     }
 
+    fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == shop::SEEN {
+            self.versions_loaded(context, result);
+        }
+    }
+
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.shop_action(context, action) {
+            return;
+        }
         if action == ActionId::BACK || action == action_id(CANCEL_REMOVE) {
             if let View::ConfirmUninstall(id) = &self.view {
                 self.view = View::Detail(id.clone());
@@ -1434,7 +1528,9 @@ impl KoboApp for Store {
             self.show(context);
             return;
         }
-        if self.batch_result(context, &request, &result) {
+        if self.download_answered(context, &request, &result)
+            || self.batch_result(context, &request, &result)
+        {
             return;
         }
         if request == DeviceRequest::ListInstalledApps {
@@ -1454,12 +1550,12 @@ impl KoboApp for Store {
         let mut refresh_after_paint = false;
         match (request, result) {
             (DeviceRequest::ReadAppCatalog, DeviceResult::Apps { entries }) => {
-                self.replace_entries(entries);
+                self.catalog_read(context, entries);
                 refresh_after_paint = self.refresh_after_cache;
                 self.refresh_after_cache = false;
             }
             (DeviceRequest::RefreshAppCatalog, DeviceResult::Apps { entries }) => {
-                self.replace_entries(entries);
+                self.catalog_read(context, entries);
                 self.refreshing = false;
                 if self.view == View::Catalog {
                     self.notice = None;
@@ -1496,7 +1592,9 @@ impl KoboApp for Store {
                 if let Some(granted) = self.granted.as_mut() {
                     granted.remove(&id);
                 }
-                self.view = View::Catalog;
+                // Its own page, where it can be got again. The list under it
+                // may be any of three, and need not be the one it was found in.
+                self.view = View::Detail(id);
                 context.applications().cached_catalog();
             }
             (DeviceRequest::RefreshAppCatalog, DeviceResult::Failed(error)) => {
@@ -1537,6 +1635,9 @@ impl KoboApp for Store {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if self.download_tick(context, task, &outcome) {
+            return;
+        }
         if self.link_poll.on_task(context, task, &outcome) {
             if matches!(
                 self.app_link,
@@ -1555,6 +1656,14 @@ impl KoboApp for Store {
         // back to it is an opening too, and the next bundle leads.
         self.lead = None;
         self.turn += 1;
+        // Nor is one app what the Store opens on for whoever comes next.
+        if std::mem::take(&mut self.sent) && matches!(self.view, View::Detail(_)) {
+            self.asked_for = None;
+            self.gets = None;
+            self.opens = None;
+            self.view = View::Catalog;
+            self.show(context);
+        }
     }
 
     fn on_foreground(&mut self, context: &mut Context) {
@@ -1780,10 +1889,18 @@ struct RowShape {
 }
 
 impl RowShape {
-    fn of(entry: &AppInfo, quiet_update: bool, metrics: &kobo_ui::DisplayMetrics) -> Self {
-        let button = row_button(entry, quiet_update);
+    fn of(
+        entry: &AppInfo,
+        quiet_update: bool,
+        silent: bool,
+        metrics: &kobo_ui::DisplayMetrics,
+    ) -> Self {
+        let refused = silent && !entry.is_installed();
+        let button = row_button(entry, quiet_update).filter(|_| !refused);
         let trailing = if button.is_some() {
             String::new()
+        } else if refused {
+            shop::UNSUPPORTED.to_owned()
         } else {
             app_state(entry)
         };
@@ -2948,7 +3065,7 @@ mod tests {
     fn home_can_name_an_app_before_the_list_has_arrived() {
         let mut runner = AppRunner::new(Store::default());
         runner.start();
-        runner.open_document("place:app/birds".to_owned());
+        runner.open_document("place:app-birds".to_owned());
         assert_eq!(runner.app().view, View::Catalog);
         runner.device_result(DeviceResult::Apps {
             entries: vec![app("birds", None)],
@@ -2963,7 +3080,7 @@ mod tests {
     #[test]
     fn a_place_that_is_no_app_leaves_the_list_as_it_was() {
         let mut runner = opened(&[app("birds", None)]);
-        for place in ["birds", "app/", "app/nobody"] {
+        for place in ["birds", "app-", "app-nobody"] {
             runner.open_document(format!("place:{place}"));
             assert_eq!(runner.app().view, View::Catalog, "{place}");
         }

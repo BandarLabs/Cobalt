@@ -13,6 +13,8 @@ pub mod collections;
 #[cfg(test)]
 mod controls_fit_tests;
 #[cfg(test)]
+mod install_progress_tests;
+#[cfg(test)]
 mod kept_input_tests;
 #[cfg(test)]
 mod key_tests;
@@ -645,6 +647,10 @@ pub struct Context {
     /// application connected. False under a runner that never connected, so
     /// an application's own tests see a greyscale reader unless they ask.
     colour_panel: bool,
+    /// Whether the runtime said that sound cannot be played here. Kept as
+    /// the refusal so that a context nobody told anything is a reader with
+    /// sound, which is what an older runtime leaves an application to assume.
+    without_audio: bool,
     /// Work the runner should try once more if it comes back retryable.
     ///
     /// Collected here and drained by the runner, because a context is built
@@ -767,6 +773,15 @@ impl Context {
     #[must_use]
     pub const fn panel_shows_colour(&self) -> bool {
         self.colour_panel
+    }
+
+    /// Whether sound can be played on this reader.
+    ///
+    /// Many have no Bluetooth, and there an application that only plays sound
+    /// is not worth offering. True under a runtime too old to say.
+    #[must_use]
+    pub const fn plays_audio(&self) -> bool {
+        !self.without_audio
     }
 
     /// [`Self::put_picture`] or [`Self::put_colour_picture`], whichever the
@@ -1742,8 +1757,20 @@ impl Context {
     /// [`Self::launch`], onto one page of the application rather than
     /// wherever it was left. What its pages are called is the application's
     /// to say: it is told in [`KoboApp::on_open_place`].
+    ///
+    /// # Panics
+    ///
+    /// In debug builds only, on a page the runtime would not take: it is
+    /// lowercase letters, digits and dashes, 32 of them at most. The runtime
+    /// drops the whole launch, so the owner is left on a page that says
+    /// something is starting and nothing ever does.
     pub fn launch_at(&mut self, name: &str, place: &str) {
-        self.launch(format!("{name}#{place}"));
+        let target = format!("{name}#{place}");
+        debug_assert!(
+            kobo_protocol::place_in(target.clone()).1.is_some(),
+            "the runtime opens nothing for {target}"
+        );
+        self.launch(target);
     }
 
     /// # Panics
@@ -2286,6 +2313,16 @@ impl Applications<'_> {
     /// application identity.
     pub fn install(&mut self, id: impl Into<String>) -> bool {
         self.with_id(id, |id| DeviceRequest::InstallApp { id })
+    }
+
+    /// Asks how much of the application being installed has arrived.
+    pub fn progress(&mut self) {
+        self.request(DeviceRequest::ReadAppInstall);
+    }
+
+    /// Gives up the download of the application being installed.
+    pub fn stop_install(&mut self) {
+        self.request(DeviceRequest::StopAppInstall);
     }
 
     /// Removes one app-store application. Application data is retained so a
@@ -3819,12 +3856,18 @@ pub struct AppRunner<A> {
     /// What the runtime said about the panel at the handshake; see
     /// [`Context::panel_shows_colour`].
     colour_panel: bool,
+    /// See [`Context::plays_audio`].
+    without_audio: bool,
     started: bool,
     pending: VecDeque<DeviceRequest>,
     /// Text fields the runtime is holding open for this application. Kept
     /// out of `pending` because their answers do not arrive in turn: see
     /// [`Self::device_result`].
     pending_text: usize,
+    /// How many questions about how far an install is are unanswered. They
+    /// are answered while the install is still going, ahead of its own
+    /// answer.
+    pending_progress: usize,
     /// Store requests sent but not yet answered. Every request is answered
     /// exactly once, in request order. Save keys are retained because denied
     /// results carry no key. Payloads are never copied into this queue.
@@ -3892,9 +3935,11 @@ impl<A: KoboApp> AppRunner<A> {
             app,
             metrics: DisplayMetrics::default(),
             colour_panel: false,
+            without_audio: false,
             started: false,
             pending: VecDeque::new(),
             pending_text: 0,
+            pending_progress: 0,
             pending_stores: VecDeque::new(),
             next_task: 0,
             in_flight: 0,
@@ -3958,6 +4003,7 @@ impl<A: KoboApp> AppRunner<A> {
             offers: self.offers,
             metrics: self.metrics,
             colour_panel: self.colour_panel,
+            without_audio: self.without_audio,
             retrying: Vec::new(),
             sockets: self.lines.waiting(),
             sockets_ending: self.sockets_ending(),
@@ -3970,6 +4016,13 @@ impl<A: KoboApp> AppRunner<A> {
     #[must_use]
     pub const fn showing_colour(mut self, colour_panel: bool) -> Self {
         self.colour_panel = colour_panel;
+        self
+    }
+
+    /// The same for sound, and [`Context::plays_audio`].
+    #[must_use]
+    pub const fn playing_audio(mut self, plays_audio: bool) -> Self {
+        self.without_audio = !plays_audio;
         self
     }
 
@@ -4133,8 +4186,19 @@ impl<A: KoboApp> AppRunner<A> {
             self.displayed = None;
             return self.dispatch(|app, context| app.on_action(context, keyboard::answered()));
         }
-        let Some(request) = self.pending.pop_front() else {
-            return Vec::new();
+        // How far an install is, is asked while the install itself is still
+        // owed its answer, so it too comes ahead of its place.
+        let request = if matches!(result, DeviceResult::AppInstall { .. }) {
+            if self.pending_progress == 0 {
+                return Vec::new();
+            }
+            self.pending_progress -= 1;
+            DeviceRequest::ReadAppInstall
+        } else {
+            let Some(request) = self.pending.pop_front() else {
+                return Vec::new();
+            };
+            request
         };
         self.dispatch_with_display(|app, context, displayed| {
             app.on_device_result_with_progress(context, request, result, &mut |screen| {
@@ -4287,9 +4351,34 @@ impl<A: KoboApp> AppRunner<A> {
                 barrier.failed = true;
             }
         }
+        // An answer that names what it is about is matched by that. The
+        // runtime reads some keys on a thread of their own, so those come
+        // back in the order they were found and not the order they were
+        // asked: Home once showed the audiobook as the book being read, and
+        // waited for ever for a record it had already been told was saved. A
+        // refusal names nothing. It belongs to the oldest question that can
+        // be refused, which what is read on a thread never is.
+        let place = self.pending_stores.iter().position(|asked| match &result {
+            StoreResult::Loaded { key, .. } => {
+                matches!(asked, StoreReplyTarget::Load(name) if name == key)
+            }
+            StoreResult::Saved { key } => {
+                matches!(asked, StoreReplyTarget::Save(name) if name == key)
+            }
+            StoreResult::ShelfWritten { name: about, .. }
+            | StoreResult::ShelfRead { name: about, .. }
+            | StoreResult::ShelfRemoved { name: about } => {
+                matches!(asked, StoreReplyTarget::Shelf(name) if name == about)
+            }
+            StoreResult::Forgotten { .. } | StoreResult::Keys(_) | StoreResult::Shelf(_) => {
+                matches!(asked, StoreReplyTarget::Other)
+            }
+            StoreResult::Denied(_) => !matches!(asked, StoreReplyTarget::Load(key)
+                if key == on_home::UPDATE || on_home::answered_by(key).is_some()),
+        });
         let target = self
             .pending_stores
-            .pop_front()
+            .remove(place.unwrap_or(0))
             .unwrap_or(StoreReplyTarget::Other);
         self.dispatch(|app, context| match target {
             StoreReplyTarget::Load(key) => app.on_load(context, &key, result),
@@ -4307,7 +4396,7 @@ impl<A: KoboApp> AppRunner<A> {
     /// The device requests still awaiting an answer, oldest first.
     #[must_use]
     pub fn outstanding_requests(&self) -> usize {
-        self.pending.len() + self.pending_text
+        self.pending.len() + self.pending_text + self.pending_progress
     }
 
     /// Every answer the runtime still owes this application.
@@ -4317,7 +4406,7 @@ impl<A: KoboApp> AppRunner<A> {
     /// the runtime rather than the clean shutdown it looks like from here.
     #[must_use]
     pub fn outstanding_answers(&self) -> usize {
-        self.pending.len() + self.pending_text + self.pending_stores.len()
+        self.pending.len() + self.pending_text + self.pending_progress + self.pending_stores.len()
     }
 
     #[must_use]
@@ -4396,6 +4485,7 @@ impl<A: KoboApp> AppRunner<A> {
         for command in &commands {
             match command {
                 Command::Device(DeviceRequest::TypeText { .. }) => self.pending_text += 1,
+                Command::Device(DeviceRequest::ReadAppInstall) => self.pending_progress += 1,
                 Command::Device(request) => self.pending.push_back(request.clone()),
                 Command::Store(request) => {
                     self.pending_stores.push_back(match request {
@@ -4516,6 +4606,7 @@ pub struct Client {
     metrics: DisplayMetrics,
     simulator_callbacks: bool,
     colour_panel: bool,
+    plays_audio: bool,
     /// The application's accent, given to every screen that left the choice
     /// to it as the screen goes out. Resolved here rather than in the runner
     /// so a screen an application's own tests see is the screen it built,
@@ -4570,6 +4661,7 @@ impl Client {
             pixels_per_inch,
             text_scale,
             colour_panel,
+            plays_audio,
         } = response.message
         else {
             return Err(ClientError::UnexpectedMessage);
@@ -4588,6 +4680,7 @@ impl Client {
                 text_scale,
             },
             colour_panel,
+            plays_audio,
             app_accent: None,
         })
     }
@@ -4596,6 +4689,12 @@ impl Client {
     #[must_use]
     pub const fn colour_panel(&self) -> bool {
         self.colour_panel
+    }
+
+    /// Whether the runtime said that sound can be played here.
+    #[must_use]
+    pub const fn plays_audio(&self) -> bool {
+        self.plays_audio
     }
 
     /// The accent to give screens that left the choice to the application.
@@ -4891,6 +4990,47 @@ mod tests {
         // And a heading or quote built without runs records nothing, so it
         // renders exactly as it did before the map existed.
         assert_eq!(screen.runs.len(), 2);
+    }
+
+    #[test]
+    fn answers_that_come_back_in_another_order_still_go_to_the_keys_they_are_for() {
+        #[derive(Default)]
+        struct App {
+            answers: Vec<(String, super::StoreResult)>,
+        }
+        impl super::KoboApp for App {
+            fn on_action(&mut self, _: &mut super::Context, _: super::ActionId) {}
+            fn on_start(&mut self, context: &mut super::Context) {
+                context.store().load("book");
+                context.store().save("recent", b"1".to_vec());
+                context.store().load("audio");
+            }
+            fn on_save(&mut self, _: &mut super::Context, key: &str, result: super::StoreResult) {
+                assert!(matches!(result, super::StoreResult::Saved { key: saved } if saved == key));
+            }
+            fn on_load(&mut self, _: &mut super::Context, key: &str, result: super::StoreResult) {
+                self.answers.push((key.to_owned(), result));
+            }
+        }
+        let mut runner = super::AppRunner::new(App::default());
+        runner.start();
+        runner.store_result(super::StoreResult::Saved {
+            key: "recent".into(),
+        });
+        for key in ["audio", "book"] {
+            runner.store_result(super::StoreResult::Loaded {
+                key: key.into(),
+                value: Some(key.into()),
+            });
+        }
+        assert_eq!(runner.outstanding_answers(), 0);
+        for (asked, answer) in &runner.app_mut().answers {
+            assert!(
+                matches!(answer, super::StoreResult::Loaded { key, .. } if key == asked),
+                "{asked} was given {answer:?}"
+            );
+        }
+        assert_eq!(runner.app_mut().answers.len(), 2);
     }
 
     #[test]
@@ -5952,6 +6092,7 @@ mod tests {
             request_id,
             message: Message::Welcome {
                 colour_panel: false,
+                plays_audio: true,
                 width: 1072,
                 height: 1448,
                 pixels_per_inch: 300,
@@ -6952,8 +7093,9 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
     // still one shared answer rather than two different ones.
     #[cfg(feature = "text")]
     let _ = kobo_text::install(client.metrics());
-    let mut runner =
-        AppRunner::with_metrics(app, client.metrics()).showing_colour(client.colour_panel());
+    let mut runner = AppRunner::with_metrics(app, client.metrics())
+        .showing_colour(client.colour_panel())
+        .playing_audio(client.plays_audio());
     client.send_commands(runner.start())?;
 
     // A test harness needs the application to settle and leave rather than wait

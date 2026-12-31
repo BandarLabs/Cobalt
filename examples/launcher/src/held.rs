@@ -21,6 +21,12 @@ pub struct Held {
     asking: bool,
 }
 
+impl Held {
+    pub fn is_up(&self) -> bool {
+        self.name.is_some()
+    }
+}
+
 /// The action holding an app's icon raises.
 pub fn holding(name: &str) -> String {
     format!("hold-{name}")
@@ -104,7 +110,7 @@ impl Launcher {
     pub(crate) fn about(&mut self, context: &mut Context, name: &str) {
         self.view = View::Starting(STORE);
         self.show(context);
-        context.launch_at(ENTRIES[STORE].name, &format!("app/{name}"));
+        context.launch_at(ENTRIES[STORE].name, &format!("app-{name}"));
     }
 
     /// The app a finger is held on, on the drawn page or on the grid.

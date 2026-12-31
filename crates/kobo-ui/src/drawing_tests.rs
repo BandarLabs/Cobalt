@@ -149,3 +149,32 @@ fn a_button_that_is_off_is_paler_than_one_that_is_on() {
     };
     assert!(ink(true) > 0 && ink(true) * 3 < ink(false));
 }
+
+#[test]
+fn a_list_offers_only_the_ways_there_are_and_its_bar_covers_every_page_once() {
+    let part = Part::new(0, 1200, 1072, Drawing::TURN);
+    let ways = |at, of| {
+        let (back, more) = page((1072, 1448)).turn(part, at, of);
+        (back.is_some(), more.is_some())
+    };
+    assert_eq!(ways(0, 3), (false, true));
+    assert_eq!(ways(1, 3), (true, true));
+    assert_eq!(ways(2, 3), (true, false));
+    // Beside a list of seven pages, each marks the piece the one before it
+    // stopped at, from the top of the bar to the foot.
+    let marked_of = |at, of| {
+        let mut drawn = page((1072, 1448));
+        drawn.how_far(Part::new(0, 100, 1072, 1000), at, of);
+        let rows: Vec<usize> = (0..1448).filter(|y| dark(&drawn, 1047, *y)).collect();
+        (rows[0], rows[rows.len() - 1] + 1)
+    };
+    let marked = |at| marked_of(at, 7);
+    assert_eq!(marked(0).0, 116);
+    for at in 1..7 {
+        assert_eq!(marked(at).0, marked(at - 1).1, "{at}");
+    }
+    assert_eq!(marked(6).1, 1084);
+    // However many there are it can be seen, and stays on the bar.
+    assert_eq!(marked_of(0, 900), (116, 140));
+    assert_eq!(marked_of(899, 900), (1060, 1084));
+}

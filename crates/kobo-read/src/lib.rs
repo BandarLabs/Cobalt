@@ -2547,6 +2547,13 @@ impl Reader {
         Outcome::Repaint
     }
 
+    /// Whether Back has something to put away here before it leaves the book:
+    /// a note, a panel, a definition, or the page a followed link came from.
+    #[must_use]
+    pub fn keeps_back(&self) -> bool {
+        self.supplement.is_some() || self.chrome != Chrome::Hidden || !self.navigation.is_empty()
+    }
+
     /// The same as [`Self::act`], for an application that is handed a hashed
     /// identifier rather than a name.
     ///

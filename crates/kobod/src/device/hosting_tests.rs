@@ -139,6 +139,8 @@ fn platform_and_app_updates_have_separate_builtin_authorities() {
         DeviceRequest::BeginAppLink,
         DeviceRequest::PollAppLink,
         DeviceRequest::DisconnectAppLink,
+        DeviceRequest::ReadAppInstall,
+        DeviceRequest::StopAppInstall,
     ] {
         assert!(super::system_request_allowed("store", &request));
         assert!(!super::system_request_allowed("settings", &request));

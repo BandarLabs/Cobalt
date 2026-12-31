@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 // Each channel publishes two signed catalogs. This runtime reads the one that
 // names every application's own mark, `kobo_app_store::CATALOG_FILE`. The
@@ -358,9 +359,98 @@ fn installed_with_key(
 /// Returns a bounded device error when the identity, catalog, package,
 /// signature, digest, or atomic transaction is invalid.
 pub fn install(root: &Path, id: &str, channel: UpdateChannel) -> Result<(), DeviceError> {
-    install_channel_with(root, id, channel, &public_key()?, |url, maximum| {
-        kobo_net::fetch(url, maximum).map_err(network_error)
+    let _counted = Counted::begin();
+    install_channel_with(root, id, channel, &public_key()?, |url, size| {
+        in_pieces(size, |offset, most| {
+            kobo_net::fetch_from_controlled(
+                url,
+                offset,
+                most,
+                None,
+                &[],
+                kobo_net::RequestOptions::default(),
+                &STOPPED,
+            )
+        })
+        .or_else(|error| {
+            // A server or something on the way that will not send a part may
+            // still send the whole.
+            if STOPPED.load(Ordering::SeqCst) {
+                Err(error)
+            } else {
+                kobo_net::fetch(url, size)
+            }
+        })
+        .map_err(network_error)
     })
+}
+
+/// What has arrived of the application an owner is installing, and how large
+/// it is. One is installed at a time, see `store_writes`.
+static ARRIVED: AtomicU32 = AtomicU32::new(0);
+static OF: AtomicU32 = AtomicU32::new(0);
+/// Whether the owner gave it up.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// How many parts an application comes in. Each is asked for on its own, so
+/// this is how often the bar on the page can move, and more would spend the
+/// time asking.
+const PIECES: u32 = 8;
+/// The least there is any use in asking for on its own.
+const LEAST_PIECE: u32 = 256 * 1024;
+
+/// Counts one application from nothing to nothing, however its install ends.
+struct Counted;
+
+impl Counted {
+    fn begin() -> Self {
+        STOPPED.store(false, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        ARRIVED.store(0, Ordering::SeqCst);
+        OF.store(0, Ordering::SeqCst);
+    }
+}
+
+/// How much of the application on its way is here, of how much.
+#[must_use]
+pub fn arrived() -> (u32, u32) {
+    let of = OF.load(Ordering::SeqCst);
+    (ARRIVED.load(Ordering::SeqCst).min(of), of)
+}
+
+/// Gives up the download that is running. One that is complete is installed.
+pub fn stop_install() {
+    STOPPED.store(true, Ordering::SeqCst);
+}
+
+/// Fetches `size` bytes a piece at a time and says after each how far it is.
+fn in_pieces(
+    size: u32,
+    mut fetch: impl FnMut(u32, u32) -> Result<Vec<u8>, kobo_protocol::TaskError>,
+) -> Result<Vec<u8>, kobo_protocol::TaskError> {
+    let piece = size.div_ceil(PIECES).max(LEAST_PIECE);
+    OF.store(size, Ordering::SeqCst);
+    let mut package = Vec::new();
+    loop {
+        let here = u32::try_from(package.len()).unwrap_or(size).min(size);
+        ARRIVED.store(here, Ordering::SeqCst);
+        if here == size {
+            return Ok(package);
+        }
+        if STOPPED.load(Ordering::SeqCst) {
+            return Err(kobo_protocol::TaskError::TimedOut);
+        }
+        let more = fetch(here, piece.min(size - here))?;
+        if more.is_empty() {
+            return Err(kobo_protocol::TaskError::Unreachable);
+        }
+        package.extend_from_slice(&more);
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -3561,5 +3651,42 @@ mod tests {
         assert!(kobo_app_store::cobalt_version_at_least("0.2.0", "0.1.9"));
         assert!(!kobo_app_store::cobalt_version_at_least("0.1.8", "0.1.9"));
         assert!(!kobo_app_store::cobalt_version_at_least("nightly", "0.1.9"));
+    }
+
+    /// One test, because what has arrived is kept in one place.
+    #[test]
+    fn an_application_comes_in_pieces_that_can_be_counted_and_stopped() {
+        let size = PIECES * LEAST_PIECE + 10;
+        let whole: Vec<u8> = (0..size).map(|at| (at % 251) as u8).collect();
+        let part =
+            |offset: u32, most: u32| whole[offset as usize..(offset + most) as usize].to_vec();
+        {
+            let _counted = Counted::begin();
+            let mut seen = Vec::new();
+            let package = in_pieces(size, |offset, most| {
+                assert_eq!(arrived(), (offset, size));
+                seen.push(offset);
+                Ok(part(offset, most))
+            });
+            assert_eq!(package, Ok(whole.clone()));
+            assert_eq!(seen.len(), PIECES as usize);
+            assert_eq!(arrived(), (size, size));
+        }
+        assert_eq!(arrived(), (0, 0), "nothing is on its way now");
+        {
+            let _counted = Counted::begin();
+            let mut asked = 0;
+            let package = in_pieces(size, |offset, most| {
+                asked += 1;
+                stop_install();
+                Ok(part(offset, most))
+            });
+            assert!(package.is_err());
+            assert_eq!(asked, 1, "nothing is asked for once it is given up");
+        }
+        let _counted = Counted::begin();
+        assert!(in_pieces(size, |_, _| Ok(Vec::new())).is_err());
+        let small = in_pieces(5, |_, most| Ok(vec![1; most as usize]));
+        assert_eq!(small, Ok(vec![1; 5]), "a stop is not kept for the next");
     }
 }

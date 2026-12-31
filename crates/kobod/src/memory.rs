@@ -6,6 +6,24 @@
 /// untried kind can be told to try, by writing one word to a file.
 pub const SWAP_FILE: &str = "state/settings/swap";
 
+/// How much memory could be given to an application now, in kilobytes, by the
+/// kernel's own estimate: what is free and what it would let go of.
+#[must_use]
+pub fn free() -> Option<u64> {
+    free_in(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+fn free_in(meminfo: &str) -> Option<u64> {
+    meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// What the owner chose: `on` or `off`, in any case and with space around
 /// it. Anything else, a missing file included, is no choice.
 #[must_use]
@@ -33,7 +51,14 @@ pub fn swap_chosen(root: &std::path::Path, proven: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{swap_choice, swap_chosen, SWAP_FILE};
+    use super::{free_in, swap_choice, swap_chosen, SWAP_FILE};
+
+    #[test]
+    fn what_can_be_given_out_is_read_from_the_kernels_own_estimate() {
+        let said = "MemTotal:  448932 kB\nMemFree:  67972 kB\nMemAvailable:   295148 kB\n";
+        assert_eq!(free_in(said), Some(295_148));
+        assert_eq!(free_in("MemTotal: 448932 kB\n"), None);
+    }
 
     fn root(name: &str) -> std::path::PathBuf {
         let root =

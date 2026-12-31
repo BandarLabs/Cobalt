@@ -100,25 +100,11 @@ shot audiobook-folder-book
 tap back
 wait-for-id now-playing
 wait-idle
-# With no keys on the reader, Create names the exact command for each key,
-# keeps the topic, and checks again rather than throwing the topic away.
+# The plus sign is where more audiobooks are to be had.
 tap-id new
-wait-for Your topic
-tap Type any topic
-type the moon
-tap-id kb.enter
-wait-for Add your keys
-expect kobo secret set exa
-expect kobo secret set openai
-expect kobo secret set elevenlabs
-expect Nothing has been spent
-expect-missing Try another topic
+wait-for Add audiobooks
+wait-idle
 clean
-shot audiobook-keys
-tap Check again
-wait-for Add your keys
-tap Edit topic
-wait-for Your topic
-expect the moon
-clean
-shot audiobook-topic-kept
+shot audiobook-add
+tap back
+wait-for-id now-playing

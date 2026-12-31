@@ -9,8 +9,9 @@
 
 use super::classics::FREE;
 use super::shelf::{cover_of_ours, thousandths};
-use super::{same_book, span, Audiobook, Context, Stage};
+use super::{action_id, same_book, span, Audiobook, Context, Stage, NO_TABS, TABS_KEY};
 use kobo_sdk::on_home::{self, OnHome};
+use kobo_sdk::places::{LibraryTabs, AUDIOBOOKS};
 use kobo_sdk::{Place, StoreResult};
 
 /// What Home calls the first of the things left for it.
@@ -50,6 +51,18 @@ impl Audiobook {
     pub(super) fn load_left(context: &mut Context) {
         context.store().load(on_home::WORDS);
         context.store().load(on_home::cover_key(0));
+    }
+
+    /// The tabs Library had when it last led here.
+    pub(super) fn tabs_read(&mut self, context: &mut Context, value: Option<&[u8]>) {
+        let kept = value
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .and_then(LibraryTabs::of);
+        // What Library has said since is newer than what was kept.
+        if let Some(tabs) = kept.filter(|_| self.tabs == NO_TABS) {
+            self.tabs = tabs;
+            self.came_in(context);
+        }
     }
 
     /// The book to go back to: the last one heard that has an end still to
@@ -161,8 +174,17 @@ impl Audiobook {
 
     /// Goes where Home, or another place on the bar, sent somebody.
     pub(super) fn go_to(&mut self, context: &mut Context, place: &str) {
+        if let Some(tabs) = LibraryTabs::of(place) {
+            // Kept for when the books are come to from Home, which cannot say.
+            if self.tabs != tabs {
+                self.tabs = tabs;
+                context.store().save(TABS_KEY, tabs.page().into_bytes());
+                self.show(context);
+            }
+        }
         if self.go_to_the_books(context) && place == LEFT_AT_HOME {
             self.left.asked = true;
+            self.sent = true;
             context.store().load(on_home::WORDS);
         }
     }
@@ -185,7 +207,12 @@ impl Audiobook {
                 self.entry.close();
                 self.open_library(context);
             }
-            Stage::Library | Stage::Classic(_) | Stage::Failed => {
+            Stage::Library
+            | Stage::Classic(_)
+            | Stage::Add
+            | Stage::Results
+            | Stage::Found
+            | Stage::Failed => {
                 self.reset();
                 self.open_library(context);
             }
@@ -200,11 +227,11 @@ impl Audiobook {
     /// A tap on the bar along the foot. Says whether it was one.
     pub(super) fn on_place(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
         match Place::tapped(action) {
-            Some(Place::Audio) => {
+            Some(place) => place.open(context),
+            None if action == action_id(AUDIOBOOKS) => {
                 self.go_to_the_books(context);
             }
-            Some(place) => place.open(context),
-            None => return false,
+            None => return self.tabs.open_books(context, action),
         }
         true
     }
@@ -220,7 +247,7 @@ impl Audiobook {
     /// Something the library says has come in from the store.
     pub(super) fn came_in(&mut self, context: &mut Context) {
         self.leave_for_home(context);
-        if self.stage == Stage::Library {
+        if self.stage.lists_books() {
             self.show(context);
         }
     }

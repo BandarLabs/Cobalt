@@ -39,10 +39,21 @@ const LIBRARIES: [(usize, usize, bool); 8] = [
 fn every_book_is_on_one_page_and_nothing_on_a_page_covers_anything_else() {
     for room in rooms() {
         for (books, offered, own) in LIBRARIES {
-            let stock = Stock { books, own };
+            let stock = Stock {
+                books,
+                own,
+                turns: false,
+            };
             let order: Vec<usize> = (0..books + offered).collect();
             let pages = stock.pages(room, &order);
+            let stock = stock.over(pages.len());
             assert_eq!(pages.concat(), order, "{room:?} {books}");
+            // What turns the page is under all of it.
+            let down = if pages.len() > 1 {
+                Drawing::turned(room).y
+            } else {
+                room.down()
+            };
             for (nth, page) in pages.iter().enumerate() {
                 let guided = stock.guided(room, &pages, nth);
                 let plan = stock.plan(room, page, nth == 0, guided);
@@ -61,9 +72,8 @@ fn every_book_is_on_one_page_and_nothing_on_a_page_covers_anything_else() {
                         one.x >= EDGE
                             && one.x + one.width <= room.across - EDGE
                             && one.y >= TOP
-                            && one.y + one.height <= room.down(),
-                        "{one:?} is off {room:?}, {} down, with {books} books",
-                        room.down()
+                            && one.y + one.height <= down,
+                        "{one:?} is off {room:?}, {down} down, with {books} books"
                     );
                     for other in &all[..nth] {
                         let apart = one.x + one.width <= other.x
@@ -82,10 +92,15 @@ fn every_book_is_on_one_page_and_nothing_on_a_page_covers_anything_else() {
 fn a_reader_with_nothing_of_its_owners_says_how_to_add_a_book_on_the_first_page() {
     for room in rooms() {
         for books in [0, 1] {
-            let stock = Stock { books, own: false };
+            let stock = Stock {
+                books,
+                own: false,
+                turns: false,
+            };
             let order: Vec<usize> = (0..9).collect();
             let pages = stock.pages(room, &order);
-            assert!(pages[0].len() > 3, "{room:?}: {pages:?}");
+            let stock = stock.over(pages.len());
+            assert!(pages[0].len() > 2, "{room:?}: {pages:?}");
             assert!(stock.guided(room, &pages, 0));
             assert!((1..pages.len()).all(|nth| !stock.guided(room, &pages, nth)));
         }
@@ -99,9 +114,11 @@ fn a_library_longer_than_a_page_says_how_to_add_a_book_after_the_last_one() {
             let stock = Stock {
                 books: count,
                 own: true,
+                turns: false,
             };
             let order: Vec<usize> = (0..count).collect();
             let pages = stock.pages(room, &order);
+            let stock = stock.over(pages.len());
             let last = pages.len() - 1;
             assert!(
                 pages.len() == 1 || stock.guided(room, &pages, last),

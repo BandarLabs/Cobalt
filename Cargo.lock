@@ -2609,9 +2609,17 @@ dependencies = [
  "kobo-image",
  "kobo-profile",
  "kobo-sdk",
+ "kobo-store-art",
  "kobo-text",
  "kobo-ui",
  "qrcodegen",
+]
+
+[[package]]
+name = "kobo-store-art"
+version = "0.3.98"
+dependencies = [
+ "kobo-image",
 ]
 
 [[package]]

@@ -509,6 +509,9 @@ struct Browser {
     /// The page whose scripts are not to run, as its reader has asked.
     without_scripts: Option<Url>,
     opening_home: bool,
+    /// Whether Browse was opened from its place on the bar. Its own page is
+    /// then where it starts, with the bar on it, and Home leads back there.
+    on_bar: bool,
     zoom: u16,
     scroll_places: std::collections::BTreeMap<String, (u16, u32)>,
     loaded: Option<Loaded>,
@@ -626,6 +629,7 @@ impl Default for Browser {
             under_window: 0.0,
             without_scripts: None,
             opening_home: !samples_enabled(),
+            on_bar: false,
             zoom: 100,
             scroll_places: BTreeMap::default(),
             loaded: None,
@@ -2115,7 +2119,9 @@ impl Browser {
                         .or_else(|| Url::parse(start_page::SITES[0].home).ok());
                 }
                 if std::mem::take(&mut self.opening_home) {
-                    if let Some(url) = self.home_page.clone() {
+                    if self.starts_on_its_own_page() {
+                        self.show(context);
+                    } else if let Some(url) = self.home_page.clone() {
                         self.open_by_hand(context, &url);
                     }
                 }
@@ -4539,7 +4545,10 @@ impl Browser {
             }
             self.zoom_panel = false;
             self.menu_open = false;
-            if let Some(url) = self.home_page.clone() {
+            if self.starts_on_its_own_page() {
+                self.view = View::Start;
+                self.show(context);
+            } else if let Some(url) = self.home_page.clone() {
                 self.open_by_hand(context, &url);
             } else {
                 self.view = View::Start;
@@ -5040,10 +5049,15 @@ impl Browser {
         )
     }
 
-    fn start_screen(samples: bool) -> ScreenBuilder {
-        let screen = ScreenBuilder::new("browser-start")
-            .top_bar("Browse")
-            .top_bar_glyph("browser-close", "Close browser", Glyph::Close)
+    fn start_screen(&self, samples: bool) -> ScreenBuilder {
+        let screen = ScreenBuilder::new("browser-start").top_bar("Browse");
+        // The bar is the way out, as it is of the other places on it.
+        let screen = if self.on_bar {
+            screen.places(kobo_sdk::Place::Browse)
+        } else {
+            screen.top_bar_glyph("browser-close", "Close browser", Glyph::Close)
+        };
+        let screen = screen
             .field("address", "", "Search the web or enter an address")
             .field_kind(kobo_sdk::FieldKind::Address)
             .divider()
@@ -5531,10 +5545,12 @@ impl Browser {
                     .field_kind(kobo_sdk::FieldKind::Address)
                     .secondary("Search the web or enter a website address")
             }
-            (View::Start, _) if self.opening_home => ScreenBuilder::new("browser-opening")
-                .top_bar("Browse")
-                .loading_page("Opening…", None),
-            (View::Start, _) => Self::start_screen(samples_enabled()),
+            (View::Start, _) if self.opening_home && !self.on_bar => {
+                ScreenBuilder::new("browser-opening")
+                    .top_bar("Browse")
+                    .loading_page("Opening…", None)
+            }
+            (View::Start, _) => self.start_screen(samples_enabled()),
             (View::Loading(url), _) => ScreenBuilder::new("browser-loading")
                 .reading(true)
                 .top_bar(url.host())
@@ -5750,6 +5766,28 @@ impl KoboApp for Browser {
             self.cancel_estimate(context);
         }
         self.browser_key(context, press);
+    }
+
+    /// Its place on the bar was tapped. A page that was left open is still
+    /// what is wanted, and only with none is it Browse's own page.
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if place != kobo_sdk::places::BROWSER_START {
+            return;
+        }
+        self.on_bar = true;
+        // The search site was on its way, from before it was known where
+        // Browse was opened from. Nobody asked for it.
+        let unasked = self.loaded.is_none()
+            && self.starts_on_its_own_page()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|page| Some(&page.url) == self.home_page.as_ref());
+        if unasked {
+            self.stop(context);
+            self.view = View::Start;
+        }
+        self.show(context);
     }
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
@@ -6053,6 +6091,12 @@ impl KoboApp for Browser {
         }
         if action == action_id("browser-close") {
             context.exit();
+            return;
+        }
+        if let Some(place) = kobo_sdk::Place::tapped(action) {
+            if place != kobo_sdk::Place::Browse {
+                place.open(context);
+            }
             return;
         }
         if action == action_id("home") {

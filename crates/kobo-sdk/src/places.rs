@@ -12,9 +12,19 @@ pub enum Place {
     Home,
     Library,
     Articles,
-    Audio,
+    Browse,
     Settings,
 }
+
+/// The application Browse is, which is fetched from the Store rather than
+/// kept with Cobalt, so its place can be tapped before there is anything in it.
+pub const BROWSER: &str = kobo_protocol::WEB_BROWSER;
+
+/// What Home is asked for by when somebody taps Browse and it is not here yet.
+pub const GET_BROWSER: &str = "get-browser";
+
+/// What Browse calls the page it opens on from the bar.
+pub const BROWSER_START: &str = "start";
 
 impl Place {
     /// As they stand on the bar.
@@ -22,7 +32,7 @@ impl Place {
         Self::Home,
         Self::Library,
         Self::Articles,
-        Self::Audio,
+        Self::Browse,
         Self::Settings,
     ];
 
@@ -33,7 +43,7 @@ impl Place {
             Self::Home => "place-home",
             Self::Library => "place-library",
             Self::Articles => "place-articles",
-            Self::Audio => "place-audio",
+            Self::Browse => "place-browse",
             Self::Settings => "place-settings",
         }
     }
@@ -44,7 +54,7 @@ impl Place {
             Self::Home => "Home",
             Self::Library => "Library",
             Self::Articles => "Articles",
-            Self::Audio => "Audio",
+            Self::Browse => "Browse",
             Self::Settings => "Settings",
         }
     }
@@ -54,7 +64,7 @@ impl Place {
             Self::Home => Glyph::House,
             Self::Library => Glyph::Books,
             Self::Articles => Glyph::News,
-            Self::Audio => Glyph::Headphones,
+            Self::Browse => Glyph::Globe,
             Self::Settings => Glyph::Settings,
         }
     }
@@ -65,7 +75,9 @@ impl Place {
             Self::Home => ("launcher", None),
             Self::Library => ("books", Some("shelf-library")),
             Self::Articles => ("books", Some("shelf-articles")),
-            Self::Audio => ("audiobook", None),
+            // Named so that it can tell this from a link sent to it, and draw
+            // the bar on the page it opens with.
+            Self::Browse => (BROWSER, Some(BROWSER_START)),
             Self::Settings => ("settings", None),
         }
     }
@@ -87,6 +99,99 @@ impl Place {
     }
 }
 
+/// The tabs under Library's title.
+///
+/// The audiobooks are one of them and are kept by an application of their
+/// own, which draws the same title and tabs over its page. Only Books knows
+/// which of the rest there are, so it says so when it opens the other.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // One for each tab, and any may be missing.
+pub struct LibraryTabs {
+    pub recent: bool,
+    pub kobo_reader: bool,
+    pub printed: bool,
+    /// Left out where no sound can be played.
+    pub audiobooks: bool,
+}
+
+/// What a tap on the tab of the audiobooks sends, and the start of what their
+/// application calls that page.
+pub const AUDIOBOOKS: &str = "shelf-audio";
+const RECENT: &str = "shelf-recent";
+const KOBO_READER: &str = "shelf-kobo-reader";
+const PRINTED: &str = "shelf-printed";
+
+impl LibraryTabs {
+    /// Each tab's action and label, in order. All but the audiobooks' own is
+    /// also what Books calls that page.
+    #[must_use]
+    pub fn all(self) -> Vec<(&'static str, &'static str)> {
+        [
+            (true, ("shelf-library", "Books")),
+            (self.recent, (RECENT, "Recent")),
+            (self.audiobooks, (AUDIOBOOKS, "Audiobooks")),
+            (self.kobo_reader, (KOBO_READER, "Kobo reader")),
+            (self.printed, (PRINTED, "Printed")),
+        ]
+        .into_iter()
+        .filter_map(|(there, tab)| there.then_some(tab))
+        .collect()
+    }
+
+    /// The page of the audiobooks under these tabs, by the name their
+    /// application is given it by.
+    #[must_use]
+    pub fn page(self) -> String {
+        let mut page = AUDIOBOOKS.to_owned();
+        for (there, letter) in [
+            (self.recent, "-r"),
+            (self.kobo_reader, "-k"),
+            (self.printed, "-p"),
+        ] {
+            if there {
+                page.push_str(letter);
+            }
+        }
+        page
+    }
+
+    /// The tabs `page` was named for, or `None` when it names none.
+    #[must_use]
+    pub fn of(page: &str) -> Option<Self> {
+        let said = page.strip_prefix(AUDIOBOOKS)?;
+        if !said.is_empty() && !said.starts_with('-') {
+            return None;
+        }
+        let there = |letter| said.split('-').any(|one| one == letter);
+        Some(Self {
+            recent: there("r"),
+            kobo_reader: there("k"),
+            printed: there("p"),
+            audiobooks: true,
+        })
+    }
+
+    /// Goes to the audiobooks, from Library or from anywhere else. Named so
+    /// that it comes out at the shelf, and not at the player a book opened
+    /// from Home was left on.
+    pub fn open_audiobooks(self, context: &mut Context) {
+        context.launch_at("audiobook", &self.page());
+    }
+
+    /// Goes to the page of Books a tap on one of the other tabs names. Says
+    /// whether it was one.
+    pub fn open_books(self, context: &mut Context, action: ActionId) -> bool {
+        let named = self
+            .all()
+            .into_iter()
+            .find(|(name, _)| *name != AUDIOBOOKS && action == action_id(name));
+        if let Some((name, _)) = named {
+            context.launch_at("books", name);
+        }
+        named.is_some()
+    }
+}
+
 impl ScreenBuilder {
     /// Puts the five places along the foot, with `here` the one in use.
     #[must_use]
@@ -101,6 +206,24 @@ impl ScreenBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tabs_books_has_are_the_ones_the_audiobooks_are_told_of() {
+        for nth in 0..8 {
+            let tabs = LibraryTabs {
+                recent: nth & 1 > 0,
+                kobo_reader: nth & 2 > 0,
+                printed: nth & 4 > 0,
+                audiobooks: true,
+            };
+            let page = tabs.page();
+            assert!(kobo_protocol::place_in(format!("audiobook#{page}"))
+                .1
+                .is_some());
+            assert_eq!(LibraryTabs::of(&page), Some(tabs));
+        }
+        assert_eq!(LibraryTabs::of("left-0"), None);
+    }
 
     #[test]
     fn every_place_is_on_the_bar_once_and_a_tap_on_it_names_it() {

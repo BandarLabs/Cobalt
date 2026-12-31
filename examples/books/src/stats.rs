@@ -309,7 +309,12 @@ impl Books {
 
     pub(super) fn stats_action(&mut self, context: &mut Context, action: ActionId) -> bool {
         match self.view {
-            View::Home if action == action_id("stats") => self.view = View::Stats,
+            // The button is on every page the library has, and Back returns
+            // to the one it was tapped on.
+            View::Home | View::Shelf(_) if action == action_id("stats") => {
+                self.came_from = self.view;
+                self.view = View::Stats;
+            }
             View::Stats if action == action_id("share-stats") => {
                 self.stats_export = self
                     .stats()

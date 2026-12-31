@@ -59,9 +59,9 @@ pub const GRACE_MILLIS: u64 = 150;
 /// is started from, and nobody who uses the reader calls it a launcher.
 pub const HOME: &str = "Home";
 
-/// The most cards the list holds, which is the most applications a host
-/// keeps running.
-pub const MAX_ENTRIES: usize = crate::navigation::MAX_HOSTED;
+/// The most cards the list holds. A host may keep more running than this;
+/// the launcher always has its card, and the ones used longest ago do not.
+pub const MAX_ENTRIES: usize = 4;
 
 /// A picture is this many times smaller than the panel on each side.
 ///
@@ -400,7 +400,10 @@ impl Switcher {
             };
             (place, Reverse(app.used))
         });
-        running.truncate(MAX_ENTRIES);
+        while running.len() > MAX_ENTRIES {
+            let last = running.len() - 1;
+            running.remove(if running[last].home { last - 1 } else { last });
+        }
         let entries = running
             .into_iter()
             .map(|app| Entry {

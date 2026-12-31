@@ -2,19 +2,80 @@
 use std::time::Duration;
 
 pub const BACK_GRACE_MILLIS: u64 = 2_000;
-pub const MAX_HOSTED: usize = 4;
 
-/// Prefer the oldest idle background app, then the oldest busy one. Keep the
-/// launcher resident so eviction cannot remove the owner's way back.
+/// The applications behind the places along the foot of the panel, in the
+/// order they are made ready: Library and Articles are the ones gone to most.
+///
+/// They are small, and a tap on a place is expected to answer the way a tab
+/// does. Started from nothing on a single slow core, Books took more than six
+/// seconds to its first page, which reads as a tap that did not register.
+pub const PLACES: [&str; 3] = ["books", "settings", "audiobook"];
+
+/// How many applications besides the launcher and the places are kept.
+pub const MAX_OTHERS: usize = 3;
+
+/// The launcher, the places, and everything else that may be kept with them.
+pub const MAX_HOSTED: usize = 1 + PLACES.len() + MAX_OTHERS;
+
+/// What has to be free, in kilobytes, before a place is made ready unasked.
+/// Below this the memory is worth more to whatever the owner is using.
+pub const FREE_FOR_PLACES: u64 = 120 * 1024;
+
+/// Below this much free, in kilobytes, a place nobody is looking at goes too.
+pub const SHORT_OF_MEMORY: u64 = 48 * 1024;
+
+/// How long the panel is left alone before a place is made ready, so the work
+/// is done while the owner reads what is on it and not under their next tap.
+pub const QUIET_BEFORE_PLACES: Duration = Duration::from_millis(1_500);
+
 #[must_use]
-pub fn eviction<T: Copy + Ord>(
-    seen: &[(u64, T, bool)],
-    front: u64,
-    home: Option<u64>,
-) -> Option<usize> {
+pub fn is_place(name: &str) -> bool {
+    PLACES.contains(&name)
+}
+
+/// The name of a page without what marks it as one on the way to an
+/// application.
+fn bare(page: &str) -> &str {
+    page.strip_prefix(kobo_protocol::PLACE).unwrap_or(page)
+}
+
+/// The bar's name for the place an application's page is, or `None` when it
+/// is not one of the places along the foot.
+#[must_use]
+pub fn place_action(app: &str, page: Option<&str>) -> Option<&'static str> {
+    Some(match app {
+        "launcher" => "place-home",
+        "books" if page.is_some_and(|page| page.ends_with("shelf-articles")) => "place-articles",
+        // Audiobooks are a part of Library, in an application of their own.
+        "books" | "audiobook" => "place-library",
+        // The browser is opened by links and from the Store as well, and only
+        // from the bar is it one of the places.
+        "browser" if page.map(bare) == Some("start") => "place-browse",
+        "settings" => "place-settings",
+        _ => return None,
+    })
+}
+
+/// The next place to make ready: one that is neither running nor already
+/// tried. One that would not start is not tried again until it is asked for.
+pub fn next_place<'a>(
+    running: impl Iterator<Item = &'a str>,
+    tried: &[&'static str],
+) -> Option<&'static str> {
+    let running: Vec<&str> = running.collect();
+    PLACES
+        .into_iter()
+        .find(|place| !running.contains(place) && !tried.contains(place))
+}
+
+/// Prefer the oldest idle background app, then the oldest busy one. The ones
+/// in `kept` are never chosen: the launcher, so eviction cannot remove the
+/// owner's way back, and the places while there is memory for them.
+#[must_use]
+pub fn eviction<T: Copy + Ord>(seen: &[(u64, T, bool)], front: u64, kept: &[u64]) -> Option<usize> {
     seen.iter()
         .enumerate()
-        .filter(|(_, (id, _, _))| *id != front && Some(*id) != home)
+        .filter(|(_, (id, _, _))| *id != front && !kept.contains(id))
         .min_by_key(|(_, (_, used, busy))| (*busy, *used))
         .map(|(index, _)| index)
 }
@@ -57,6 +118,32 @@ impl Visit {
     pub fn back(&self, running: impl Fn(u64) -> bool) -> Option<(u64, Self)> {
         let at = self.0.iter().rposition(|app| running(*app))?;
         Some((self.0[at], Self(self.0[..at].to_vec())))
+    }
+}
+
+/// Whether Back from `opened` leads to the application that opened it.
+///
+/// Somebody who opens a game from its page in the Store expects to come back
+/// to that page. The places along the foot are the exception: each is a start
+/// of its own, reached from everywhere, and Back from one is Home.
+#[must_use]
+pub fn comes_back(opened: &str, page: Option<&str>) -> bool {
+    place_action(opened, page).is_none()
+}
+
+/// The page to open instead when `app` could not be opened at `page`.
+///
+/// Browse has a place on the bar and the audiobooks one in Library, and both
+/// are fetched from the Store. A tap on either before then would do nothing
+/// at all, so Home is opened and offers to get the one, and the Store at the
+/// page of the other. Asked for in any other way they are refused like
+/// anything else.
+#[must_use]
+pub fn instead(app: &str, page: Option<&str>) -> Option<(&'static str, &'static str)> {
+    match app {
+        "browser" if page.map(bare) == Some("start") => Some(("launcher", "place:get-browser")),
+        "audiobook" if page.is_some() => Some(("store", "place:app-audiobook")),
+        _ => None,
     }
 }
 
@@ -224,6 +311,36 @@ mod tests {
     }
 
     #[test]
+    fn an_app_leads_back_to_the_one_that_opened_it_and_a_place_leads_home() {
+        for app in ["flashcards", "gutenbird", "store"] {
+            assert!(comes_back(app, None), "{app}");
+        }
+        for place in PLACES.into_iter().chain(["launcher"]) {
+            assert!(!comes_back(place, None), "{place}");
+        }
+        assert!(comes_back("browser", None), "a link opened in Browse");
+        assert!(
+            !comes_back("browser", Some("place:start")),
+            "its place on the bar"
+        );
+    }
+
+    #[test]
+    fn a_place_on_the_bar_that_was_never_installed_leads_to_where_it_is_got() {
+        assert_eq!(
+            instead("browser", Some("place:start")),
+            Some(("launcher", "place:get-browser"))
+        );
+        assert_eq!(
+            instead("audiobook", Some("place:shelf-audio")),
+            Some(("store", "place:app-audiobook"))
+        );
+        // Any other application that is missing is only missing.
+        assert_eq!(instead("browser", None), None);
+        assert_eq!(instead("sudoku", None), None);
+    }
+
+    #[test]
     fn a_home_screen_that_dies_is_started_again_but_not_for_ever() {
         let mut restarts = HomeRestarts::default();
         assert!(restarts.allow(1_000));
@@ -327,7 +444,19 @@ mod tests {
     #[test]
     fn eviction_keeps_the_launcher_and_foreground_and_prefers_idle_work() {
         let seen = [(1, 0, false), (2, 10, true), (3, 20, false), (4, 30, false)];
-        assert_eq!(eviction(&seen, 4, Some(1)), Some(2));
-        assert_eq!(eviction(&seen[..2], 2, Some(1)), None);
+        assert_eq!(eviction(&seen, 4, &[1]), Some(2));
+        assert_eq!(eviction(&seen[..2], 2, &[1]), None);
+        assert_eq!(eviction(&seen, 4, &[1, 3]), Some(1));
+    }
+
+    #[test]
+    fn each_place_is_made_ready_once_and_one_that_failed_is_left_alone() {
+        assert_eq!(next_place(["launcher"].into_iter(), &[]), Some("books"));
+        assert_eq!(
+            next_place(["launcher", "books"].into_iter(), &["settings"]),
+            Some("audiobook")
+        );
+        assert_eq!(next_place(PLACES.into_iter(), &[]), None);
+        assert_eq!(next_place(std::iter::empty(), &PLACES), None);
     }
 }

@@ -4,15 +4,16 @@
 //! What goes on a page and where it goes are worked out by the same sums, so
 //! a page is never given more than it has room for.
 
-use kobo_sdk::{Part, Room};
+use kobo_sdk::{Drawing, Part, Room};
 use std::ops::RangeInclusive;
 
 /// The margin of the page.
 pub const EDGE: i32 = 48;
 /// Where the page begins under its title.
-pub const TOP: i32 = 116;
+pub const TOP: i32 = Drawing::UNDER_TITLE + 32;
 /// A row is between these, by how many there are to share the page.
-const ROW: RangeInclusive<i32> = 132..=150;
+const ROW: RangeInclusive<i32> = LEAST..=150;
+pub const LEAST: i32 = 132;
 /// From the book in hand to what is under it.
 const UNDER_LEAD: i32 = 32;
 /// The line that says what the rows under it are.
@@ -33,6 +34,9 @@ pub struct Stock {
     /// Whether somebody has put a book of their own here. Until then the
     /// first page says how, and after that the last one does.
     pub own: bool,
+    /// Whether it goes over more than one page, which leaves less of each for
+    /// the way to the others.
+    pub turns: bool,
 }
 
 /// Where everything on one page is.
@@ -91,6 +95,9 @@ impl Stock {
     fn taken(self, room: Room, page: &[usize], first: bool, guided: bool) -> i32 {
         let (_, offered) = self.split(page, first);
         let mut taken = TOP + FOOT;
+        if self.turns {
+            taken += Drawing::TURN;
+        }
         if first {
             taken += self.lead(room) + UNDER_LEAD;
         }
@@ -110,6 +117,22 @@ impl Stock {
 
     /// `order` a page at a time.
     pub fn pages(self, room: Room, order: &[usize]) -> Vec<Vec<usize>> {
+        let pages = self.over(1).split_up(room, order);
+        if pages.len() < 2 {
+            return pages;
+        }
+        self.over(pages.len()).split_up(room, order)
+    }
+
+    /// The same books, known to go over so many pages.
+    pub fn over(self, pages: usize) -> Self {
+        Self {
+            turns: pages > 1,
+            ..self
+        }
+    }
+
+    fn split_up(self, room: Room, order: &[usize]) -> Vec<Vec<usize>> {
         let mut pages: Vec<Vec<usize>> = Vec::new();
         let mut rest = order;
         while !rest.is_empty() {

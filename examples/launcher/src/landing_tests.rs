@@ -1,14 +1,15 @@
 //! The home page: what goes on which page, what is offered, and the menu that
 //! holding an app brings up.
 use super::landing::{
-    abreast, every_app, grid, groups_to_get, missing, to_show, First, Foot, Group, Item, Page, Tile,
+    self, abreast, every_app, grid, groups_to_get, missing, to_show, First, Foot, Group, Item,
+    Page, Tile,
 };
 use super::welcome_tests::{info, panel, Reader};
 use super::whats_new::SEEN;
-use super::{counted, counts_record, held, launcher, Drawn, Launcher, OPENED, RECENT};
+use super::{counted, counts_record, held, launcher, met, Drawn, Launcher, Newer, OPENED, RECENT};
 use kobo_sdk::{
-    action_id, AppRunner, Command, Context, DeviceRequest, Glyph, KoboApp, PictureHandle,
-    TextScale, TilePicture,
+    action_id, AppRunner, Command, Context, DeviceRequest, DeviceResult, Glyph, KoboApp,
+    PictureHandle, TextScale, TilePicture,
 };
 
 fn tile(name: &str) -> Tile {
@@ -160,9 +161,11 @@ fn an_app_of_the_stores_is_shown_now_and_then_until_it_is_put_away() {
         AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
             .context();
     let offered = info("crossword", "Crossword", false);
+    // While a book is open that is the only place it has.
     let mut home = Launcher {
         catalog: vec![offered.clone(), info("rss", "Feeds", true)],
         installed: vec![info("rss", "Feeds", true)],
+        left: crate::left::Left::with_book(Some(300)),
         ..Launcher::default()
     };
     let shown = |home: &Launcher, context: &Context| -> Vec<bool> {
@@ -172,6 +175,7 @@ fn an_app_of_the_stores_is_shown_now_and_then_until_it_is_put_away() {
                     catalog: home.catalog.clone(),
                     installed: home.installed.clone(),
                     banner_closed: home.banner_closed,
+                    left: crate::left::Left::with_book(Some(300)),
                     returns,
                     ..Launcher::default()
                 };
@@ -199,6 +203,127 @@ fn an_app_of_the_stores_is_shown_now_and_then_until_it_is_put_away() {
         ..Launcher::default()
     };
     assert_eq!(shown(&home, &context), [false; 6]);
+}
+
+/// What leads on Home at each of six visits running, by the name it has.
+fn leads(home: &mut Launcher, context: &mut Context) -> Vec<String> {
+    (0..6)
+        .map(|_| {
+            let first = match home.landing_pages(context).1.swap_remove(0) {
+                Page::Home { first, .. } => first,
+                Page::Apps { .. } => unreachable!("Home is first"),
+            };
+            home.on_foreground(context);
+            match first {
+                First::Book(book) => book.title,
+                First::App(app) => app.label,
+                First::News(news) => format!("{}: {}", news.kind, news.title),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn with_no_book_open_the_large_place_takes_turns_and_an_open_book_keeps_it() {
+    let mut context =
+        AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
+            .context();
+    let old = info("crossword", "Crossword", false);
+    let mut home = Launcher {
+        catalog: vec![old, info("lichess", "Lichess", false)],
+        installed: vec![info("rss", "Feeds", true)],
+        met: Some(met(b"3 crossword\n")),
+        left: crate::left::Left::with_book(None),
+        ..Launcher::default()
+    };
+    let shown = leads(&mut home, &mut context);
+    assert_eq!(shown[0], "Emma");
+    assert_eq!(shown[3], "Emma");
+    // Not met before, so it is the one, until it has been shown as often as
+    // anything new is.
+    let new = "New in the Store: Lichess";
+    assert_eq!([&*shown[1], &*shown[2], &*shown[4]], [new; 3]);
+    assert!(shown[5].starts_with("In the Store: "), "{shown:?}");
+
+    home.left = crate::left::Left::with_book(Some(300));
+    assert_eq!(leads(&mut home, &mut context), ["Emma"; 6]);
+    // Nothing is left to show once all of it is here.
+    home.left = crate::left::Left::with_book(None);
+    home.catalog.clear();
+    assert_eq!(leads(&mut home, &mut context), ["Emma"; 6]);
+}
+
+#[test]
+fn a_newer_cobalt_leads_until_it_is_seen_to_and_stands_at_the_foot_under_a_book() {
+    let mut context =
+        AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
+            .context();
+    let mut home = Launcher {
+        installed: vec![info("rss", "Feeds", true)],
+        newer: Some(Newer::Ready("9.9.9".into())),
+        left: crate::left::Left::with_book(None),
+        ..Launcher::default()
+    };
+    let shown = leads(&mut home, &mut context);
+    assert!(shown
+        .iter()
+        .all(|lead| lead == "Update installed: Cobalt 9.9.9"));
+    home.left = crate::left::Left::with_book(Some(300));
+    let page = home.landing_pages(&context).1.swap_remove(0);
+    let Page::Home { first, foot, .. } = page else {
+        unreachable!("Home is first")
+    };
+    assert!(matches!(first, First::Book(_)));
+    assert!(matches!(foot, Foot::Update(news) if news.button == "Close Cobalt"));
+}
+
+#[test]
+fn the_button_for_a_newer_cobalt_closes_it_or_goes_where_it_is_installed_from() {
+    let tapped = |newer: Newer, part: &str| {
+        let mut context =
+            AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
+                .context();
+        let mut home = Launcher {
+            installed: vec![info("rss", "Feeds", true)],
+            newer: Some(newer),
+            ..Launcher::default()
+        };
+        let (size, mut pages) = home.landing_pages(&context);
+        home.drawn = Some(Drawn {
+            page: pages.swap_remove(0),
+            size,
+            picture: TilePicture::new(PictureHandle(1), 1, 1),
+            links: Vec::new(),
+        });
+        home.on_action(&mut context, action_id(part));
+        context.take_commands()
+    };
+    let version = "9.9.9".to_owned();
+    assert!(tapped(Newer::Ready(version.clone()), landing::RESTART)
+        .iter()
+        .any(|command| matches!(command, Command::Exit)));
+    assert!(tapped(Newer::Published(version), landing::UPDATE)
+        .iter()
+        .any(|command| matches!(command, Command::Launch(app) if app == "settings#update")));
+}
+
+#[test]
+fn a_first_look_at_the_store_finds_nothing_new_in_it() {
+    let mut context =
+        AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
+            .context();
+    let mut home = Launcher {
+        installed: vec![info("rss", "Feeds", true)],
+        met: Some(met(b"")),
+        returns: 1,
+        ..Launcher::default()
+    };
+    let entries = vec![info("crossword", "Crossword", false)];
+    home.know_catalog(&mut context, &DeviceResult::Apps { entries });
+    assert_eq!(home.news().expect("an app").kind, "In the Store");
+    // One that comes later is.
+    home.catalog.push(info("lichess", "Lichess", false));
+    assert_eq!(home.news().expect("an app").kind, "New in the Store");
 }
 
 #[test]
@@ -291,6 +416,20 @@ fn an_app_held_is_removed_only_once_that_has_been_agreed_to() {
 }
 
 #[test]
+fn the_cross_on_an_apps_menu_and_on_the_question_after_it_puts_them_away() {
+    for open in [&[][..], &["held-remove"][..]] {
+        let mut reader = settled(&[(RECENT, "rss")]);
+        reader.tap(&held::holding("sudoku"));
+        for tap in open {
+            reader.tap(tap);
+        }
+        assert!(reader.words().contains("Remove"));
+        reader.press(kobo_sdk::ActionId::BACK);
+        assert!(!reader.words().contains("Remove"), "{}", reader.words());
+    }
+}
+
+#[test]
 fn what_comes_with_cobalt_can_be_opened_from_the_menu_and_not_removed() {
     let mut reader = settled(&[(RECENT, "rss")]);
     reader.tap(&held::holding("store"));
@@ -320,10 +459,11 @@ fn home_of(home: &mut Launcher) -> (First, Vec<String>) {
 }
 
 #[test]
-fn the_app_that_leads_is_not_shown_twice_and_the_store_and_browse_keep_their_places() {
+fn the_app_that_leads_is_not_shown_twice_and_what_the_bar_opens_has_no_tile() {
     let mut home = Launcher {
         installed: vec![
             info("browser", "Browse", true),
+            info("audiobook", "Audiobooks", true),
             info("rss", "Feeds", true),
             info("sudoku", "Sudoku", true),
         ],
@@ -332,7 +472,10 @@ fn the_app_that_leads_is_not_shown_twice_and_the_store_and_browse_keep_their_pla
     };
     let (first, apps) = home_of(&mut home);
     assert!(matches!(first, First::App(lead) if lead.name == "rss"));
-    assert_eq!(apps[..3], ["store", "browser", "sudoku"]);
+    assert_eq!(apps[..2], ["store", "sudoku"]);
+    for id in ["browser", "audiobook"] {
+        assert!(!apps.iter().any(|app| *app == id), "{id} has a tab");
+    }
 }
 
 #[test]
@@ -353,4 +496,23 @@ fn a_terminal_that_is_used_stands_among_the_other_apps() {
         ..Launcher::default()
     };
     assert!(home_of(&mut home).1.contains(&"terminal".to_owned()));
+}
+
+#[test]
+fn the_arrow_over_every_app_leads_home_from_any_of_their_pages_and_back_only_one_page() {
+    let mut context =
+        AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
+            .context();
+    let mut home = Launcher {
+        // Enough of them for more pages than that.
+        installed: (0..70)
+            .map(|nth| info(&format!("app-{nth}"), &format!("App {nth}"), true))
+            .collect(),
+        page: 3,
+        ..Launcher::default()
+    };
+    home.on_action(&mut context, action_id("previous"));
+    assert_eq!(home.page, 2);
+    home.on_action(&mut context, action_id(landing::LEAVE));
+    assert_eq!(home.page, 0);
 }

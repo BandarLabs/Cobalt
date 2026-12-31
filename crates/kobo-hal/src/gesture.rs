@@ -35,6 +35,13 @@ impl HoldTracker {
         }
         false
     }
+
+    /// When the finger now on the panel will have been held long enough, on
+    /// the caller's clock. `None` with no finger down or one that has moved.
+    #[must_use]
+    pub fn ripens_at(&self) -> Option<u64> {
+        self.landed.map(|(at, _, _)| at.saturating_add(HOLD_MILLIS))
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -48,10 +55,13 @@ mod tests {
         tracker.observe(down, 0);
         assert!(!tracker.observe(up, 499));
         tracker.observe(down, 1000);
+        assert_eq!(tracker.ripens_at(), Some(1500));
         assert!(tracker.observe(up, 1500));
+        assert_eq!(tracker.ripens_at(), None);
         assert!(!tracker.observe(up, 2000));
         tracker.observe(down, 2000);
         tracker.observe(TouchEvent::Move { x: 141, y: 100 }, 2100);
+        assert_eq!(tracker.ripens_at(), None);
         tracker.observe(TouchEvent::Move { x: 100, y: 100 }, 2300);
         assert!(!tracker.observe(up, 2600));
         tracker.observe(down, 3000);

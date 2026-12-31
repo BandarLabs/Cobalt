@@ -11,11 +11,12 @@
 //! went wrong: those screens carry the words and the way to put it right.
 
 use crate::{
-    action_id, articles, articles_word, books_word, clock_now, drawable, printed, ActionId, Books,
-    Context, Document, Filter, Glyph, Screen, ScreenBuilder, Shelf, Thumb, View, CLEAR_SEARCH,
-    FILTER, NEXT, PREVIOUS, SEARCH, SORT, SYNC,
+    action_id, articles, articles_word, books_word, clock_now, drawable, ActionId, Books, Context,
+    Document, Filter, Glyph, Screen, ScreenBuilder, Shelf, Thumb, View, CLEAR_SEARCH, FILTER, NEXT,
+    PREVIOUS, SEARCH, SORT, SYNC,
 };
 use kobo_sdk::on_home::{self, OnHome};
+use kobo_sdk::places::LibraryTabs;
 use kobo_sdk::{
     Accent, Art, Drawing, Inks, Jacket, KoboApp, Letters, Part, PictureHandle, PictureLink, Place,
     Room, StoreResult, TilePicture,
@@ -27,7 +28,7 @@ const HANDLE: PictureHandle = PictureHandle(91);
 const EDGE: i32 = 48;
 /// How deep the name of the page and the line of its shelves are together,
 /// and what the line that arranges a shelf adds.
-const HEADER: i32 = 192;
+const HEADER: i32 = Drawing::UNDER_TITLE + 24;
 const ARRANGED: i32 = 72;
 /// The least a cover takes across a page, and down it with its line.
 const CELL: (i32, i32) = (320, 500);
@@ -51,12 +52,20 @@ fn shelf_room(context: &Context) -> Room {
         .less(u32::try_from(strip).unwrap_or(0))
 }
 
-/// How many books go across a shelf and down it.
-fn shelved(room: Room) -> (i32, i32) {
+/// How many books go across a shelf and down it, in `down` units of a page.
+fn shelved(across: i32, down: i32) -> (i32, i32) {
     (
-        Room::fit(room.across - 2 * EDGE + BETWEEN, CELL.0, 3),
-        Room::fit(room.down() - HEADER - ARRANGED, CELL.1, 2),
+        Room::fit(across - 2 * EDGE + BETWEEN, CELL.0, 3),
+        Room::fit(down - HEADER - ARRANGED, CELL.1, 2),
     )
+}
+
+/// How many of a list's rows go on a page, in `down` units of it.
+fn listed(setting: Setting, down: i32) -> i32 {
+    match setting {
+        Setting::Articles => Room::fit(down - HEADER, STORY, 6),
+        Setting::Books | Setting::Covers => Room::fit(down - HEADER, ROW, 5),
+    }
 }
 
 const WHITE: [u8; 3] = [255; 3];
@@ -138,6 +147,20 @@ struct Sheet {
     /// The bar's place this is a page of, or none when Back leads out of it.
     place: Place,
     books: Vec<Entry>,
+    /// Which page of the shelf this is, and how many there are.
+    turned: (usize, usize),
+}
+
+impl Sheet {
+    /// How far down the page there is for books: all of it, or down to the
+    /// way to the other pages.
+    fn down(&self, page: &Drawing) -> i32 {
+        if self.turned.1 > 1 {
+            page.height() - Drawing::TURN
+        } else {
+            page.height()
+        }
+    }
 }
 
 impl Books {
@@ -160,15 +183,24 @@ impl Books {
     /// The shelf's books, a drawn page at a time.
     pub(crate) fn drawn_pages(context: &Context, pile: Shelf, count: usize) -> Vec<Vec<usize>> {
         let room = shelf_room(context);
-        let (columns, rows) = shelved(room);
-        let most = match pile {
-            Shelf::Recent => whole(Room::fit(room.down() - HEADER, ROW, 5)),
-            Shelf::Articles | Shelf::Archive => whole(Room::fit(room.down() - HEADER, STORY, 6)),
-            Shelf::Library | Shelf::KoboReader => whole(columns * rows),
+        let most = |down| {
+            whole(match pile {
+                Shelf::Recent => listed(Setting::Books, down),
+                Shelf::Articles | Shelf::Archive => listed(Setting::Articles, down),
+                Shelf::Library | Shelf::KoboReader => {
+                    let (columns, rows) = shelved(room.across, down);
+                    columns * rows
+                }
+            })
         };
+        // The way to the other pages takes room only where there are some.
+        let mut each = most(room.down());
+        if count > each {
+            each = most(room.down() - Drawing::TURN);
+        }
         (0..count)
             .collect::<Vec<_>>()
-            .chunks(most)
+            .chunks(each)
             .map(<[usize]>::to_vec)
             .collect()
     }
@@ -225,7 +257,13 @@ impl Books {
     fn leading(&self) -> Option<usize> {
         self.recent
             .iter()
-            .filter(|recent| recent.opened() && !articles::is_article(&recent.id))
+            .filter(|recent| {
+                // A note opened here belongs to the application it was
+                // written in, and is not a book to go back to.
+                recent.opened()
+                    && !articles::is_article(&recent.id)
+                    && !recent.id.contains("/vault/")
+            })
             .find_map(|recent| {
                 self.documents.iter().position(|document| {
                     document.id == recent.id && document.opens_here(self.largest())
@@ -244,17 +282,13 @@ impl Books {
     }
 
     /// The shelves of books there are, as the line under the title has them.
-    fn tabs(&self) -> Vec<Tab> {
-        let mut tabs = vec![(Shelf::Library.name(), "Books")];
-        for shelf in [Shelf::Recent, Shelf::KoboReader] {
-            if !self.members(shelf).is_empty() {
-                tabs.push((shelf.name(), shelf.title()));
-            }
+    pub(crate) fn tabs(&self, context: &Context) -> LibraryTabs {
+        LibraryTabs {
+            recent: !self.members(Shelf::Recent).is_empty(),
+            kobo_reader: !self.members(Shelf::KoboReader).is_empty(),
+            printed: self.printed.count() > 0,
+            audiobooks: context.plays_audio(),
         }
-        if self.printed.count() > 0 {
-            tabs.push((printed::PILE, printed::TITLE));
-        }
-        tabs
     }
 
     /// One page of the Library, Kobo reader or Recent.
@@ -264,9 +298,10 @@ impl Books {
         pile: Shelf,
         page: &[usize],
         count: usize,
+        turned: (usize, usize),
     ) -> Option<Screen> {
         let sought = !self.library.query.is_empty();
-        let tabs = self.tabs();
+        let tabs = self.tabs(context).all();
         let sheet = Sheet {
             title: if sought {
                 format!("\u{201c}{}\u{201d}", self.library.query)
@@ -301,6 +336,7 @@ impl Books {
             sought,
             place: Place::Library,
             books: page.iter().map(|&index| self.entry(index)).collect(),
+            turned,
         };
         self.drawn(context, pile, &sheet)
     }
@@ -311,6 +347,7 @@ impl Books {
         context: &mut Context,
         pile: Shelf,
         page: &[usize],
+        turned: (usize, usize),
     ) -> Option<Screen> {
         let now = clock_now();
         let books = page
@@ -353,6 +390,7 @@ impl Books {
             sought: false,
             place: Place::Articles,
             books,
+            turned,
         };
         self.drawn(context, pile, &sheet)
     }
@@ -410,7 +448,7 @@ impl Books {
         let picture = self.set_down(context, &key)?;
         let screen = screen
             .full_bleed_picture(picture, 500)
-            .picture_links(self.links(size));
+            .picture_links(self.links(size, sheet.turned));
         let screen = self.shelf_menu(screen.page_turns(PREVIOUS, NEXT), pile);
         Some(self.under_held(screen).build())
     }
@@ -438,7 +476,7 @@ impl Books {
         }
     }
 
-    fn links(&self, size: Room) -> Vec<PictureLink> {
+    fn links(&self, size: Room, turned: (usize, usize)) -> Vec<PictureLink> {
         let Some(drawn) = &self.pages.drawn else {
             return Vec::new();
         };
@@ -457,6 +495,8 @@ impl Books {
             Some(Drawing::link(size, *part, action))
         });
         links.extend(places);
+        let ways = (action_id(PREVIOUS), action_id(NEXT));
+        links.extend(Drawing::listed_links(size, turned, ways));
         links.push(PictureLink {
             action: ActionId::PICTURE_HOLD,
             x: 0,
@@ -472,7 +512,10 @@ impl Books {
         let (x, y) = action.picture_hold()?;
         let shown = match self.view {
             View::Home => true,
-            View::Shelf(pile) => self.draws_shelf(context, pile),
+            // A page of the magazine is looked up by its own places. What was
+            // drawn here is then the shelf before it, and a finger held
+            // between two articles would bring up a book off that.
+            View::Shelf(pile) => !self.shows_magazine(pile) && self.draws_shelf(context, pile),
             _ => false,
         };
         if !shown {
@@ -496,21 +539,23 @@ impl Books {
 
     fn draw(&self, page: &mut Drawing, sheet: &Sheet, colour: bool) -> Vec<(Part, Target)> {
         let mut places = draw_header(page, sheet);
+        let down = sheet.down(page);
+        page.listed(HEADER, sheet.turned.0, sheet.turned.1);
         match sheet.setting {
             Setting::Books => {
-                self.draw_rows(page, &sheet.books, colour, &mut places);
+                self.draw_rows(page, down, &sheet.books, colour, &mut places);
                 return places;
             }
             Setting::Articles => {
-                draw_stories(page, &sheet.books, &mut places);
+                draw_stories(page, down, &sheet.books, &mut places);
                 return places;
             }
             Setting::Covers => {}
         }
-        let (columns, rows) = shelved(page.room());
+        let (columns, rows) = shelved(page.across(), down);
         let top = HEADER + ARRANGED;
         let each = (page.across() - 2 * EDGE + BETWEEN) / columns;
-        let deep = (page.height() - top) / rows;
+        let deep = (down - top) / rows;
         // The shape of a book, as large as its place allows.
         let tall = (deep - UNDER - 34).min((each - BETWEEN) * 3 / 2);
         let wide = tall * 2 / 3;
@@ -543,12 +588,12 @@ impl Books {
     fn draw_rows(
         &self,
         page: &mut Drawing,
+        down: i32,
         books: &[Entry],
         colour: bool,
         places: &mut Vec<(Part, Target)>,
     ) {
-        let rows = Room::fit(page.height() - HEADER, ROW, 5);
-        let deep = (page.height() - HEADER) / rows;
+        let deep = (down - HEADER) / listed(Setting::Books, down);
         let (across, right) = (page.across(), page.across() - EDGE);
         for (nth, entry) in (0..).zip(books) {
             let top = HEADER + nth * deep;
@@ -685,7 +730,7 @@ impl Books {
             Place::Articles => {
                 self.on_action(context, action_id(Shelf::Articles.name()));
             }
-            Place::Home | Place::Audio | Place::Settings => place.open(context),
+            Place::Home | Place::Browse | Place::Settings => place.open(context),
         }
         true
     }
@@ -704,9 +749,13 @@ impl Books {
 /// The articles as a list: the site small over the headline, and when it was
 /// saved across from it. One that was read is set lighter, which is all that
 /// has to be told of it.
-fn draw_stories(page: &mut Drawing, stories: &[Entry], places: &mut Vec<(Part, Target)>) {
-    let rows = Room::fit(page.height() - HEADER, STORY, 6);
-    let deep = (page.height() - HEADER) / rows;
+fn draw_stories(
+    page: &mut Drawing,
+    down: i32,
+    stories: &[Entry],
+    places: &mut Vec<(Part, Target)>,
+) {
+    let deep = (down - HEADER) / listed(Setting::Articles, down);
     let (across, right) = (page.across(), page.across() - EDGE);
     for (nth, story) in (0..).zip(stories) {
         let top = HEADER + nth * deep;
@@ -776,36 +825,12 @@ fn under(page: &mut Drawing, (x, y): (i32, i32), width: i32, entry: &Entry, colo
 /// The name of the page, the shelves it goes between and what arranges the
 /// one that is up.
 fn draw_header(page: &mut Drawing, sheet: &Sheet) -> Vec<(Part, Target)> {
-    let mut places = Vec::new();
-    let mut right = page.across() - EDGE;
-    let mut mark = |page: &mut Drawing, glyph: Glyph, action: &'static str| {
-        page.glyph((right - 52, 24), glyph, 52, BLACK);
-        places.push((Part::new(right - 74, 0, 96, 100), Target::Action(action)));
-        right -= 100;
-    };
-    for (action, glyph) in &sheet.marks {
-        mark(page, *glyph, action);
-    }
-    let title = page.shortened(&sheet.title, Letters::Title, 56, right - 20 - EDGE);
-    page.words((EDGE, 12), &title, Letters::Title, 56, BLACK);
-
-    let line = HEADER - 24;
-    page.rule((EDGE, line), page.across() - 2 * EDGE);
-    let mut x = EDGE;
-    for (nth, (action, label)) in sheet.tabs.iter().enumerate() {
-        let here = nth == sheet.at;
-        let width = page.width(label, Letters::Plain, 31);
-        let ink = if here { BLACK } else { QUIET };
-        page.words((x, line - 54), label, Letters::Plain, 31, ink);
-        if here {
-            page.fill(Part::new(x, line - 4, width, 6), BLACK);
-        }
-        places.push((
-            Part::new(x - 22, line - 70, width + 44, 82),
-            Target::Action(action),
-        ));
-        x += width + 48;
-    }
+    let line = Drawing::UNDER_TITLE;
+    let mut places: Vec<(Part, Target)> = page
+        .headed(&sheet.title, &sheet.marks, &sheet.tabs, sheet.at)
+        .into_iter()
+        .map(|(part, action)| (part, Target::Action(action)))
+        .collect();
 
     if sheet.tabs.is_empty() {
         page.words((EDGE, line - 54), &sheet.aside, Letters::Plain, 29, QUIET);

@@ -116,11 +116,12 @@ fn the_welcome_names_the_panel_only_to_an_application_that_can_read_it() {
             pixels_per_inch: 300,
             text_scale: TextScale::Default,
             colour_panel,
+            plays_audio: true,
         },
     };
     let current = encode(&welcome(VERSION, true)).expect("encodes");
     let older = encode(&welcome(BEFORE, true)).expect("encodes");
-    assert_eq!(current.len(), older.len() + 1);
+    assert_eq!(current.len(), older.len() + 2);
     assert_eq!(
         decode(&current).expect("decodes").message,
         welcome(VERSION, true).message
@@ -138,6 +139,6 @@ fn the_welcome_names_the_panel_only_to_an_application_that_can_read_it() {
     // The flag is a flag: anything but zero or one is a malformed frame.
     let mut bytes = current;
     let last = bytes.len() - 1;
-    bytes[last] = 7;
+    bytes[last - 1] = 7;
     assert!(decode(&bytes).is_err());
 }

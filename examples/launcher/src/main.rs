@@ -15,6 +15,8 @@
 //! on the screen also makes it the most exercised path in the system, which is
 //! exactly where the reliability is wanted.
 
+use kobo_sdk::on_home::{self, Newer};
+use kobo_sdk::places::{BROWSER, GET_BROWSER};
 use kobo_sdk::{
     action_id, ActionId, AppInfo, Capability, Context, DeviceIdentity, DeviceRequest, DeviceResult,
     Drawing, Glyph, KoboApp, PictureHandle, PictureLink, Place, Room, ScreenBuilder, StoreResult,
@@ -23,6 +25,7 @@ use kobo_sdk::{
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+mod browse;
 mod held;
 mod landing;
 mod left;
@@ -89,6 +92,11 @@ const RECENT_KEPT: usize = 18;
 /// How often each application was opened, one to a line, the count first.
 /// None for one that was chosen at the first start and not opened since.
 const OPENED: &str = "opened";
+/// The apps of the Store that Home has met, one to a line after how often it
+/// was shown while new.
+const MET: &str = "met-apps";
+/// How many times a new app is shown as one.
+const NEW_FOR: u8 = 3;
 
 /// How many openings make an application the one opened most. Once is only
 /// the one opened.
@@ -301,12 +309,21 @@ struct Launcher {
     /// Whether the app it shows was put away, which lasts until Cobalt is
     /// next started.
     banner_closed: bool,
+    /// A newer Cobalt, once the runtime has said there is one.
+    newer: Option<Newer>,
+    /// The Store's apps and how often each was shown while it was new. None
+    /// until it is read, and an app shown [`NEW_FOR`] times is new no more.
+    met: Option<BTreeMap<String, u8>>,
+    /// The app the large place is showing.
+    showing: Option<String>,
     /// The home page as it was last drawn, and what of it can be tapped.
     drawn: Option<Drawn>,
     /// What there is to go back to in Books and Audiobooks.
     left: left::Left,
     /// The app a finger was held on. See [`held`].
     held: held::Held,
+    /// Whether Home is asking if Browse should be fetched. See [`browse`].
+    asks_for_browse: bool,
     #[cfg(test)]
     drawn_in_tests: bool,
     /// The welcome, while it is showing.
@@ -355,7 +372,12 @@ impl Launcher {
                 self.notice_trouble,
             ),
         };
-        self.sheet_up = matches!(self.view, View::Home) && screen.overlay.is_some();
+        // An app's menu is over Home the same way and closes the same way. It
+        // was once taken for the sheet, and its cross did nothing.
+        self.sheet_up = matches!(self.view, View::Home)
+            && screen.overlay.is_some()
+            && !self.held.is_up()
+            && !self.asks_for_browse;
         context.set_screen(screen);
         if self.check_updates && matches!(self.view, View::Home) {
             self.check_updates = false;
@@ -409,8 +431,8 @@ impl Launcher {
     fn tiles(&self) -> Vec<usize> {
         let mut tiles: Vec<usize> = (0..self.entry_count())
             .filter(|&index| ENTRIES.get(index).is_none_or(|entry| !entry.on_tab_bar))
-            // Audio is on the bar, by another name.
-            .filter(|&index| self.entry_name(index) != "audiobook")
+            // Browse is on the bar, and audiobooks are a part of Library.
+            .filter(|&index| !matches!(self.entry_name(index), "audiobook" | BROWSER))
             .collect();
         let place = |index: usize| {
             let name = self.entry_name(index);
@@ -539,7 +561,11 @@ impl Launcher {
     }
 
     fn with_notes(&self, context: &Context, screen: ScreenBuilder) -> kobo_sdk::Screen {
-        let screen = self.under_held(screen);
+        let screen = self.under_browse(self.under_held(screen));
+        if self.asks_for_browse {
+            // One question at a time. The notes are still owed after it.
+            return screen.build();
+        }
         // The sheet goes on last, after everything that takes an identifier,
         // so the screen under it is node for node the screen without it and
         // nothing that addresses the grid by position has to know about it.
@@ -616,13 +642,17 @@ impl Launcher {
         let tiles = self.tiles();
         let app = self.lead(&tiles);
         let installed: Vec<String> = self.installed.iter().map(|app| app.id.clone()).collect();
-        let mut others = self.left.others(context.panel_shows_colour(), |id| {
-            installed.iter().any(|here| here == id)
-        });
+        let mut others =
+            self.left
+                .others(context.panel_shows_colour(), context.plays_audio(), |id| {
+                    installed.iter().any(|here| here == id)
+                });
         // The book being read, or else the app last used. Only somebody who
         // has done neither is shown what there is to begin with.
         let first = if let Some(book) = self.left.going() {
             landing::First::Book(book)
+        } else if let Some(news) = self.news() {
+            landing::First::News(news)
         } else if app.fact.is_empty() || app.name == ENTRIES[STORE].name {
             landing::First::Book(others.remove(0))
         } else {
@@ -633,7 +663,7 @@ impl Launcher {
 
         let led = match &first {
             landing::First::App(app) => Some(app.name.as_str()),
-            landing::First::Book(_) => None,
+            landing::First::Book(_) | landing::First::News(_) => None,
         };
         let mut all: Vec<landing::Tile> = tiles
             .into_iter()
@@ -642,19 +672,13 @@ impl Launcher {
                 let store = entry.name == ENTRIES[STORE].name && self.updates > 0;
                 landing::Tile {
                     badge: store.then(|| self.updates.to_string()),
-                    // Its own mark is the reader, which is also what stands
-                    // for going back to the Kobo's.
-                    glyph: if entry.name == "browser" {
-                        Glyph::Globe
-                    } else {
-                        entry.glyph
-                    },
+                    glyph: entry.glyph,
                     name: entry.name,
                     label: entry.label,
                 }
             })
             .collect();
-        // The Store and the browser keep one place, whatever was opened last,
+        // The Store keeps one place, whatever was opened last,
         // and what nobody but a tinkerer needs comes after the rest.
         let used = |name: &str| self.recent.iter().any(|recent| recent == name);
         let mut home: Vec<landing::Tile> = all
@@ -664,7 +688,6 @@ impl Launcher {
             .collect();
         home.sort_by_key(|tile| match tile.name.as_str() {
             "store" => 0,
-            "browser" => 1,
             "terminal" if !used("terminal") => 3,
             _ => 2,
         });
@@ -673,9 +696,19 @@ impl Launcher {
         let here = |id: &str| self.is_here(id);
         // Somebody with no apps yet has the groups to choose from. After
         // that an app of the store's is shown now and then, not every time.
-        let shows = !self.installed.is_empty() && !self.banner_closed && self.returns % 3 == 2;
+        // Nor where the large place has the Store's apps in it already.
+        let shows = !self.installed.is_empty()
+            && !self.banner_closed
+            && self.returns % 3 == 2
+            && self.left.going().is_some();
+        let update = self
+            .newer
+            .as_ref()
+            .filter(|_| matches!(first, landing::First::Book(_)));
         let foot = if self.books_first {
             landing::Foot::StartHere
+        } else if let Some(newer) = update {
+            landing::Foot::Update(landing::News::cobalt(newer))
         } else if self.fetched == Fetched::Failed && self.catalog.is_empty() {
             landing::Foot::Unreachable
         } else {
@@ -692,19 +725,10 @@ impl Launcher {
         if !groups.is_empty() && home.len() % 2 == 0 && !used("terminal") {
             home.retain(|tile| tile.name != "terminal");
         }
-        let new = match self
-            .notices
-            .as_ref()
-            .map_or(0, kobo_sdk::NoticeList::unread)
-        {
-            0 => None,
-            count if count > 9 => Some("9+".to_owned()),
-            count => Some(count.to_string()),
-        };
         let units = (size.across, size.down());
         let mut pages = vec![landing::Page::Home {
             bell: self.notices.is_some(),
-            new,
+            new: self.unread(),
             first,
             beside: others,
             items: landing::grid(home, groups, units, foot != landing::Foot::Nothing),
@@ -718,10 +742,88 @@ impl Launcher {
                 .enumerate()
                 .map(|(nth, sections)| landing::Page::Apps {
                     sections,
-                    more: nth + 1 < last,
+                    at: nth,
+                    of: last,
                 }),
         );
         (size, pages)
+    }
+
+    /// What there is to get, when it is its turn for the large place: a newer
+    /// Cobalt until it is seen to, and an app from the Store two times out of
+    /// three. New ones go first, and otherwise any may come up.
+    fn news(&mut self) -> Option<landing::News> {
+        self.showing = None;
+        if let Some(newer) = &self.newer {
+            return Some(landing::News::cobalt(newer));
+        }
+        if self.installed.is_empty() || self.returns % 3 == 0 {
+            return None;
+        }
+        let here = |id: &str| self.is_here(id);
+        let new = self.met.as_ref().and_then(|met| {
+            self.catalog.iter().find(|app| {
+                landing::could_show(app, here) && met.get(&app.id).is_none_or(|&n| n < NEW_FOR)
+            })
+        });
+        let app = new.or_else(|| landing::to_show(&self.catalog, here, self.turn))?;
+        let news = landing::News::app(app, new.is_some());
+        self.showing = Some(app.id.clone());
+        Some(news)
+    }
+
+    /// Counts the showing of a new app, and takes a first look at the whole
+    /// Store as nothing new: to somebody who just arrived all of it is.
+    fn meet(&mut self, context: &mut Context) {
+        let Some(met) = &mut self.met else { return };
+        let before = met.clone();
+        if met.is_empty() {
+            met.extend(self.catalog.iter().map(|app| (app.id.clone(), NEW_FOR)));
+        }
+        if let Some(shown) = self.showing.take() {
+            let times = met.entry(shown).or_default();
+            *times = times.saturating_add(1).min(NEW_FOR);
+        }
+        if *met != before {
+            let kept = met.iter().fold(String::new(), |kept, (id, times)| {
+                kept + &format!("{times} {id}\n")
+            });
+            context.store().save(MET, kept);
+        }
+    }
+
+    /// What the bell says beside it, or nothing when all has been read.
+    fn unread(&self) -> Option<String> {
+        match self
+            .notices
+            .as_ref()
+            .map_or(0, kobo_sdk::NoticeList::unread)
+        {
+            0 => None,
+            count if count > 9 => Some("9+".to_owned()),
+            count => Some(count.to_string()),
+        }
+    }
+
+    /// What the large place on Home goes by: whether an update is waiting,
+    /// and which apps it has already told the owner about.
+    fn on_news(&mut self, context: &mut Context, key: &str, result: &StoreResult) {
+        let kept = match result {
+            StoreResult::Loaded { value, .. } => value.as_deref(),
+            _ => None,
+        };
+        if key == MET {
+            self.met = Some(met(kept.unwrap_or_default()));
+            self.meet(context);
+            return;
+        }
+        let newer = kept.and_then(Newer::decode);
+        if newer != self.newer {
+            self.newer = newer;
+            if matches!(self.view, View::Home) && self.welcome.is_none() {
+                self.show(context);
+            }
+        }
     }
 
     fn is_here(&self, id: &str) -> bool {
@@ -796,10 +898,24 @@ impl Launcher {
             };
             let name = app.id.clone();
             self.about(context, &name);
+        } else if action == action_id(landing::RESTART) {
+            context.exit();
+        } else if action == action_id(landing::UPDATE) {
+            self.view = View::Starting(SETTINGS);
+            self.show(context);
+            context.launch_at(ENTRIES[SETTINGS].name, "update");
+        } else if let Some(name) = self
+            .showing
+            .clone()
+            .filter(|name| action == action_id(&landing::about(name)))
+        {
+            self.about(context, &name);
         } else if let Some((app, thing)) = left::tapped(action) {
             context.launch_at(app, &thing);
         } else if action == action_id(left::CLASSICS) {
             self.about(context, "gutenbird");
+        } else if action == action_id(left::AUDIOBOOKS) {
+            context.launch_at("audiobook", "shelf");
         } else if action == action_id(left::SAVING) {
             self.about(context, "browser");
         } else if action == action_id(landing::CLOSE) {
@@ -830,9 +946,17 @@ impl Launcher {
     }
 
     /// Takes in a signed catalog, wherever it came from.
-    fn know_catalog(&mut self, result: &DeviceResult) {
+    fn know_catalog(&mut self, context: &mut Context, result: &DeviceResult) {
         if let DeviceResult::Apps { entries } = result {
-            self.catalog.clone_from(entries);
+            // An app this reader has no use for is not one to put forward.
+            self.catalog = entries
+                .iter()
+                .filter(|app| context.plays_audio() || !kobo_bundles::plays_only_sound(app))
+                .cloned()
+                .collect();
+            if self.met.as_ref().is_some_and(BTreeMap::is_empty) {
+                self.meet(context);
+            }
         }
     }
 
@@ -909,6 +1033,16 @@ fn moment() -> u64 {
 }
 
 /// How often each application was opened, from its record.
+/// The record under [`MET`]. A line that does not read is left out, and its
+/// app is met again.
+fn met(record: &[u8]) -> BTreeMap<String, u8> {
+    String::from_utf8_lossy(record)
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(times, id)| Some((id.to_owned(), times.parse().ok()?)))
+        .collect()
+}
+
 fn counted(record: &str) -> BTreeMap<String, u32> {
     record
         .lines()
@@ -984,6 +1118,8 @@ impl KoboApp for Launcher {
         // for, so that page is drawn once.
         context.store().load(OPENED);
         context.store().load(RECENT);
+        context.store().load(MET);
+        context.store().load(on_home::UPDATE);
         self.left.ask(context);
         self.show(context);
     }
@@ -996,6 +1132,10 @@ impl KoboApp for Launcher {
     /// probably cannot be written either, and a sheet that could not record
     /// being put away would come back at every start.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == on_home::UPDATE || key == MET {
+            self.on_news(context, key, &result);
+            return;
+        }
         if self.left.answered(context, key, &result) {
             if self.left.is_here() && matches!(self.view, View::Home) && self.welcome.is_none() {
                 self.show(context);
@@ -1109,6 +1249,7 @@ impl KoboApp for Launcher {
         // Whoever comes back to Home finds Home, and not the page of every
         // app that they left it from.
         self.page = 0;
+        self.asks_for_browse = false;
         let View::Starting(index) = self.view else {
             if matches!(self.view, View::Home) {
                 self.show(context);
@@ -1144,8 +1285,10 @@ impl KoboApp for Launcher {
     /// is one of the applications the owner can leave for, and it installs.
     fn on_foreground(&mut self, context: &mut Context) {
         self.check_updates = true;
+        self.meet(context);
         self.turn = moment();
         self.returns += 1;
+        context.store().load(on_home::UPDATE);
         if !matches!(self.view, View::Home | View::Notices { .. } | View::Welcome) {
             self.view = View::Home;
         }
@@ -1158,13 +1301,19 @@ impl KoboApp for Launcher {
         self.show(context);
     }
 
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if place == GET_BROWSER {
+            self.ask_for_browse(context);
+        }
+    }
+
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
         if let Some(welcome) = &mut self.welcome {
             let outcome = welcome.act(context, action);
             self.welcomed(context, outcome);
             return;
         }
-        if self.sheet_action(context, action) {
+        if self.browse_action(context, action) || self.sheet_action(context, action) {
             return;
         }
         if self.notice_action(context, action)
@@ -1183,6 +1332,8 @@ impl KoboApp for Launcher {
                 }
                 self.view = View::Home;
                 self.show(context);
+            } else if place == Place::Browse {
+                self.go_browse(context);
             } else {
                 place.open(context);
             }
@@ -1192,6 +1343,11 @@ impl KoboApp for Launcher {
         {
             self.books_first = false;
             context.store().save(START_PAGE, "apps");
+            self.show(context);
+            return;
+        }
+        if action == action_id(landing::LEAVE) {
+            self.page = 0;
             self.show(context);
             return;
         }
@@ -1255,7 +1411,7 @@ impl KoboApp for Launcher {
         result: DeviceResult,
     ) {
         if request == DeviceRequest::ReadAppCatalog {
-            self.know_catalog(&result);
+            self.know_catalog(context, &result);
             if self.catalog.is_empty() && self.fetched == Fetched::No && self.draws_home(context) {
                 self.fetched = Fetched::Asked;
                 context.applications().refresh_catalog();
@@ -1279,7 +1435,7 @@ impl KoboApp for Launcher {
             return;
         }
         if request == DeviceRequest::RefreshAppCatalog {
-            self.know_catalog(&result);
+            self.know_catalog(context, &result);
             self.fetched = if self.catalog.is_empty() {
                 Fetched::Failed
             } else {
@@ -2247,7 +2403,6 @@ mod tests {
         for (place, opens) in [
             (Place::Library, "books#shelf-library"),
             (Place::Articles, "books#shelf-articles"),
-            (Place::Audio, "audiobook"),
             (Place::Settings, "settings"),
         ] {
             let mut runner = AppRunner::new(Launcher::default());

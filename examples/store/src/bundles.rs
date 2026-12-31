@@ -163,11 +163,7 @@ impl Store {
             .picks
             .iter()
             .filter_map(|pick| self.app(pick))
-            .filter(|entry| {
-                !entry.is_installed()
-                    && !is_system_app(&entry.id)
-                    && entry.is_compatible_with(env!("CARGO_PKG_VERSION"))
-            })
+            .filter(|entry| !entry.is_installed() && !is_system_app(&entry.id) && self.runs(entry))
             .collect()
     }
 
@@ -388,7 +384,7 @@ impl Store {
             .skip(rows.0)
             .take(rows.1 - rows.0)
             .map(|(pick, entry)| {
-                let mut shape = RowShape::of(entry, self.updates_quietly(entry), metrics);
+                let mut shape = self.shape(entry, metrics);
                 shape.summary = described(pick, &entry.capabilities);
                 (entry, shape)
             })

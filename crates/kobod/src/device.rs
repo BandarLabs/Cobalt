@@ -312,7 +312,9 @@ fn asked_of_the_runtime(app: &str, request: &kobo_protocol::StoreRequest) -> Opt
     let kobo_protocol::StoreRequest::Load { key: asked } = request else {
         return None;
     };
-    if app == "launcher" && kobo_ui::on_home::answered_by(asked).is_some() {
+    if app == "launcher"
+        && (asked == kobo_ui::on_home::UPDATE || kobo_ui::on_home::answered_by(asked).is_some())
+    {
         return Some(asked.clone());
     }
     [kobo_policy::storage::KEY, kobo_ui::OfferedWallpaper::KEY]
@@ -325,6 +327,9 @@ fn asked_of_the_runtime(app: &str, request: &kobo_protocol::StoreRequest) -> Opt
 #[cfg(unix)]
 fn answer_for_the_runtime(key: &str) -> Option<Vec<u8>> {
     let root = Path::new(COBALT_ROOT);
+    if key == kobo_ui::on_home::UPDATE {
+        return crate::update::newer().map(|newer| newer.encode().into_bytes());
+    }
     if let Some((app, kept)) = kobo_ui::on_home::answered_by(key) {
         // Not of an application that was removed, whose store is still there.
         if app != "books" {
@@ -4554,6 +4559,8 @@ fn host_applications(
         backends.push(Capability::Audio);
         backends.push(Capability::BluetoothAudio);
     }
+    // Some firmware carries the sound half of a radio the reader never had.
+    crate::remember_audio(audio.is_some() && bluetooth.is_some());
     let mut services = DeviceServices::new(
         Declared::all(),
         PowerPolicy::DEFAULT,
@@ -4616,6 +4623,9 @@ fn host_applications(
         // otherwise install a different version than the one the user saw.
         let mut store_channel = crate::autoupdate::preferences(Path::new(COBALT_ROOT)).channel;
         let mut visited: Vec<String> = Vec::new();
+        // Places started before anybody asked for them, and when the last was.
+        let mut places_tried: Vec<&'static str> = Vec::new();
+        let mut place_started = Instant::now();
         let mut ceiling = Instant::now() + limits.ceiling;
         let mut last_activity = Instant::now();
         let mut awake_for_others = crate::tailscale::AwakeForOthers::default();
@@ -4645,6 +4655,11 @@ fn host_applications(
         // the release visible on its own instead of leaving a key held down
         // while an application works or fails.
         let mut release_due: Option<(Instant, kobo_ui::Rect)> = None;
+        // What the finger now down would mark: the part of a drawn page a
+        // tap answers from, once it is known to be a tap, and what a hold
+        // answers from, once it has been held for long enough.
+        let mut tap_mark: Option<(kobo_ui::Rect, kobo_ui::DisplayMetrics)> = None;
+        let mut hold_mark: Option<(kobo_ui::Rect, kobo_ui::DisplayMetrics)> = None;
         // When and where the finger landed, for telling a tap from a hold.
         let gesture_started = Instant::now();
         let mut holds = kobo_hal::gesture::HoldTracker::default();
@@ -4790,6 +4805,25 @@ fn host_applications(
                 }
             }
             panel.catch_up(display, whole_screen, &surface)?;
+            // The moment a hold counts, what it is on changes, so the owner
+            // knows to lift the finger. The menu comes on the lift, and with
+            // nothing to say so people went on holding, or let go early.
+            if holds
+                .ripens_at()
+                .is_some_and(|at| finger_down && since(gesture_started) >= at)
+            {
+                if let Some((rect, metrics)) = hold_mark.take() {
+                    surface.invert_press(rect, &metrics);
+                    panel.paint_feedback(display, whole_screen, &surface, rect)?;
+                    // One already marked under the finger goes back to how it
+                    // was, which is as plain a change as the other.
+                    pressed = if pressed.is_some() {
+                        None
+                    } else {
+                        Some((rect, metrics, FeedbackKind::Control))
+                    };
+                }
+            }
             if release_due.is_some_and(|(deadline, _)| now >= deadline) {
                 let (_, damage) = release_due.take().expect("release deadline existed");
                 panel.paint_feedback(display, whole_screen, &surface, damage)?;
@@ -5334,6 +5368,35 @@ fn host_applications(
                     });
                 }
             }
+            // The places along the foot are started while nobody is touching
+            // the panel, so a tap on one finds its page already drawn. One at
+            // a time, and only over a home screen that is itself drawn: the
+            // first page of the session comes before all of them.
+            if launch_reported
+                && !finger_down
+                && power.state() == kobod::power::State::Awake
+                && now.saturating_duration_since(last_activity)
+                    >= kobod::navigation::QUIET_BEFORE_PLACES
+                && now.saturating_duration_since(place_started)
+                    >= kobod::navigation::QUIET_BEFORE_PLACES
+            {
+                let next = kobod::navigation::next_place(
+                    apps.iter().map(|app| app.name.as_str()),
+                    &places_tried,
+                );
+                if let Some(place) = next.filter(|_| {
+                    kobod::memory::free().is_some_and(|kb| kb >= kobod::navigation::FREE_FOR_PLACES)
+                }) {
+                    places_tried.push(place);
+                    place_started = now;
+                    match resolve(&catalogue, place).and_then(|path| {
+                        start_application(&mut apps, &mut next_id, &path, whole_screen, &sender)
+                    }) {
+                        Ok(_) => timeline(&format!("{place} is ready before it is asked for")),
+                        Err(error) => trace(&format!("{place} was not made ready: {error}")),
+                    }
+                }
+            }
             // An application that was offered Back and drew nothing has had
             // its turn. This is what keeps the guarantee: the way out belongs
             // to the reader whatever the application does or fails to do.
@@ -5436,6 +5499,14 @@ fn host_applications(
                     back_offered
                         .remaining(navigation_millis)
                         .unwrap_or(BEAT_INTERVAL),
+                )
+                .min(
+                    holds
+                        .ripens_at()
+                        .filter(|_| finger_down && hold_mark.is_some())
+                        .map_or(BEAT_INTERVAL, |at| {
+                            Duration::from_millis(at.saturating_sub(since(gesture_started)))
+                        }),
                 )
                 .min(release_due.map_or(BEAT_INTERVAL, |(deadline, _)| {
                     deadline.saturating_duration_since(now)
@@ -6459,6 +6530,28 @@ fn host_applications(
                                         panel.paint(display, whole_screen, &surface)?;
                                         continue;
                                     }
+                                    let marked = |rect| {
+                                        (
+                                            physical_feedback_rect(
+                                                rect,
+                                                orientation,
+                                                landscape_turn,
+                                                &metrics,
+                                            ),
+                                            metrics,
+                                        )
+                                    };
+                                    hold_mark =
+                                        layout.held_control(logical_x, logical_y).map(marked);
+                                    tap_mark = layout
+                                        .drawn_control(logical_x, logical_y)
+                                        .filter(|rect| {
+                                            (at_home
+                                                || kobod::navigation::is_place(&apps[index].name))
+                                                && rect.width * rect.height * TAP_MARK_SHARE
+                                                    <= metrics.width * metrics.height
+                                        })
+                                        .map(marked);
                                     if let Some(rail) = layout.nodes.iter().find(|n| {
                                         matches!(n.kind, kobo_ui::LayoutKind::BrowserScroll { .. })
                                             && n.rect.contains(logical_x, logical_y)
@@ -6637,6 +6730,20 @@ fn host_applications(
                             ),
                         )?
                     };
+                    if matches!(event, TouchEvent::Up { .. }) {
+                        hold_mark = None;
+                        // Marked on the lift and not under the finger: a
+                        // finger that lands on a cover is as often about to
+                        // turn the page.
+                        if let Some((rect, metrics)) = tap_mark.take().filter(|_| {
+                            matches!(disposition, Tap::Acted) && released.is_none() && !held
+                        }) {
+                            surface.invert_press(rect, &metrics);
+                            panel.paint_feedback(display, whole_screen, &surface, rect)?;
+                            surface.invert_press(rect, &metrics);
+                            release_due = Some((Instant::now() + TAP_MARK, rect));
+                        }
+                    }
                     match disposition {
                         Tap::Handled => {}
                         Tap::Acted => {
@@ -6691,6 +6798,11 @@ fn host_applications(
                                 };
                                 match wanted {
                                     Ok(wanted) => {
+                                        // Back from what the card opened
+                                        // leads to what it was over.
+                                        let visit = index_of(&apps, front)
+                                            .map(|slot| apps[slot].visit.onward(front, wanted))
+                                            .unwrap_or_default();
                                         front = switch_to(
                                             &mut apps,
                                             front,
@@ -6702,6 +6814,9 @@ fn host_applications(
                                             &home,
                                             &mut status,
                                         )?;
+                                        if front == wanted && target.is_some() {
+                                            resume_visit(&mut apps, front, visit);
+                                        }
                                         if let Some((_, document)) = target {
                                             open_document(&mut apps, wanted, document)?;
                                         } else {
@@ -6871,6 +6986,8 @@ fn host_applications(
                                 pressed = None;
                                 release_due = None;
                                 wash_due = None;
+                                tap_mark = None;
+                                hold_mark = None;
                                 // Drawn again under a finger drawing out a
                                 // sweep: the wash goes on the new screen if
                                 // its words are still there, and otherwise
@@ -7159,6 +7276,24 @@ fn host_applications(
                                 &visited,
                                 &format!("{asked} asked to return to the reader"),
                             ));
+                        }
+                        // Asked while the install it is about is still owed
+                        // its answer, and of no use behind it.
+                        Message::DeviceRequest(kobo_protocol::DeviceRequest::ReadAppInstall) => {
+                            let (done, total) = if system_request_allowed(
+                                &apps[index].name,
+                                &kobo_protocol::DeviceRequest::ReadAppInstall,
+                            ) {
+                                crate::app_store::arrived()
+                            } else {
+                                (0, 0)
+                            };
+                            let result = kobo_protocol::DeviceResult::AppInstall { done, total };
+                            let _ = reply(
+                                &mut apps[index],
+                                frame.request_id,
+                                Message::DeviceResult(result),
+                            );
                         }
                         Message::DeviceRequest(request) => {
                             let not_declared = !system_request_allowed(&apps[index].name, &request)
@@ -7599,6 +7734,10 @@ fn host_applications(
                                             },
                                         )
                                     }
+                                    kobo_protocol::DeviceRequest::StopAppInstall => {
+                                        crate::app_store::stop_install();
+                                        kobo_protocol::DeviceResult::Done
+                                    }
                                     kobo_protocol::DeviceRequest::ListInstalledApps => {
                                         app_store_result(crate::app_store::installed(Path::new(
                                             COBALT_ROOT,
@@ -7989,6 +8128,10 @@ fn host_applications(
                                 continue;
                             }
                             if !web && !valid_application_name(&target) {
+                                trace(&format!(
+                                    "{} asked to open something that is no app",
+                                    apps[index].name
+                                ));
                                 continue;
                             }
                             if let Some(effect) = power.abort(kobod::power::Refusal::Busy) {
@@ -8065,6 +8208,25 @@ fn host_applications(
                                     front,
                                 ),
                             };
+                            let instead = (!web && opening.is_err())
+                                .then(|| kobod::navigation::instead(&target, place.as_deref()))
+                                .flatten();
+                            let (opening, target, place) = match (instead, opening) {
+                                (Some((app, page)), Err(error)) => {
+                                    println!("{error}, so {app} is opened");
+                                    let opening = open_application(
+                                        &mut apps,
+                                        &mut next_id,
+                                        &catalogue,
+                                        app,
+                                        whole_screen,
+                                        &sender,
+                                        front,
+                                    );
+                                    (opening, app.to_owned(), Some(page.to_owned()))
+                                }
+                                (_, opening) => (opening, target, place),
+                            };
                             match opening {
                                 Ok(opened) => {
                                     if web && !takes_links(&apps, opened) {
@@ -8082,8 +8244,26 @@ fn host_applications(
                                         &home,
                                         &mut status,
                                     )?;
-                                    if web {
+                                    if !web {
+                                        say_where_to(
+                                            &mut apps,
+                                            front,
+                                            kobod::navigation::place_action(
+                                                &target,
+                                                place.as_deref(),
+                                            ),
+                                            display,
+                                            whole_screen,
+                                            &mut surface,
+                                            &mut panel,
+                                        )?;
+                                    }
+                                    if web
+                                        || kobod::navigation::comes_back(&target, place.as_deref())
+                                    {
                                         resume_visit(&mut apps, front, visit.onward(id, front));
+                                    }
+                                    if web {
                                         if let Some(slot) = index_of(&apps, front) {
                                             apps[slot].send(Message::Launch { name: target })?;
                                         }
@@ -10072,6 +10252,67 @@ fn underneath(
     })
 }
 
+/// Moves the mark on the bar at the foot to the place just tapped, on the
+/// screen left on the panel while the application behind it draws its first.
+///
+/// The key lights up under the finger and goes out with it. When the page
+/// took seconds to come after that, nothing on the panel said the tap had
+/// been taken, and it was tapped again.
+fn say_where_to(
+    apps: &mut [Hosted],
+    front: u64,
+    action: Option<&str>,
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+) -> Result<(), String> {
+    let Some(action) = action.map(ActionId::from_name) else {
+        return Ok(());
+    };
+    let Some(app) = index_of(apps, front).map(|index| &mut apps[index]) else {
+        return Ok(());
+    };
+    let Some(under) = app.under.as_mut().filter(|_| app.screen.is_none()) else {
+        return Ok(());
+    };
+    let Some(bar) = under.screen.nav_bar.as_mut() else {
+        return Ok(());
+    };
+    let there = bar.destinations.iter().position(|to| to.action == action);
+    if there.is_none() || there == bar.selected {
+        return Ok(());
+    }
+    bar.selected = there;
+    // Without the pictures of the application it belongs to, the page above
+    // the bar would come out empty, so only the bar's own rows are taken.
+    let metrics = metrics_for(&under.screen);
+    let mut marked = surface.clone();
+    kobo_ui::render_oriented_with_turn(
+        &under.screen,
+        &metrics,
+        &under.chrome,
+        &kobo_ui::PictureCache::default(),
+        &mut marked,
+        None,
+        under.orientation,
+        under.landscape_turn,
+    );
+    let foot = under
+        .screen
+        .layout_shown(&metrics.oriented(under.orientation), &under.chrome)
+        .nodes
+        .iter()
+        .find(|node| matches!(node.kind, LayoutKind::NavBar))
+        .map(|node| node.rect);
+    let Some(foot) = foot else {
+        return Ok(());
+    };
+    let foot = physical_feedback_rect(foot, under.orientation, under.landscape_turn, &metrics);
+    surface.take_part(&marked, foot);
+    panel.paint_feedback(display, whole_screen, surface, foot)
+}
+
 /// Whether `event` is a tap on the way back of the screen left on the panel
 /// by whatever opened an application that has drawn nothing yet.
 fn leaves_underneath(under: Option<&Underneath>, event: TouchEvent) -> bool {
@@ -10404,6 +10645,9 @@ fn lift_press(
 /// The applications that are running, as the switcher lists them.
 fn running(apps: &[Hosted], home: &Path) -> Vec<kobod::switcher::Running<Instant>> {
     apps.iter()
+        // One made ready and never looked at is not something the owner has
+        // open, and there is no picture of it to show.
+        .filter(|app| app.painted > 0)
         .map(|app| kobod::switcher::Running {
             id: app.id,
             title: kobod::switcher::title(&app.name, app.label.as_deref(), app.screen.as_ref()),
@@ -10634,6 +10878,8 @@ fn system_request_allowed(app: &str, request: &kobo_protocol::DeviceRequest) -> 
         | kobo_protocol::DeviceRequest::OpenNotice { .. } => app == "launcher",
         kobo_protocol::DeviceRequest::RemoveDocument { .. } => app == "books",
         kobo_protocol::DeviceRequest::UninstallApp { .. }
+        | kobo_protocol::DeviceRequest::ReadAppInstall
+        | kobo_protocol::DeviceRequest::StopAppInstall
         | kobo_protocol::DeviceRequest::ReadAppLink
         | kobo_protocol::DeviceRequest::BeginAppLink
         | kobo_protocol::DeviceRequest::PollAppLink
@@ -10856,8 +11102,18 @@ fn open_application(
     if let Some(id) = id_of_path(apps, &path) {
         return Ok(id);
     }
-    if apps.len() >= MAX_HOSTED {
-        evict(apps, front);
+    let others = apps
+        .iter()
+        .filter(|app| app.name != "launcher" && !kobod::navigation::is_place(&app.name))
+        .count();
+    let another = !kobod::navigation::is_place(name);
+    if (another && others >= kobod::navigation::MAX_OTHERS) || apps.len() >= MAX_HOSTED {
+        evict(apps, front, true);
+    }
+    // The places are kept for how quickly they answer, which is worth less
+    // than the application being opened having room to run.
+    if another && kobod::memory::free().is_some_and(|kb| kb < kobod::navigation::SHORT_OF_MEMORY) {
+        evict(apps, front, false);
     }
     start_application(apps, next_id, &path, whole_screen, sender)
 }
@@ -10866,16 +11122,20 @@ fn open_application(
 ///
 /// Never the one on the panel, and never the last one: the alternative to
 /// stopping something is refusing to open anything, which is worse.
-fn evict(apps: &mut Vec<Hosted>, front: u64) {
+///
+/// The places along the foot are spared with `places`, and are candidates
+/// like any other without it.
+fn evict(apps: &mut Vec<Hosted>, front: u64, places: bool) {
     let seen: Vec<(u64, Instant, bool)> = apps
         .iter()
         .map(|app| (app.id, app.used, app.tasks.in_flight() > 0))
         .collect();
-    let home = apps
+    let kept: Vec<u64> = apps
         .iter()
-        .find(|app| app.name == "launcher")
-        .map(|app| app.id);
-    let Some(index) = kobod::navigation::eviction(&seen, front, home) else {
+        .filter(|app| app.name == "launcher" || (places && kobod::navigation::is_place(&app.name)))
+        .map(|app| app.id)
+        .collect();
+    let Some(index) = kobod::navigation::eviction(&seen, front, &kept) else {
         return;
     };
     let gone = apps.remove(index);
@@ -10898,7 +11158,7 @@ fn evict(apps: &mut Vec<Hosted>, front: u64) {
 /// worse still.
 #[cfg(test)]
 fn coldest(seen: &[(u64, Instant, bool)], front: u64) -> Option<usize> {
-    kobod::navigation::eviction(seen, front, None)
+    kobod::navigation::eviction(seen, front, &[])
 }
 
 /// The process an application runs as, before any sandbox is applied.
@@ -11398,6 +11658,12 @@ fn installed_name(path: &Path) -> Result<String, String> {
 /// both the key face and a text field at the opposite end of the screen.
 const CONTROL_RELEASE_GRACE: Duration = Duration::from_millis(12);
 const KEYBOARD_RELEASE_GRACE: Duration = Duration::from_millis(30);
+/// How long a tapped part of a drawn page stays marked when nothing is drawn
+/// in answer. Long enough to be seen on a slow panel.
+const TAP_MARK: Duration = Duration::from_millis(350);
+/// The largest part of the panel a tap marks, as one in so many. An icon
+/// changing is an answer; half a page of cover changing is a flash.
+const TAP_MARK_SHARE: i32 = 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FeedbackKind {
@@ -12027,6 +12293,7 @@ fn greet(
                 // Known from the same verified profile as the metrics, so an
                 // application is told about the panel it is actually on.
                 colour_panel: crate::device_colour_panel(),
+                plays_audio: crate::device_plays_audio(),
             },
         },
     )
@@ -13193,6 +13460,16 @@ fn watch_for_stale_software(sender: &Sender<Event>) {
                 let (plan, unread) =
                     crate::autoupdate::plan(root, chosen, env!("CARGO_PKG_VERSION"));
                 schedule.checked(clock(), unread.is_empty());
+                // Cobalt is not to update itself here. Home says there is
+                // something newer, and the owner decides.
+                if !chosen.cobalt {
+                    if let Some(version) = crate::autoupdate::published_since(
+                        env!("CARGO_PKG_VERSION"),
+                        chosen.channel,
+                    ) {
+                        crate::update::note_newer(kobo_ui::on_home::Newer::Published(version));
+                    }
+                }
                 for why in &unread {
                     say(&format!(
                         "a check for updates failed, to be made again: {why}"

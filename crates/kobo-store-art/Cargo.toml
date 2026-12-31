@@ -1,0 +1,13 @@
+[package]
+name = "kobo-store-art"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-image = { path = "../kobo-image" }
+
+[lints]
+workspace = true

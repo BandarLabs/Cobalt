@@ -6,12 +6,14 @@
 //! 1944 or before, and none of them is a translation, whose translator
 //! would have rights of their own.
 //!
-//! A book is one M4B with its chapters in it, some tens of megabytes. It
-//! arrives in pieces that go straight to the card, so no more of it than one
+//! A book is one M4B with its chapters in it, some tens of megabytes, and so
+//! is one that a search found (see [`super::adding`]), which comes the same
+//! way. It arrives in pieces that go straight to the card, so no more of it than one
 //! piece is ever in memory, and what has arrived is written down, so losing
 //! Wi-Fi or closing the application costs a piece and not the book.
 
-use super::{action_id, Audiobook, Stage};
+use super::held::SHELF_FOLDER;
+use super::{action_id, librivox, write_places, Audiobook, Place, Stage, PLACES_KEY};
 use kobo_sdk::{
     Context, Failure, StoreError, StoreResult, Task, TaskError, TaskId, TaskOutcome,
     MAX_SHELF_CHUNK,
@@ -98,6 +100,117 @@ pub const CLASSICS: [Classic; 8] = [
         "velveteen_rabbit_librivox/velveteen_rabbit_librivox.m4b"),
 ];
 
+/// A book to fetch, whether it is one of the classics or one a search found:
+/// all that is needed to fetch it, to say what it is while it comes, and to
+/// name it once it is here.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Wanted {
+    /// What it is called on the shelf.
+    pub file: String,
+    pub title: String,
+    pub author: String,
+    /// Who reads it, or nothing where that is not known.
+    pub reader: String,
+    /// How long the whole of the book is, or 0 where that is not known.
+    pub minutes: u32,
+    pub bytes: u32,
+    /// Where the Internet Archive has it: its item, and its file in that.
+    pub from: String,
+    /// Which part it is of a book that comes in `of` of them. One that comes
+    /// whole is the first of one.
+    pub part: u16,
+    pub of: u16,
+}
+
+impl Wanted {
+    pub fn classic(nth: usize) -> Self {
+        let classic = &CLASSICS[nth];
+        Self {
+            file: classic.file.to_owned(),
+            title: classic.title.to_owned(),
+            author: classic.author.to_owned(),
+            reader: classic.reader.to_owned(),
+            minutes: classic.minutes,
+            bytes: classic.bytes,
+            from: classic.from.to_owned(),
+            part: 1,
+            of: 1,
+        }
+    }
+
+    /// What it is called in the library, where the parts of a book are apart.
+    pub fn name(&self) -> String {
+        if self.of > 1 {
+            format!("{}, part {} of {}", self.title, self.part, self.of)
+        } else {
+            self.title.clone()
+        }
+    }
+
+    /// The item of the archive it is in.
+    pub fn item(&self) -> &str {
+        self.from.split('/').next().unwrap_or_default()
+    }
+
+    /// What is written down of it, with how much of it is here.
+    fn written(&self, at: u32) -> String {
+        [
+            self.file.clone(),
+            at.to_string(),
+            self.bytes.to_string(),
+            self.from.clone(),
+            self.title.clone(),
+            self.author.clone(),
+            self.reader.clone(),
+            self.minutes.to_string(),
+            self.part.to_string(),
+            self.of.to_string(),
+        ]
+        .map(|field| field.replace(['\t', '\n'], " "))
+        .join("\t")
+    }
+}
+
+/// Which of the classics this file is, if it is one.
+pub fn nth_of(file: &str) -> Option<usize> {
+    CLASSICS.iter().position(|classic| classic.file == file)
+}
+
+/// Which of the classics is this item of the archive, for one that a search
+/// found: it has a page already, and is not to be on the reader twice.
+pub fn in_item(item: &str) -> Option<usize> {
+    CLASSICS
+        .iter()
+        .position(|classic| classic.from.split('/').next() == Some(item))
+}
+
+/// What the runtime's listing calls a file on this application's own shelf.
+pub fn shelf_id(file: &str) -> String {
+    format!("{SHELF_FOLDER}{file}")
+}
+
+/// Whether a file on the shelf is one this fetched. Nothing else that is
+/// kept there is an M4B.
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "a name on a shelf has no capitals"
+)]
+pub fn is_fetched(file: &str) -> bool {
+    file.ends_with(".m4b")
+}
+
+/// Whether two identifiers are of one file that a search found. Its name ends
+/// in what no other recording has, so it is the same book in whatever folder
+/// the runtime lists it, and its cover and author are found again there.
+pub fn same_found(left: &str, right: &str) -> bool {
+    let file = file_of(left);
+    let mark = file
+        .strip_suffix(".m4b")
+        .and_then(|name| name.rsplit_once('-'))
+        .map_or("", |(_, mark)| mark);
+    mark.len() == 8 && mark.bytes().all(|b| b.is_ascii_hexdigit()) && file == file_of(right)
+}
+
 /// Downloads or carries on with the book whose page is open.
 pub const GET: &str = "classic-get";
 /// Gives up a download and what has arrived of it.
@@ -113,7 +226,7 @@ const AWAKE: Duration = Duration::from_secs(120);
 /// A download, going on or stopped part way.
 #[derive(Debug)]
 pub struct Getting {
-    pub nth: usize,
+    pub wanted: Wanted,
     /// How much of the book is on the card.
     pub at: u32,
     /// The piece that arrived and how much of it has been written.
@@ -123,33 +236,53 @@ pub struct Getting {
     last: bool,
     task: Option<TaskId>,
     writing: bool,
+    /// Whether the next piece waits for a place among the few requests an
+    /// application may have out at once.
+    waits: bool,
     /// Why it stopped, when something stopped it.
     pub trouble: Option<Failure>,
 }
 
 impl Getting {
-    const fn stopped_at(nth: usize, at: u32) -> Self {
+    #[cfg(test)]
+    pub fn task(&self) -> Option<TaskId> {
+        self.task
+    }
+
+    const fn stopped_at(wanted: Wanted, at: u32) -> Self {
         Self {
-            nth,
+            wanted,
             at,
             piece: Vec::new(),
             written: 0,
             last: false,
             task: None,
             writing: false,
+            waits: false,
             trouble: None,
         }
     }
 
+    pub fn is_for(&self, file: &str) -> bool {
+        self.wanted.file == file
+    }
+
     pub const fn is_running(&self) -> bool {
-        self.task.is_some() || self.writing
+        self.task.is_some() || self.writing || self.waits
     }
 
     /// Of a thousand.
     pub fn done(&self) -> u16 {
-        let whole = u64::from(CLASSICS[self.nth].bytes.max(1));
+        let whole = u64::from(self.wanted.bytes.max(1));
         u16::try_from(u64::from(self.at) * 1000 / whole).unwrap_or(1000)
     }
+}
+
+/// Whether as much is being asked for as may be at once. A request that is
+/// let go of keeps its place until it has ended, so somebody who looks into
+/// one book after another gets here with nothing gone wrong.
+pub fn no_place(context: &Context) -> bool {
+    context.tasks_in_flight() >= context.tasks_at_once()
 }
 
 pub fn classic_action(nth: usize) -> String {
@@ -187,13 +320,20 @@ pub fn length(classic: &Classic) -> String {
 impl Audiobook {
     /// Whether the reader has this file.
     pub(super) fn has_file(&self, file: &str) -> bool {
+        self.index_of_file(file).is_some()
+    }
+
+    /// Where the book with this file is in the library.
+    pub(super) fn index_of_file(&self, file: &str) -> Option<usize> {
         self.library
-            .as_ref()
-            .is_some_and(|books| books.iter().any(|book| file_of(&book.id) == file))
+            .as_ref()?
+            .iter()
+            .position(|book| file_of(&book.id) == file)
     }
 
     /// Opens the page of a classic.
     pub(super) fn open_classic(&mut self, context: &mut Context, nth: usize) {
+        self.remember_way_back();
         self.stage = Stage::Classic(nth);
         self.show(context);
     }
@@ -203,19 +343,20 @@ impl Audiobook {
     /// is on its way it only goes there: starting this one would let go of
     /// all that had arrived of that, which a small button should not do.
     pub(super) fn on_get(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
-        if !matches!(self.stage, Stage::Library | Stage::Classic(_)) {
+        if !matches!(self.stage, Stage::Library | Stage::Classic(_) | Stage::Add) {
             return false;
         }
         let Some(nth) = (0..CLASSICS.len()).find(|n| action == action_id(&get_action(*n))) else {
             return false;
         };
+        self.remember_way_back();
         self.stage = Stage::Classic(nth);
         if self
             .getting
             .as_ref()
-            .is_none_or(|getting| getting.nth == nth)
+            .is_none_or(|getting| getting.is_for(CLASSICS[nth].file))
         {
-            self.get(context, nth);
+            self.get(context, Wanted::classic(nth));
         }
         self.show(context);
         true
@@ -246,15 +387,10 @@ impl Audiobook {
             self.give_up(context);
             self.show(context);
         } else if action == action_id(GET) {
-            let on_reader = self.library.as_ref().and_then(|books| {
-                books
-                    .iter()
-                    .position(|book| file_of(&book.id) == CLASSICS[nth].file)
-            });
-            if let Some(index) = on_reader {
+            if let Some(index) = self.index_of_file(CLASSICS[nth].file) {
                 self.play(context, index);
             } else {
-                self.get(context, nth);
+                self.get(context, Wanted::classic(nth));
             }
             self.show(context);
         } else {
@@ -263,12 +399,12 @@ impl Audiobook {
         true
     }
 
-    /// Starts on a classic, or carries on with it.
-    pub(super) fn get(&mut self, context: &mut Context, nth: usize) {
+    /// Starts on a book, or carries on with it.
+    pub(super) fn get(&mut self, context: &mut Context, wanted: Wanted) {
         if self
             .getting
             .as_ref()
-            .is_some_and(|getting| getting.nth == nth)
+            .is_some_and(|getting| getting.is_for(&wanted.file))
         {
             if self.getting.as_ref().is_some_and(Getting::is_running) {
                 return;
@@ -276,7 +412,7 @@ impl Audiobook {
         } else {
             // One at a time: two would share the same Wi-Fi and both be slow.
             self.give_up(context);
-            self.getting = Some(Getting::stopped_at(nth, 0));
+            self.getting = Some(Getting::stopped_at(wanted, 0));
         }
         self.ask(context);
     }
@@ -286,22 +422,29 @@ impl Audiobook {
             return;
         };
         getting.trouble = None;
-        let from = CLASSICS[getting.nth].from;
         getting.task = context.spawn_retrying(Task::Fetch {
-            url: format!("https://archive.org/download/{from}"),
+            url: librivox::file_url(&getting.wanted.from),
             offset: getting.at,
             max_bytes: PIECE,
             credential: None,
             headers: Vec::new(),
         });
-        if getting.task.is_none() {
+        getting.waits = getting.task.is_none() && no_place(context);
+        if getting.task.is_none() && !getting.waits {
             getting.trouble = Some(Failure::of(TaskError::Unreachable));
         }
         context.device().keep_awake(AWAKE);
     }
 
+    /// Asks for the piece that waited, now that another request is over.
+    pub(super) fn ask_what_waited(&mut self, context: &mut Context) {
+        if self.getting.as_ref().is_some_and(|getting| getting.waits) {
+            self.ask(context);
+        }
+    }
+
     /// Stops a download and lets go of what has arrived of it.
-    fn give_up(&mut self, context: &mut Context) {
+    pub(super) fn give_up(&mut self, context: &mut Context) {
         let Some(getting) = self.getting.take() else {
             return;
         };
@@ -309,11 +452,15 @@ impl Audiobook {
             context.cancel(task);
         }
         context.store().forget(GETTING_KEY);
+        if nth_of(&getting.wanted.file).is_none() {
+            self.forget_art(context, &shelf_id(&getting.wanted.file));
+        }
         if getting.at > 0 || getting.writing {
             // Beginning again with nothing is how a shelf drops what has
             // arrived of a file it does not list yet.
-            let file = CLASSICS[getting.nth].file;
-            context.shelf().write(file, 0, Vec::new(), false);
+            context
+                .shelf()
+                .write(getting.wanted.file, 0, Vec::new(), false);
         }
     }
 
@@ -334,7 +481,7 @@ impl Audiobook {
         getting.task = None;
         match outcome {
             TaskOutcome::Completed(bytes) => {
-                let whole = CLASSICS[getting.nth].bytes;
+                let whole = getting.wanted.bytes;
                 let size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
                 let until = getting.at.saturating_add(size);
                 getting.last = until == whole;
@@ -364,7 +511,7 @@ impl Audiobook {
         let last = getting.last && to == getting.piece.len();
         getting.written = to;
         getting.writing = true;
-        let file = CLASSICS[getting.nth].file;
+        let file = getting.wanted.file.clone();
         context.shelf().write(file, getting.at, bytes, last);
     }
 
@@ -374,6 +521,11 @@ impl Audiobook {
             StoreResult::Loaded { key, value } if key == GETTING_KEY => {
                 if self.getting.is_none() {
                     self.getting = value.as_deref().and_then(read_getting);
+                    if let Some(getting) = &self.getting {
+                        Self::load_art_of(context, &getting.wanted.file);
+                    }
+                    // One that was searched for has a row of its own.
+                    self.repage(context);
                 }
                 self.show_getting(context);
                 return true;
@@ -382,18 +534,13 @@ impl Audiobook {
         }
         let Some(getting) = self.getting.as_mut() else {
             return matches!(result, StoreResult::ShelfWritten { name, .. }
-                if CLASSICS.iter().any(|classic| *name == classic.file));
+                if is_fetched(name));
         };
-        let classic = &CLASSICS[getting.nth];
         match result {
             // The answer to letting go of another, or of this one before it
             // was asked for again.
-            StoreResult::ShelfWritten { name, .. }
-                if !getting.writing && CLASSICS.iter().any(|c| *name == c.file) =>
-            {
-                true
-            }
-            StoreResult::ShelfWritten { name, size } if *name == classic.file => {
+            StoreResult::ShelfWritten { name, .. } if !getting.writing && is_fetched(name) => true,
+            StoreResult::ShelfWritten { name, size } if *name == getting.wanted.file => {
                 getting.writing = false;
                 getting.at = *size;
                 if getting.written < getting.piece.len() {
@@ -405,7 +552,7 @@ impl Audiobook {
                     self.arrived(context);
                     return true;
                 }
-                let kept = format!("{}\t{}", classic.file, getting.at);
+                let kept = getting.wanted.written(getting.at);
                 context.store().save(GETTING_KEY, kept);
                 self.ask(context);
                 self.show_getting(context);
@@ -433,22 +580,48 @@ impl Audiobook {
         let Some(getting) = self.getting.take() else {
             return;
         };
-        let classic = &CLASSICS[getting.nth];
+        let wanted = getting.wanted;
         context.store().forget(GETTING_KEY);
         context.device().allow_sleep();
-        self.name_file(context, classic.file, classic.title);
+        self.name_file(context, &wanted.file, &wanted.name());
+        if nth_of(&wanted.file).is_none() {
+            self.note_arrival(context, &wanted);
+        }
         context.device().list_audio();
+        // Until that is answered it is neither on its way nor here.
+        self.repage(context);
+    }
+
+    /// Writes down who a book is by and how long it is, which its row says
+    /// before it is ever opened. Of a classic that is known without.
+    fn note_arrival(&mut self, context: &mut Context, wanted: &Wanted) {
+        let id = shelf_id(&wanted.file);
+        if self.place_of(&id).is_some() {
+            return;
+        }
+        let whole = wanted.of <= 1;
+        self.places.push(Place {
+            id,
+            duration_ms: if whole {
+                wanted.minutes.saturating_mul(60_000)
+            } else {
+                0
+            },
+            author: wanted.author.clone(),
+            ..Place::default()
+        });
+        context.store().save(PLACES_KEY, write_places(&self.places));
     }
 
     fn show_getting(&mut self, context: &mut Context) {
-        if matches!(self.stage, Stage::Library | Stage::Classic(_)) {
+        if self.stage.lists_books() {
             self.show(context);
         }
     }
 
     /// How a download goes, in a few words, and how much of it is here.
-    pub(super) fn getting_says(&self, nth: usize) -> Option<(String, u16)> {
-        let getting = self.getting.as_ref().filter(|getting| getting.nth == nth)?;
+    pub(super) fn getting_says(&self, file: &str) -> Option<(String, u16)> {
+        let getting = self.getting.as_ref().filter(|it| it.is_for(file))?;
         // To the nearest twentieth: a page of the panel is not redrawn for
         // every piece of a hundred megabytes.
         let done = getting.done() / 50 * 50;
@@ -461,11 +634,35 @@ impl Audiobook {
     }
 }
 
+/// Reads what was written down of a download. Before a book could be searched
+/// for, that was the file of a classic and how much of it was here.
 fn read_getting(saved: &[u8]) -> Option<Getting> {
-    let (file, at) = std::str::from_utf8(saved).ok()?.split_once('\t')?;
-    let nth = CLASSICS.iter().position(|classic| classic.file == file)?;
-    let at = at.parse().ok().filter(|at| *at < CLASSICS[nth].bytes)?;
-    Some(Getting::stopped_at(nth, at))
+    let saved = std::str::from_utf8(saved).ok()?;
+    let fields: Vec<&str> = saved.split('\t').collect();
+    let at: u32 = fields.get(1)?.parse().ok()?;
+    let wanted = if let Some(nth) = nth_of(fields[0]) {
+        Wanted::classic(nth)
+    } else {
+        let [file, _, bytes, from, title, author, reader, minutes, part, of] = fields[..] else {
+            return None;
+        };
+        Wanted {
+            file: file.to_owned(),
+            title: title.to_owned(),
+            author: author.to_owned(),
+            reader: reader.to_owned(),
+            minutes: minutes.parse().ok()?,
+            bytes: bytes.parse().ok()?,
+            from: from.to_owned(),
+            part: part.parse().ok()?,
+            of: of.parse().ok()?,
+        }
+    };
+    let whole = kobo_sdk::is_valid_key(&wanted.file)
+        && is_fetched(&wanted.file)
+        && librivox::is_item(wanted.item())
+        && at < wanted.bytes;
+    whole.then(|| Getting::stopped_at(wanted, at))
 }
 
 #[cfg(test)]

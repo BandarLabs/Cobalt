@@ -28,6 +28,43 @@ pub fn cover_key(nth: usize) -> String {
     format!("on-home-cover-{nth}")
 }
 
+/// What Home asks for a newer Cobalt by. The runtime answers it, with
+/// [`Newer`] as text, and nothing when there is none.
+pub const UPDATE: &str = "home-update";
+
+/// A newer Cobalt, and how far along it is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Newer {
+    /// Published, and not on this reader. Only said where Cobalt does not
+    /// update itself, because where it does this lasts a few minutes.
+    Published(String),
+    /// On this reader, and running from the next start.
+    Ready(String),
+}
+
+impl Newer {
+    #[must_use]
+    pub fn encode(&self) -> String {
+        match self {
+            Self::Published(version) => format!("published {version}"),
+            Self::Ready(version) => format!("ready {version}"),
+        }
+    }
+
+    #[must_use]
+    pub fn decode(kept: &[u8]) -> Option<Self> {
+        let (how, version) = std::str::from_utf8(kept).ok()?.split_once(' ')?;
+        if version.is_empty() || version.len() > 24 {
+            return None;
+        }
+        match how {
+            "published" => Some(Self::Published(version.to_owned())),
+            "ready" => Some(Self::Ready(version.to_owned())),
+            _ => None,
+        }
+    }
+}
+
 /// The applications that may, and what Home asks for each by.
 const SAYS: [(&str, &str); 2] = [("home-books", "books"), ("home-audio", "audiobook")];
 
@@ -57,6 +94,30 @@ pub fn answered_by(key: &str) -> Option<(&'static str, String)> {
         let nth: usize = rest.strip_prefix('-')?.parse().ok()?;
         (nth < MOST).then(|| (*app, cover_key(nth)))
     })
+}
+
+/// A file's name as words, for a book with no title of its own.
+///
+/// Files are often saved with their words joined, `a-string-into-the-sky`,
+/// and a page of covers lettered like that reads as a folder and not as a
+/// shelf. A name with spaces in it is somebody's own and is left as it is,
+/// and so is one like `Catch-22`, where the dash belongs to it.
+#[must_use]
+pub fn readable_title(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(['-', '_'])
+        .filter(|word| !word.is_empty())
+        .collect();
+    let joined = words.len() > 2 || name.starts_with(char::is_lowercase);
+    if name.contains(' ') || words.len() < 2 || !joined {
+        return name.to_owned();
+    }
+    let words = words.join(" ");
+    let mut characters = words.chars();
+    characters.next().map_or_else(
+        || name.to_owned(),
+        |first| first.to_uppercase().chain(characters).collect(),
+    )
 }
 
 /// Something to go back to, as Home says it.
@@ -209,6 +270,20 @@ mod tests {
     }
 
     #[test]
+    fn a_file_name_joined_with_dashes_reads_as_words_and_a_real_title_is_left_alone() {
+        for (name, title) in [
+            ("a-string-into-the-sky", "A string into the sky"),
+            ("the_raven", "The raven"),
+            ("Catch-22", "Catch-22"),
+            ("Twenty-one stories", "Twenty-one stories"),
+            ("araby", "araby"),
+            ("--", "--"),
+        ] {
+            assert_eq!(readable_title(name), title);
+        }
+    }
+
+    #[test]
     fn what_an_application_leaves_for_home_is_read_back_as_it_was() {
         let unopened = OnHome {
             title: "Moby-Dick\tor\nThe Whale".into(),
@@ -233,6 +308,19 @@ mod tests {
         assert!(cover.colour().is_some());
         assert!(decode_cover("b", &kept).is_none());
         assert!(decode_cover("a", &kept[..kept.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn a_newer_cobalt_reads_back_as_it_was_said_and_nonsense_is_nothing() {
+        for newer in [
+            Newer::Published("0.3.99".into()),
+            Newer::Ready("0.4.0".into()),
+        ] {
+            assert_eq!(Newer::decode(newer.encode().as_bytes()), Some(newer));
+        }
+        for kept in ["", "ready", "ready ", "soon 1.0"] {
+            assert_eq!(Newer::decode(kept.as_bytes()), None, "{kept}");
+        }
     }
 
     #[test]

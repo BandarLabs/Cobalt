@@ -332,7 +332,12 @@ fn open_program(
 }
 
 fn make_room(apps: &mut Vec<Hosted>, front: u64) -> io::Result<()> {
-    if apps.len() < navigation::MAX_HOSTED {
+    let places: Vec<u64> = apps
+        .iter()
+        .filter(|app| app.id == 1 || navigation::is_place(&app.name))
+        .map(|app| app.id)
+        .collect();
+    if apps.len() - places.len() < navigation::MAX_OTHERS {
         return Ok(());
     }
     let seen = apps
@@ -350,7 +355,7 @@ fn make_room(apps: &mut Vec<Hosted>, front: u64) -> io::Result<()> {
             (app.id, app.used, busy)
         })
         .collect::<Vec<_>>();
-    let index = navigation::eviction(&seen, front, Some(1))
+    let index = navigation::eviction(&seen, front, &places)
         .ok_or_else(|| io::Error::other("all process slots are protected"))?;
     apps.remove(index);
     Ok(())
@@ -419,11 +424,20 @@ fn launch(
         Some(opened) => Ok(opened),
         None => open(apps, wanted),
     };
+    let instead = (!web && opened.is_err())
+        .then(|| navigation::instead(target, place.as_deref()))
+        .flatten();
+    let (opened, target, place) = match instead {
+        Some((app, page)) => (open(apps, app), app, Some(page.to_owned())),
+        None => (opened, target, place),
+    };
     match opened {
         Ok(opened) => {
             let now = switch(apps, front, opened)?;
-            if web {
+            if web || navigation::comes_back(target, place.as_deref()) {
                 resume_visit(apps, now, visit.onward(front, now));
+            }
+            if web {
                 hand_link(apps, now, target.to_owned())?;
             } else if let Some(id) = place {
                 send(apps, now, Message::OpenDocument { id })?;

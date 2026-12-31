@@ -4,7 +4,7 @@
 //! It goes by the book and never by its place. The list can change while the
 //! menu is up, and what is deleted has to be what the menu named.
 
-use super::classics::{classic_action, file_of, CLASSICS, FREE};
+use super::classics::{classic_action, file_of, Wanted, CLASSICS, FREE};
 use super::{
     action_id, play_action, size_on_disk, Audiobook, Context, Glyph, ScreenBuilder, Stage,
     NOW_PLAYING, SAMPLE,
@@ -20,7 +20,7 @@ const CONFIRM: &str = "held-confirm";
 const KEEP: &str = "held-keep";
 
 /// Where this application's own shelf is, as the runtime's listing says it.
-const SHELF_FOLDER: &str = "0/Audiobooks/";
+pub const SHELF_FOLDER: &str = "0/Audiobooks/";
 
 /// The menu, and the deletion that may come of it.
 #[derive(Debug, Default)]
@@ -152,8 +152,9 @@ impl Audiobook {
                 self.play(context, index);
             }
         } else if let (true, Some(nth)) = (action == action_id(GET), classic) {
+            self.remember_way_back();
             self.stage = Stage::Classic(nth);
-            self.get(context, nth);
+            self.get(context, Wanted::classic(nth));
         } else if let (true, Some(nth)) = (action == action_id(ABOUT), classic) {
             self.open_classic(context, nth);
             return true;

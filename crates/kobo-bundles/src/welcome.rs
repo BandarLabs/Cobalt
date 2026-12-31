@@ -1450,7 +1450,13 @@ impl Welcome {
         }
         match (request, result) {
             (DeviceRequest::RefreshAppCatalog, DeviceResult::Apps { entries }) => {
-                self.apps.clone_from(entries);
+                // What plays only sound is not offered where none can be
+                // played, and to this page it is as if there were no such app.
+                self.apps = entries
+                    .iter()
+                    .filter(|app| context.plays_audio() || !crate::plays_only_sound(app))
+                    .cloned()
+                    .collect();
                 self.catalog = Catalog::Here;
                 if self.waiting {
                     // What was listed may have changed: an app withdrawn, or

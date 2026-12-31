@@ -2457,6 +2457,13 @@ pub struct Screen {
     /// does not then draw something new is left behind and the launcher shown
     /// anyway, so the worst this can do is delay the way out once.
     pub owns_back: bool,
+    /// The line being typed into, marked with an upright bar where the next
+    /// character goes.
+    ///
+    /// Only the keyboard drawn by the runtime sets it, so it is not carried
+    /// on the wire. Without one a waiting field looked like a page with a
+    /// keyboard under it, and the first key as if it had gone nowhere.
+    pub caret: Option<NodeId>,
     /// Whether this screen's text is a book rather than an interface.
     ///
     /// Sets prose in a serif drawn for continuous reading and opens the lines
@@ -2737,6 +2744,7 @@ impl Screen {
             bottom_action: None,
             page_turns: None,
             owns_back: false,
+            caret: None,
             reading: false,
             book_margins: false,
             typography: Typography::CURRENT,
@@ -3001,6 +3009,47 @@ impl Screen {
         }
         layout.room_given_up = true;
         layout
+    }
+
+    /// Puts the caret after the last character of the line being typed into,
+    /// or before the words that stand in for one.
+    fn stand_caret(&self, metrics: &DisplayMetrics, prose: Face, layout: &mut Layout) {
+        let Some(field) = self.caret else {
+            return;
+        };
+        let Some(node) = layout
+            .nodes
+            .iter()
+            .rfind(|node| node.id == field && !node.text_lines.is_empty())
+        else {
+            return;
+        };
+        let Some(last) = node.text_lines.last() else {
+            return;
+        };
+        let waiting = matches!(node.kind, LayoutKind::RichText(style) if style.muted);
+        let width = max_i32(2, metrics.tenth_mm(3));
+        let line = FontSize::Body.line_height();
+        let x = if waiting {
+            node.rect.x - 2 * width
+        } else {
+            node.rect.x
+                + measure_run_in(last, FontSize::Body, prose, TextPresentation::default())
+                + width
+        };
+        let above = i32::try_from(node.text_lines.len() - 1).unwrap_or(0);
+        let rect = Rect {
+            x: x.clamp(0, max_i32(0, metrics.width - width)),
+            y: node.rect.y + above * line + line / 10,
+            width,
+            height: line * 4 / 5,
+        };
+        layout.nodes.push(LayoutNode {
+            id: field,
+            rect,
+            kind: LayoutKind::Caret,
+            text_lines: Vec::new(),
+        });
     }
 
     fn layout_once(&self, metrics: &DisplayMetrics, chrome: &Chrome) -> Layout {
@@ -3494,6 +3543,7 @@ impl Screen {
             layout.pinch = None;
             layout.context_actions.clear();
         }
+        self.stand_caret(metrics, prose, &mut layout);
         // Over even an overlay, though the runtime holds a card back while
         // one is up; and deliberately not a scrim, so it covers only itself.
         if let Some(card) = &chrome.notice {
@@ -7451,6 +7501,9 @@ pub enum LayoutKind {
     ColouredHeading(u8, TextPresentation),
     Text,
     RichText(TextPresentation),
+    /// The bar that stands where the next character goes. See
+    /// [`Screen::caret`].
+    Caret,
     /// Extra pixels distributed across ordinary word spaces, never glyphs.
     JustifiedText(TextPresentation, i32),
     /// A paragraph's first letter set down into its opening lines, its
@@ -8363,6 +8416,37 @@ impl Layout {
             return None;
         }
         Some(hold)
+    }
+
+    /// What to mark when a hold at this point has counted: the tile that
+    /// answers it, or the part of a drawn page the finger is on.
+    #[must_use]
+    pub fn held_control(&self, x: i32, y: i32) -> Option<Rect> {
+        let (rect, action) = self
+            .context_actions
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(x, y))?;
+        if *action == ActionId::PICTURE_HOLD {
+            self.drawn_control(x, y)
+        } else {
+            Some(*rect)
+        }
+    }
+
+    /// The part of a drawn page that answers a tap here. Such a part has no
+    /// look of its own for a press to change.
+    #[must_use]
+    pub fn drawn_control(&self, x: i32, y: i32) -> Option<Rect> {
+        self.nodes
+            .iter()
+            .rev()
+            .find(|node| {
+                matches!(node.kind, LayoutKind::QuietLink(action)
+                    if !action.is_reserved() && action != ActionId::PICTURE_POINT)
+                    && node.rect.contains(x, y)
+            })
+            .map(|node| node.rect)
     }
 
     /// The logical word under a held finger. Controls always win, matching
@@ -17708,6 +17792,42 @@ impl Surface {
         self.chroma = None;
     }
 
+    /// Takes `rect` from another surface of the same size, colour included,
+    /// and leaves the rest as it was.
+    pub fn take_part(&mut self, from: &Self, rect: Rect) {
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            width: i32::try_from(self.width).unwrap_or(i32::MAX),
+            height: i32::try_from(self.height).unwrap_or(i32::MAX),
+        };
+        let Some(part) = rect.intersection(bounds) else {
+            return;
+        };
+        if (from.width, from.height) != (self.width, self.height) {
+            return;
+        }
+        if from.chroma.is_some() {
+            self.chroma_mut();
+        }
+        let span = |at: i32| usize::try_from(at).unwrap_or(0);
+        for y in span(part.y)..span(part.y + part.height) {
+            let row = y * self.width;
+            let (start, end) = (row + span(part.x), row + span(part.x + part.width));
+            self.pixels[start..end].copy_from_slice(&from.pixels[start..end]);
+            if let Some(chroma) = &mut self.chroma {
+                let mine = &mut chroma[start * 3..end * 3];
+                if let Some(theirs) = &from.chroma {
+                    mine.copy_from_slice(&theirs[start * 3..end * 3]);
+                } else {
+                    for (mine, grey) in mine.chunks_exact_mut(3).zip(&from.pixels[start..end]) {
+                        mine.fill(*grey);
+                    }
+                }
+            }
+        }
+    }
+
     /// The colour of one pixel, whether or not the frame holds any colour.
     #[must_use]
     pub fn rgb_at(&self, index: usize) -> Option<[u8; 3]> {
@@ -20787,6 +20907,9 @@ fn paint_layout(
                 scheme::keep(row);
             }
         }
+        if matches!(node.kind, LayoutKind::Overlay | LayoutKind::Notice) {
+            scheme::cover(node.rect);
+        }
         if node.kind == LayoutKind::Overlay {
             browser_popup = browser && layout.popover_anchor.is_some();
         }
@@ -22150,6 +22273,7 @@ fn paint_layout(
                 tone::INK,
                 clip,
             ),
+            LayoutKind::Caret => fill_clipped(surface, node.rect, tone::INK, clip),
             LayoutKind::Initial { cap, baseline } => {
                 if let Some(text) = node.text_lines.first() {
                     with_typesetter(prose, |typesetter| {

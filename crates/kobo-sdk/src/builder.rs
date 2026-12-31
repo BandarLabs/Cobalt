@@ -3574,6 +3574,7 @@ impl ScreenBuilder {
             sweep_tint: self.sweep_tint,
             pinch: self.pinch,
             owns_back: self.owns_back,
+            caret: None,
             text_scale: self.text_scale,
             overlay: self.overlay,
             reading: self.reading,

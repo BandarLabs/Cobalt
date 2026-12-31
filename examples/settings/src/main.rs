@@ -732,6 +732,8 @@ enum Detail {
     Appearance,
 }
 
+// Each says one thing about one page, and none of them rule each other out.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct Settings {
     storage: storage::Storage,
@@ -856,6 +858,10 @@ struct Settings {
     /// rather than a guess that a tap would then contradict.
     auto_update: Option<(bool, bool)>,
     update_channel: Option<UpdateChannel>,
+    /// Whether Home sent the owner to the update, and Back leads there.
+    sent: bool,
+    /// The update is to be looked for once the channel is known.
+    check_when_known: bool,
     /// Why the runtime would not read or keep a standing update choice,
     /// shown over the choices. The update screen hears it too, as it always
     /// has.
@@ -946,7 +952,12 @@ impl Settings {
             View::AwakeApps => self.awake_apps.screen(context),
             View::Leaving => Self::leaving(),
         };
-        context.set_screen(screen);
+        let passing = self.sent && self.view == View::Update;
+        context.set_screen(if passing {
+            screen.with_own_back(false)
+        } else {
+            screen
+        });
     }
 
     fn leaving() -> Screen {
@@ -3581,6 +3592,29 @@ impl KoboApp for Settings {
     /// The light page does the same, for both of its settings. Books has a
     /// light control of its own and the Kobo reader is still running
     /// underneath, so either may have moved while Settings was away.
+    /// The update Home sent somebody to is not what the Settings tab opens on.
+    fn on_background(&mut self, context: &mut Context) {
+        if std::mem::take(&mut self.sent) && self.view == View::Update {
+            self.view = View::Home;
+            self.show(context);
+        }
+    }
+
+    /// Home sends the owner to where a newer Cobalt is installed from.
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if place != UPDATE || self.preview.is_some() {
+            return;
+        }
+        self.view = View::Update;
+        self.sent = true;
+        if self.update_channel.is_some() {
+            self.check_for_update(context);
+        } else {
+            self.check_when_known = true;
+        }
+        self.show(context);
+    }
+
     fn on_foreground(&mut self, context: &mut Context) {
         match self.view {
             View::Storage => self.storage.open(context),
@@ -4016,6 +4050,9 @@ impl KoboApp for Settings {
             }
             DeviceResult::UpdateChannel(channel) => {
                 self.took_update_channel(&request, channel);
+                if std::mem::take(&mut self.check_when_known) {
+                    self.check_for_update(context);
+                }
                 self.choice_trouble = None;
             }
             DeviceResult::Identity(identity) => {
@@ -4056,6 +4093,7 @@ impl KoboApp for Settings {
             | DeviceResult::Audio { .. }
             | DeviceResult::Dictionary { .. }
             | DeviceResult::Apps { .. }
+            | DeviceResult::AppInstall { .. }
             | DeviceResult::AppLink(_)
             | DeviceResult::RemoteInstall(_)
             | DeviceResult::Library { .. }
