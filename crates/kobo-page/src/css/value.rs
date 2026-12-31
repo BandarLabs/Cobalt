@@ -1206,9 +1206,24 @@ pub fn numeric(cur: &mut Cur, kinds: &[Kind], low: Option<f64>, int: bool) -> Op
 
 /// The number, unit and all, that a text holds and nothing else.
 pub fn single(s: &str) -> Option<(f64, String)> {
-    let toks = tokens(s);
-    let [t] = &toks[..] else { return None };
-    Some(match &t.t {
+    // Most lengths are one token. Stop at a second value instead of
+    // storing the entire expression just to find out it needs parsing.
+    // Count whitespace towards the same limit as token::all.
+    use kobo_dom::token::{Tokenizer, MOST as TOKEN_LIMIT};
+    let mut first = None;
+    for (index, token) in Tokenizer::new(s).enumerate() {
+        if index >= TOKEN_LIMIT {
+            return None;
+        }
+        match token.t {
+            Token::White => {}
+            Token::Number(_) | Token::Percent(_) | Token::Dimension(..) if first.is_none() => {
+                first = Some(token.t);
+            }
+            _ => return None,
+        }
+    }
+    Some(match first? {
         Token::Number(n) => (n.value, String::new()),
         Token::Percent(n) => (n.value, "%".into()),
         Token::Dimension(n, u) => (n.value, u.to_ascii_lowercase()),
@@ -1225,6 +1240,38 @@ mod tests {
         let mut cur = Cur::new(&toks);
         let out = numeric(&mut cur, &[Kind::Length, Kind::Percent], None, false)?;
         cur.done().then_some(out)
+    }
+
+    #[test]
+    fn single_numbers_follow_the_css_tokenizer() {
+        for (text, expected) in [
+            (" /**/ -2.5E+2PX /**/ ", Some((-250.0, "px"))),
+            (r"12p\78 ", Some((12.0, "px"))),
+            ("+0.25", Some((0.25, ""))),
+            ("15%/**/", Some((15.0, "%"))),
+            ("", None),
+            (" /**/ ", None),
+            ("5 px", None),
+            ("12/**/px", None),
+            ("2px + 3px", None),
+            ("1% /**/ 2%", None),
+            ("calc(1px + 2%)", None),
+        ] {
+            assert_eq!(
+                single(text),
+                expected.map(|(n, u)| (n, u.to_owned())),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_counts_whitespace_across_comments_towards_the_token_limit() {
+        let mut text = "1px".to_owned();
+        text.push_str(&" /**/".repeat(kobo_dom::token::MOST - 1));
+        assert_eq!(single(&text), Some((1.0, "px".into())));
+        text.push(' ');
+        assert_eq!(single(&text), None);
     }
 
     #[test]
