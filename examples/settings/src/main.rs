@@ -186,12 +186,12 @@ const CHANGE: kobo_sdk::ParagraphPresentation = kobo_sdk::ParagraphPresentation 
 const fn auto_update_summaries(cobalt: bool, apps: bool) -> (&'static str, &'static str) {
     (
         if cobalt {
-            "Installs new versions itself"
+            "New versions install automatically"
         } else {
-            "Installs only when you ask"
+            "New versions install when you ask"
         },
         if apps {
-            "Apps update themselves"
+            "Apps update automatically"
         } else {
             "Apps update when you ask"
         },
@@ -1296,7 +1296,8 @@ impl Settings {
                 }
             }
             _ if setting => {
-                self.zone_trouble = Some("That time zone could not be kept. Try again.".to_owned());
+                self.zone_trouble =
+                    Some("That time zone could not be saved. Try again.".to_owned());
             }
             _ => {}
         }
@@ -1608,8 +1609,8 @@ impl Settings {
         };
         let automatic = match (cobalt, apps) {
             (true, true) => "Automatic updates for Cobalt and apps",
-            (true, false) => "Cobalt updates on its own",
-            (false, true) => "Apps update on their own",
+            (true, false) => "Cobalt updates automatically",
+            (false, true) => "Apps update automatically",
             (false, false) => "Updates only when you ask",
         };
         Some(format!("{} · {automatic}", channel_name(channel)))
@@ -1668,7 +1669,7 @@ impl Settings {
         }
         let (Some((cobalt, apps)), Some(channel)) = (self.auto_update, self.update_channel) else {
             return screen
-                .splash(Some(Glyph::Settings), "Reading the update choices.", "")
+                .splash(Some(Glyph::Settings), "Loading update options.", "")
                 .build();
         };
         let summary = |words: &'static str| if summaries { words } else { "" };
@@ -2166,7 +2167,7 @@ impl Settings {
             return reading_status(
                 screen,
                 Glyph::Battery,
-                "Reading the battery.",
+                "Checking the battery.",
                 "Battery details unavailable",
                 trouble,
             )
@@ -2183,7 +2184,7 @@ impl Settings {
                 return self.sleep_switch(screen, sleep_header).build();
             }
             return self
-                .sleep_switch(screen.text("Reading the battery."), sleep_header)
+                .sleep_switch(screen.text("Checking the battery."), sleep_header)
                 .build();
         };
         if let Some(percent) = detail.percent {
@@ -2454,7 +2455,7 @@ impl Settings {
             return reading_status(
                 screen,
                 Glyph::Light,
-                "Reading the light.",
+                "Checking the front light.",
                 "Front light unavailable",
                 trouble,
             )
@@ -2885,7 +2886,7 @@ impl Settings {
             return reading_status(
                 screen,
                 Glyph::Reader,
-                "Reading this reader's details.",
+                "Loading reader details.",
                 "Reader details unavailable",
                 trouble,
             );
@@ -4386,7 +4387,7 @@ const fn failure_words(error: DeviceError) -> &'static str {
         }
         DeviceError::TimedOut => "That took too long. Try again.",
         DeviceError::Unreachable => "That could not be reached. Check Wi-Fi, then try again.",
-        DeviceError::InvalidInput => "What came back could not be used. Try again later.",
+        DeviceError::InvalidInput => "The answer could not be read. Try again later.",
         DeviceError::Backend => "The reader could not finish that. Try again.",
         DeviceError::Integrity => {
             "The download did not match what was published, so it was not used. Try again later."
@@ -4971,7 +4972,7 @@ mod tests {
         let screen = runner.app().region_screen(&kobo_sdk::Context::default(), 0);
         assert!(screen.nodes.iter().any(|node| matches!(
             node,
-            Node::Banner { level: BannerLevel::Error, text, .. } if text.contains("could not be kept")
+            Node::Banner { level: BannerLevel::Error, text, .. } if text.contains("could not be saved")
         )));
     }
 
@@ -5003,7 +5004,7 @@ mod tests {
         assert!(row.is_some());
         assert_eq!(
             settings.update_options_summary().as_deref(),
-            Some("Beta · Cobalt updates on its own")
+            Some("Beta · Cobalt updates automatically")
         );
         let screen = settings.update_options();
         let issues = screen.validate(&CLARA_BW_METRICS);
@@ -5403,7 +5404,7 @@ mod tests {
     #[test]
     fn the_about_page_names_the_reader_it_is_drawn_on() {
         let mut settings = Settings::default();
-        assert!(drawn_words(&settings.about()).contains("Reading this reader's details."));
+        assert!(drawn_words(&settings.about()).contains("Loading reader details."));
         settings.identity = Some(DeviceIdentity {
             profile_id: "CLARA_BW_391".to_owned(),
             model: "Kobo Clara BW".to_owned(),
@@ -8416,7 +8417,7 @@ mod tests {
         let mut settings = Settings::default();
         let mut context = kobo_sdk::Context::default();
         settings.on_action(&mut context, action_id(super::LIGHT));
-        assert!(drawn_words(&settings.light()).contains("Reading the light."));
+        assert!(drawn_words(&settings.light()).contains("Checking the front light."));
         settings.on_device_result(
             &mut context,
             DeviceRequest::ReadFrontlight,
@@ -8427,7 +8428,7 @@ mod tests {
         assert_eq!(settings.light, LightState::Unread);
         let screen = settings.light();
         assert_eq!(brightness(&screen), None);
-        assert!(!drawn_words(&screen).contains("Reading the light."));
+        assert!(!drawn_words(&screen).contains("Checking the front light."));
         assert!(drawn_words(&screen).contains("Cobalt did not allow Settings to do that."));
         centred_status(&screen, CLARA_BW_METRICS);
         assert!(matches!(screen.nodes.last(), Some(Node::Button {

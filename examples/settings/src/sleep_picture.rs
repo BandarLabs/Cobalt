@@ -313,7 +313,7 @@ impl Picker {
                     return true;
                 }
                 ShelfProgress::Failed(_) => {
-                    self.trouble = Some("The picture could not be kept. The reader may be full.");
+                    self.trouble = Some("The picture could not be saved. The reader may be full.");
                     self.pump(context);
                     return true;
                 }

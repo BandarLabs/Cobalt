@@ -751,12 +751,12 @@ impl Launcher {
                     std::cmp::Reverse(recency(name).unwrap_or(usize::MAX)),
                 )
             })
-            .and_then(|(name, _)| Some((entry(name)?, "Opened most".to_owned())));
+            .and_then(|(name, _)| Some((entry(name)?, "Most used".to_owned())));
         let last = || {
             self.recent.iter().find_map(|name| {
                 let fact = match self.counts.get(name) {
                     Some(0) => "New",
-                    _ => "Opened last",
+                    _ => "Last opened",
                 };
                 Some((entry(name)?, fact.to_owned()))
             })

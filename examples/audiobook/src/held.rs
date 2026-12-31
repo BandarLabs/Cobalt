@@ -75,7 +75,7 @@ impl Audiobook {
                 return screen.confirm(
                     format!("Delete {title}?"),
                     format!(
-                        "This frees {} on this reader. There is no undo.",
+                        "This frees {} on this reader. This cannot be undone.",
                         size_on_disk(book.bytes)
                     ),
                     (CONFIRM, "Delete"),

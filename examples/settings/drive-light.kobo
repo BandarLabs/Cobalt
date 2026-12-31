@@ -10,7 +10,7 @@ wait-for Brightness
 expect 20%
 expect Warmth
 expect Brightness and warmth reset when you close Cobalt.
-expect-missing Reading the light.
+expect-missing Checking the front light.
 expect-state /device#/frontlightPercent 20
 shot settings-light
 tap-id light-brighter

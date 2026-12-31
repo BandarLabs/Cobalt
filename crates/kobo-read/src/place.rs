@@ -42,16 +42,16 @@ use crate::Reader;
 /// pages turn.
 const GAPS: i32 = 2;
 
-impl Reader {
-    /// The room the place line takes from the foot of every page.
-    pub(crate) fn foot_room(&self, panel: &DisplayMetrics, area: ProseArea) -> i32 {
-        // At the size the interface is set at, not the size of the book. The
-        // line is furniture, like the bar above the page, and making the
-        // type of a novel larger must not make its page number larger too.
-        let line = kobo_ui::with_text_scale(panel.text_scale, || FontSize::Note.line_height());
-        line.saturating_add(area.gap.saturating_mul(GAPS))
-    }
+/// The room the place line takes from the foot of every page.
+pub(crate) fn foot_room(panel: &DisplayMetrics, area: ProseArea) -> i32 {
+    // At the size the interface is set at, not the size of the book. The
+    // line is furniture, like the bar above the page, and making the
+    // type of a novel larger must not make its page number larger too.
+    let line = kobo_ui::with_text_scale(panel.text_scale, || FontSize::Note.line_height());
+    line.saturating_add(area.gap.saturating_mul(GAPS))
+}
 
+impl Reader {
     /// The pages a chapter starts on, in order.
     ///
     /// Worked out once for each time the book is broken into pages, because

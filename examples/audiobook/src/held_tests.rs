@@ -70,7 +70,7 @@ fn a_book_is_deleted_only_once_that_has_been_agreed_to() {
     assert!(app.held_action(&mut context, hold(50)));
     assert!(menu(&app).contains("Play from the beginning"));
     assert!(app.held_action(&mut context, action_id(DELETE)));
-    assert!(menu(&app).contains("There is no undo."));
+    assert!(menu(&app).contains("This cannot be undone."));
     assert!(app.held_action(&mut context, action_id(KEEP)));
     assert_eq!(shelf_removals(&mut context), Vec::<String>::new());
     let mut context = runner.context();

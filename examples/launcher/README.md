@@ -28,14 +28,14 @@ can untick any app and read what it may do before installing.
 </tr>
 </table>
 
-**Try a poem** works offline. **Skip** takes you straight to the Apps page.
+**Try a poem** works offline. **Skip** takes you straight to Home.
 
 ## Features
 
-- **Apps**, **Books**, **Settings** and **Exit** stay in the tab bar.
-  **Browse** joins them when installed and all five labels fit.
-- The large tile is the app opened most, or the last one opened until there
-  is one. **More** and **Back** are tiles too, and a flick turns the page.
+- **Home**, **Library**, **Articles**, **Audio** and **Settings** stay in the
+  bar at the foot of all five.
+- Home starts with the book you are reading and what you left unfinished. Your
+  apps follow, the one you use most first. A flick turns the page.
 - Hold a tile to open the app, see it in the Store or remove it.
 - Until most groups of apps have something installed, the page offers whole
   groups, and shows each app and what it may do before installing any.
@@ -43,7 +43,7 @@ can untick any app and read what it may do before installing.
   installed. Its cross puts it away.
 - The number beside **Store** counts available updates. Open **Updates**
   to review apps that ask for new permissions.
-- **Exit** ends the Cobalt session and returns to the stock reader.
+- **Return to the Kobo reader**, in Settings, ends the Cobalt session.
 
 The launcher is an ordinary app built with the public SDK. It has no private
 drawing path or hardware access. Its only extra permission is listing and

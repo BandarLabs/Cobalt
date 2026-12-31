@@ -1395,7 +1395,7 @@ impl Audiobook {
         self.clock.start(context);
         self.task = context.spawn(pipeline::research(self.topic.trim()));
         if self.task.is_none() {
-            self.fail("The runtime is already busy.");
+            self.fail("Cobalt is busy. Try again in a moment.");
         }
         self.show(context);
     }
@@ -1406,7 +1406,7 @@ impl Audiobook {
                 self.stage = Stage::Write;
                 self.task = context.spawn(task);
                 if self.task.is_none() {
-                    self.fail("The runtime is already busy.");
+                    self.fail("Cobalt is busy. Try again in a moment.");
                 }
             }
             Err(error) => self.fail(error),
@@ -1448,7 +1448,7 @@ impl Audiobook {
         self.stage = Stage::Narrate;
         self.task = context.spawn(pipeline::speech(text, self.language));
         if self.task.is_none() {
-            self.fail("The runtime is already busy.");
+            self.fail("Cobalt is busy. Try again in a moment.");
         }
     }
 
@@ -1939,7 +1939,7 @@ impl KoboApp for Audiobook {
                 Stage::Research => self.start_writing(context, &bytes),
                 Stage::Write => self.start_narrating(context, &bytes),
                 Stage::Narrate => self.received_voice(context, bytes),
-                _ => self.fail("A provider answered at the wrong stage."),
+                _ => self.fail("A service sent an unexpected answer. Try again."),
             },
             TaskOutcome::Failed(error) => {
                 let secret = self.secret_wanted();

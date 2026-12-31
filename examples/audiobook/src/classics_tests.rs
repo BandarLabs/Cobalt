@@ -104,7 +104,7 @@ fn a_download_is_still_there_after_a_restart() {
     );
     assert_eq!((getting(&app).nth, getting(&app).at), (NTH, PIECE));
     assert!(!getting(&app).is_running(), "it waits to be asked");
-    assert_eq!(app.getting_says(NTH), Some(("Carry on, 15%".into(), 150)));
+    assert_eq!(app.getting_says(NTH), Some(("Resume, 15%".into(), 150)));
     // The card turns out to have less of it than that.
     assert!(app.on_classic_action(&mut context, NTH, action_id(GET)));
     let task = getting(&app).task.unwrap();

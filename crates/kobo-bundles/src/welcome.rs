@@ -55,7 +55,7 @@ pub(crate) const CHOOSE_HINT: &str = "Pick one or more. You can review each app 
 const REVIEW_TITLE: &str = "Install these apps?";
 const INTRO: &str = "Add apps for reading, news and games. Your books stay on your Kobo.";
 const OFFLINE_TITLE: &str = "Check your Wi-Fi";
-const OFFLINE: &str = "The apps couldn\u{2019}t be reached. Your choices are kept.";
+const OFFLINE: &str = "The apps couldn\u{2019}t be reached. Your choices are saved.";
 
 /// Emily Dickinson, “Hope”, Poems, Second Series (1891).
 const POEM: [&str; 12] = [

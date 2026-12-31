@@ -118,6 +118,10 @@ pub enum Foot {
 }
 
 /// All that one page says.
+///
+/// A launcher holds a handful of these at most, so the room the smaller kind
+/// leaves unused is not worth a pointer to follow.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Page {
     Home {

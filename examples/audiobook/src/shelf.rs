@@ -648,7 +648,7 @@ impl Audiobook {
             .as_ref()
             .is_some_and(|getting| getting.nth == nth)
         {
-            "Carry on".to_owned()
+            "Resume".to_owned()
         } else {
             format!("Download, {}", size_on_disk(u64::from(classic.bytes)))
         }

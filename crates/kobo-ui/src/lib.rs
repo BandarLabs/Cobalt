@@ -21491,7 +21491,7 @@ fn paint_layout(
                 stroke_clipped(surface, node.rect, tone::INK, metrics.board_rule(), clip);
             }
             LayoutKind::Cell(_, CellStyle::Board, false) => {
-                stroke_clipped(surface, node.rect, tone::RULE, metrics.board_rule(), clip)
+                stroke_clipped(surface, node.rect, tone::RULE, metrics.board_rule(), clip);
             }
             // A word game's tiles, printed the way a puzzle page prints them:
             // the right letter in the right place is a black square, a letter

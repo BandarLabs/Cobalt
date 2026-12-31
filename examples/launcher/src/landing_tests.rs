@@ -214,10 +214,10 @@ fn an_app_chosen_at_the_first_start_is_new_until_it_is_opened() {
     let fact = |home: &Launcher| home.lead(&home.tiles()).fact;
     assert_eq!(fact(&home), "New");
     home.counts.insert("rss".to_owned(), 1);
-    assert_eq!(fact(&home), "Opened last");
+    assert_eq!(fact(&home), "Last opened");
     // A reader from before openings were counted knows only the order.
     home.counts.clear();
-    assert_eq!(fact(&home), "Opened last");
+    assert_eq!(fact(&home), "Last opened");
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn the_app_at_the_foot_changes_and_is_never_one_that_is_here() {
 
 #[test]
 fn the_large_tile_is_for_what_is_opened_most_then_last_then_the_app_store() {
-    let context =
+    let _context =
         AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
             .context();
     let of = |launcher: &Launcher| {
@@ -257,10 +257,10 @@ fn the_large_tile_is_for_what_is_opened_most_then_last_then_the_app_store() {
     let said = |name: &str, fact: &str| (name.to_owned(), fact.to_owned());
     let recent = (RECENT, "rss\nsudoku");
     let often = (OPENED, "1\trss\n4\tsudoku\n9\tno-longer-here");
-    assert_eq!(lead(&[recent, often]), said("sudoku", "Opened most"));
+    assert_eq!(lead(&[recent, often]), said("sudoku", "Most used"));
     // Once is not often.
     let once = (OPENED, "1\tsudoku");
-    assert_eq!(lead(&[recent, once]), said("rss", "Opened last"));
+    assert_eq!(lead(&[recent, once]), said("rss", "Last opened"));
     assert_eq!(of(&Launcher::default()), said("store", ""));
 }
 

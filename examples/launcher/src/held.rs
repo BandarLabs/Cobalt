@@ -41,7 +41,7 @@ impl Launcher {
         if self.held.asking {
             return screen.confirm(
                 format!("Remove {}?", entry.title),
-                "What you saved in it stays on this reader and is there if you install it again.",
+                "Your data stays on this reader in case you install it again.",
                 (CONFIRM, "Remove"),
                 (KEEP, "Keep"),
             );

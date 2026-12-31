@@ -90,7 +90,7 @@ pub const BUNDLES: &[Bundle] = &[
             ticked(
                 "crossword",
                 "Crossword",
-                "61 crosswords, each kept where you left it.",
+                "61 crosswords. Your progress is saved.",
             ),
             ticked("inkling", "Inkling", "A new five-letter word each day."),
             ticked(
@@ -125,13 +125,9 @@ pub const BUNDLES: &[Bundle] = &[
             ticked(
                 "rss",
                 "Feeds",
-                "Follows websites and keeps new articles to read offline.",
+                "Follows websites and saves new articles to read offline.",
             ),
-            ticked(
-                "browser",
-                "Browse",
-                "Web pages, turned like the pages of a book.",
-            ),
+            ticked("browser", "Browse", "Browse the web a page at a time."),
             listed(
                 "hn",
                 "Hacker News",
@@ -158,7 +154,7 @@ pub const BUNDLES: &[Bundle] = &[
             listed(
                 "flashcards",
                 "Flashcards",
-                "Cards to learn from, reviewed as they fall due.",
+                "Study cards when they are due for review.",
             ),
         ],
     },

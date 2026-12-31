@@ -1124,7 +1124,7 @@ impl Reader {
         } else {
             panel.book_page_area(!self.memory.full_page)
         };
-        self.foot = self.foot_room(panel, area);
+        self.foot = place::foot_room(panel, area);
         self.foot_width = area.width;
         area.height = area.height.saturating_sub(self.foot).max(1);
         if let Some(problem) = &self.problem {
@@ -2936,7 +2936,7 @@ impl Reader {
         } else if self.cut && !self.can_go_forward() {
             Some((
                 BannerLevel::Attention,
-                "This copy stops here rather than ending. Some of the book is missing.",
+                "This copy is incomplete. The rest of the book is missing.",
             ))
         } else {
             None
@@ -10133,7 +10133,9 @@ mod tests {
             "the foot did not say the next part was coming: {waiting:?}"
         );
         assert!(
-            !waiting.iter().any(|text| text.contains("stops here")),
+            !waiting
+                .iter()
+                .any(|text| text.contains("This copy is incomplete")),
             "the last-page banner claimed the end while more was on its way"
         );
         // Once nothing more is expected, the truncation is the honest thing to
@@ -10141,7 +10143,9 @@ mod tests {
         reader.expect_more(false);
         let stalled = texts(&reader.screen("A Book"));
         assert!(
-            stalled.iter().any(|text| text.contains("stops here")),
+            stalled
+                .iter()
+                .any(|text| text.contains("This copy is incomplete")),
             "a genuinely cut copy did not say so: {stalled:?}"
         );
     }
@@ -10560,7 +10564,7 @@ mod tests {
         assert!(
             !texts(&reader.screen("Cut"))
                 .iter()
-                .any(|line| line.contains("Some of the book is missing")),
+                .any(|line| line.contains("The rest of the book is missing")),
             "the warning was shown before the end"
         );
 
@@ -10568,7 +10572,7 @@ mod tests {
         assert!(
             texts(&reader.screen("Cut"))
                 .iter()
-                .any(|line| line.contains("Some of the book is missing")),
+                .any(|line| line.contains("The rest of the book is missing")),
             "a cut book ended in silence, which reads as the end"
         );
     }
@@ -10579,7 +10583,7 @@ mod tests {
         while reader.forward() {}
         assert!(!texts(&reader.screen("Whole"))
             .iter()
-            .any(|line| line.contains("Some of the book is missing")));
+            .any(|line| line.contains("The rest of the book is missing")));
     }
 
     #[test]

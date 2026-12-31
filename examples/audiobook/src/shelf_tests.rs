@@ -279,7 +279,7 @@ fn a_download_that_stopped_is_carried_on_from_its_row() {
     );
     let row = app.offer_entry(Offer::Classic(1));
     assert!(matches!(row.get, Get::Resume(1)), "{row:?}");
-    assert!(row.state.starts_with("Carry on"), "{}", row.state);
+    assert!(row.state.starts_with("Resume"), "{}", row.state);
     app.on_action(&mut context, action_id(&get_action(1)));
     assert!(app.getting.as_ref().is_some_and(Getting::is_running));
     let row = app.offer_entry(Offer::Classic(1));

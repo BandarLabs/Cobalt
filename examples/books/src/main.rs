@@ -1505,10 +1505,7 @@ impl Books {
         if self.documents.len() >= most {
             screen.banner(
                 BannerLevel::Info,
-                format!(
-                    "This reader holds more than the {} books Books lists. Some are not shown.",
-                    grouped(most)
-                ),
+                format!("Only the first {} books are shown.", grouped(most)),
             )
         } else {
             screen.banner(
@@ -1733,7 +1730,7 @@ impl Books {
                 .splash(
                     Some(Glyph::News),
                     "No archived articles",
-                    "Articles you archive are kept here, out of the way.",
+                    "Articles you archive appear here.",
                 )
                 .build();
         }
@@ -1754,7 +1751,7 @@ impl Books {
         // and not how one is sent, which left an owner who had just paired
         // looking at an empty shelf with nothing to do.
         screen
-            .text("In Browse, open a page and choose Save article. It is kept here to read without Wi-Fi.")
+            .text("In Browse, open a page and choose Save article. You can then read it here without Wi-Fi.")
             .button(BROWSE, "See Browse in the Store")
             .text("To send one, right-click a page in your computer's browser and choose Send to Kobo.")
             .text("If the browser has no Send to Kobo, run this once on the computer:")
@@ -2060,7 +2057,7 @@ impl Books {
             .splash(
                 Some(Glyph::Book),
                 "This document",
-                "This file could not be opened. It may be damaged, or written in a way Books cannot read.",
+                "This file could not be opened. It may be damaged or in a format Books cannot open.",
             )
             .button(BACK, "Back")
             .build()
@@ -2080,14 +2077,14 @@ impl Books {
             format!("Books from the Kobo Store open in the Kobo reader. {IN_KOBO_READER}")
         } else if let Some(document) = document.filter(|document| document.bytes > self.largest()) {
             format!(
-                "Books can open files up to {} MB, and this one is {}. Open it in the app it came from, or in the Kobo reader if you copied it on yourself.",
+                "Books can open files up to {} MB, and this one is {}. Open it in the app it came from or in the Kobo reader.",
                 self.largest() / (1024 * 1024),
                 megabytes(document.bytes)
             )
         } else if self.replaced {
             "This file changed on the card while Books was opening it. Open it again.".to_owned()
         } else {
-            "This file could not be opened. It may be damaged, or written in a way Books cannot read."
+            "This file could not be opened. It may be damaged or in a format Books cannot open."
                 .to_owned()
         };
         // The bar's own back arrow returns to the shelf too. Without owning
@@ -3482,6 +3479,21 @@ impl Books {
     }
 }
 
+/// What opens another app, or an app's page in the Store. The Store opens the
+/// app itself where it is already installed.
+fn goes_elsewhere(context: &mut Context, action: ActionId) -> bool {
+    if action == action_id("shelf-audio") {
+        context.launch("audiobook");
+    } else if action == action_id(BROWSE) {
+        context.launch_at("store", "app/browser");
+    } else if action == action_id(CLASSICS) {
+        context.launch_at("store", "app/gutenbird");
+    } else {
+        return false;
+    }
+    true
+}
+
 impl KoboApp for Books {
     /// The owner tapped a notice announcing this document. Listed afresh
     /// first, because the document arrived after any listing Books holds.
@@ -3804,23 +3816,13 @@ impl KoboApp for Books {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
-        if action == action_id("shelf-audio") {
-            context.launch("audiobook");
+        if goes_elsewhere(context, action) {
             return;
         }
-        if action == action_id(BROWSE) {
-            context.launch_at("store", "app/browser");
-            return;
-        }
-        if action == action_id(CLASSICS) {
-            // Its page in the Store, which opens it where it is installed.
-            context.launch_at("store", "app/gutenbird");
-            return;
-        }
-        if self.place_action(context, action) || self.stats_action(context, action) {
-            return;
-        }
-        if self.read_action(context, action) {
+        if self.place_action(context, action)
+            || self.stats_action(context, action)
+            || self.read_action(context, action)
+        {
             return;
         }
         if self.printed_action(context, action) {
@@ -6522,7 +6524,7 @@ mod tests {
         }));
         let text = words(&home);
         assert!(
-            text.contains("more than the 2,000 books Books lists"),
+            text.contains("Only the first 2,000 books are shown"),
             "{text}"
         );
         assert!(home.validate(&CLARA_BW_METRICS).is_empty());

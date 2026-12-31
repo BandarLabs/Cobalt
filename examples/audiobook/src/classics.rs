@@ -455,7 +455,7 @@ impl Audiobook {
         let said = if getting.is_running() {
             "Downloading"
         } else {
-            "Carry on"
+            "Resume"
         };
         Some((format!("{said}, {}%", done / 10), done))
     }

@@ -1,11 +1,13 @@
 # Home is drawn whole, so an app on it is found by what tapping it does and
-# not by its name. Settings and Books are tabs on the bar and not also apps.
+# not by its name. The bar at its foot leads to the other four places.
 # The pages turn both ways.
 wait-for-id open-store
-expect Apps
-expect Books
+expect Home
+expect Library
+expect Articles
+expect Audio
 expect Settings
-expect Exit
+expect-missing Exit
 wait-for-id next
 shot launcher-home
 tap-id next
@@ -35,9 +37,9 @@ shot launcher-starting-brief
 tap Back
 wait-for-id open-store
 expect-missing Starting
-# The Settings tab starts Settings and says what it changes, with the same
+# Settings on the bar starts Settings and says what it changes, with the same
 # way back if it never takes the panel.
-tap-id settings
+tap-id place-settings
 wait-for Starting
 expect Manages Wi-Fi and Bluetooth.
 shot launcher-starting-settings
@@ -56,8 +58,8 @@ lifecycle foreground
 wait-for-id previous
 expect-missing Starting
 shot launcher-back
-# The Apps tab is the first page, where the app just used has the large tile.
-tap-id home
+# Home on the bar is the first page, where the app just used comes first.
+tap-id place-home
 wait-for-id open-rss
 wait-for-id open-store
 shot launcher-lead
