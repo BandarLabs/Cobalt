@@ -29,8 +29,16 @@ static LOOKS: LazyLock<[(u16, &str); 5]> = LazyLock::new(|| {
     .map(|(name, usual)| (props::id(name), usual))
 });
 /// What draws beside a box.
-static BEYOND: LazyLock<[u16; 3]> =
-    LazyLock::new(|| ["box-shadow", "text-shadow", "filter"].map(props::id));
+static BEYOND: LazyLock<[u16; 5]> = LazyLock::new(|| {
+    [
+        "box-shadow",
+        "text-shadow",
+        "filter",
+        "column-rule-style",
+        "row-rule-style",
+    ]
+    .map(props::id)
+});
 
 /// Whether all of an area of an element is seen as the element draws it.
 /// `area` is told in what is in view of its document.
@@ -88,7 +96,7 @@ fn is_altered(vm: &mut Vm, n: NodeId) -> bool {
 /// Whether something else is drawn over an area of an element.
 fn is_covered(vm: &mut Vm, n: NodeId, area: &Rect) -> bool {
     let doc = page(vm).dom.node(n).doc;
-    let beyond = beyond(vm, doc);
+    let beyond = beyond(vm, doc, area);
     let all = ask(vm, |b, p| b.over(p, doc, area, &beyond)).unwrap_or_default();
     // Parts of a drawing have no boxes, and the drawing stands for them.
     let own = page(vm);
@@ -126,9 +134,9 @@ fn is_gone(vm: &mut Vm, n: NodeId) -> bool {
 }
 /// Where the elements of a document draw something beside their boxes. That of
 /// a part of a drawing belongs to the drawing.
-fn beyond(vm: &mut Vm, doc: NodeId) -> QuickMap<NodeId, Vec<Rect>> {
+fn beyond(vm: &mut Vm, doc: NodeId, area: &Rect) -> QuickMap<NodeId, Vec<Rect>> {
     let mut out: QuickMap<NodeId, Vec<Rect>> = QuickMap::default();
-    let [of_box, of_text, filter] = *BEYOND;
+    let [of_box, of_text, filter, columns, rows] = *BEYOND;
     if !cascade::was_named(&*BEYOND) {
         return out;
     }
@@ -151,6 +159,11 @@ fn beyond(vm: &mut Vm, doc: NodeId) -> QuickMap<NodeId, Vec<Rect>> {
             let t = cascade::value(vm, k, filter);
             casts.extend(skin::cast(&t).map(|(offset, soft)| Cast { offset, more: soft }));
         }
+        if own.has(columns) || own.has(rows) {
+            if let Some(r) = covering_line(vm, n, area) {
+                out.entry(n).or_default().push(r);
+            }
+        }
         if casts.is_empty() {
             continue;
         }
@@ -160,6 +173,32 @@ fn beyond(vm: &mut Vm, doc: NodeId) -> QuickMap<NodeId, Vec<Rect>> {
         out.entry(holder).or_default().extend(all);
     }
     out
+}
+/// Keep only the first piece that actually overlaps the observed area.
+fn covering_line(vm: &mut Vm, n: NodeId, area: &Rect) -> Option<Rect> {
+    let gaps = ask(vm, |b, p| b.visible_gaps(p, n, area))??;
+    let rules = crate::scene::gaps::Rules::read(vm, (n, 0), gaps.columns);
+    let letters = read::color(&cascade::named(vm, (n, 0), "color"))
+        .unwrap_or(kobo_paint::scene::Color([0, 0, 0, 255]));
+    let mut covered = None;
+    for (parts, by) in gaps.pieces {
+        rules.each(&parts, letters, by, |r, _, _, color| {
+            if color.0[3] == 0 || covered.is_some() {
+                return;
+            }
+            let [x, y] = r.at;
+            let [w, h] = r.size;
+            let r = gaps.way.rect([x, y, w, h].map(f64::from));
+            covered = gaps
+                .area
+                .shared(&r)
+                .filter(|r| r.width > 0.05 && r.height > 0.05);
+        });
+        if covered.is_some() {
+            break;
+        }
+    }
+    covered
 }
 /// A shadow: where it lies from what throws it, and how much further it goes.
 struct Cast {
@@ -226,6 +265,31 @@ mod tests {
             seen(html, "b.style.cssText = 'margin-top:-10px;opacity:0'"),
             "true"
         );
+    }
+    #[test]
+    fn lines_between_items_can_cover_another_box_beyond_the_edge() {
+        let html = "<style>
+          #a { position:absolute; top:120px }
+          #b { position:absolute; display:flex; flex-direction:column;
+               z-index:1; height:20px; row-gap:20px; row-rule:40px solid black }
+          #b i { flex:none; width:0; height:120px }
+          </style><div id=a></div><div id=b><i></i><i></i></div>";
+        assert_eq!(seen(html, "b.style.overflow = 'hidden'"), "false,true");
+        assert_eq!(
+            seen(html, "b.style.rowRuleColor = 'transparent'"),
+            "false,true"
+        );
+        assert_eq!(seen(html, "b.style.left = '120px'"), "false,true");
+    }
+    #[test]
+    fn a_gap_line_above_a_flex_box_can_cover_what_is_before_it() {
+        let html = "<style>
+          #b { position:absolute; top:180px; display:flex; flex-direction:column;
+               z-index:1; height:20px; row-gap:200px; row-rule:20px solid black }
+          #b i { flex:none; width:0; height:10px }
+          #b i:first-child { margin-bottom:-210px }
+          </style><div id=a></div><div id=b><i></i><i></i></div>";
+        assert_eq!(seen(html, "b.style.rowRuleStyle = 'none'"), "false,true");
     }
     #[test]
     fn what_is_in_an_element_or_under_it_does_not_cover_it() {
