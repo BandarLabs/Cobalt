@@ -1493,6 +1493,15 @@ impl SimulatedApps {
 
 impl Default for SimulatedApps {
     fn default() -> Self {
+        // `KOBO_SIM_NEW_READER=1` is a reader Cobalt was only just put on,
+        // and `KOBO_SIM_APPS` names the few that somebody has chosen since.
+        let nothing_yet = std::env::var_os("KOBO_SIM_NEW_READER").is_some();
+        let chosen = std::env::var("KOBO_SIM_APPS").ok();
+        let installed = |id: &str| match &chosen {
+            Some(names) => names.split(',').any(|name| name.trim() == id),
+            // One is left out for a journey that installs it.
+            None => !nothing_yet && id != "sudoku",
+        };
         let mut catalog = kobo_catalog::bundled()
             .expect("validated bundled app metadata")
             .into_iter()
@@ -1502,8 +1511,7 @@ impl Default for SimulatedApps {
                     .into_iter()
                     .find(|glyph| format!("{glyph:?}").eq_ignore_ascii_case(&wanted))
                     .unwrap_or(kobo_ui::Glyph::App);
-                // Keep one catalog app available for an install/reinstall journey.
-                let installed_version = (entry.id != "sudoku").then(|| entry.version.clone());
+                let installed_version = installed(&entry.id).then(|| entry.version.clone());
                 kobo_protocol::AppInfo {
                     id: entry.id,
                     title: entry.title,
@@ -1724,9 +1732,12 @@ impl AppState {
                 self.ripen(millis);
                 // One application, one screen: whose it was needs no telling
                 // apart here.
-                let swiped =
-                    self.swiper
-                        .observe(0, event, kobod::swipe::tap_drift(&profile_metrics()));
+                let swiped = self.swiper.observe(
+                    0,
+                    event,
+                    kobod::swipe::tap_drift(&profile_metrics()),
+                    millis,
+                );
                 if let kobo_hal::TouchEvent::Down { x, y } = event {
                     self.excuse_a_sliding_finger(x, y);
                 }
@@ -1779,7 +1790,12 @@ impl AppState {
             return Swept::Passed;
         };
         let metrics = physical.oriented(self.orientation);
-        let meaning = kobod::swipe::meaning(
+        let read = if travel.flick {
+            kobod::swipe::flicked
+        } else {
+            kobod::swipe::meaning
+        };
+        let meaning = read(
             &self.drawn_screen,
             &self.screen.layout_with(&metrics, &self.chrome),
             &metrics,
@@ -1946,12 +1962,12 @@ impl AppState {
         // Showing and hiding the bar is the shell's, and is answered before
         // anything is offered to the application: the band belongs to the way
         // out, and an application cannot take it.
-        if let Some(state) = kobo_ui::top_bar_touch(
+        if let Some(state) = kobo_ui::top_bar_touch_at(
             &self.drawn_screen,
             &physical.oriented(self.orientation),
             &self.chrome,
             self.top_bar,
-            y,
+            (x, y),
         ) {
             self.top_bar = state;
             self.compose_chrome();
@@ -4694,7 +4710,8 @@ fn read_app_messages(
                 if state.runtime_navigation {
                     if state.lifecycle == Lifecycle::Foreground
                         && state.power_state == kobod::power::State::Awake
-                        && (valid_app_name(&name) || kobo_protocol::is_web_url(&name))
+                        && (valid_app_name(&kobo_protocol::place_in(name.clone()).0)
+                            || kobo_protocol::is_web_url(&name))
                         && state.navigation.len() < 8
                     {
                         state.navigation.push_back(name);

@@ -87,6 +87,11 @@ pub use kobo_ui::{
     draw_stories, AppPage, AppWallpaper, DeskData, DeskPlace, DeskWeather, NewsEdition,
     OfferedWallpaper, SleepMoment, SleepScene, Story, StoryArea, StoryCell, StoryLook,
 };
+/// A page an application draws whole; see [`kobo_ui::Drawing`].
+pub use kobo_ui::{
+    grounds, logo, Art, BookCell, Controls, Drawing, Ground, Inks, Jacket, Letters, Listened,
+    NowPlaying, Part, Room, Stand, ACROSS, SEEK_STEPS,
+};
 /// The runtime-drawn controls of protocol 16, and the limits that fix their
 /// footprints.
 pub use kobo_ui::{
@@ -1680,6 +1685,61 @@ impl Context {
     /// when it finishes, so any state that must survive has to be saved first.
     pub fn launch(&mut self, name: impl Into<String>) {
         self.commands.push(Command::Launch(name.into()));
+    }
+
+    /// Whether a page drawn whole, with a [`Drawing`], suits this reader as
+    /// it is held and set. Such a page is set by the panel and not by the
+    /// text size, so an owner who reads at a large one, or holds the reader
+    /// sideways, is better served by a screen that is laid out.
+    #[must_use]
+    pub fn draws_pages(&self) -> bool {
+        let metrics = self.metrics();
+        metrics.height > metrics.width && metrics.text_scale.percent() <= 110
+    }
+
+    /// The part of the panel a page drawn whole has: down to the
+    /// bar at the foot if there are `places` in one, and from the top edge
+    /// unless a bar `stays` there.
+    #[must_use]
+    pub fn page_room(&self, stays: bool, places: bool) -> kobo_ui::Room {
+        let metrics = self.metrics();
+        let mut screen = ScreenBuilder::new("page-room").top_bar("Page");
+        if places {
+            let place = |name: &'static str| (name, name, Glyph::Book);
+            screen = screen.nav_bar_marked(0, [place("one"), place("two")]);
+        }
+        // Where a picture lands is asked of one that fills the panel, not
+        // worked out from the bar: only a full screen gives up the last of
+        // the gap under its bar, and a drawn page is always full.
+        let whole = |n: i32| u32::try_from(n.max(1)).unwrap_or(1);
+        let probe = TilePicture::new(
+            PictureHandle(0),
+            whole(metrics.width),
+            whole(metrics.height),
+        );
+        let layout = screen
+            .full_bleed_picture(probe, 500)
+            .build()
+            .layout_with(&metrics, &kobo_ui::Chrome::measuring(true));
+        let top = layout
+            .nodes
+            .iter()
+            .find(|node| matches!(node.kind, kobo_ui::LayoutKind::Picture(_)))
+            .filter(|_| stays)
+            .map_or(0, |node| node.rect.y);
+        let bottom = if places {
+            layout.content.y + layout.content.height
+        } else {
+            metrics.height
+        };
+        kobo_ui::Room::on(&metrics, whole(bottom - top))
+    }
+
+    /// [`Self::launch`], onto one page of the application rather than
+    /// wherever it was left. What its pages are called is the application's
+    /// to say: it is told in [`KoboApp::on_open_place`].
+    pub fn launch_at(&mut self, name: &str, place: &str) {
+        self.launch(format!("{name}#{place}"));
     }
 
     /// # Panics
@@ -3595,6 +3655,11 @@ pub trait KoboApp {
     /// notice announcing it. Sent only to Books.
     fn on_open_document(&mut self, _context: &mut Context, _id: String) {}
 
+    /// Another application opened this one onto the page it calls `place`,
+    /// with [`Context::launch_at`]. Delivered on cold and warm launches
+    /// alike. One this application has no page for is left alone.
+    fn on_open_place(&mut self, _context: &mut Context, _place: &str) {}
+
     /// Somebody tapped a link this application opens: any address, for the
     /// browser, and for others one matching what `opens_links` in their
     /// `cobalt-app.json` declares. Delivered on cold and warm launches alike,
@@ -4030,6 +4095,9 @@ impl<A: KoboApp> AppRunner<A> {
 
     /// Delivers the runtime's request to open one library document.
     pub fn open_document(&mut self, id: String) -> Vec<Command> {
+        if let Some(place) = id.strip_prefix(kobo_protocol::PLACE) {
+            return self.dispatch(|app, context| app.on_open_place(context, place));
+        }
         self.dispatch(|app, context| app.on_open_document(context, id))
     }
 

@@ -39,6 +39,8 @@ class SimulatorRunnerTests(unittest.TestCase):
     def test_offline_routes_cannot_depend_on_a_live_site(self):
         with tempfile.TemporaryDirectory() as temporary:
             route = Path(temporary) / 'drive.kobo'
+            route.write_text('# sweep: new-reader\n')
+            self.assertTrue(runner.route_directive(route)['new_reader'])
             route.write_text('# sweep: offline\n')
             self.assertTrue(runner.route_directive(route)['offline'])
             route.write_text('# sweep: offline needs https://example.com/\n')

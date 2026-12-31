@@ -247,6 +247,10 @@ fn resume_visit(apps: &mut [Hosted], front: u64, visit: Visit) {
 }
 
 fn hand_link(apps: &[Hosted], id: u64, target: String) -> io::Result<()> {
+    send(apps, id, Message::Launch { name: target })
+}
+
+fn send(apps: &[Hosted], id: u64, message: Message) -> io::Result<()> {
     let Some(app) = apps.iter().find(|app| app.id == id) else {
         return Ok(());
     };
@@ -255,7 +259,7 @@ fn hand_link(apps: &[Hosted], id: u64, target: String) -> io::Result<()> {
         &kobo_protocol::Frame {
             version: kobo_protocol::VERSION,
             request_id: 0,
-            message: Message::Launch { name: target },
+            message,
         },
     )
 }
@@ -383,6 +387,8 @@ fn launch(
     tapped: bool,
 ) -> io::Result<u64> {
     let web = kobo_protocol::is_web_url(target);
+    let (target, place) = kobo_protocol::place_in(target.to_owned());
+    let target = target.as_str();
     let mut open = |apps: &mut Vec<Hosted>, name: &str| {
         open_program(server, socket, programs, apps, front, next_id, name)
     };
@@ -419,6 +425,8 @@ fn launch(
             if web {
                 resume_visit(apps, now, visit.onward(front, now));
                 hand_link(apps, now, target.to_owned())?;
+            } else if let Some(id) = place {
+                send(apps, now, Message::OpenDocument { id })?;
             }
             Ok(now)
         }

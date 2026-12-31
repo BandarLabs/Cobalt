@@ -2841,7 +2841,11 @@ fn announce_reboot(display: &DisplaySession, whole_screen: Rect) -> Result<(), S
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    kobo_ui::draw_restart_with_appearance(&mut surface, scheme_now(), true, appearance_of(display));
+    kobo_ui::draw_restart(
+        &mut surface,
+        &crate::device_metrics(),
+        appearance_of(display),
+    );
     // A fresh planner, so its idea of what is already on the panel is blank and
     // the whole notice is drawn rather than diffed against the session's last
     // frame.
@@ -5052,7 +5056,7 @@ fn host_applications(
                         kobo_ui::NoticeCard {
                             glyph: kobo_ui::Glyph::App,
                             heading: "Browse unavailable".into(),
-                            line: "Install or update Browse in App Store.".into(),
+                            line: "Install or update Browse in the Store.".into(),
                         },
                         kobod::notices::Opens::LinkUnavailable,
                     )
@@ -6201,6 +6205,7 @@ fn host_applications(
                         front,
                         event,
                         kobod::swipe::tap_drift(&crate::device_metrics()),
+                        since(gesture_started),
                     );
                     last_activity = Instant::now();
                     finger_down = match event {
@@ -7960,6 +7965,9 @@ fn host_applications(
                         }
                         Message::Launch { name: target } => {
                             let web = kobo_protocol::is_web_url(&target);
+                            // A page of another application, said to it once
+                            // it is on the panel.
+                            let (target, place) = kobo_protocol::place_in(target);
                             // Spent on this launch whatever becomes of it, so
                             // one tap never opens two applications.
                             let now = apps[index].age_millis();
@@ -8065,6 +8073,10 @@ fn host_applications(
                                         resume_visit(&mut apps, front, visit.onward(id, front));
                                         if let Some(slot) = index_of(&apps, front) {
                                             apps[slot].send(Message::Launch { name: target })?;
+                                        }
+                                    } else if let Some(id) = place {
+                                        if let Some(slot) = index_of(&apps, front) {
+                                            apps[slot].send(Message::OpenDocument { id })?;
                                         }
                                     }
                                 }
@@ -11154,6 +11166,10 @@ fn start_application(
             // keeps and Books only reads.
             kobo_policy::shelf::Shelf::new(shelf_root)
                 .with_window(kobo_protocol::printed::WINDOW, printed_folder())
+        } else if name == "audiobook" {
+            // The owner copies books here as well, and those are not what
+            // Audiobooks has kept.
+            kobo_policy::shelf::Shelf::new(shelf_root).in_the_owners_folder()
         } else {
             kobo_policy::shelf::Shelf::new(shelf_root)
         },
@@ -12419,14 +12435,15 @@ fn deliver_touch(
     // here, ahead of holds and taps, so an application cannot bind over the
     // way out and cannot lose it by being busy: nothing below this point runs
     // for a touch that was asking for the bar.
-    if let (Some(screen), TouchEvent::Up { y, .. }) = (current, logical_event) {
-        if let Some(state) = i32::try_from(y).ok().and_then(|y| {
-            kobo_ui::top_bar_touch(
+    if let (Some(screen), TouchEvent::Up { x, y }) = (current, logical_event) {
+        let at = i32::try_from(x).ok().zip(i32::try_from(y).ok());
+        if let Some(state) = at.and_then(|at| {
+            kobo_ui::top_bar_touch_at(
                 screen,
                 &metrics_for(screen).oriented(orientation),
                 chrome,
                 top_bar,
-                y,
+                at,
             )
         }) {
             return Ok(Tap::TopBar(state));
@@ -12522,7 +12539,12 @@ fn deliver_swipe(
     let (from, to) = (logical(travel.from)?, logical(travel.to)?);
     let metrics = metrics_for(screen).oriented(app.orientation);
     let layout = screen.layout_shown(&metrics, chrome);
-    let meaning = kobod::swipe::meaning(screen, &layout, &metrics, chrome, app.top_bar, from, to);
+    let read = if travel.flick {
+        kobod::swipe::flicked
+    } else {
+        kobod::swipe::meaning
+    };
+    let meaning = read(screen, &layout, &metrics, chrome, app.top_bar, from, to);
     let tap = match meaning {
         Meaning::Touch => return None,
         Meaning::Bar(state) => Tap::TopBar(state),

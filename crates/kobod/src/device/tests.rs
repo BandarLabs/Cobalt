@@ -134,10 +134,12 @@ fn export_launch_splash_preview() {
 fn export_handoff_previews() {
     kobo_text::install(crate::device_metrics()).expect("interface fonts");
     let root = std::path::PathBuf::from(std::env::var_os("COBALT_HANDOFF_PREVIEW").unwrap());
-    for (name, width, height, colour) in [
-        ("clara", 1072, 1448, true),
-        ("libra", 1264, 1680, true),
-        ("bw", 1072, 1448, false),
+    for (name, width, height, pixels_per_inch, colour) in [
+        ("clara", 1072, 1448, 300, true),
+        ("libra", 1264, 1680, 300, true),
+        ("bw", 1072, 1448, 300, false),
+        ("small", 758, 1024, 212, false),
+        ("large", 1404, 1872, 227, false),
     ] {
         let whole = kobo_hal::Rect {
             x: 0,
@@ -154,18 +156,19 @@ fn export_handoff_previews() {
             std::fs::write(root.join(format!("{name}-{page}.ppm")), bytes).unwrap();
         };
         save(&surface, "launch");
-        for (scheme, page) in [
-            (kobo_ui::Scheme::Light, "restart"),
-            (kobo_ui::Scheme::Dark, "restart-dark"),
-        ] {
-            let appearance = if colour {
-                kobo_ui::Appearance::Colour
-            } else {
-                kobo_ui::Appearance::Grey
-            };
-            kobo_ui::draw_restart_with_appearance(&mut surface, scheme, true, appearance);
-            save(&surface, page);
-        }
+        let appearance = if colour {
+            kobo_ui::Appearance::Colour
+        } else {
+            kobo_ui::Appearance::Grey
+        };
+        let metrics = kobo_ui::DisplayMetrics {
+            width: i32::try_from(width).unwrap(),
+            height: i32::try_from(height).unwrap(),
+            pixels_per_inch,
+            ..crate::device_metrics()
+        };
+        kobo_ui::draw_restart(&mut surface, &metrics, appearance);
+        save(&surface, "restart");
     }
 }
 
@@ -1472,7 +1475,7 @@ fn a_pressed_row_button_covers_the_label_and_ends_at_its_underline() {
             rows: vec![row],
         }],
     )
-    .with_top_bar(kobo_ui::TopBar::new(kobo_ui::NodeId(90), "App Store"));
+    .with_top_bar(kobo_ui::TopBar::new(kobo_ui::NodeId(90), "Store"));
     for scale in [
         kobo_ui::TextScale::Smallest,
         kobo_ui::TextScale::Default,

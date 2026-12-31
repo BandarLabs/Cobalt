@@ -50,6 +50,8 @@ pub struct Shelf {
     /// Other folders this shelf may read and never write, and the prefix
     /// their blobs carry here. See [`Shelf::with_window`].
     windows: Vec<(String, PathBuf)>,
+    /// Whether the folder is the owner's. See [`Shelf::in_the_owners_folder`].
+    owners: bool,
 }
 
 impl Shelf {
@@ -62,7 +64,21 @@ impl Shelf {
         Self {
             root: Some(root.into()),
             windows: Vec::new(),
+            owners: false,
         }
+    }
+
+    /// Says that the folder is the owner's, who puts files in it too.
+    ///
+    /// An application is held to [`MAX_SHELF_BYTES`] of what it keeps. In a
+    /// folder it shares, that counted what the owner had put there: with
+    /// three long audiobooks copied over, Audiobooks could not save another,
+    /// however empty the card was. Here only the card is the limit, less the
+    /// [`SHELF_RESERVE`] no shelf may touch.
+    #[must_use]
+    pub const fn in_the_owners_folder(mut self) -> Self {
+        self.owners = true;
+        self
     }
 
     /// Lets this shelf read another folder, under `prefix`: its files are
@@ -94,6 +110,7 @@ impl Shelf {
         Self {
             root: None,
             windows: Vec::new(),
+            owners: false,
         }
     }
 
@@ -149,7 +166,7 @@ impl Shelf {
                 offset,
                 bytes,
                 last,
-            } => Some(Self::write(root, name, *offset, bytes, *last, fault)),
+            } => Some(self.write(root, name, *offset, bytes, *last, fault)),
             StoreRequest::ShelfRead {
                 name,
                 offset,
@@ -162,6 +179,7 @@ impl Shelf {
     }
 
     fn write(
+        &self,
         root: &Path,
         name: &str,
         offset: u32,
@@ -211,7 +229,7 @@ impl Shelf {
             charged =
                 charged.saturating_sub(size_of(&path_for(root, "collection.cobfc")).unwrap_or(0));
         }
-        if charged.saturating_add(chunk) > MAX_SHELF_BYTES {
+        if !self.owners && charged.saturating_add(chunk) > MAX_SHELF_BYTES {
             return StoreResult::Denied(StoreError::TooFull);
         }
         if let Some(fault) = fault {
@@ -650,6 +668,31 @@ mod tests {
             StoreResult::Denied(StoreError::TooFull)
         ));
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn what_the_owner_put_in_a_shared_folder_is_not_charged_to_the_application() {
+        let root = temporary_root();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::File::create(root.join("Middlemarch.m4b"))
+            .unwrap()
+            .set_len(MAX_SHELF_BYTES + 1)
+            .unwrap();
+        assert!(matches!(
+            write(&Shelf::new(&root), "alice.m4b", 0, b"sound", true),
+            StoreResult::Denied(StoreError::TooFull)
+        ));
+        assert!(matches!(
+            write(
+                &Shelf::new(&root).in_the_owners_folder(),
+                "alice.m4b",
+                0,
+                b"sound",
+                true
+            ),
+            StoreResult::ShelfWritten { .. }
+        ));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
