@@ -21,9 +21,12 @@ mod loading;
 pub mod logo;
 mod notice;
 mod now_playing;
+pub mod on_home;
 mod restart;
 mod story;
-pub use drawing::{Art, BookCell, Drawing, Inks, Jacket, Letters, Part, Room, ACROSS};
+pub use drawing::{
+    cover_ground, Art, BookCell, Drawing, Inks, Jacket, Letters, Part, Room, ACROSS,
+};
 pub use grounds::{grounds, Ground, Stand};
 pub use lettering::Cut;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
@@ -889,30 +892,55 @@ impl DisplayMetrics {
         inset.max((self.width - self.readable_width()) / 2)
     }
 
-    // Keep a little paper between the text and bezel. On wide screens
+    // As much paper beside the text as a printed page has. On wide screens
     // centre the same capped measure as the other reading views.
     fn book_margin(&self) -> i32 {
-        self.tenth_mm(45)
+        self.tenth_mm(65)
+            .min(self.width / 12)
             .max((self.width - self.readable_width()) / 2)
     }
 
-    /// A rule has to be thick enough to read as a line. One pixel is about
-    /// 0.08 millimetres at 300 pixels per inch, which disappears.
+    /// A rule parts one thing from the next and is not itself a thing to
+    /// look at, so it is as fine as it can be and still read as a line. One
+    /// pixel is about 0.08 millimetres at 300 pixels per inch, which
+    /// disappears; two do not, on any reader.
     #[must_use]
     pub const fn rule_thickness(&self) -> i32 {
-        self.tenth_mm(3)
+        let thickness = self.tenth_mm(2);
+        if thickness < 2 {
+            2
+        } else {
+            thickness
+        }
     }
 
-    /// A finer line for short affordances and edges inside a control.
-    /// Round up to keep a visible stroke on lower resolution readers.
+    /// The line a game's board is ruled with. The board is what is looked at,
+    /// so it is drawn heavier than the rules of a page.
+    pub(crate) const fn board_rule(&self) -> i32 {
+        let thickness = self.tenth_mm(3);
+        if thickness < 2 {
+            2
+        } else {
+            thickness
+        }
+    }
+
+    /// The line for short affordances and edges inside a control.
     const fn hairline(&self) -> i32 {
-        (self.rule_thickness() + 1) / 2
+        self.rule_thickness()
     }
 
-    /// The stroke for marks such as radio rings, checks and selected keys.
+    /// The stroke for what can be pressed or is chosen: an outlined button, a
+    /// radio ring, a check, a selected key. A little more than a rule, so a
+    /// control on a page of rules still stands out as one.
     #[must_use]
     pub const fn button_border(&self) -> i32 {
-        self.rule_thickness()
+        let border = (self.tenth_mm(5) + 1) / 2;
+        if border < self.rule_thickness() {
+            self.rule_thickness()
+        } else {
+            border
+        }
     }
 
     /// The height of the fixed bar that carries the title and the way back.
@@ -1210,13 +1238,16 @@ pub struct ActionId(pub u32);
 impl ActionId {
     /// Stable action identity shared by app builders and simulator tooling.
     #[must_use]
-    pub fn from_name(name: &str) -> Self {
+    pub const fn from_name(name: &str) -> Self {
         let mut hash = 0x811c_9dc5_u32;
-        for byte in name.bytes() {
-            hash ^= u32::from(byte);
+        // Written out so that a name can be a constant.
+        let (bytes, mut at) = (name.as_bytes(), 0);
+        while at < bytes.len() {
+            hash ^= bytes[at] as u32;
             hash = hash.wrapping_mul(0x0100_0193);
+            at += 1;
         }
-        Self(hash.max(1))
+        Self(if hash == 0 { 1 } else { hash })
     }
 
     /// Opt in on a full-size picture link to receive the release position
@@ -1368,7 +1399,9 @@ impl Chrome {
     #[must_use]
     pub fn for_screen(screen: &Screen, at_home: bool, status: Option<Status>) -> Self {
         Self {
-            back: !at_home || screen.owns_back,
+            // A page on the bar of Cobalt's own places is left by the bar,
+            // whichever application it belongs to, exactly as Home is.
+            back: screen.owns_back || !(at_home || screen.is_a_place()),
             status: if screen.reading { None } else { status },
             appearance: Appearance::Grey,
             scheme: Scheme::Light,
@@ -2268,6 +2301,10 @@ pub enum BarStyle {
     BrowserCompact,
 }
 
+/// What the first of Cobalt's own places on a bar is called, by which a bar
+/// that goes between them is known. See [`Screen::is_a_place`].
+pub const PLACE_HOME: ActionId = ActionId::from_name("place-home");
+
 /// The fixed bar at the bottom of a screen, equivalent to the reader's own.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NavBar {
@@ -2808,6 +2845,19 @@ impl Screen {
     pub fn with_top_bar(mut self, top_bar: TopBar) -> Self {
         self.top_bar = Some(top_bar);
         self
+    }
+
+    /// Whether its bar is the one that goes between Cobalt's own places: one
+    /// that starts at Home, with one of them in use.
+    #[must_use]
+    pub fn is_a_place(&self) -> bool {
+        self.nav_bar.as_ref().is_some_and(|bar| {
+            bar.selected.is_some()
+                && bar
+                    .destinations
+                    .first()
+                    .is_some_and(|first| first.action == PLACE_HOME)
+        })
     }
 
     #[must_use]
@@ -4288,12 +4338,33 @@ fn layout_status_band(status: &Status, metrics: &DisplayMetrics, layout: &mut La
 /// the heading under it still leads the page.
 const BAR_TITLE: FontSize = FontSize::Title;
 
-/// The launcher has no Back target. Give its wordmark one quieter step
-/// without shrinking destination labels or overriding a chosen text size.
-fn with_bar_title<T>(chrome: &Chrome, face: Face, body: impl FnOnce() -> T) -> T {
-    if (face == Face::Reading || (!chrome.back && chrome.status.is_some()))
-        && text_scale() == TextScale::Default
-    {
+/// Whether the bar names one of the places a reader goes between, rather than
+/// a page of one. Nothing leads back from those.
+fn names_a_place(chrome: &Chrome) -> bool {
+    !chrome.back && chrome.status.is_some()
+}
+
+/// The cut the bar's title is set in. A place says its name as large as the
+/// drawn ones beside it on the bar at the foot do.
+fn bar_title_cut(chrome: &Chrome) -> FontSize {
+    if names_a_place(chrome) {
+        FontSize::Heading
+    } else {
+        BAR_TITLE
+    }
+}
+
+/// The size a bar's words are set in, given how tall its controls are.
+fn bar_action_size(control: i32) -> FontSize {
+    if FontSize::Body.line_height() <= control {
+        FontSize::Body
+    } else {
+        FontSize::Caption
+    }
+}
+
+fn with_bar_title<T>(face: Face, body: impl FnOnce() -> T) -> T {
+    if face == Face::Reading && text_scale() == TextScale::Default {
         with_text_scale(TextScale::Smaller, body)
     } else {
         body()
@@ -4500,31 +4571,26 @@ fn layout_top_bar(
     // moves the one that was already there: a reader who knows where "Aa" is
     // must still find it there on the next screen that carries it.
     //
-    // A picture's ink ends on the margin too, under the battery, so the first
-    // target starts a little outside it. Words already end where their box
-    // does and are left where they were.
-    let leads_with_picture = top_bar
-        .actions
-        .first()
-        .is_some_and(|action| action.glyph.is_some());
-    let mut action_right = metrics.width - margin
-        + if leads_with_picture {
-            min(hang.picture, margin)
-        } else {
+    // Its ink ends on the margin, under the battery, so the first target
+    // starts a little outside it. Words stand in the middle of theirs.
+    let outside = top_bar.actions.first().map_or(0, |action| {
+        if action.glyph.is_some() {
+            hang.picture
+        } else if legacy_typography() {
             0
-        };
+        } else {
+            let (words, _) = measure_text(&action.label, bar_action_size(control));
+            (max(control, words + metrics.space(Space::Medium)) - words) / 2
+        }
+    });
+    let mut action_right = metrics.width - margin + min(outside, margin);
     for action in top_bar.actions.iter().take(MAX_BAR_ACTIONS) {
         let wanted = if action.glyph.is_some() {
             // Square. A picture has no natural width to measure, and a target
             // narrower than the bar is tall is one a thumb misses.
             control
         } else {
-            let size = if FontSize::Body.line_height() <= control {
-                FontSize::Body
-            } else {
-                FontSize::Caption
-            };
-            let (text_width, _) = measure_text(&action.label, size);
+            let (text_width, _) = measure_text(&action.label, bar_action_size(control));
             max(
                 control,
                 text_width.saturating_add(metrics.space(Space::Medium)),
@@ -4587,14 +4653,15 @@ fn layout_top_bar(
         height,
     };
     if !address.is_some_and(|field| layout_address_bar(field, slot, metrics, layout)) {
-        with_bar_title(chrome, layout.prose_face, || {
+        let cut = bar_title_cut(chrome);
+        with_bar_title(layout.prose_face, || {
             layout.nodes.push(LayoutNode {
                 id: top_bar.id,
                 rect: Rect {
                     x: title_x,
-                    y: top + (height - BAR_TITLE.line_height()) / 2,
+                    y: top + (height - cut.line_height()) / 2,
                     width: max(0, title_width),
-                    height: BAR_TITLE.line_height(),
+                    height: cut.line_height(),
                 },
                 kind: LayoutKind::TopBarTitle,
                 // One line only. A title that wraps is a title that is too long, and
@@ -4605,7 +4672,7 @@ fn layout_top_bar(
                 // News thread titled "US citizen charged after GrapheneOS phone wipes
                 // during airport search" appeared on the panel as "US citizen charged
                 // after", which is a different and much worse sentence.
-                text_lines: vec![one_line(&top_bar.title, title_width, BAR_TITLE)],
+                text_lines: vec![one_line(&top_bar.title, title_width, cut)],
             });
         });
     }
@@ -9007,8 +9074,13 @@ struct PlacedRun {
     styled: Option<TextPresentation>,
 }
 
-/// Stretch only ordinary inter-word spaces, within a modest limit. Short
-/// lines and deliberate line breaks keep their natural spacing.
+/// Stretch only ordinary inter-word spaces, within a limit. Short lines and
+/// deliberate line breaks keep their natural spacing.
+///
+/// The limit is generous because the lines were already chosen together for
+/// even spacing, so a line that is still loose has no better break to take.
+/// Left short in a paragraph whose other lines all reach the edge, it reads as
+/// a mistake, which is worse than its wider gaps.
 fn justification(line: &str, spare: i32, face: Face) -> i32 {
     if spare <= 0 || line.contains("  ") || line.contains('\t') || from_right::has_any(line) {
         return 0;
@@ -9016,9 +9088,9 @@ fn justification(line: &str, spare: i32, face: Face) -> i32 {
     let gaps = line.matches(' ').count() as i32;
     let gap_width = measure_text_in(" ", FontSize::Body, face).0;
     // A nearly full line with a few long words also benefits from a
-    // small adjustment. Keep very loose lines ragged to avoid rivers.
+    // small adjustment. The loosest of all stay ragged to avoid rivers.
     let stretch = if gaps >= 3 {
-        gap_width + gap_width / 2
+        gap_width * 5 / 2
     } else {
         gap_width / 2
     };
@@ -12443,20 +12515,34 @@ fn layout_node(
                         rect: Rect {
                             // Against the same right margin the row itself
                             // ends at, not the text column's.
+                            // With nothing after it, it ends where the
+                            // line under the row does.
                             x: x.saturating_add(width)
-                                .saturating_sub(padding)
+                                .saturating_sub(
+                                    if menu_column + button_column + badge_column == 0 {
+                                        0
+                                    } else {
+                                        padding
+                                    },
+                                )
                                 .saturating_sub(menu_column)
                                 .saturating_sub(button_column)
                                 .saturating_sub(badge_column)
                                 .saturating_sub(measured),
-                            y: if layout.book_margins {
-                                text_y
-                                    + (FontSize::Body.line_height_in(prose)
-                                        - FontSize::Caption.line_height())
-                                        / 2
-                            } else {
-                                text_y
-                            },
+                            // Small words beside large ones stand on the
+                            // same line as they do.
+                            y: text_y
+                                + match (
+                                    FontSize::Body.ascent_in(prose),
+                                    FontSize::Caption.ascent_in(Face::Text),
+                                ) {
+                                    (Some(title), Some(value)) => title - value,
+                                    _ => {
+                                        (FontSize::Body.line_height_in(prose)
+                                            - FontSize::Caption.line_height())
+                                            / 2
+                                    }
+                                },
                             width: measured,
                             height: FontSize::Caption.line_height(),
                         },
@@ -17468,7 +17554,7 @@ fn force_grapheme_break(
 /// Square corners on a full-width outlined rectangle is what an HTML form
 /// looked like in 1996, and it is most of why these controls read as
 /// wireframes rather than as buttons.
-pub const BUTTON_RADIUS_TENTH_MM: i32 = 10;
+pub const BUTTON_RADIUS_TENTH_MM: i32 = 14;
 /// Corner radius of a command-deck pad. Larger than a keyboard key so a
 /// fifteen-key grid reads as recessed hardware rather than a ruled board.
 pub const PAD_RADIUS_TENTH_MM: i32 = 28;
@@ -18777,6 +18863,8 @@ fn tones_used(layout: &Layout) -> usize {
             LayoutKind::Divider
             | LayoutKind::RowRule
             | LayoutKind::TabRule
+            // Paper with a line round it.
+            | LayoutKind::Card
             | LayoutKind::Section => {
                 hairline = true;
             }
@@ -18790,10 +18878,9 @@ fn tones_used(layout: &Layout) -> usize {
             | LayoutKind::ActivityBytes
             | LayoutKind::ActivityFailure
             | LayoutKind::FieldNote(false) => muted = true,
-            LayoutKind::Card | LayoutKind::Overlay | LayoutKind::SelectionBar => surface = true,
+            LayoutKind::SelectionBar => surface = true,
             LayoutKind::Toggle(..) => {}
             LayoutKind::Banner(BannerLevel::Attention)
-            | LayoutKind::NavDestinationSelected(..)
             | LayoutKind::Chip(_, true)
             | LayoutKind::Button(
                 _,
@@ -19577,6 +19664,7 @@ fn validate_layout_nodes(
             LayoutKind::RowTitle | LayoutKind::RowTitleDone => {
                 Some((FontSize::Body, layout.prose_face))
             }
+            LayoutKind::TopBarTitle => Some((bar_title_cut(chrome), Face::Text)),
             _ => layout_text_style(node),
         };
         let Some((size, face)) = style else {
@@ -19593,7 +19681,7 @@ fn validate_layout_nodes(
         ) {
             board_label_style(node).1
         } else if node.kind == LayoutKind::TopBarTitle {
-            with_bar_title(chrome, layout.prose_face, text_scale)
+            with_bar_title(layout.prose_face, text_scale)
         } else if node.kind == LayoutKind::FieldCount {
             field_count_style(node).1
         } else if matches!(
@@ -21050,7 +21138,7 @@ fn paint_layout(
             ),
             LayoutKind::Card => {
                 let radius = metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM);
-                fill_rounded_clipped(surface, node.rect, radius, tone::SURFACE, clip);
+                fill_rounded_clipped(surface, node.rect, radius, tone::PAPER, clip);
                 stroke_rounded_clipped(
                     surface,
                     node.rect,
@@ -21094,7 +21182,7 @@ fn paint_layout(
                     node.rect,
                     metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM),
                     if enabled { tone::INK } else { tone::RULE },
-                    metrics.rule_thickness(),
+                    metrics.button_border(),
                     clip,
                 );
                 draw_centered(
@@ -21153,7 +21241,7 @@ fn paint_layout(
                 // which is the opposite of how a printed grid is ruled. The
                 // board draws the outside, and each square draws the two edges
                 // no neighbour above or to its left has drawn already.
-                let rule = metrics.rule_thickness();
+                let rule = metrics.board_rule();
                 fill_clipped(
                     surface,
                     Rect {
@@ -21186,13 +21274,7 @@ fn paint_layout(
                 }
             }
             LayoutKind::CrosswordBoard => {
-                stroke_clipped(
-                    surface,
-                    node.rect,
-                    tone::INK,
-                    metrics.rule_thickness(),
-                    clip,
-                );
+                stroke_clipped(surface, node.rect, tone::INK, metrics.board_rule(), clip);
             }
             // A reversi board is one ruled grid, like the board itself: each
             // square draws the two rules no neighbour above or to its left
@@ -21202,7 +21284,7 @@ fn paint_layout(
                 if selected {
                     fill_clipped(surface, node.rect, palette.selection_field(), clip);
                 }
-                let rule = metrics.rule_thickness();
+                let rule = metrics.board_rule();
                 for edge in [
                     Rect {
                         height: rule,
@@ -21224,7 +21306,7 @@ fn paint_layout(
                     node.rect,
                     radius,
                     tone::INK,
-                    metrics.rule_thickness() * 2,
+                    metrics.board_rule() * 2,
                     clip,
                 );
             }
@@ -21245,7 +21327,7 @@ fn paint_layout(
                     well,
                     radius,
                     if selected { tone::INK } else { tone::RULE },
-                    metrics.rule_thickness() * if selected { 2 } else { 1 },
+                    metrics.board_rule() * if selected { 2 } else { 1 },
                     clip,
                 );
             }
@@ -21261,7 +21343,7 @@ fn paint_layout(
                 if selected {
                     fill_clipped(surface, node.rect, palette.selection_field(), clip);
                 }
-                let rule = metrics.rule_thickness() * 2;
+                let rule = metrics.board_rule() * 2;
                 if right {
                     fill_clipped(
                         surface,
@@ -21308,7 +21390,7 @@ fn paint_layout(
                 // the far edges their right and bottom too, so every rule
                 // between two squares is drawn once and the field is one
                 // ruled board. Its outer edge is the frame, in ink.
-                let rule = metrics.rule_thickness();
+                let rule = metrics.board_rule();
                 let frame = rule * 2;
                 let sides = [
                     (
@@ -21381,7 +21463,7 @@ fn paint_layout(
                     surface,
                     node.rect,
                     tone::INK,
-                    metrics.rule_thickness() * 2,
+                    metrics.board_rule() * 2,
                     clip,
                 );
             }
@@ -21406,28 +21488,18 @@ fn paint_layout(
             }
             LayoutKind::Cell(_, CellStyle::Board, true) => {
                 fill_clipped(surface, node.rect, tone::SURFACE, clip);
-                stroke_clipped(
-                    surface,
-                    node.rect,
-                    tone::INK,
-                    metrics.rule_thickness(),
-                    clip,
-                );
+                stroke_clipped(surface, node.rect, tone::INK, metrics.board_rule(), clip);
             }
-            LayoutKind::Cell(_, CellStyle::Board, false) => stroke_clipped(
-                surface,
-                node.rect,
-                tone::RULE,
-                metrics.rule_thickness(),
-                clip,
-            ),
+            LayoutKind::Cell(_, CellStyle::Board, false) => {
+                stroke_clipped(surface, node.rect, tone::RULE, metrics.board_rule(), clip)
+            }
             // A word game's tiles, printed the way a puzzle page prints them:
             // the right letter in the right place is a black square, a letter
             // in the word elsewhere is a grey square in a heavy rule, and a
             // letter that is not in the word sits faintly on paper inside a
             // lighter rule than an untried square, so it steps back.
             LayoutKind::Cell(_, CellStyle::Tile(cell_tone), selected) => {
-                let rule = metrics.rule_thickness();
+                let rule = metrics.board_rule();
                 match cell_tone {
                     CellTone::Solid => fill_clipped(surface, node.rect, tone::INK, clip),
                     CellTone::Shaded => {
@@ -21463,7 +21535,7 @@ fn paint_layout(
                             node.rect,
                             radius,
                             tone::INK,
-                            metrics.rule_thickness() * 2,
+                            metrics.board_rule() * 2,
                             clip,
                         );
                     }
@@ -21472,7 +21544,7 @@ fn paint_layout(
                         node.rect,
                         radius,
                         tone::RULE_LIGHT,
-                        metrics.rule_thickness(),
+                        metrics.board_rule(),
                         clip,
                     ),
                     CellTone::Plain | CellTone::Struck => {
@@ -21531,7 +21603,7 @@ fn paint_layout(
                 node.rect,
                 node.rect.width / 2,
                 palette.emphasis(),
-                metrics.rule_thickness() * 2,
+                metrics.board_rule() * 2,
                 clip,
             ),
             // A key is the field it is printed on, with no rule at all. The
@@ -22161,7 +22233,7 @@ fn paint_layout(
                 tone::RULE_LIGHT,
                 clip,
             ),
-            LayoutKind::BarRule => match palette.bar_rule() {
+            LayoutKind::BarRule => match palette.bar_rule().filter(|_| !names_a_place(chrome)) {
                 Some(accent) => {
                     fill_clipped(surface, bar_accent_rect(node.rect, metrics), accent, clip);
                 }
@@ -22185,13 +22257,13 @@ fn paint_layout(
             LayoutKind::StatusMark(mark) => {
                 draw_status_mark(surface, mark, node.rect, metrics, palette, clip);
             }
-            LayoutKind::TopBarTitle => with_bar_title(chrome, prose, || {
+            LayoutKind::TopBarTitle => with_bar_title(prose, || {
                 draw_lines(
                     surface,
                     &node.text_lines,
                     node.rect.x,
                     node.rect.y,
-                    BAR_TITLE,
+                    bar_title_cut(chrome),
                     tone::INK,
                     clip,
                 );
@@ -23638,7 +23710,7 @@ fn draw_nav_label(
             if legacy_typography() {
                 metrics.touch_target_minimum() / 2
             } else {
-                metrics.touch_target_minimum() * 2 / 5
+                metrics.touch_target_minimum() * 13 / 25
             },
             max(0, rect.height - line - gap * 2),
         );
@@ -24596,7 +24668,7 @@ fn stroke_clipped(
 }
 
 fn draw_morris_board(surface: &mut Surface, rect: Rect, metrics: &DisplayMetrics, clip: Rect) {
-    let thickness = metrics.rule_thickness().max(2);
+    let thickness = metrics.board_rule().max(2);
     let point = |column: i32, row: i32| {
         (
             rect.x + (2 * column + 1) * rect.width / 14,
@@ -24649,7 +24721,7 @@ fn draw_square(
 ) {
     fill_clipped(surface, rect, field, clip);
     if marked {
-        stroke_clipped(surface, rect, tone::INK, metrics.rule_thickness() * 2, clip);
+        stroke_clipped(surface, rect, tone::INK, metrics.board_rule() * 2, clip);
     }
 }
 
@@ -24715,7 +24787,7 @@ fn draw_point_triangle(
             clip,
         );
     }
-    let rule = metrics.rule_thickness();
+    let rule = metrics.board_rule();
     let mut edge = |x0: i32, y0: i32, x1: i32, y1: i32| {
         let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
         for step in 0..=steps {
@@ -24745,15 +24817,9 @@ fn draw_point_triangle(
 /// middle in the strip the narrowed points leave between the two halves.
 fn draw_backgammon_board(surface: &mut Surface, rect: Rect, metrics: &DisplayMetrics, clip: Rect) {
     fill_clipped(surface, rect, tone::PAPER, clip);
-    stroke_clipped(
-        surface,
-        rect,
-        tone::RULE,
-        metrics.rule_thickness() * 2,
-        clip,
-    );
+    stroke_clipped(surface, rect, tone::RULE, metrics.board_rule() * 2, clip);
     let point = (rect.width / 12).max(1);
-    let bar_width = ((point / 10).max(1) * 2 - 2).max(metrics.rule_thickness());
+    let bar_width = ((point / 10).max(1) * 2 - 2).max(metrics.board_rule());
     fill_clipped(
         surface,
         Rect {
@@ -24771,7 +24837,7 @@ fn draw_backgammon_board(surface: &mut Surface, rect: Rect, metrics: &DisplayMet
 /// way a printed diagram of the board draws both.
 fn draw_backgammon_frame(surface: &mut Surface, rect: Rect, metrics: &DisplayMetrics, clip: Rect) {
     fill_clipped(surface, rect, tone::PAPER, clip);
-    stroke_clipped(surface, rect, tone::INK, metrics.rule_thickness() * 2, clip);
+    stroke_clipped(surface, rect, tone::INK, metrics.board_rule() * 2, clip);
 }
 
 /// A point's number. A plain number is grey, so twenty-four of them do not
@@ -24803,7 +24869,7 @@ fn draw_point_number(
             tone::PAPER
         }
         CellTone::Shaded => {
-            stroke_clipped(surface, field, tone::INK, metrics.rule_thickness(), clip);
+            stroke_clipped(surface, field, tone::INK, metrics.board_rule(), clip);
             tone::INK
         }
         CellTone::Faded => tone::RULE,
@@ -24945,17 +25011,17 @@ fn layout_numbered_backgammon(
         width,
         height,
     } = area;
-    let frame = metrics.rule_thickness() * 2;
+    let frame = metrics.board_rule() * 2;
     let numbers = FontSize::Caption.line_height() + metrics.space(Space::Tight) * 2;
     let inner = (width - frame * 2).max(12);
-    let wanted_bar = (inner / 14).max(metrics.rule_thickness() * 4);
+    let wanted_bar = (inner / 14).max(metrics.board_rule() * 4);
     // A point is a target for a finger and is never narrower than one. On a
     // panel whose page is narrower than twelve of those, the board takes
     // some of the margin, narrows its bar first, and stays centred on the
     // panel with a sliver of paper either side of its frame.
     let point = ((inner - wanted_bar) / 12).max(metrics.touch_target_minimum());
     let room = metrics.width - frame * 2 - point * 12 - metrics.space(Space::Tight) * 2;
-    let bar = wanted_bar.min(room).max(metrics.rule_thickness() * 4);
+    let bar = wanted_bar.min(room).max(metrics.board_rule() * 4);
     let mut point_height = point * 10 / 3;
     if landscape::compact(metrics) {
         let available = height / 2 - frame - numbers;

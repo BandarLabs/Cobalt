@@ -73,7 +73,7 @@ fn the_way_back_stands_on_the_margin_with_the_clock_and_the_page() {
 }
 
 #[test]
-fn a_picture_in_the_bar_ends_on_the_margin_and_words_stay_inside_it() {
+fn a_picture_and_a_word_in_the_bar_both_end_on_the_margin() {
     for (name, metrics) in PANELS {
         let margin = metrics.screen_margin();
         let picture = Screen::new(1, Vec::new()).with_top_bar(
@@ -106,7 +106,14 @@ fn a_picture_in_the_bar_ends_on_the_margin_and_words_stay_inside_it() {
             .find(|node| matches!(node.kind, LayoutKind::BarAction(_)))
             .map(|node| node.rect)
             .expect("the words");
-        assert_eq!(target.x + target.width, metrics.width - margin, "{name}");
+        let (word, _) = measure_text("Edit", FontSize::Body);
+        let end = target.x + (target.width + word) / 2;
+        assert!(
+            (end - (metrics.width - margin)).abs() <= 1,
+            "{name}: the word ends at {end}, the margin is at {}",
+            metrics.width - margin
+        );
+        assert!(target.x + target.width <= metrics.width, "{name}");
     }
 }
 
@@ -429,7 +436,7 @@ fn a_long_destination_name_takes_room_from_short_ones_rather_than_reaching_the_e
 }
 
 #[test]
-fn home_title_is_measured_as_painted_without_changing_the_bar() {
+fn a_place_says_its_name_larger_than_a_page_of_it_without_changing_the_bar() {
     let home = Chrome::with_back(false).with_status(Status::default());
     let app = Chrome::with_back(true).with_status(Status::default());
     let screen = Screen::new(1, Vec::new()).with_top_bar(TopBar::new(NodeId(1), "Cobalt"));
@@ -447,9 +454,9 @@ fn home_title_is_measured_as_painted_without_changing_the_bar() {
                 .height;
             (height, result.layout.content.y)
         };
-        let (small, start) = title(&home);
-        let (regular, other) = title(&app);
-        assert!(small < regular, "{name}");
+        let (place, start) = title(&home);
+        let (page, other) = title(&app);
+        assert!(place > page, "{name}");
         assert_eq!(start, other, "{name}");
     }
 }

@@ -1,6 +1,8 @@
 //! The home page: what goes on which page, what is offered, and the menu that
 //! holding an app brings up.
-use super::landing::{groups_to_get, missing, spread, to_show, Foot, Group, Item, Row, Tile};
+use super::landing::{
+    abreast, every_app, grid, groups_to_get, missing, to_show, First, Foot, Group, Item, Page, Tile,
+};
 use super::welcome_tests::{info, panel, Reader};
 use super::whats_new::SEEN;
 use super::{counted, counts_record, held, launcher, Drawn, Launcher, OPENED, RECENT};
@@ -59,63 +61,95 @@ fn offers() -> Vec<Group> {
 }
 
 #[test]
-fn every_app_is_on_one_page_and_in_the_order_it_came() {
+fn every_app_is_on_the_pages_of_every_app_once_and_under_its_own_kind() {
     for (across, height) in PAGES {
         for count in 0..70 {
-            let spread = spread(some(count), offers(), across, height);
             let at = format!("{count} apps, {across} by {height}");
+            let mut apps = some(count);
+            apps.extend(["sudoku", "rss", "lichess", "gutenbird"].map(tile));
+            let mut expected: Vec<String> = apps.iter().map(|app| app.name.clone()).collect();
+            let pages = every_app(apps, across, height);
             let mut shown = Vec::new();
-            for (nth, page) in spread.pages.iter().enumerate() {
-                assert!(page.len() <= spread.deep, "{at}");
-                let items: Vec<&Item> = page.iter().flat_map(|row| &row.items).collect();
-                let last = nth + 1 == spread.pages.len();
-                assert_eq!(items.first() == Some(&&Item::Back), nth > 0, "{at}");
-                assert_eq!(items.last() == Some(&&Item::More), !last, "{at}");
-                let turns = |item: &&&Item| matches!(item, Item::Back | Item::More);
-                let turning = items.iter().filter(turns).count();
-                assert_eq!(turning, usize::from(nth > 0) + usize::from(!last), "{at}");
-                for (row, Row { items, of }) in page.iter().enumerate() {
-                    let beside = if nth == 0 && row < 2 { 2 } else { 0 };
-                    assert!(*of <= spread.abreast - beside, "{at}");
-                    assert!((1..=*of).contains(&items.len()), "{at}");
+            for page in &pages {
+                assert!(!page.is_empty(), "{at}");
+                for section in page {
+                    assert!(!section.tiles.is_empty(), "{at}");
+                    for app in &section.tiles {
+                        let kind = kobo_bundles::groups::group_of(&app.name);
+                        assert_eq!(section.title, kobo_bundles::groups::title(kind), "{at}");
+                        shown.push(app.name.clone());
+                    }
                 }
-                shown.extend(items.into_iter().filter_map(|item| match item {
-                    Item::App(tile) => Some(tile.name.clone()),
-                    _ => None,
-                }));
             }
-            let expected: Vec<String> = some(count).into_iter().map(|tile| tile.name).collect();
+            shown.sort();
+            expected.sort();
             assert_eq!(shown, expected, "{at}");
         }
     }
 }
 
 #[test]
-fn a_reader_with_no_apps_is_offered_every_group_and_one_with_many_is_offered_none() {
+fn home_shows_the_first_apps_and_leads_to_the_rest_where_they_do_not_fit() {
+    for size in PAGES {
+        for count in 1..70 {
+            let at = format!("{count} apps, {size:?}");
+            let items = grid(some(count), offers(), size, false);
+            let wide: usize = items
+                .iter()
+                .map(|item| if matches!(item, Item::Group(_)) { 2 } else { 1 })
+                .sum();
+            let apps: Vec<&str> = items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::App(tile) => Some(tile.name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let first: Vec<String> = (0..apps.len()).map(|nth| format!("app-{nth}")).collect();
+            assert_eq!(apps, first, "{at}");
+            if apps.len() < count {
+                assert_eq!(items.last(), Some(&Item::All), "{at}");
+                assert_eq!(wide % abreast(size.0), 0, "{at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_group_is_never_cut_in_two_by_the_end_of_a_row() {
+    for size in PAGES {
+        let columns = abreast(size.0);
+        for count in 1..20 {
+            let mut used = 0;
+            for item in grid(some(count), offers(), size, false) {
+                let wide = if matches!(item, Item::Group(_)) { 2 } else { 1 };
+                assert!(
+                    used % columns + wide <= columns,
+                    "{count} apps, {size:?}: a group runs off the page"
+                );
+                used += wide;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reader_with_no_apps_is_offered_groups_and_one_with_many_is_offered_none() {
     let groups = |count| {
-        spread(some(count), offers(), 1072, 1230)
-            .pages
-            .into_iter()
-            .flatten()
-            .flat_map(|row| row.items)
+        grid(some(count), offers(), PAGES[1], false)
+            .iter()
             .filter(|item| matches!(item, Item::Group(_)))
             .count()
     };
-    assert_eq!(groups(1), offers().len());
+    assert_eq!(groups(1), 3);
     assert!(groups(4) > 0);
     assert_eq!(groups(40), 0);
 }
 
 #[test]
 fn a_larger_reader_shows_more_apps_and_not_only_larger_ones() {
-    let holds = |(across, height)| {
-        let spread = spread(some(70), Vec::new(), across, height);
-        spread.pages[0]
-            .iter()
-            .map(|row| row.items.len())
-            .sum::<usize>()
-    };
-    assert_eq!(holds(PAGES[1]), 12);
+    let holds = |size| grid(some(70), Vec::new(), size, false).len();
+    assert_eq!(holds(PAGES[1]), 8);
     assert!(holds(PAGES[2]) > holds(PAGES[1]));
     assert!(holds(PAGES[3]) > 2 * holds(PAGES[2]));
 }
@@ -134,17 +168,17 @@ fn an_app_of_the_stores_is_shown_now_and_then_until_it_is_put_away() {
     let shown = |home: &Launcher, context: &Context| -> Vec<bool> {
         (0..6)
             .map(|returns| {
-                let home = Launcher {
+                let mut home = Launcher {
                     catalog: home.catalog.clone(),
                     installed: home.installed.clone(),
                     banner_closed: home.banner_closed,
                     returns,
                     ..Launcher::default()
                 };
-                match home.landing_pages(context).1.swap_remove(0).foot {
-                    Foot::App(app) => app == offered,
-                    _ => false,
-                }
+                matches!(
+                    home.landing_pages(context).1.swap_remove(0),
+                    Page::Home { foot: Foot::App(app), .. } if app == offered
+                )
             })
             .collect()
     };
@@ -177,7 +211,7 @@ fn an_app_chosen_at_the_first_start_is_new_until_it_is_opened() {
         ..Launcher::default()
     };
     home.finish_setup(&mut context, vec!["rss".to_owned()]);
-    let fact = |home: &Launcher| home.lead(&home.tiles(&context)).fact;
+    let fact = |home: &Launcher| home.lead(&home.tiles()).fact;
     assert_eq!(fact(&home), "New");
     home.counts.insert("rss".to_owned(), 1);
     assert_eq!(fact(&home), "Opened last");
@@ -216,7 +250,7 @@ fn the_large_tile_is_for_what_is_opened_most_then_last_then_the_app_store() {
         AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
             .context();
     let of = |launcher: &Launcher| {
-        let lead = launcher.lead(&launcher.tiles(&context));
+        let lead = launcher.lead(&launcher.tiles());
         (lead.name, lead.fact)
     };
     let lead = |kept: &[(&str, &str)]| of(settled(kept).launcher());
@@ -265,30 +299,58 @@ fn what_comes_with_cobalt_can_be_opened_from_the_menu_and_not_removed() {
     assert!(!reader.words().contains("App info"));
 }
 
-#[test]
-fn an_app_with_a_tab_never_has_a_tile_and_the_store_has_the_first_small_one() {
+/// What Home leads with, and the apps under it.
+fn home_of(home: &mut Launcher) -> (First, Vec<String>) {
     let context =
         AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
             .context();
-    let home = Launcher {
+    match home.landing_pages(&context).1.swap_remove(0) {
+        Page::Home { first, items, .. } => (
+            first,
+            items
+                .into_iter()
+                .filter_map(|item| match item {
+                    Item::App(tile) => Some(tile.name),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        Page::Apps { .. } => panic!("the first page is Home"),
+    }
+}
+
+#[test]
+fn the_app_that_leads_is_not_shown_twice_and_the_store_and_browse_keep_their_places() {
+    let mut home = Launcher {
         installed: vec![
             info("browser", "Browse", true),
             info("rss", "Feeds", true),
             info("sudoku", "Sudoku", true),
         ],
-        recent: ["browser", "rss", "sudoku"].map(str::to_owned).into(),
+        recent: ["rss", "sudoku"].map(str::to_owned).into(),
         ..Launcher::default()
     };
-    let page = home.landing_pages(&context).1.swap_remove(0);
-    assert_eq!(page.lead.expect("a large tile").name, "rss");
-    let names: Vec<String> = page
-        .rows
-        .into_iter()
-        .flat_map(|row| row.items)
-        .filter_map(|item| match item {
-            Item::App(tile) => Some(tile.name),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(names, ["store", "sudoku", "terminal"]);
+    let (first, apps) = home_of(&mut home);
+    assert!(matches!(first, First::App(lead) if lead.name == "rss"));
+    assert_eq!(apps[..3], ["store", "browser", "sudoku"]);
+}
+
+#[test]
+fn a_reader_nothing_was_opened_on_leads_with_the_audiobook_that_comes_with_it() {
+    let (first, apps) = home_of(&mut Launcher::default());
+    assert!(matches!(first, First::Book(thing) if thing.title == "The Gift of the Magi"));
+    assert_eq!(
+        apps,
+        ["store"],
+        "a terminal is not the first thing to offer"
+    );
+}
+
+#[test]
+fn a_terminal_that_is_used_stands_among_the_other_apps() {
+    let mut home = Launcher {
+        recent: ["store", "terminal"].map(str::to_owned).into(),
+        ..Launcher::default()
+    };
+    assert!(home_of(&mut home).1.contains(&"terminal".to_owned()));
 }

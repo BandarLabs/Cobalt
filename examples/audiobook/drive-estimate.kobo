@@ -3,7 +3,7 @@
 # estimate. Nothing is spent: the route stops at the estimate and goes back.
 wait-for-id sample
 wait-idle
-tap Create
+tap-id new
 wait-for Your topic
 tap Type any topic
 type the moon

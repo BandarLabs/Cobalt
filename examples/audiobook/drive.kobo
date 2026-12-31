@@ -2,7 +2,9 @@
 # parts, seeded by scripts/check-apps-sim.py. Open the book offline, then
 # tap Play to connect the simulated headphones.
 # The library is one drawn page with no words to look for, so a book is
-# opened by its place in the listing: The Quiet Shelf, then Two Tones.
+# opened by its place in the listing: The Quiet Shelf, then Two Tones. The
+# player is a drawn page too, so what it plays is asked of the chapters it
+# lists and of the headphones screen.
 wait-for-id play-0
 wait-for-id play-1
 wait-idle
@@ -10,24 +12,20 @@ clean
 shot audiobook-library
 tap-id play-0
 wait-for Now playing
-wait-for 0:00 of 0:06
-expect Not connected
+wait-for-id audio-play
+wait-idle
 clean
 shot audiobook-before-bluetooth
-tap Play
-wait-for Pause
-wait 1500
-expect The Quiet Shelf
-expect Ada Example
-expect Chapter
-expect 1 of 3
-expect Simulated headphones
-expect Pause
-expect Chapters
-expect Sleep
+tap-id audio-play
+wait 2500
+wait-for Now playing
+wait-for-id audio-back-30
+wait-for-id audio-forward-30
+wait-for-id audio-volume-up
+wait-for-id audio-sleep
 clean
 shot audiobook-playing
-tap Bluetooth audio output
+tap-id audio-output
 wait-for Bluetooth audio
 expect Simulated headphones
 expect Connected
@@ -35,7 +33,7 @@ clean
 shot audiobook-headphones
 tap back
 wait-for Now playing
-tap Chapters
+tap-id audio-chapters
 wait-for Chapters
 expect One. A Familiar Light
 expect Two. A Slow History
@@ -44,7 +42,6 @@ clean
 shot audiobook-chapters
 tap Two. A Slow History
 wait-for Now playing
-expect 2 of 3
 tap-id audio-speed
 wait-for Speed
 expect 1.0×
@@ -54,26 +51,29 @@ clean
 shot audiobook-speed
 tap back
 wait-for Now playing
-expect 1.5×
-tap Sleep
+tap-id audio-sleep
 wait-for Sleep timer
 expect At the end of this chapter
 clean
 shot audiobook-sleep
 tap In 30 minutes
 wait-for Now playing
-expect Pauses in 30 min
-tap Pause
-wait-for Play
+tap-id audio-play
+wait-idle
+tap-id audio-sleep
+wait-for Sleep timer
+expect Pauses in 30 min.
+tap back
+wait-for Now playing
 clean
 shot audiobook-paused
 tap back
 # The book playing leads the page, with controls that work where they are. It
-# is on the page once: after the picture and the lead comes the other book,
-# whose action play-1 has this number.
+# is on the page once: after the clock's strip, the picture and the lead comes
+# the other book, whose action play-1 has this number.
 wait-for-id now-playing
 wait-idle
-expect-state /layout#/nodes/2/action 2152542497
+expect-state /layout#/nodes/7/action 2152542497
 clean
 shot audiobook-library-playing
 tap-id lead-forward
@@ -82,16 +82,19 @@ clean
 shot audiobook-library-skipped
 # The player says it is where that left it.
 tap-id now-playing
-wait-for 0:06 of 0:06
-expect The Quiet Shelf
+wait-for Now playing
+wait-idle
+tap-id audio-chapters
+wait-for Chapters
+expect Three. A Quiet Future
+tap back
+wait-for Now playing
 tap back
 wait-for-id play-1
 wait-idle
 tap-id play-1
 wait-for Now playing
 wait 1500
-expect Two Tones
-expect 1 of 2
 clean
 shot audiobook-folder-book
 tap back
@@ -99,7 +102,7 @@ wait-for-id now-playing
 wait-idle
 # With no keys on the reader, Create names the exact command for each key,
 # keeps the topic, and checks again rather than throwing the topic away.
-tap Create
+tap-id new
 wait-for Your topic
 tap Type any topic
 type the moon

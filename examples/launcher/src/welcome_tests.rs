@@ -759,8 +759,9 @@ fn an_owner_who_has_opened_an_app_never_sees_the_welcome_and_is_asked_nothing_mo
     let answers = first.len();
     reader.remembers(&[(RECENT, "rss")]);
     assert!(
-        reader.asked.is_empty() && answers <= 4,
-        "a settled reader was asked more"
+        reader.asked.is_empty() && answers <= 6,
+        "a settled reader was asked more: {:?} after {first:?}",
+        reader.asked
     );
     assert!(reader.at_home());
     assert!(!reader.words().contains("Welcome to Cobalt"));

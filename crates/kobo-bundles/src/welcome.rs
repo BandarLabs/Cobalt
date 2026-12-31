@@ -380,7 +380,7 @@ const fn intro_note(preview: bool) -> &'static str {
     if preview {
         "Preview only. Nothing will be saved or installed."
     } else {
-        "Tap Exit to return to your Kobo books at any time."
+        "To go back to the Kobo reader, open Settings."
     }
 }
 

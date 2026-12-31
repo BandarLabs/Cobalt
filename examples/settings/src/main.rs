@@ -7,8 +7,8 @@ use kobo_sdk::keyboard::{Keyboard, Pressed};
 use kobo_sdk::{
     action_id, ActionId, BandAlign, BannerLevel, BatteryDetail, BluetoothDevice, Context,
     DenyReason, DeviceError, DeviceIdentity, DeviceRequest, DeviceResult, FieldKind, Glyph,
-    Heartbeat, KoboApp, RowLead, Screen, ScreenBuilder, SlotWidth, StoreResult, Task, TaskError,
-    TaskId, TaskOutcome, UpdateChannel, WifiNetwork,
+    Heartbeat, KoboApp, Place, RowLead, Screen, ScreenBuilder, SlotWidth, StoreResult, Task,
+    TaskError, TaskId, TaskOutcome, UpdateChannel, WifiNetwork,
 };
 use std::process::ExitCode;
 
@@ -31,6 +31,8 @@ const COOLER: &str = "light-cooler";
 const WARMER: &str = "light-warmer";
 const ABOUT: &str = "about";
 const UPDATE: &str = "update";
+/// The way out of Cobalt, which is nowhere else on the bar.
+const LEAVE: &str = "return-to-reader";
 const CHECK: &str = "check";
 const INSTALL: &str = "install";
 const CLOSE: &str = "close";
@@ -283,6 +285,8 @@ enum View {
     SleepPicture,
     /// The applications let keep the reader awake, under Battery.
     AwakeApps,
+    /// Going back to the Kobo reader.
+    Leaving,
 }
 
 /// What the owner's kept word for sleeping in place says.
@@ -940,8 +944,20 @@ impl Settings {
             View::TimeZoneCities(region) => self.region_screen(context, region),
             View::SleepPicture => self.sleep_picture.screen(),
             View::AwakeApps => self.awake_apps.screen(context),
+            View::Leaving => Self::leaving(),
         };
         context.set_screen(screen);
+    }
+
+    fn leaving() -> Screen {
+        ScreenBuilder::new("settings-leaving")
+            .top_bar("Returning")
+            .splash(
+                Some(Glyph::Reader),
+                "Returning to the Kobo reader",
+                "The reader takes about a minute to start and rescan.",
+            )
+            .build()
     }
 
     fn clamp_page(&mut self, context: &Context) {
@@ -1075,6 +1091,13 @@ impl Settings {
                 "Storage",
                 self.storage.summary(),
                 Glyph::Folder,
+            ),
+            SettingsRow::new(
+                Some("System"),
+                LEAVE,
+                "Return to the Kobo reader",
+                "",
+                Glyph::Reader,
             ),
         ];
         // After Battery & sleep, once the runtime has said it keeps a zone.
@@ -1307,22 +1330,29 @@ impl Settings {
             && context.metrics().height > context.metrics().width
         {
             let indices = (0..rows.len()).collect::<Vec<_>>();
-            let page = self.home_list(context, &rows, &indices, true).build();
-            if !page
-                .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
-                .has_errors()
-            {
-                return vec![indices];
+            // Without the names of the groups before a second page: what is
+            // overleaf is found by few, and the way out is the last row.
+            for groups in [true, false] {
+                let page = self.home_list(context, &rows, &indices, groups).build();
+                if !page
+                    .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
+                    .has_errors()
+                {
+                    return vec![indices];
+                }
             }
         }
         let measured: Vec<_> = rows
             .iter()
             .map(|row| (None, row.title.as_str(), row.measure.as_str()))
             .collect();
-        let around = ScreenBuilder::new("settings").top_bar("Settings").build();
+        let around = ScreenBuilder::new("settings")
+            .top_bar("Settings")
+            .places(Place::Settings)
+            .build();
         context.paginate_rows_in_sections_under(
             &measured,
-            false,
+            true,
             kobo_sdk::Position::AtTheFoot,
             &around,
         )
@@ -1353,7 +1383,8 @@ impl Settings {
     ) -> ScreenBuilder {
         let mut screen = ScreenBuilder::new("settings")
             .top_bar("Settings")
-            .top_bar_action(ABOUT, "About");
+            .top_bar_action(ABOUT, "About")
+            .places(Place::Settings);
         let mut pending = indices;
         while let Some(&first) = pending.first() {
             let group = rows[first].section;
@@ -3617,6 +3648,25 @@ impl KoboApp for Settings {
             self.show(context);
             return;
         }
+        if self.view == View::Home {
+            if let Some(place) = Place::tapped(action) {
+                if place == Place::Settings {
+                    self.home_page = 0;
+                    self.show(context);
+                } else {
+                    place.open(context);
+                }
+                return;
+            }
+            if action == action_id(LEAVE) {
+                self.view = View::Leaving;
+                // Shown before the session ends, so the panel explains the
+                // wait: it holds this until the Kobo reader has started.
+                self.show(context);
+                context.device().return_to_reader();
+                return;
+            }
+        }
         if self.view == View::Storage {
             if !self.storage.action(context, action) {
                 self.view = View::Home;
@@ -3817,7 +3867,8 @@ impl KoboApp for Settings {
                 | View::TimeZoneCities(_)
                 | View::Storage
                 | View::SleepPicture
-                | View::AwakeApps => {}
+                | View::AwakeApps
+                | View::Leaving => {}
             }
         } else if action == action_id(RESCAN) {
             match self.view {
@@ -3846,7 +3897,8 @@ impl KoboApp for Settings {
                 | View::TimeZoneCities(_)
                 | View::Storage
                 | View::SleepPicture
-                | View::AwakeApps => {}
+                | View::AwakeApps
+                | View::Leaving => {}
             }
             self.show(context);
         } else if action == action_id(MORE) {

@@ -1,15 +1,15 @@
 # sweep: --seed-root examples/audiobook/fixtures/formats
 # Nine books of every kind the player takes, two of them from the main seed,
-# listed over two drawn pages. A drawn page has no words to look for, so a
+# listed over two drawn pages, with what there is to download after them. A drawn page has no words to look for, so a
 # book is opened by its place in the listing, play-0 to play-8, and what it
 # is comes from the player.
 wait-for-id play-0
-wait-for-id play-4
+wait-for-id play-5
 wait-idle
 clean
 shot audiobook-formats
 page next
-wait-for-id play-5
+wait-for-id play-6
 wait-for-id play-8
 wait-idle
 clean
@@ -17,56 +17,51 @@ shot audiobook-formats-more
 page back
 wait-for-id play-1
 tap-id play-1
-wait-for Quieter
-expect Opus Tone
-expect Opus 31
-expect 0:04
+wait-for-id audio-volume-down
+wait-idle
 tap-id 4294967295
 wait-for-id now-playing
 wait-idle
 tap-id play-0
-wait-for Quieter
-expect Vorbis Tone
-expect 1 of 2
+wait-for-id audio-volume-down
+wait-idle
 tap-id 4294967295
 wait-for-id now-playing
 wait-idle
 tap-id play-3
-wait-for Quieter
-expect 1 of 3
+wait-for-id audio-volume-down
+wait-idle
 tap-id 4294967295
 wait-for-id now-playing
 wait-idle
 clean
 shot audiobook-list-while-playing
 tap-id play-4
-wait-for Quieter
-expect Folder With Cover
-expect FLAC
+wait-for-id audio-volume-down
+wait-idle
 tap-id 4294967295
 wait-for-id now-playing
 wait-idle
 # A book is listed under its own title once it has been opened, so the page it
 # is on may change. The mark at the foot is on every page of the library.
 tap-id play-5
-wait-for Quieter
-expect Stereo Tone
+wait-for-id audio-volume-down
+wait-idle
 tap-id 4294967295
-wait-for-id shelf-audio
+wait-for-id place-audio
 wait-idle
 page next
 wait-for-id play-7
 tap-id play-7
-wait-for Quieter
-expect 1 of 3
+wait-for-id audio-volume-down
+wait-idle
 tap-id 4294967295
-wait-for-id shelf-audio
+wait-for-id place-audio
 wait-idle
 page next
 wait-for-id play-8
 tap-id play-8
-wait-for Quieter
-expect Two Tones
-expect 1 of 2
+wait-for-id audio-volume-down
+wait-idle
 tap-id 4294967295
-wait-for-id shelf-audio
+wait-for-id place-audio

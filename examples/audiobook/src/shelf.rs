@@ -1,60 +1,29 @@
-//! The library as one drawn page: the book in hand across the top with how
-//! much of it is left, and the others under it.
+//! The library as one drawn page: the book in hand at the top with how much
+//! of it is left, every other book as a line of a list under it, and then
+//! what there is to download.
 //!
-//! Drawn to stand beside the pages of Books, whose places are along its
-//! foot, so listening is one more place to be and not somewhere else. An
-//! owner who reads at a large text size, or holds the reader sideways, has
-//! the laid out library in `main` instead, and so does every screen that has
-//! something to say about the listing.
+//! It stands beside the pages of Books and Home on one bar, so it is drawn as
+//! they are: on the bare page, with thin lines between things and nothing
+//! behind a cover. An owner who reads at a large text size, or holds the
+//! reader sideways, has the laid out library in `main` instead, and so does
+//! every screen that has something to say about the listing.
 
-use super::classics::{classic_action, file_of, length, ours, Getting, CLASSICS, FREE, GET, STOP};
+use super::classics::{
+    classic_action, file_of, get_action, length, ours, Getting, CLASSICS, FREE, GET, STOP,
+};
+use super::plan::{self, Stock, EDGE, HEAD};
 use super::{
     action_id, play_action, size_on_disk, span, Audiobook, Book, Stage, LIBRARY_BACK, LIBRARY_NEXT,
     NEW, NOW_PLAYING, SAMPLE,
 };
 use kobo_sdk::audio::clock;
 use kobo_sdk::{
-    grounds, Accent, ActionId, Art, BookCell, Context, Drawing, Glyph, Ground, Inks, Jacket,
-    Letters, Listened, NowPlaying, Part, PictureHandle, PictureLink, Room, Screen, ScreenBuilder,
-    Stand, TilePicture, SEEK_STEPS,
+    Accent, ActionId, Art, Context, Drawing, Glyph, Inks, Jacket, Letters, Listened, NowPlaying,
+    Part, PictureHandle, PictureLink, Place, Room, Screen, ScreenBuilder, TilePicture, SEEK_STEPS,
 };
 use std::collections::BTreeMap;
 
 const HANDLE: PictureHandle = PictureHandle(90);
-/// Books on the first page, the one across its top among them, and on every
-/// page after it.
-/// The least a cover and its name take across a page.
-const CELL: i32 = 480;
-/// The least they take down the first page, and down the later ones.
-const FIRST_ROW: i32 = 330;
-const LATER_ROW: i32 = 420;
-/// The most of a page the book across its top has.
-const LEAD: i32 = 700;
-
-/// How many books go across a page, down the first one under the book across
-/// its top, and down the later ones.
-fn grid(room: Room) -> (i32, i32, i32) {
-    let down = room.down();
-    (
-        Room::fit(room.across, CELL, 2),
-        Room::fit(down - lead_of(down), FIRST_ROW, 2),
-        Room::fit(down, LATER_ROW, 3),
-    )
-}
-
-fn lead_of(down: i32) -> i32 {
-    (down * 620 / 1306).min(LEAD)
-}
-
-fn whole(count: i32) -> usize {
-    usize::try_from(count).unwrap_or(1)
-}
-
-/// Books on a page after the first that has the guide under them.
-fn guided_most(room: Room) -> usize {
-    let (columns, _, rows) = grid(room);
-    whole(columns * (rows - 1))
-}
 /// Covers kept in memory: those of the books opened since the application
 /// was, whose files are where the covers are.
 const MOST_ART: usize = 6;
@@ -68,14 +37,36 @@ const SKIP_MS: u32 = 30_000;
 /// How far a book plays before the page says so again. The panel is not a
 /// clock, and drawing it like one would keep it flickering for hours.
 const TICK_MS: u32 = 30_000;
-/// The places of Books, in its own order.
-const PLACES: [(&str, &str, Glyph); 5] = [
-    ("reading-home", "Reading", Glyph::Book),
-    ("shelf-library", "Library", Glyph::Books),
-    ("shelf-articles", "Articles", Glyph::News),
-    ("shelf-recent", "Recent", Glyph::Clock),
-    ("shelf-audio", "Audio", Glyph::Headphones),
-];
+/// How large the cover of a row is.
+const THUMB: i32 = 104;
+/// As wide as the button of a row, which are all the same.
+const GET_WIDE: i32 = 116;
+const GET_TALL: i32 = 66;
+/// As tall as the one button of a classic's page.
+const BUTTON: i32 = 84;
+
+pub const WHITE: [u8; 3] = [255; 3];
+pub const BLACK: [u8; 3] = [0; 3];
+/// What is quieter than a name.
+pub const QUIET: [u8; 3] = [85; 3];
+
+/// What plays, what has been heard and the one button of a page: ink, or the
+/// one colour there is on a page that has any.
+pub fn accent(colour: bool) -> [u8; 3] {
+    if colour {
+        Accent::Cobalt.shades().strong
+    } else {
+        [34; 3]
+    }
+}
+
+/// The room of one of the places on the bar: under the clock, over the bar.
+pub fn room(context: &Context) -> Room {
+    let strip = context.metrics().status_band_height();
+    context
+        .page_room(false, true)
+        .less(u32::try_from(strip).unwrap_or(0))
+}
 
 /// A page in the runtime's hands.
 #[derive(Debug)]
@@ -111,6 +102,19 @@ pub struct Cover {
     pub colour: Option<Vec<u8>>,
 }
 
+/// What a row has at its end.
+#[derive(Debug)]
+enum Get {
+    /// Its state, in words: it is here, or comes with the application.
+    Here,
+    /// A button that downloads it.
+    Button(usize),
+    /// The same for one that stopped on the way, or its progress while it
+    /// comes.
+    Resume(usize),
+    Coming,
+}
+
 /// One book as the page says it.
 #[derive(Debug)]
 struct Entry {
@@ -120,49 +124,14 @@ struct Entry {
     state: String,
     /// How far in, of a thousand, in one that is on the go.
     read: Option<u16>,
+    /// What there is to do about one that is not here.
+    get: Get,
     action: String,
     /// Where it is, of how long, in one that has been opened, and the
     /// chapter that is.
     place: Option<(u32, u32)>,
     chapter: String,
     playing: bool,
-}
-
-/// Puts the places of Books along the foot of a screen.
-pub fn with_places(screen: ScreenBuilder) -> ScreenBuilder {
-    screen.nav_bar_marked(PLACES.len() - 1, PLACES)
-}
-
-/// The place in Books a tap names, if it is one of those and not this.
-pub fn place_of_books(action: kobo_sdk::ActionId) -> Option<&'static str> {
-    PLACES[..PLACES.len() - 1]
-        .iter()
-        .map(|(name, ..)| *name)
-        .find(|name| action == action_id(name))
-}
-
-/// `order` a page at a time. The last page leaves room for the guide under
-/// it, unless the first has it because the reader has `nothing` yet.
-pub fn pages(room: Room, order: &[usize], nothing: bool) -> Vec<Vec<usize>> {
-    let (columns, first, later) = grid(room);
-    // With the guide under them there are two rows, however tall the page.
-    let first = if nothing { 2 } else { first };
-    let most = 1 + whole(columns * first);
-    let guided = guided_most(room);
-    let (first, rest) = order.split_at(order.len().min(most));
-    let mut pages: Vec<Vec<usize>> = std::iter::once(first)
-        .chain(rest.chunks(whole(columns * later)))
-        .filter(|page| !page.is_empty())
-        .map(<[usize]>::to_vec)
-        .collect();
-    if pages.len() > 1 && !nothing {
-        let last = pages.last_mut().expect("more than one page");
-        if last.len() > guided {
-            let over = last.split_off(guided);
-            pages.push(over);
-        }
-    }
-    pages
 }
 
 /// One of the books of our own that the reader does not have.
@@ -180,6 +149,15 @@ impl Audiobook {
             return false;
         }
         context.draws_pages() && !self.truncated && !self.shelf_unreadable
+    }
+
+    /// What the pages of the library are laid out from.
+    pub(super) fn stock(&self) -> Stock {
+        let books = self.library.as_deref().unwrap_or_default();
+        Stock {
+            books: books.len(),
+            own: books.iter().any(|book| ours(&book.id).is_none()),
+        }
     }
 
     /// Keeps a cover for the page, and for the next time the application is
@@ -270,17 +248,21 @@ impl Audiobook {
             return Self::free_entry();
         };
         let classic = &CLASSICS[nth];
+        let size = size_on_disk(u64::from(classic.bytes));
         let (state, read) = match self.getting_says(nth) {
             Some((said, done)) => (said, Some(done)),
-            None => (
-                format!("Download, {}", size_on_disk(u64::from(classic.bytes))),
-                None,
-            ),
+            None => (format!("Download, {size}"), None),
         };
+        let coming = self.getting.as_ref().is_some_and(Getting::is_running);
         Entry {
             id: classic.file.to_owned(),
             title: classic.title.to_owned(),
-            author: classic.author.to_owned(),
+            author: format!("{}, {size}", classic.author),
+            get: match read {
+                None => Get::Button(nth),
+                Some(_) if coming => Get::Coming,
+                Some(_) => Get::Resume(nth),
+            },
             state,
             read,
             action: classic_action(nth),
@@ -298,24 +280,32 @@ impl Audiobook {
             .filter(|_| self.playing_shown() == Some(index));
         let place = self.where_in(&book.id);
         let status = self.player_status().filter(|_| player.is_some());
-        let mut author = kept.map(|kept| kept.author.clone()).unwrap_or_default();
-        if let Some((ours, _)) = ours(&book.id).filter(|_| author.is_empty()) {
-            ours.clone_into(&mut author);
-        }
         Entry {
             id: book.id.clone(),
             title: self.title_of(book),
-            author,
+            author: self.author_of(&book.id),
+            get: Get::Here,
             action: if status.is_some() {
                 NOW_PLAYING.to_owned()
             } else {
                 play_action(index)
             },
-            state: status.unwrap_or_else(|| Self::state_of(book, kept)),
-            read: place
-                .filter(|(at, _)| *at > 0)
-                .filter(|_| !kept.is_some_and(|kept| kept.finished))
-                .map(|(at, of)| thousandths(at, of)),
+            state: status.unwrap_or_else(|| match kept {
+                Some(kept) if kept.finished => "Finished".to_owned(),
+                Some(kept) if kept.duration_ms > 0 && kept.position_ms == 0 => {
+                    span(kept.duration_ms)
+                }
+                Some(kept) if kept.duration_ms > 0 => {
+                    format!(
+                        "{} left",
+                        span(kept.duration_ms.saturating_sub(kept.position_ms))
+                    )
+                }
+                // Nothing has opened it, so how long it is nobody knows yet.
+                _ if book.parts > 1 => format!("{} parts", book.parts),
+                _ => ours(&book.id).map_or_else(String::new, |_| known_length(&book.id)),
+            }),
+            read: None,
             place,
             // One that has only one is not in a part of itself.
             chapter: player
@@ -334,6 +324,7 @@ impl Audiobook {
             title: FREE.title.to_owned(),
             author: FREE.author.to_owned(),
             state: FREE.length.to_owned(),
+            get: Get::Here,
             read: None,
             action: SAMPLE.to_owned(),
             place: None,
@@ -364,10 +355,32 @@ impl Audiobook {
         Some((kept.position_ms.min(kept.duration_ms), kept.duration_ms))
     }
 
+    /// Says where the book is from now on, though it is not a tick since the
+    /// page last did: it was paused, or somebody moved it.
+    pub(super) fn moved(&mut self) {
+        self.shelf.said = None;
+    }
+
+    /// Where the page says the book playing is, to be told from where it is
+    /// by the next reading.
+    pub(super) fn say(&mut self, said: Option<(String, u32)>) {
+        self.shelf.said = said;
+    }
+
+    /// The step of a line that a tap means, if it is one.
+    pub(super) fn step_of(action: ActionId) -> Option<i32> {
+        (0..SEEK_STEPS).find(|step| action == action_id(&seek_action(*step)))
+    }
+
+    /// Where in a book of this length `step` is: the middle of it.
+    pub(super) fn stepped(of: std::time::Duration, step: i32) -> std::time::Duration {
+        of * u32::try_from(step * 2 + 1).unwrap_or(1) / u32::try_from(SEEK_STEPS * 2).unwrap_or(1)
+    }
+
     /// The controls of the book across the top. Says whether `action` was
     /// one of them.
     pub(super) fn on_lead_action(&mut self, context: &mut Context, action: ActionId) -> bool {
-        let step = (0..SEEK_STEPS).find(|step| action == action_id(&seek_action(*step)));
+        let step = Self::step_of(action);
         let toggle = action == action_id(TOGGLE);
         let forward = action == action_id(FORWARD);
         if !(toggle || forward || step.is_some() || action == action_id(BACK)) {
@@ -399,9 +412,7 @@ impl Audiobook {
         } else if let Some(player) = self.player.as_mut().filter(|_| held) {
             match step {
                 Some(step) => {
-                    let of = player.duration();
-                    let at = of * u32::try_from(step * 2 + 1).unwrap_or(1)
-                        / u32::try_from(SEEK_STEPS * 2).unwrap_or(1);
+                    let at = Self::stepped(player.duration(), step);
                     player.seek_to(context, at);
                 }
                 None => player.skip(context, forward),
@@ -429,8 +440,7 @@ impl Audiobook {
             return None;
         }
         let books = self.library.as_ref()?;
-        let nothing = books.is_empty();
-        let size = context.page_room(false, true);
+        let size = room(context);
         let offered = self.offered();
         let entry = |&index: &usize| match books.get(index) {
             Some(book) => Some(self.entry(index, book)),
@@ -438,57 +448,49 @@ impl Audiobook {
         };
         let page = self.pages.get(self.page)?;
         let entries: Vec<Entry> = page.iter().filter_map(entry).collect();
-        // Under the first page of a reader with nothing on it, and under the
-        // last of one with something.
-        let guided = if nothing {
-            self.page == 0
-        } else {
-            self.page > 0 && self.page + 1 == self.pages.len() && entries.len() <= guided_most(size)
-        };
-        if entries.is_empty() {
+        // A download may have become a book since the pages were made.
+        if entries.is_empty() || entries.len() != page.len() {
             return None;
         }
-        // Where the page says the book playing is, to be told from where it
-        // is by the next reading.
-        self.shelf.said = entries
+        let stock = self.stock();
+        let first = self.page == 0;
+        let guided = stock.guided(size, &self.pages, self.page);
+        let plan = stock.plan(size, page, first, guided);
+        let count =
+            (self.pages.len() > 1).then(|| format!("{} of {}", self.page + 1, self.pages.len()));
+        let said = entries
             .iter()
             .find(|entry| entry.playing)
             .and_then(|entry| Some((entry.id.clone(), entry.place?.0)));
+        self.say(said);
         let colour = context.panel_shows_colour();
-        let first = self.page == 0;
         self.lend(entries.iter().map(|entry| entry.id.as_str()), colour);
         let art: Vec<bool> = entries
             .iter()
             .map(|entry| self.shelf.art.contains_key(&entry.id))
             .collect();
-        let key = format!("{size:?}{colour}{first}{guided}{art:?}{entries:?}");
-        let mut parts = places(size, entries.len(), first, guided);
-        if nothing && !first && entries.len() <= guided_most(size) {
-            // Nothing goes under these, so they have the page.
-            let rows = grid(size).2;
-            for part in &mut parts {
-                part.height = part.height * rows / (rows - 1);
-                part.y = part.y * rows / (rows - 1);
-            }
-        }
-        let placed = self
-            .shelf
-            .placed
-            .as_ref()
-            .filter(|placed| placed.key == key)
-            .map(|placed| placed.picture);
-        let picture = if let Some(picture) = placed {
+        let key = format!("{size:?}{colour}{count:?}{plan:?}{art:?}{entries:?}");
+        let picture = if let Some(picture) = self.placed(&key) {
             picture
         } else {
             let mut page = Drawing::new(size, colour)?;
-            self.draw(&mut page, &entries, &parts, (first, guided), colour);
+            header(&mut page, count.as_deref());
+            self.draw(&mut page, &entries, &plan, colour);
             self.put_down(context, key, page)?
         };
+        let rows = &entries[usize::from(first)..];
         let mut links = self.turning();
+        if let (Some(lead), Some(block)) = (entries.first(), plan.lead) {
+            // Play is in the middle of the block, so the cover is a way to the
+            // book of its own.
+            let square = plan::art_side(size.down());
+            let cover = Part::new(block.x, block.y, square, square);
+            links.push(Drawing::link(size, cover, action_id(&lead.action)));
+        }
         links.extend(
             entries
                 .iter()
-                .zip(&parts)
+                .zip(plan.lead.iter().chain(&plan.rows))
                 .map(|(entry, part)| Drawing::link(size, *part, action_id(&entry.action))),
         );
         self.held.links.clone_from(&links);
@@ -497,20 +499,20 @@ impl Audiobook {
         });
         // What is over another has the tap, so the controls come after the
         // block they stand on.
-        if let (Some(lead), true) = (entries.first(), first) {
-            let controls = self
-                .lead_block(lead, colour)
-                .controls(size.across, parts[0].height);
-            let mut on = |part, name: &str| links.push(Drawing::link(size, part, action_id(name)));
-            let ours = lead.action == SAMPLE;
-            on(controls.play, if ours { SAMPLE } else { TOGGLE });
-            if lead.place.is_some() {
-                on(controls.back, BACK);
-                on(controls.forward, FORWARD);
-                for step in 0..SEEK_STEPS {
-                    on(controls.step(step), &seek_action(step));
-                }
-            }
+        links.extend(get_links(size, rows.iter().zip(&plan.rows)));
+        let mut on = |part, name: &str| links.push(Drawing::link(size, part, action_id(name)));
+        on(Part::new(size.across - EDGE - 74, 0, 96, 100), NEW);
+        if count.is_some() {
+            // The next page, and from the last the one before.
+            let next = if self.page + 1 < self.pages.len() {
+                LIBRARY_NEXT
+            } else {
+                LIBRARY_BACK
+            };
+            on(Part::new(size.across - EDGE - 214, 0, 136, 100), next);
+        }
+        if let (Some(lead), Some(block)) = (entries.first(), plan.lead) {
+            links.extend(self.lead_links(size, lead, block));
         }
         links.push(PictureLink {
             action: ActionId::PICTURE_HOLD,
@@ -519,22 +521,45 @@ impl Audiobook {
             width: size.width,
             height: size.height,
         });
-        let screen = ScreenBuilder::new("audiobook-library")
-            .top_bar("Audiobooks")
-            .top_bar_glyph(NEW, "Create", Glyph::Plus);
-        let screen = self.under_held(with_places(screen));
+        let screen = ScreenBuilder::new("audiobook-library").places(Place::Audio);
         Some(
-            screen
+            self.under_held(screen)
                 .full_bleed_picture(picture, 500)
                 .picture_links(links)
                 .page_turns(LIBRARY_BACK, LIBRARY_NEXT)
-                .build()
-                .with_reading(true)
-                .with_auto_hidden_top_bar(true),
+                .build(),
         )
     }
 
-    fn put_down(
+    /// The controls of the book across the top, where its block draws them.
+    fn lead_links(&self, size: Room, lead: &Entry, block: Part) -> Vec<PictureLink> {
+        let what = self.lead_block(lead);
+        let controls = what.controls(lead_part(&what, block, size));
+        let on = |part, name: &str| Drawing::link(size, part, action_id(name));
+        let play = if lead.action == SAMPLE {
+            SAMPLE
+        } else {
+            TOGGLE
+        };
+        let mut links = vec![on(controls.play, play)];
+        if lead.place.is_some() {
+            links.push(on(controls.back, BACK));
+            links.push(on(controls.forward, FORWARD));
+            links.extend((0..SEEK_STEPS).map(|step| on(controls.step(step), &seek_action(step))));
+        }
+        links
+    }
+
+    /// The page in the runtime's hands, if it was drawn from just this.
+    pub(super) fn placed(&self, key: &str) -> Option<TilePicture> {
+        self.shelf
+            .placed
+            .as_ref()
+            .filter(|placed| placed.key == key)
+            .map(|placed| placed.picture)
+    }
+
+    pub(super) fn put_down(
         &mut self,
         context: &mut Context,
         key: String,
@@ -554,7 +579,7 @@ impl Audiobook {
     }
 
     /// What makes the page up now turn on a dark screen, and its covers stay.
-    fn turning(&self) -> Vec<PictureLink> {
+    pub(super) fn turning(&self) -> Vec<PictureLink> {
         self.shelf
             .placed
             .as_ref()
@@ -563,14 +588,14 @@ impl Audiobook {
     }
 
     /// Opens the covers of our own that a page shows, and closes the rest.
-    fn lend<'a>(&mut self, ids: impl Iterator<Item = &'a str>, colour: bool) {
+    pub(super) fn lend<'a>(&mut self, ids: impl Iterator<Item = &'a str>, colour: bool) {
         let mut before = std::mem::take(&mut self.shelf.lent);
         for id in ids {
             if self.shelf.art.contains_key(id) {
                 continue;
             }
             let file = file_of(id);
-            let lent = before.remove(file).or_else(|| lent(ours(id)?.1, colour));
+            let lent = before.remove(file).or_else(|| cover_of_ours(id, colour));
             if let Some(cover) = lent {
                 self.shelf.lent.insert(file.to_owned(), cover);
             }
@@ -662,89 +687,59 @@ impl Audiobook {
             .collect()
     }
 
-    fn draw_classic(
-        &self,
-        page: &mut Drawing,
-        nth: usize,
-        others: &[Entry],
-        parts: &[Part],
-        button: Part,
-    ) {
+    fn draw_classic(&self, page: &mut Drawing, nth: usize, others: &[Entry], at: &ClassicPlan) {
         let classic = &CLASSICS[nth];
         let colour = page.shows_colour();
         let getting = self.getting.as_ref().filter(|getting| getting.nth == nth);
-        let runs = getting.is_some_and(Getting::is_running);
-        let trouble = getting.and_then(|getting| getting.trouble.as_ref());
-        let y = button.y;
-        let columns = whole(Room::fit(page.across(), CELL, 2));
-        let mut shades = self.shades(
-            std::iter::once((classic.file, Ground::Dark)).chain(others.iter().enumerate().map(
-                |(place, entry)| {
-                    // In grey, a chequer, as on the page they came from.
-                    let ground = if colour || (place % columns + place / columns) % 2 == 1 {
-                        Ground::Pale
-                    } else {
-                        Ground::Tint
-                    };
-                    (entry.id.as_str(), ground)
-                },
-            )),
-            parts,
-            colour,
-        );
-        let lead = shades.remove(0);
-        let jacket = self.jacket_of(classic.file, true, colour);
-        let (reader, time) = (format!("Read by {}", classic.reader), length(classic));
-        page.now_playing(
-            parts[0].height,
-            lead,
-            &NowPlaying {
-                art: jacket,
-                title: classic.title,
-                author: classic.author,
-                part: &reader,
-                state: &time,
-                playing: None,
-                place: None,
-            },
-        );
-        let ink = Inks::on([255; 3]);
-        if let Some((said, done)) = self.getting_says(nth) {
-            let room = button.x - PAD - 48;
-            if let Some(trouble) = trouble {
-                page.lines(
-                    (PAD, y - 12),
-                    trouble.advice,
-                    Letters::Plain,
-                    30,
-                    (room, 40),
-                    2,
-                    ink.title,
-                );
-            } else {
-                page.words((PAD, y + 8), &said, Letters::Plain, 34, ink.title);
-            }
-            page.bar(Part::new(PAD, y + button.height - 28, room, 12), done, ink);
-        }
-        let solid = if colour {
-            Accent::Cobalt.shades().strong
-        } else {
-            [0; 3]
+        let read = format!("Read by {}, {}", classic.reader, length(classic));
+        let what = NowPlaying {
+            part: &read,
+            ..self.classic_block(nth)
         };
-        if runs {
-            page.button(button, "Stop", 36, None);
+        page.now_playing(at.lead, accent(colour), &what);
+        if getting.is_some_and(Getting::is_running) {
+            page.button(at.button, "Stop", 31, None);
         } else {
-            page.button(button, &self.get_says(nth), 36, Some(solid));
+            page.button(at.button, &self.get_says(nth), 31, Some(accent(colour)));
         }
-        for ((entry, part), shade) in others.iter().zip(&parts[1..]).zip(shades) {
-            page.book(*part, shade, 32, 28, self.cell(entry, colour));
+        if let (Some((said, done)), Some(line)) = (self.getting_says(nth), at.progress) {
+            page.bar(Part { height: 8, ..line }, done, inks(colour));
+            let trouble = getting.and_then(|getting| getting.trouble.as_ref());
+            let said = trouble.map_or(said.as_str(), |trouble| trouble.advice);
+            page.lines(
+                (line.x, line.y + 24),
+                said,
+                Letters::Plain,
+                29,
+                (line.width, 38),
+                2,
+                if trouble.is_some() { BLACK } else { QUIET },
+            );
+        }
+        head(page, at.head, "More free classics");
+        for (entry, part) in others.iter().zip(&at.rows) {
+            self.row(page, *part, entry, colour);
         }
     }
 
-    /// The page of a classic: the block a book has once it plays, the one
-    /// button there is until then, and others to choose from.
+    /// A classic as its page leads with it. The words that are put together
+    /// for the page are the page's to add.
+    fn classic_block(&self, nth: usize) -> NowPlaying<'_> {
+        let classic = &CLASSICS[nth];
+        NowPlaying {
+            art: self.jacket_of(classic.file),
+            title: classic.title,
+            author: classic.author,
+            part: "",
+            state: "",
+            playing: None,
+            place: None,
+        }
+    }
+
+    /// The page of a classic: what it is, the one button there is until it is
+    /// here, and others to choose from.
     pub(super) fn drawn_classic(&mut self, context: &mut Context) -> Option<Screen> {
-        const BUTTON: i32 = 116;
         let Stage::Classic(nth) = self.stage else {
             return None;
         };
@@ -754,75 +749,72 @@ impl Audiobook {
         let classic = &CLASSICS[nth];
         let size = context.page_room(true, true);
         let colour = context.panel_shows_colour();
-        let columns = grid(size).0;
-        let others = self.others(nth, whole(columns * 2));
-        let files: Vec<String> = std::iter::once(classic.file.to_owned())
-            .chain(others.iter().map(|entry| entry.id.clone()))
-            .collect();
-        self.lend(files.iter().map(String::as_str), colour);
-
-        let height = size.down();
-        let top = (height * 40 / 100).min(LEAD);
-        let row = 250;
-        let from = top + row;
-        let half = size.across / columns;
-        let each = (height - from) / 2;
-        let mut parts = vec![Part::new(0, 0, size.across, top)];
-        for nth in 0..i32::try_from(others.len()).unwrap_or(0) {
-            parts.push(Part::new(
-                nth % columns * half,
-                from + nth / columns * each,
-                half,
-                each,
-            ));
-        }
         let getting = self.getting.as_ref().filter(|getting| getting.nth == nth);
         let runs = getting.is_some_and(Getting::is_running);
         let trouble = getting
             .and_then(|getting| getting.trouble.as_ref())
             .map(|trouble| trouble.advice);
-        let says = self.get_says(nth);
         let progress = self.getting_says(nth);
-        let y = top + (row - BUTTON) / 2;
-        // With a download on the go the line that says so has the left, and
-        // what can be done about it the right.
-        let button = if getting.is_some() {
-            Part::new(size.across - PAD - 300, y, 300, BUTTON)
-        } else {
-            Part::new(PAD, y, size.across - 2 * PAD, BUTTON)
+        let says = self.get_says(nth);
+        let square = plan::art_side(size.down());
+        let top = CLASSIC_TOP + square + if progress.is_some() { COMING } else { 0 } + 24;
+        let others = self.others(nth, plan::under(size, top));
+        let files: Vec<String> = std::iter::once(classic.file.to_owned())
+            .chain(others.iter().map(|entry| entry.id.clone()))
+            .collect();
+        self.lend(files.iter().map(String::as_str), colour);
+
+        let mut page = Drawing::new(size, colour)?;
+        let lead = Part::new(EDGE, CLASSIC_TOP, size.across - 2 * EDGE, square);
+        let beside = self.classic_block(nth).controls(lead).play;
+        let label = if runs { "Stop" } else { &says };
+        let button = Part {
+            width: (page.width(label, Letters::Plain, 31) + 88).clamp(200, beside.width),
+            y: beside.y + beside.height - BUTTON,
+            height: BUTTON,
+            ..beside
+        };
+        let from = top + HEAD;
+        let each = plan::shared(size.down() - from - 12, others.len());
+        let at = ClassicPlan {
+            lead,
+            button,
+            progress: progress.is_some().then(|| {
+                Part::new(
+                    EDGE,
+                    CLASSIC_TOP + square + 36,
+                    size.across - 2 * EDGE,
+                    COMING - 36,
+                )
+            }),
+            head: top,
+            rows: plan::rows(size.across, from, others.len(), each).collect(),
         };
         let key = format!("{size:?}{colour}{nth}{runs}{trouble:?}{says}{progress:?}{others:?}");
-        let placed = self
-            .shelf
-            .placed
-            .as_ref()
-            .filter(|placed| placed.key == key)
-            .map(|placed| placed.picture);
-        let picture = if let Some(picture) = placed {
+        let picture = if let Some(picture) = self.placed(&key) {
             picture
         } else {
-            let mut page = Drawing::new(size, colour)?;
-            self.draw_classic(&mut page, nth, &others, &parts, button);
+            self.draw_classic(&mut page, nth, &others, &at);
             self.put_down(context, key, page)?
         };
         let mut links = self.turning();
         links.extend(
             others
                 .iter()
-                .zip(&parts[1..])
+                .zip(&at.rows)
                 .map(|(entry, part)| Drawing::link(size, *part, action_id(&entry.action))),
         );
+        links.extend(get_links(size, others.iter().zip(&at.rows)));
         let does = if runs { STOP } else { GET };
         links.push(Drawing::link(size, button, action_id(does)));
         Some(
-            with_places(
-                ScreenBuilder::new("audiobook-classic")
-                    .top_bar("Free classics")
-                    .owns_back(true),
-            )
-            .full_bleed_picture(picture, 500)
-            .picture_links(links)
-            .build(),
+            ScreenBuilder::new("audiobook-classic")
+                .top_bar("Free classics")
+                .owns_back(true)
+                .places(Place::Audio)
+                .full_bleed_picture(picture, 500)
+                .picture_links(links)
+                .build(),
         )
     }
 
@@ -833,10 +825,11 @@ impl Audiobook {
         }
     }
 
-    /// The book across the top as its block shows it.
-    fn lead_block<'a>(&'a self, entry: &'a Entry, colour: bool) -> NowPlaying<'a> {
+    /// The book in hand as its block shows it, but for the two times, which
+    /// are put together only to be drawn.
+    fn lead_block<'a>(&'a self, entry: &'a Entry) -> NowPlaying<'a> {
         NowPlaying {
-            art: self.jacket_of(&entry.id, true, colour),
+            art: self.jacket_of(&entry.id),
             title: &entry.title,
             author: &entry.author,
             part: &entry.chapter,
@@ -850,95 +843,258 @@ impl Audiobook {
         }
     }
 
-    fn jacket_of(&self, id: &str, lead: bool, colour: bool) -> Jacket<'_> {
-        const GREYS: [u8; 4] = [68, 204, 238, 34];
-        match self.art_of(id) {
-            Some(cover) => Jacket::Whole(Art {
+    /// The cover of a book, or its name on paper where it has none.
+    pub(super) fn jacket_of(&self, id: &str) -> Jacket<'_> {
+        self.art_of(id).map_or(Jacket::Lettered(WHITE), |cover| {
+            Jacket::Whole(Art {
                 width: cover.width,
                 height: cover.height,
                 grey: &cover.grey,
                 colour: cover.colour.as_deref(),
-            }),
-            // Paper and ink, on whatever colour is behind it.
-            None if colour && lead => Jacket::Lettered([255; 3]),
-            None if colour => Jacket::Lettered([34; 3]),
-            None => Jacket::Lettered([GREYS[action_id(id).0 as usize % GREYS.len()]; 3]),
-        }
-    }
-
-    fn cell<'a>(&'a self, entry: &'a Entry, colour: bool) -> BookCell<'a> {
-        BookCell {
-            jacket: self.jacket_of(&entry.id, false, colour),
-            title: &entry.title,
-            author: &entry.author,
-            state: &entry.state,
-            read: entry.read,
-        }
-    }
-
-    /// What stands behind each of the books on a page.
-    fn shades<'a>(
-        &self,
-        books: impl Iterator<Item = (&'a str, Ground)>,
-        parts: &[Part],
-        colour: bool,
-    ) -> Vec<[u8; 3]> {
-        let stands: Vec<Stand> = books
-            .zip(parts)
-            .map(|((id, ground), part)| Stand {
-                part: *part,
-                ground,
-                own: self
-                    .art_of(id)
-                    .and_then(|cover| Accent::nearest(cover.colour.as_deref()?)),
-                // One that comes with the application is the same book, and
-                // the same colour, before it is on the reader and after.
-                seed: action_id(file_of(id)).0,
             })
-            .collect();
-        grounds(colour, &stands)
+        })
     }
 
-    fn draw(
+    fn draw(&self, page: &mut Drawing, entries: &[Entry], plan: &plan::Plan, colour: bool) {
+        let mut rows = entries;
+        if let (Some(block), Some((lead, rest))) = (plan.lead, entries.split_first()) {
+            let (at, left) = lead.place.map(times).unwrap_or_default();
+            let mut what = self.lead_block(lead);
+            if let Some(place) = &mut what.place {
+                (place.at, place.left) = (&at, &left);
+            }
+            let size = page.room();
+            page.now_playing(lead_part(&what, block, size), accent(colour), &what);
+            rows = rest;
+        }
+        for (entry, part) in rows.iter().zip(&plan.rows) {
+            self.row(page, *part, entry, colour);
+        }
+        if let Some(y) = plan.head {
+            head(page, y, "Free from LibriVox");
+        }
+        if let Some(y) = plan.guide {
+            guide(page, y);
+        }
+    }
+
+    /// One book of a list: a small cover, what it is, and at the end what
+    /// there is to know or to do about it.
+    fn row(&self, page: &mut Drawing, part: Part, entry: &Entry, colour: bool) {
+        page.rule((part.x, part.y), part.width);
+        let middle = part.y + part.height / 2;
+        let thumb = Part::new(part.x, middle - THUMB / 2, THUMB, THUMB);
+        self.thumb(page, thumb, &entry.id);
+        let right = part.x + part.width;
+        let end = match entry.get {
+            Get::Here => page.words_to(
+                (right, middle - 16),
+                &entry.state,
+                Letters::Plain,
+                27,
+                QUIET,
+            ),
+            Get::Button(_) => {
+                let button = get_part(part);
+                page.button(button, "Get", 29, None);
+                button.x
+            }
+            Get::Resume(_) => {
+                let button = resume_part(part);
+                page.button(button, &entry.state, 27, None);
+                button.x
+            }
+            Get::Coming => {
+                let line = Part::new(right - RESUME_WIDE, middle + 20, RESUME_WIDE, 6);
+                page.bar(line, entry.read.unwrap_or(0), inks(colour));
+                page.words(
+                    (line.x, middle - 26),
+                    &entry.state,
+                    Letters::Plain,
+                    27,
+                    QUIET,
+                );
+                line.x
+            }
+        };
+        let x = part.x + THUMB + 28;
+        let room = end - 28 - x;
+        let lines = page
+            .count(&entry.title, Letters::Title, 34, room)
+            .clamp(1, 2);
+        // From the top of the first capitals to the last baseline, which is
+        // what looks to be in the middle and not the lines they stand in.
+        let last = if entry.author.is_empty() { -1 } else { 34 };
+        let y = middle - (16 + lines * 41 + last) / 2;
+        let y = page.lines(
+            (x, y),
+            &entry.title,
+            Letters::Title,
+            34,
+            (room, 41),
+            2,
+            BLACK,
+        );
+        let author = page.shortened(&entry.author, Letters::Plain, 27, room);
+        page.words((x, y + 8), &author, Letters::Plain, 27, QUIET);
+    }
+
+    /// A cover as small as a row has it. Letters would be too small to read
+    /// there, and the name is beside it, so one without a cover has the mark
+    /// its tile has.
+    fn thumb(&self, page: &mut Drawing, part: Part, id: &str) {
+        if self.art_of(id).is_none() {
+            page.frame(part, 2, [170; 3]);
+            let mark = part.width * 45 / 100;
+            let aside = (part.width - mark) / 2;
+            page.glyph(
+                (part.x + aside, part.y + aside),
+                Glyph::Headphones,
+                mark,
+                [119; 3],
+            );
+            return;
+        }
+        self.cover_in(page, part, id, ("", ""));
+    }
+
+    /// The whole of a cover, whatever its shape, in the middle of `part`.
+    pub(super) fn cover_in(
         &self,
         page: &mut Drawing,
-        entries: &[Entry],
-        parts: &[Part],
-        (first, guided): (bool, bool),
-        colour: bool,
+        part: Part,
+        id: &str,
+        (title, author): (&str, &str),
     ) {
-        let columns = whole(Room::fit(page.across(), CELL, 2));
-        let grounds = entries.iter().enumerate().map(|(nth, entry)| {
-            let place = if first { nth.saturating_sub(1) } else { nth };
-            // A chequer in grey, so four books that are all lettered are
-            // four things. Colour tells them apart, and says which are on
-            // the go.
-            let ground = match (colour, (place % columns + place / columns) % 2 == 0) {
-                _ if first && nth == 0 => Ground::Dark,
-                (true, _) if entry.read.is_some() => Ground::Tint,
-                (true, _) | (false, false) => Ground::Pale,
-                (false, true) => Ground::Tint,
-            };
-            (entry.id.as_str(), ground)
-        });
-        let shades = self.shades(grounds, parts, colour);
-        for (nth, ((entry, part), ground)) in entries.iter().zip(parts).zip(shades).enumerate() {
-            if first && nth == 0 {
-                let (at, left) = entry.place.map(times).unwrap_or_default();
-                let mut what = self.lead_block(entry, colour);
-                if let Some(place) = &mut what.place {
-                    (place.at, place.left) = (&at, &left);
-                }
-                page.now_playing(part.height, ground, &what);
-                continue;
-            }
-            page.book(*part, ground, 34, 32, self.cell(entry, colour));
-        }
-        if guided {
-            let under = parts.iter().map(|part| part.y + part.height).max();
-            guide(page, under.unwrap_or(0));
-        }
+        let jacket = self.jacket_of(id);
+        let (wide, tall) = match &jacket {
+            Jacket::Whole(art) => (art.width.max(1), art.height.max(1)),
+            _ => (1, 1),
+        };
+        let of = |length: u32| {
+            let length = i64::from(part.width) * i64::from(length) / i64::from(wide.max(tall));
+            i32::try_from(length).unwrap_or(part.width)
+        };
+        let (wide, tall) = (of(wide), of(tall));
+        let part = Part::new(
+            part.x + (part.width - wide) / 2,
+            part.y + (part.height - tall) / 2,
+            wide,
+            tall,
+        );
+        page.jacket(part, jacket, title, author);
     }
+
+    /// The cover kept of a book on the reader, by whatever name it is known.
+    pub(super) fn art_kept(&self, id: &str) -> Option<&Cover> {
+        self.shelf
+            .art
+            .iter()
+            .find(|(kept, _)| super::same_book(kept, id))
+            .map(|(_, cover)| cover)
+    }
+}
+
+/// Where everything on the page of a classic is.
+struct ClassicPlan {
+    lead: Part,
+    button: Part,
+    /// How a download goes, once there is one.
+    progress: Option<Part>,
+    head: i32,
+    rows: Vec<Part>,
+}
+
+/// The top of a classic's page, under the bar with the way back.
+const CLASSIC_TOP: i32 = 28;
+/// What a download takes under the cover.
+const COMING: i32 = 140;
+/// As wide as what a row says of a download on its way or stopped.
+const RESUME_WIDE: i32 = 236;
+
+/// The block of the book in hand, which is only as tall as it needs to be: one
+/// never opened has nothing under its cover.
+fn lead_part(what: &NowPlaying, block: Part, size: Room) -> Part {
+    Part {
+        height: what.height(plan::art_side(size.down())),
+        ..block
+    }
+}
+
+const fn get_part(row: Part) -> Part {
+    let middle = row.y + row.height / 2;
+    Part::new(
+        row.x + row.width - GET_WIDE,
+        middle - GET_TALL / 2,
+        GET_WIDE,
+        GET_TALL,
+    )
+}
+
+const fn resume_part(row: Part) -> Part {
+    let part = get_part(row);
+    Part::new(
+        part.x + GET_WIDE - RESUME_WIDE,
+        part.y,
+        RESUME_WIDE,
+        GET_TALL,
+    )
+}
+
+/// The buttons at the ends of rows, a little larger to a finger than they
+/// look.
+fn get_links<'a>(
+    size: Room,
+    rows: impl Iterator<Item = (&'a Entry, &'a Part)>,
+) -> Vec<PictureLink> {
+    rows.filter_map(|(entry, row)| {
+        let (nth, part) = match entry.get {
+            Get::Button(nth) => (nth, get_part(*row)),
+            Get::Resume(nth) => (nth, resume_part(*row)),
+            Get::Here | Get::Coming => return None,
+        };
+        let part = Part::new(part.x - 16, row.y, part.width + 32, row.height);
+        Some(Drawing::link(size, part, action_id(&get_action(nth))))
+    })
+    .collect()
+}
+
+/// The name of the page, how far through it is when it has more than one, and
+/// the way to add to it.
+fn header(page: &mut Drawing, count: Option<&str>) {
+    page.words((EDGE, 12), "Audio", Letters::Title, 56, BLACK);
+    let right = page.across() - EDGE;
+    page.glyph((right - 52, 24), Glyph::Plus, 52, BLACK);
+    if let Some(count) = count {
+        page.words_to((right - 92, 34), count, Letters::Plain, 27, QUIET);
+    }
+}
+
+/// What the rows under it are.
+fn head(page: &mut Drawing, y: i32, words: &str) {
+    page.words((EDGE, y + 22), words, Letters::Plain, 29, BLACK);
+}
+
+/// The tones of a line that says how much of something there is.
+fn inks(colour: bool) -> Inks {
+    Inks {
+        bar: accent(colour),
+        rest: [204; 3],
+        ..Inks::on(WHITE)
+    }
+}
+
+/// How long one of ours is, which is known without opening it.
+fn known_length(id: &str) -> String {
+    let file = file_of(id);
+    if file == FREE.file {
+        return FREE.length.to_owned();
+    }
+    CLASSICS
+        .iter()
+        .find(|classic| classic.file == file)
+        .map(length)
+        .unwrap_or_default()
 }
 
 /// The store keys of covers start with this.
@@ -948,9 +1104,9 @@ fn art_key(id: &str) -> String {
     format!("{ART}{:08x}", action_id(id).0)
 }
 
-/// A cover that comes with the application, as it is.
-fn lent(bytes: &[u8], colour: bool) -> Option<Cover> {
-    let picture = kobo_image::decode_for_panel(bytes, colour).ok()?;
+/// The cover of one of ours, which comes with the application, as it is.
+pub fn cover_of_ours(id: &str, colour: bool) -> Option<Cover> {
+    let picture = kobo_image::decode_for_panel(ours(id)?.1, colour).ok()?;
     let (width, height) = (picture.width(), picture.height());
     let (grey, colour) = picture.into_planes();
     Some(Cover {
@@ -997,11 +1153,11 @@ fn to_keep(bytes: &[u8], picture: &kobo_image::Picture) -> Option<Vec<u8>> {
     })
 }
 
-fn seek_action(step: i32) -> String {
+pub fn seek_action(step: i32) -> String {
     format!("lead-seek-{step}")
 }
 
-fn thousandths(at: u32, of: u32) -> u16 {
+pub fn thousandths(at: u32, of: u32) -> u16 {
     u16::try_from(u64::from(at) * 1000 / u64::from(of.max(1))).unwrap_or(1000)
 }
 
@@ -1014,47 +1170,20 @@ fn times((at, of): (u32, u32)) -> (String, String) {
 pub const GUIDE: &str = "Open the Cobalt app on your computer, choose Send to Kobo and drop in an \
                          MP3, M4B, OGG, Opus, FLAC or WAV file. It arrives over Wi-Fi.";
 
-fn guide(page: &mut Drawing, top: i32) {
-    let ink = Inks::on([255; 3]).title;
-    let y = top + 40;
+fn guide(page: &mut Drawing, y: i32) {
+    let room = page.across() - 2 * EDGE;
+    page.rule((EDGE, y), room);
     let title = "Add your own audiobooks";
-    page.words((PAD, y), title, Letters::Title, 46, ink);
-    let room = (page.across() - 2 * PAD, 48);
-    page.lines((PAD, y + 80), GUIDE, Letters::Plain, 34, room, 4, ink);
-}
-
-/// From the edge of the page to the guide's words, as the block above has it.
-const PAD: i32 = 52;
-
-/// Where each of `count` books goes on a page this tall, with room for the
-/// guide under them when it is `guided`.
-fn places(room: Room, count: usize, first: bool, guided: bool) -> Vec<Part> {
-    let height = room.down();
-    let (columns, rows, later) = grid(room);
-    let half = room.across / columns;
-    let top = match (first, guided) {
-        (true, true) => (height * 460 / 1306).min(LEAD),
-        (true, false) => lead_of(height),
-        _ => 0,
-    };
-    let mut parts = Vec::new();
-    if first {
-        parts.push(Part::new(0, 0, room.across, top));
-    }
-    let each = match (first, guided) {
-        (true, true) => height * 270 / 1306,
-        (true, false) => (height - top) / rows,
-        _ => height / later,
-    };
-    for nth in 0..i32::try_from(count - parts.len()).unwrap_or(0) {
-        parts.push(Part::new(
-            nth % columns * half,
-            top + nth / columns * each,
-            half,
-            each,
-        ));
-    }
-    parts
+    page.words((EDGE, y + 20), title, Letters::Title, 34, BLACK);
+    page.lines(
+        (EDGE, y + 68),
+        GUIDE,
+        Letters::Plain,
+        27,
+        (room.min(1100), 36),
+        2,
+        QUIET,
+    );
 }
 
 #[cfg(test)]

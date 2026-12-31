@@ -4,7 +4,7 @@
 wait-for-id play-4
 wait-idle
 tap-id play-4
-wait-for Quieter
-expect Folder With Cover
+wait-for-id audio-volume-down
+wait-idle
 clean
 shot audiobook-one-part-folder

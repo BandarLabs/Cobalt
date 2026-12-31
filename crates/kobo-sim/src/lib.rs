@@ -4169,10 +4169,17 @@ fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_prot
     let kobo_protocol::StoreRequest::Load { key } = request else {
         return None;
     };
+    let state = simulated_state_root("");
+    // The same for what Books and Audiobooks leave for Home.
+    if let Some((app, kept)) = kobo_ui::on_home::answered_by(key) {
+        return Some(kobo_protocol::StoreResult::Loaded {
+            key: key.clone(),
+            value: kobod::desk::left_for_home(&state, app, &kept),
+        });
+    }
     if key != kobo_ui::OfferedWallpaper::KEY {
         return None;
     }
-    let state = simulated_state_root("");
     let now = clock::Time::configured().and_then(|time| time.now()).ok()?;
     let now = kobo_ui::SleepMoment {
         unix: i64::try_from(now.unix_millis / 1_000).ok()?,

@@ -1,7 +1,9 @@
 //! The controls of the book across the top of the drawn library, and the
 //! covers it keeps.
+use super::super::classics::GETTING_KEY;
 use super::super::{Place, LIBRARY_BACK};
 use super::*;
+use kobo_sdk::{AppRunner, AudioEntry, DisplayMetrics, KoboApp, StoreResult, CLARA_BW_METRICS};
 
 const ID: &str = "0/Audiobooks/Dracula.m4b";
 
@@ -129,4 +131,191 @@ fn only_the_covers_of_the_books_heard_last_are_kept() {
     }
     assert_eq!(app.shelf.art.len(), MOST_ART);
     assert!(!app.shelf.art.contains_key("0/Audiobooks/0.m4b"));
+}
+
+/// Every reader's panel, as its interface is measured.
+fn panels() -> Vec<DisplayMetrics> {
+    [
+        (1072, 1448, 300),
+        (758, 1024, 212),
+        (1264, 1680, 300),
+        (1440, 1920, 300),
+        (1404, 1872, 227),
+    ]
+    .into_iter()
+    .map(|(width, height, dots)| {
+        DisplayMetrics::for_panel(width, height, dots, CLARA_BW_METRICS.text_scale)
+    })
+    .collect()
+}
+
+/// A library of `count` books with long names, the first of them on the go,
+/// ready to be drawn.
+fn library(metrics: DisplayMetrics, count: usize) -> (Context, Audiobook) {
+    let runner = AppRunner::with_metrics(Audiobook::default(), metrics);
+    let context = runner.context();
+    let entries: Vec<AudioEntry> = (0..count)
+        .map(|nth| AudioEntry {
+            id: format!("0/Audiobooks/{nth}.m4b"),
+            title: format!("{nth} Twenty Thousand Leagues Under the Seas, an Underwater Tour"),
+            kind: 2,
+            parts: 1,
+            bytes: 90_000_000,
+        })
+        .collect();
+    let mut app = Audiobook::default();
+    app.shelf.drawn_in_tests = true;
+    if count > 0 {
+        app.places.push(Place {
+            id: "0/Audiobooks/0.m4b".to_owned(),
+            position_ms: 1_200_000,
+            duration_ms: 3_600_000,
+            last_played: 9,
+            ..Place::default()
+        });
+    }
+    app.listed(&context, &entries, false);
+    (context, app)
+}
+
+/// What a tap in the middle of each thing on the screen does, but for the
+/// bar.
+fn answers(screen: &Screen, context: &Context) -> Vec<ActionId> {
+    let layout = screen.layout_with(&context.metrics(), &kobo_sdk::Chrome::measuring(true));
+    layout
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let at = node.rect;
+            layout.hit_test(at.x + at.width / 2, at.y + at.height / 2)
+        })
+        .collect()
+}
+
+#[test]
+fn every_book_and_every_free_one_can_be_tapped_on_the_page_it_is_drawn_on() {
+    for metrics in panels() {
+        for count in [0, 1, 3, 40] {
+            let (mut context, mut app) = library(metrics, count);
+            let mut found = Vec::new();
+            for page in 0..app.pages.len() {
+                app.page = page;
+                let screen = app.drawn_library(&mut context).expect("a drawn page");
+                found.extend(answers(&screen, &context));
+                assert!(found.contains(&action_id(NEW)), "{metrics:?}");
+            }
+            for index in 0..count {
+                let play = action_id(&play_action(index));
+                assert!(found.contains(&play), "{index} of {count} on {metrics:?}");
+            }
+            for nth in 0..CLASSICS.len() {
+                assert!(found.contains(&action_id(&classic_action(nth))), "{nth}");
+                assert!(found.contains(&action_id(&get_action(nth))), "{nth}");
+            }
+            assert!(found.contains(&action_id(SAMPLE)));
+            let lead = if count > 0 { TOGGLE } else { SAMPLE };
+            assert!(found.contains(&action_id(lead)));
+            assert_eq!(found.contains(&action_id(BACK)), count > 0);
+        }
+    }
+}
+
+#[test]
+fn a_page_of_the_library_says_which_it_is_only_where_there_are_more() {
+    let (mut context, mut app) = library(CLARA_BW_METRICS, 40);
+    let screen = app.drawn_library(&mut context).expect("a drawn page");
+    assert!(answers(&screen, &context).contains(&action_id(LIBRARY_NEXT)));
+    app.page = app.pages.len() - 1;
+    let screen = app.drawn_library(&mut context).expect("a drawn page");
+    let last = answers(&screen, &context);
+    assert!(last.contains(&action_id(LIBRARY_BACK)) && !last.contains(&action_id(LIBRARY_NEXT)));
+    app.pages.truncate(1);
+    app.page = 0;
+    let screen = app.drawn_library(&mut context).expect("a drawn page");
+    assert!(!answers(&screen, &context).contains(&action_id(LIBRARY_BACK)));
+}
+
+#[test]
+fn a_book_on_the_reader_is_not_listed_with_its_size_and_a_free_one_is() {
+    let (_, mut app) = library(CLARA_BW_METRICS, 3);
+    app.places[0].finished = true;
+    let books = app.library.clone().expect("a library");
+    let said: Vec<String> = (0..3)
+        .map(|nth| app.entry(nth, &books[nth]).state)
+        .collect();
+    assert_eq!(said, ["Finished", "", ""]);
+    app.places[0].finished = false;
+    assert_eq!(app.entry(0, &books[0]).state, "40 min left");
+    let free = app.offer_entry(Offer::Classic(0));
+    assert!(free.author.ends_with(" MB"), "{}", free.author);
+    assert!(matches!(free.get, Get::Button(0)));
+}
+
+#[test]
+fn get_goes_to_the_page_of_the_book_and_starts_it_coming() {
+    let (mut context, mut app) = library(CLARA_BW_METRICS, 0);
+    app.on_action(&mut context, action_id(&get_action(4)));
+    assert_eq!(app.stage, Stage::Classic(4));
+    let getting = app.getting.as_ref().expect("a download");
+    assert!(getting.nth == 4 && getting.is_running());
+    let screen = app.drawn_classic(&mut context).expect("a drawn page");
+    let found = answers(&screen, &context);
+    assert!(found.contains(&action_id(STOP)) && !found.contains(&action_id(GET)));
+    // On another, the first is not let go of for it.
+    app.on_action(&mut context, action_id(&get_action(2)));
+    assert_eq!(app.stage, Stage::Classic(2));
+    assert_eq!(app.getting.as_ref().map(|getting| getting.nth), Some(4));
+}
+
+#[test]
+fn a_download_that_stopped_is_carried_on_from_its_row() {
+    let (mut context, mut app) = library(CLARA_BW_METRICS, 0);
+    app.on_store(
+        &mut context,
+        StoreResult::Loaded {
+            key: GETTING_KEY.into(),
+            value: Some(format!("{}\t{}", CLASSICS[1].file, 3 << 20).into_bytes()),
+        },
+    );
+    let row = app.offer_entry(Offer::Classic(1));
+    assert!(matches!(row.get, Get::Resume(1)), "{row:?}");
+    assert!(row.state.starts_with("Carry on"), "{}", row.state);
+    app.on_action(&mut context, action_id(&get_action(1)));
+    assert!(app.getting.as_ref().is_some_and(Getting::is_running));
+    let row = app.offer_entry(Offer::Classic(1));
+    assert!(matches!(row.get, Get::Coming), "{row:?}");
+}
+
+#[test]
+fn the_page_of_a_free_book_has_one_button_and_others_to_choose_from() {
+    for metrics in panels() {
+        let (mut context, mut app) = library(metrics, 0);
+        for nth in 0..CLASSICS.len() {
+            app.stage = Stage::Classic(nth);
+            let screen = app.drawn_classic(&mut context).expect("a drawn page");
+            let found = answers(&screen, &context);
+            assert!(found.contains(&action_id(GET)), "{metrics:?}");
+            assert!(!found.contains(&action_id(&classic_action(nth))));
+            let others = (0..CLASSICS.len())
+                .filter(|other| found.contains(&action_id(&classic_action(*other))))
+                .count();
+            assert!(others >= 3, "{others} on {metrics:?}");
+        }
+    }
+}
+
+#[test]
+fn a_page_that_says_the_same_as_before_is_not_drawn_again() {
+    let (mut context, mut app) = library(CLARA_BW_METRICS, 3);
+    let mut pictures = |app: &mut Audiobook| {
+        app.show(&mut context);
+        let commands = context.take_commands();
+        let put =
+            |command: &&kobo_sdk::Command| matches!(command, kobo_sdk::Command::PutPicture { .. });
+        commands.iter().filter(put).count()
+    };
+    assert_eq!(pictures(&mut app), 1);
+    assert_eq!(pictures(&mut app), 0);
+    app.places[0].position_ms += 60_000;
+    assert_eq!(pictures(&mut app), 1);
 }

@@ -69,6 +69,12 @@ const PREVIOUS: &str = "previous";
 const NEXT: &str = "next";
 const BACK: &str = "back";
 const RELIST: &str = "relist";
+/// Leads somebody with no books to an app that has some.
+const CLASSICS: &str = "free-classics";
+/// Leads somebody with no articles to where they can save one.
+const BROWSE: &str = "browse-for-articles";
+/// How Home names what Books left there, before its number.
+const LEFT_AT_HOME: &str = "home-";
 const RETRY_SAVE: &str = "retry-save";
 const CONTINUE: &str = "continue";
 const SYNC: &str = "sync";
@@ -84,7 +90,8 @@ const CLEAR_SEARCH: &str = "clear-search";
 const QUIET_CHECK_EVERY_MS: u64 = 5 * 60 * 1000;
 
 /// Where to send an owner for anything Books cannot open itself.
-const IN_KOBO_READER: &str = "To get there, tap Exit at the foot of the Cobalt home screen.";
+const IN_KOBO_READER: &str =
+    "To get there, tap Settings at the foot of the screen, then Return to the Kobo reader.";
 
 /// Store key for the books opened or arrived most recently, newest first.
 const RECENT: &str = "recent-v1";
@@ -807,6 +814,14 @@ impl Books {
         if shelves && self.still_starting() {
             return;
         }
+        // The library is what Books opens on. Somebody who needs the laid
+        // out screens gets the piles there instead.
+        if self.view == View::Home
+            && self.may_draw(context)
+            && !self.members(Shelf::Library).is_empty()
+        {
+            self.view = View::Shelf(Shelf::Library);
+        }
         self.on_panel.clear();
         self.settle_magazine(context);
         let elsewhere = match self.view {
@@ -1095,9 +1110,9 @@ impl Books {
                     .splash(
                         Some(Glyph::Book),
                         "No books yet",
-                        "Plug the reader into a computer and copy EPUB, Markdown, HTML or text files onto it. They appear here the next time you open Books.",
+                        "Open the Cobalt app on your computer, choose Send to Kobo and drop in your books. They arrive over Wi-Fi.",
                     )
-                    .button("shelf-audio", "Audio")
+                    .button(CLASSICS, "Get free classics")
                     .build(),
             );
         }
@@ -1106,12 +1121,11 @@ impl Books {
 
     /// The book being read, large, and the library as piles under it.
     fn home(&mut self, context: &mut Context) -> Screen {
-        let screen = ScreenBuilder::new("books").top_bar("Books");
+        let screen = ScreenBuilder::new("books")
+            .top_bar(Shelf::Library.title())
+            .places(kobo_sdk::Place::Library);
         if let Some(splash) = self.nothing_to_show(screen.clone()) {
             return splash;
-        }
-        if let Some(page) = self.drawn_home(context) {
-            return page;
         }
         let mut screen = self.notices(screen.top_bar_glyph("stats", "Reading stats", Glyph::Chart));
         let current = self.current();
@@ -1609,6 +1623,19 @@ impl Books {
         if members.is_empty() {
             return self.no_articles(screen, pile);
         }
+        if self.draws_shelf(context, pile) {
+            let pages = Self::drawn_pages(context, pile, members.len());
+            self.page = self.page.min(pages.len().saturating_sub(1));
+            let page: Vec<usize> = pages
+                .get(self.page)
+                .into_iter()
+                .flatten()
+                .filter_map(|&slot| members.get(slot).copied())
+                .collect();
+            if let Some(drawn) = self.drawn_articles(context, pile, &page) {
+                return drawn;
+            }
+        }
         let now = clock_now();
         let rows: Vec<(String, String)> = members
             .iter()
@@ -1643,7 +1670,7 @@ impl Books {
             .collect();
         let pages = context.paginate_rows_with_menu_under(
             &borrowed,
-            false,
+            pile == Shelf::Articles,
             Position::AtTheFoot,
             &self.article_prefix(pile).build(),
         );
@@ -1727,6 +1754,8 @@ impl Books {
         // and not how one is sent, which left an owner who had just paired
         // looking at an empty shelf with nothing to do.
         screen
+            .text("In Browse, open a page and choose Save article. It is kept here to read without Wi-Fi.")
+            .button(BROWSE, "See Browse in the Store")
             .text("To send one, right-click a page in your computer's browser and choose Send to Kobo.")
             .text("If the browser has no Send to Kobo, run this once on the computer:")
             .command("kobo clip install --all")
@@ -1735,9 +1764,13 @@ impl Books {
 
     /// The bar and the line under it, which the list is measured beneath.
     fn article_prefix(&self, pile: Shelf) -> ScreenBuilder {
-        let mut screen = ScreenBuilder::new("books-articles")
-            .top_bar(pile.title())
-            .owns_back(true);
+        let mut screen = ScreenBuilder::new("books-articles").top_bar(pile.title());
+        // The bar is the way out of a place. The archive is a page of one.
+        screen = if pile == Shelf::Articles {
+            screen.places(kobo_sdk::Place::Articles)
+        } else {
+            screen.owns_back(true)
+        };
         if pile == Shelf::Articles {
             screen = magazine::list_controls(screen, !self.members(pile).is_empty());
         }
@@ -2098,7 +2131,7 @@ impl Books {
 
     fn pages(&self, context: &Context, pile: Shelf, count: usize) -> Vec<Vec<usize>> {
         if self.draws_shelf(context, pile) {
-            return Self::drawn_pages(context.page_room(false, true), pile, count);
+            return Self::drawn_pages(context, pile, count);
         }
         // Measured under the banners, so a notice with its action line takes
         // room from the grid's page rather than squeezing every tile.
@@ -2338,6 +2371,7 @@ impl Books {
         if self.going_to_sleep {
             return;
         }
+        self.leave_for_home(context);
         if self.describing.is_some() || matches!(self.view, View::Reading | View::Opening(_)) {
             return;
         }
@@ -2345,7 +2379,10 @@ impl Books {
         while let Some(id) = self.wanted.pop_front() {
             // Articles are read wherever they are, because the shelf is
             // sorted by the date inside each one.
-            if !self.on_panel.contains(&id) && !articles::is_article(&id) {
+            if !self.on_panel.contains(&id)
+                && !articles::is_article(&id)
+                && !self.is_left_at_home(&id)
+            {
                 continue;
             }
             let Some(document) = self
@@ -2373,7 +2410,7 @@ impl Books {
                 return;
             }
         }
-        if self.read_opening(context) || self.count_next(context) {
+        if self.count_next(context) {
             return;
         }
         if self.record == Record::Changed {
@@ -3323,7 +3360,6 @@ impl Books {
         progress: &mut dyn FnMut(Screen),
     ) {
         self.page_read(context, id, Some(bytes));
-        self.opening_read(context, id, Some(bytes));
         if self.counted(context, id, Some(bytes)) {
             return;
         }
@@ -3366,7 +3402,6 @@ impl Books {
     /// owner had just tapped.
     fn on_document_refused(&mut self, context: &mut Context, id: &str) {
         self.page_read(context, id, None);
-        self.opening_read(context, id, None);
         if self.counted(context, id, None) {
             return;
         }
@@ -3474,6 +3509,11 @@ impl KoboApp for Books {
         }
         let pile = Shelf::ALL.into_iter().find(|pile| pile.name() == place);
         self.stop_fetching();
+        let left = place.strip_prefix(LEFT_AT_HOME);
+        if let Some(nth) = left.and_then(|nth| nth.parse().ok()) {
+            self.open_from_home(context, nth);
+            return;
+        }
         match pile {
             Some(pile) => self.on_action(context, action_id(pile.name())),
             None => self.go_home(context),
@@ -3497,8 +3537,6 @@ impl KoboApp for Books {
         context.store().load(articles::PAIRING);
         context.store().load(ORDER);
         context.store().load(magazine::KEY);
-        context.store().load(pages::KEY);
-        context.store().load(pages::OPENING);
         context.store().load(days::KEY);
         self.printed.refresh(context);
         context.store().load(arrivals::SEEN);
@@ -3513,7 +3551,12 @@ impl KoboApp for Books {
         match key {
             READING => self.reading_loaded(context, result),
             magazine::KEY => self.magazine_loaded(context, &result),
-            pages::KEY | pages::OPENING => self.pages_loaded(key, &result),
+            kobo_sdk::on_home::WORDS => {
+                if let Some(id) = self.left_loaded(&result) {
+                    self.asked_to_open = Some(id);
+                    context.device().list_library();
+                }
+            }
             days::KEY => self.days_loaded(context, &result),
             kobo_reading_stats::KEY => self.card_loaded(context, result),
             key if covers::described_part(key).is_some() => {
@@ -3689,6 +3732,7 @@ impl KoboApp for Books {
     fn on_background(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
+        self.leave_for_home(context);
         if self.record == Record::Changed {
             self.save_described(context);
         }
@@ -3719,6 +3763,7 @@ impl KoboApp for Books {
     fn on_exit(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
+        self.leave_for_home(context);
         if self.record == Record::Changed {
             self.save_described(context);
         }
@@ -3763,7 +3808,16 @@ impl KoboApp for Books {
             context.launch("audiobook");
             return;
         }
-        if self.stats_action(context, action) || self.pages_action(context, action) {
+        if action == action_id(BROWSE) {
+            context.launch_at("store", "app/browser");
+            return;
+        }
+        if action == action_id(CLASSICS) {
+            // Its page in the Store, which opens it where it is installed.
+            context.launch_at("store", "app/gutenbird");
+            return;
+        }
+        if self.place_action(context, action) || self.stats_action(context, action) {
             return;
         }
         if self.read_action(context, action) {
@@ -3836,6 +3890,12 @@ impl KoboApp for Books {
             return;
         }
         if action == action_id(BACK) || action == ActionId::BACK {
+            // The library drawn as covers is where Books starts, so Back from
+            // what was looked for in it takes away the looking.
+            if matches!(self.view, View::Shelf(pile) if self.draws_shelf(context, pile)) {
+                self.go_home(context);
+                return;
+            }
             self.view = match self.view {
                 View::Unreadable(_) => self.came_from,
                 _ => View::Home,
@@ -4321,8 +4381,6 @@ mod tests {
             (articles::PAIRING, None),
             (super::ORDER, None),
             (magazine::KEY, None),
-            (super::pages::KEY, None),
-            (super::pages::OPENING, None),
             (super::days::KEY, None),
         ] {
             commands.extend(runner.store_result(StoreResult::Loaded {
@@ -4754,6 +4812,8 @@ mod tests {
             truncated: false,
         });
         let first = read(&asked).expect("a cover to read");
+        // What Home is left is written down before anything is asked to sleep.
+        settle(&mut runner, asked);
 
         // The power button, with one book on its way and three to come.
         assert!(!ready(&runner.prepare_suspend(1)));
@@ -6570,8 +6630,6 @@ mod tests {
             (articles::PAIRING.to_owned(), None),
             (super::ORDER.to_owned(), None),
             (magazine::KEY.to_owned(), None),
-            (super::pages::KEY.to_owned(), None),
-            (super::pages::OPENING.to_owned(), None),
             (super::days::KEY.to_owned(), None),
         ] {
             runner.store_result(StoreResult::Loaded { key, value });
@@ -6655,8 +6713,6 @@ mod tests {
             (articles::PAIRING, None),
             (super::ORDER, order.map(<[u8]>::to_vec)),
             (magazine::KEY, None),
-            (super::pages::KEY, None),
-            (super::pages::OPENING, None),
             (super::days::KEY, None),
         ] {
             runner.store_result(StoreResult::Loaded {
@@ -7132,8 +7188,6 @@ mod tests {
             (articles::PAIRING, pairing),
             (super::ORDER, None),
             (magazine::KEY, None),
-            (super::pages::KEY, None),
-            (super::pages::OPENING, None),
             (super::days::KEY, None),
         ] {
             commands.extend(runner.store_result(StoreResult::Loaded {
@@ -7201,7 +7255,13 @@ mod tests {
         runner.start();
         answer_start(&mut runner, None, None, None);
         let text = words(&shown(nothing_listed(&mut runner)));
-        assert!(text.contains("copy EPUB"), "{text}");
+        assert!(text.contains("choose Send to Kobo"), "{text}");
+        let store = runner.action(action_id(super::CLASSICS));
+        assert!(
+            store.iter().any(|command| matches!(command,
+                Command::Launch(place) if place == "store#app/gutenbird")),
+            "{store:?}"
+        );
     }
 
     #[test]
@@ -7512,8 +7572,6 @@ mod tests {
                 articles::PAIRING,
                 super::ORDER,
                 magazine::KEY,
-                super::pages::KEY,
-                super::pages::OPENING,
                 super::days::KEY,
             ] {
                 commands.extend(
@@ -7792,8 +7850,6 @@ mod tests {
                 (articles::PAIRING, None),
                 (super::ORDER, None),
                 (magazine::KEY, None),
-                (super::pages::KEY, None),
-                (super::pages::OPENING, None),
                 (super::days::KEY, None),
             ] {
                 commands.extend(runner.store_result(StoreResult::Loaded {
@@ -7893,8 +7949,6 @@ mod tests {
         answer(articles::PAIRING.to_owned(), None);
         answer(super::ORDER.to_owned(), None);
         answer(magazine::KEY.to_owned(), None);
-        answer(super::pages::KEY.to_owned(), None);
-        answer(super::pages::OPENING.to_owned(), None);
         answer(super::days::KEY.to_owned(), None);
         answer("printed.index".to_owned(), None);
         // What Books asks last, answered as never kept. No listing follows
@@ -8221,8 +8275,6 @@ mod tests {
             ),
             (super::ORDER, None),
             (magazine::KEY, None),
-            (super::pages::KEY, None),
-            (super::pages::OPENING, None),
             (super::days::KEY, None),
         ] {
             commands.extend(runner.store_result(StoreResult::Loaded {
@@ -8275,8 +8327,6 @@ mod tests {
             ),
             (super::ORDER, None),
             (magazine::KEY, None),
-            (super::pages::KEY, None),
-            (super::pages::OPENING, None),
             (super::days::KEY, None),
         ] {
             commands.extend(runner.store_result(StoreResult::Loaded {

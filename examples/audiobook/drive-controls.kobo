@@ -6,46 +6,61 @@ wait-for-id play-0
 wait-idle
 tap-id play-0
 wait-for Now playing
-wait-for 0:00 of 0:06
-expect Not connected
+wait-for-id audio-play
+wait-idle
 clean
 shot audiobook-before-bluetooth
-tap Play
-wait-for Pause
-tap Pause
-wait-for Play
-tap Next chapter
-wait-for 2 of 3
-tap Previous chapter
-wait-for 1 of 3
-tap Forward 30 sec
-wait-for 0:06 of 0:06
-tap Back 30 sec
-wait-for 0:00 of 0:06
+# The player is one drawn page, so its words are in the picture. Each control
+# is tapped by its name and the pages are looked at.
+tap-id audio-play
+wait 2500
+tap-id audio-play
+wait-idle
+tap-id audio-chapter-forward
+wait-idle
+clean
+shot audiobook-next-chapter
+tap-id audio-chapter-back
+wait-idle
+tap-id audio-forward-30
+wait-idle
+clean
+shot audiobook-forward
+tap-id audio-back-30
+wait-idle
 page next
-wait-for 0:06 of 0:06
+wait-idle
 page back
-wait-for 0:00 of 0:06
-tap Louder
-wait-for 80%
-tap Quieter
-wait-for 70%
+wait-idle
+tap-id lead-seek-24
+wait-idle
+clean
+shot audiobook-line-tapped
+tap-id audio-back-30
+wait-idle
+tap-id audio-volume-up
+wait-idle
+clean
+shot audiobook-louder
+tap-id audio-volume-down
+wait-idle
 clean
 shot audiobook-controls
-tap Sleep
+tap-id audio-sleep
 wait-for Sleep timer
 expect Not on a timer
 tap At the end of this chapter
 wait-for Now playing
-expect Pauses at the end of this chapter
-tap Sleep
+clean
+shot audiobook-sleep-set
+tap-id audio-sleep
 wait-for Sleep timer
+expect Pauses at the end of this chapter.
 tap Not on a timer
 wait-for Now playing
-expect-missing Pauses at the end
 # With Bluetooth switched off the output says so, and Play turns it on and
 # finds the headphones again.
-tap Bluetooth audio output
+tap-id audio-output
 wait-for Bluetooth audio
 tap Bluetooth
 wait-for Turn on to find headphones and speakers
@@ -54,15 +69,21 @@ clean
 shot audiobook-bluetooth-off
 tap-id 4294967295
 wait-for Now playing
-expect Not connected
-tap Play
+tap-id audio-play
+wait 2500
+wait-for Now playing
+tap-id audio-output
 wait-for Simulated headphones
-wait-for Pause
-tap Pause
-wait-for Play
+expect Connected
+tap back
+wait-for Now playing
+tap-id audio-play
+wait-idle
 # The place is kept: chapter two, after a restart.
-tap Next chapter
-wait-for 2 of 3
+tap-id audio-chapter-back
+wait-idle
+tap-id audio-chapter-forward
+wait-idle
 tap-id 4294967295
 # The library's page is drawn and its words are in the picture. The book is on
 # it as the one playing, and as itself again once the app has restarted.
@@ -70,8 +91,10 @@ tap-id 4294967295
 wait-for-id now-playing
 wait-idle
 tap-id now-playing
-wait-for 0:02 of 0:06
-expect-missing Pause
+wait-for Now playing
+wait-idle
+clean
+shot audiobook-still-paused
 tap-id 4294967295
 wait-for-id now-playing
 restart
@@ -79,7 +102,6 @@ wait-for-id play-0
 wait-idle
 tap-id play-0
 wait-for Now playing
-expect 2 of 3
-expect 0:02 of 0:06
+wait-idle
 clean
 shot audiobook-resumed

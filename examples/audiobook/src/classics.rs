@@ -156,6 +156,11 @@ pub fn classic_action(nth: usize) -> String {
     format!("classic-{nth}")
 }
 
+/// Downloads a classic from its row in a list, or carries on with it.
+pub fn get_action(nth: usize) -> String {
+    format!("get-{nth}")
+}
+
 /// The name of a file on the reader, whatever folder or shelf it is in.
 pub fn file_of(id: &str) -> &str {
     let name = id.rsplit('/').next().unwrap_or(id);
@@ -191,6 +196,29 @@ impl Audiobook {
     pub(super) fn open_classic(&mut self, context: &mut Context, nth: usize) {
         self.stage = Stage::Classic(nth);
         self.show(context);
+    }
+
+    /// The button of a classic in a list. It goes to the page of the book,
+    /// where a download can be watched, stopped and put right. While another
+    /// is on its way it only goes there: starting this one would let go of
+    /// all that had arrived of that, which a small button should not do.
+    pub(super) fn on_get(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
+        if !matches!(self.stage, Stage::Library | Stage::Classic(_)) {
+            return false;
+        }
+        let Some(nth) = (0..CLASSICS.len()).find(|n| action == action_id(&get_action(*n))) else {
+            return false;
+        };
+        self.stage = Stage::Classic(nth);
+        if self
+            .getting
+            .as_ref()
+            .is_none_or(|getting| getting.nth == nth)
+        {
+            self.get(context, nth);
+        }
+        self.show(context);
+        true
     }
 
     pub(super) fn on_this_classic(

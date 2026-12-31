@@ -10,11 +10,12 @@
 //!
 //! # Why it belongs to the bar and goes with it
 //!
-//! A book kept as the whole page is the words and nothing else, and a line
-//! under them is not nothing. So the line is drawn for the reader who has
-//! asked for the bar to stay, as the foot of the same furniture the bar is
-//! the head of, and a reader who gives the page the whole panel gives it this
-//! line of the panel too.
+//! The reader who has asked for the bar to stay is told the page, and how much
+//! of the chapter is left, as the foot of the same furniture the bar is the
+//! head of. A book kept as the whole page has one small line in the middle,
+//! with the chapter and the page, as a printed page has its folio: there to
+//! be found by an eye that looks for it and to be passed over by one that
+//! does not.
 //!
 //! # Why it is measured before the book is
 //!
@@ -42,12 +43,8 @@ use crate::Reader;
 const GAPS: i32 = 2;
 
 impl Reader {
-    /// The room the place line takes from the foot of every page, which is
-    /// none when the page has the whole panel.
+    /// The room the place line takes from the foot of every page.
     pub(crate) fn foot_room(&self, panel: &DisplayMetrics, area: ProseArea) -> i32 {
-        if self.memory.full_page {
-            return 0;
-        }
         // At the size the interface is set at, not the size of the book. The
         // line is furniture, like the bar above the page, and making the
         // type of a novel larger must not make its page number larger too.
@@ -178,6 +175,9 @@ impl Reader {
     /// in the same spot on the page a chapter ends on as on a page of solid
     /// prose, where an eye that has learned to find it will look.
     pub(crate) fn with_place(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        if self.memory.full_page {
+            return self.with_folio(screen);
+        }
         match self.place_labels() {
             Some((place, Some(chapter))) => {
                 type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
@@ -191,6 +191,51 @@ impl Reader {
             Some((place, None)) => screen.fill().secondary(place),
             None => screen,
         }
+    }
+
+    /// The chapter, or the book where it names none, and the page, in the
+    /// middle of the foot.
+    fn with_folio(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
+        if self.is_a_plate() {
+            return screen;
+        }
+        let Some((page, total)) = self.place_in_book() else {
+            return screen;
+        };
+        let place = format!("{page} of {total}");
+        let name = self
+            .page()
+            .first()
+            .and_then(|piece| self.chapter_of(piece.block))
+            .or(self.document.title.as_deref())
+            // A stop at the end of a heading reads as a slip before the page.
+            .map(|name| name.trim().trim_end_matches(['.', ',', ';', ':']))
+            .filter(|name| !name.is_empty());
+        let line = kobo_ui::with_text_scale(self.panel.text_scale, || {
+            let taken =
+                kobo_ui::measure_text_in(&format!(" \u{b7} {place}"), FontSize::Note, Face::Text).0;
+            let left = self.foot_width * 4 / 5 - taken;
+            match name {
+                Some(name) if left > 0 => {
+                    format!(
+                        "{} \u{b7} {place}",
+                        kobo_ui::one_line(name, left, FontSize::Note)
+                    )
+                }
+                _ => place,
+            }
+        });
+        let beside = || -> Slot { Box::new(|slot| slot) };
+        let middle: Slot = Box::new(move |slot| slot.secondary(line));
+        screen.fill().band(
+            BandAlign::Middle,
+            [
+                (SlotWidth::Fill, beside()),
+                (SlotWidth::Natural, middle),
+                (SlotWidth::Fill, beside()),
+            ],
+        )
     }
 }
 
@@ -326,14 +371,47 @@ mod tests {
         assert_eq!(foot(&reader), None);
     }
 
+    /// What the line in the middle of the foot says on a page that has the
+    /// whole panel.
+    fn folio(reader: &Reader) -> Option<String> {
+        match reader.screen("A Book").nodes.last() {
+            Some(Node::Band { slots, .. }) => match slots.get(1)?.nodes.first() {
+                Some(Node::Secondary { text, .. }) => Some(text.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     #[test]
-    fn the_whole_page_keeps_no_room_for_a_place_and_says_none() {
-        let whole = Reader::open(chaptered(), Memory::default(), &panel());
-        assert_eq!(whole.foot, 0);
-        assert_eq!(foot(&whole), None);
-        let bar_kept = Reader::open(chaptered(), kept(), &panel());
-        assert!(bar_kept.foot > 0);
-        assert!(bar_kept.page_count() >= whole.page_count());
+    fn the_whole_page_names_the_chapter_and_the_page_in_the_middle_of_its_foot() {
+        let mut whole = Reader::open(chaptered(), Memory::default(), &panel());
+        assert!(whole.foot > 0, "room is kept before the book is broken up");
+        let pages = whole.page_count();
+        assert_eq!(folio(&whole), Some(format!("One \u{b7} 1 of {pages}")));
+        while whole.page < whole.chapter_starts[1] {
+            whole.act(action::FORWARD, &panel());
+        }
+        let page = whole.page_number();
+        assert_eq!(folio(&whole), Some(format!("Two \u{b7} {page} of {pages}")));
+    }
+
+    #[test]
+    fn a_long_chapter_name_is_cut_before_the_page_and_a_stop_at_its_end_is_dropped() {
+        let mut document = chaptered();
+        document.contents[0].title = "The first chapter. ".into();
+        let short = Reader::open(document.clone(), Memory::default(), &panel());
+        let pages = short.page_count();
+        assert_eq!(
+            folio(&short),
+            Some(format!("The first chapter \u{b7} 1 of {pages}"))
+        );
+        document.contents[0].title = "In which a great deal happens at once ".repeat(6);
+        let long = Reader::open(document, Memory::default(), &panel());
+        let line = folio(&long).expect("a long name still leaves the page");
+        assert!(line.ends_with(&format!(" \u{b7} 1 of {pages}")), "{line}");
+        let width = kobo_ui::measure_text_in(&line, FontSize::Note, Face::Text).0;
+        assert!(width <= long.foot_width, "{line} runs past the words above");
     }
 
     #[test]

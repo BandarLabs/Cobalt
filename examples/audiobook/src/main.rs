@@ -4,7 +4,10 @@
 
 mod classics;
 mod held;
+mod home;
 mod pipeline;
+mod plan;
+mod playing;
 mod shelf;
 
 use classics::FREE;
@@ -271,6 +274,8 @@ struct Audiobook {
     shelf: shelf::Shelf,
     /// The classic being downloaded, or stopped part way. See [`classics`].
     getting: Option<classics::Getting>,
+    /// What Home was last left to show. See [`home`].
+    left: home::Left,
 }
 
 impl Audiobook {
@@ -278,6 +283,7 @@ impl Audiobook {
         if let Some(drawn) = self
             .drawn_library(context)
             .or_else(|| self.drawn_classic(context))
+            .or_else(|| self.drawn_player(context))
         {
             context.set_screen(drawn);
             return;
@@ -480,7 +486,10 @@ impl Audiobook {
     /// A tap that is about one book: the player's Play again, the page of a
     /// classic, or the menu of a book held.
     fn on_this_book(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
-        self.play_again(context, action)
+        self.on_place(context, action)
+            || self.play_again(context, action)
+            || self.on_get(context, action)
+            || self.on_player_line(context, action)
             || self.on_this_classic(context, action)
             || self.held_action(context, action)
     }
@@ -548,18 +557,11 @@ impl Audiobook {
     /// March plays in September on a reader that has been in aeroplane mode
     /// since.
     fn library_screen(&self, mut context: Option<&mut Context>) -> Screen {
-        let screen = ScreenBuilder::new("audiobook-library").top_bar("Audiobooks");
-        let drawn = context
-            .as_deref()
-            .is_some_and(|context| self.draws_library(context));
-        // Books leads here from its own places, and they lead back whether
-        // or not there is anything to hear.
-        let nothing = self.library.as_ref().is_none_or(Vec::is_empty);
-        let screen = if drawn && nothing {
-            shelf::with_places(screen)
-        } else {
-            screen
-        };
+        // One of the places on the bar, whether or not there is anything to
+        // hear, and the bar is the way out of it.
+        let screen = ScreenBuilder::new("audiobook-library")
+            .top_bar("Audiobooks")
+            .places(kobo_sdk::Place::Audio);
         let Some(books) = self.library.as_ref() else {
             return screen.activity("Looking for audiobooks", None).build();
         };
@@ -805,6 +807,16 @@ impl Audiobook {
             .map(|(_, title)| title.as_str())
     }
 
+    /// Who a book is by: as it said when it was opened, else as is known of
+    /// one of ours.
+    fn author_of(&self, id: &str) -> String {
+        self.place_of(id)
+            .map(|place| place.author.clone())
+            .filter(|author| !author.is_empty())
+            .or_else(|| classics::ours(id).map(|(author, _)| author.to_owned()))
+            .unwrap_or_default()
+    }
+
     fn place_of(&self, id: &str) -> Option<&Place> {
         self.places.iter().find(|place| same_book(&place.id, id))
     }
@@ -880,7 +892,7 @@ impl Audiobook {
         if drawn {
             // Those of our own that are not here yet come after the last.
             order.extend(books.len()..books.len() + self.offered().len());
-            self.pages = shelf::pages(context.page_room(false, true), &order, books.is_empty());
+            self.pages = self.stock().pages(shelf::room(context), &order);
             self.page = self.page.min(self.pages.len().saturating_sub(1));
             return;
         }
@@ -890,6 +902,7 @@ impl Audiobook {
         // pushed its last row under the page turns and off the panel.
         let mut placed = ScreenBuilder::new("audiobook-library")
             .top_bar("Audiobooks")
+            .places(kobo_sdk::Place::Audio)
             .top_bar_glyph(NEW, "Create", Glyph::Plus);
         if self.truncated {
             placed = placed.banner(BannerLevel::Info, TRUNCATED);
@@ -1062,6 +1075,7 @@ impl Audiobook {
         }
         if let Some(id) = self.playing.clone() {
             self.keep_art(context, &id, &bytes);
+            self.leave_for_home(context);
         }
     }
 
@@ -1122,6 +1136,9 @@ impl Audiobook {
         self.places.push(place);
         self.saved_position_ms = position_ms;
         context.store().save(PLACES_KEY, write_places(&self.places));
+        if force || finished {
+            self.leave_for_home(context);
+        }
     }
 
     /// Moves where a book that is not loaded will carry on from.
@@ -1136,6 +1153,7 @@ impl Audiobook {
         place.position_ms = to;
         place.finished = false;
         context.store().save(PLACES_KEY, write_places(&self.places));
+        self.leave_for_home(context);
     }
 
     /// Back from the player to the library. The book keeps playing: the
@@ -1479,10 +1497,6 @@ impl Audiobook {
     /// A tap on the library: the book playing, a book, the sample, a new
     /// book or a page turn.
     fn on_library_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) {
-        if let Some(place) = shelf::place_of_books(action) {
-            context.launch_at("books", place);
-            return;
-        }
         if self.on_lead_action(context, action) {
             return;
         }
@@ -1650,6 +1664,7 @@ impl Audiobook {
         let saved_position_ms = self.saved_position_ms;
         let drawn = std::mem::take(&mut self.shelf);
         let getting = self.getting.take();
+        let left = std::mem::take(&mut self.left);
         *self = Self {
             language,
             player,
@@ -1664,6 +1679,7 @@ impl Audiobook {
             checkpoint,
             shelf: drawn,
             getting,
+            left,
             ..Self::default()
         };
     }
@@ -1735,11 +1751,16 @@ impl KoboApp for Audiobook {
         self.open_library(context);
     }
 
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        self.go_to(context, place);
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(LIBRARY_KEY);
         context.store().load(PLACES_KEY);
         context.store().load(CHECKPOINT_KEY);
         context.store().load(classics::GETTING_KEY);
+        Self::load_left(context);
         context.device().list_audio();
         self.show(context);
     }
@@ -1960,7 +1981,10 @@ impl KoboApp for Audiobook {
     }
 
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
-        if self.piece_written(context, &result) || self.part_transfer(context, &result) {
+        if self.piece_written(context, &result)
+            || self.part_transfer(context, &result)
+            || self.left_loaded(context, &result)
+        {
             return;
         }
         if let Some(upload) = self.upload.as_mut() {
@@ -2012,18 +2036,15 @@ impl KoboApp for Audiobook {
             }
             StoreResult::Loaded { key, value } if key == PLACES_KEY => {
                 self.places = parse_places(value.as_deref().unwrap_or_default());
+                self.left.places_read();
                 self.load_art(context);
                 self.repage(context);
-                if self.stage == Stage::Library {
-                    self.show(context);
-                }
+                self.came_in(context);
             }
             StoreResult::Loaded { key, value }
                 if self.art_loaded(context, &key, value.as_deref()) =>
             {
-                if self.stage == Stage::Library {
-                    self.show(context);
-                }
+                self.came_in(context);
             }
             StoreResult::Loaded { key, value } if key == CHECKPOINT_KEY => {
                 self.checkpoint = value.as_deref().and_then(read_checkpoint);
@@ -2049,8 +2070,8 @@ impl KoboApp for Audiobook {
                     })
                     .collect::<Vec<_>>();
                 self.listed(context, &entries, false);
-                if self.stage == Stage::Library {
-                    self.show(context);
+                if !self.open_pending(context) {
+                    self.came_in(context);
                 }
             }
             StoreResult::Denied(_) if self.library.is_none() => {
@@ -2083,10 +2104,8 @@ impl KoboApp for Audiobook {
             match &result {
                 DeviceResult::AudioLibrary { entries, truncated } => {
                     self.listed(context, entries, *truncated);
-                    if let Some(index) =
-                        pending.and_then(|id| entries.iter().position(|entry| entry.id == id))
-                    {
-                        self.play(context, index);
+                    self.leave_for_home(context);
+                    if pending.is_some_and(|id| self.open_asked(context, &id)) {
                         return;
                     }
                 }
@@ -2094,7 +2113,10 @@ impl KoboApp for Audiobook {
                 // simulator without an audio backend cannot, can still list
                 // this application's own shelf, where the books made here
                 // and the sample live.
-                DeviceResult::Denied(_) => context.shelf().list(),
+                DeviceResult::Denied(_) => {
+                    self.pending_open = pending;
+                    context.shelf().list();
+                }
                 DeviceResult::Failed(_) => {
                     if self.library.is_none() {
                         self.shelf_unreadable = true;
@@ -2128,6 +2150,12 @@ impl KoboApp for Audiobook {
             .is_some_and(|player| player.on_device_result(context, &request, &result))
         {
             self.draw_cover(context);
+            if matches!(
+                request,
+                DeviceRequest::PauseAudio | DeviceRequest::SeekAudio { .. }
+            ) {
+                self.moved();
+            }
             // A pause, a seek and the end of the book are moments the place
             // must survive; a reading that only moved the clock is written
             // once a minute.

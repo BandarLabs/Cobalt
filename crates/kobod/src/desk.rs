@@ -261,6 +261,12 @@ pub fn offered(state: &Path, id: &str, label: &str, now: SleepMoment) -> Option<
     OfferedWallpaper::of(id, label, &record, now)
 }
 
+/// What `app` left in its own store for Home to show, kept under `key`.
+#[must_use]
+pub fn left_for_home(state: &Path, app: &str, key: &str) -> Option<Vec<u8>> {
+    read(&state.join(app).join(key), 256 * 1024)
+}
+
 /// Every wallpaper an installed application offers, for Settings to list.
 ///
 /// The records are looked for first, so a reader with fifty applications and

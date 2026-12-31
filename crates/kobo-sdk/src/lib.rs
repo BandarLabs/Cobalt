@@ -60,6 +60,8 @@ pub use kobo_protocol::{Key, KeyModifiers, KeyPress, HOLD_VERSION, KEYBOARD_VERS
 /// The runtime's notices, as the launcher shows them.
 pub use kobo_protocol::{Notice, NoticeList, NoticeTarget, MAX_NOTICES, NOTICES_VERSION};
 pub use kobo_protocol::{SecretTarget, TextOutcome, TEXT_ENTRY_VERSION};
+/// What Books and Audiobooks leave for Home; see [`kobo_ui::on_home`].
+pub use kobo_ui::on_home;
 /// The three marks a word game prints on a tile and on its key.
 pub use kobo_ui::CellTone;
 pub use kobo_ui::QuoteRole;
@@ -128,6 +130,8 @@ mod inbox;
 /// Common application and builder types.
 pub mod keyboard;
 mod page_memo;
+pub mod places;
+pub use places::Place;
 pub mod provider;
 pub mod samples;
 pub mod snapshot;

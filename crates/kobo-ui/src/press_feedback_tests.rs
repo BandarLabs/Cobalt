@@ -673,7 +673,7 @@ fn a_screen_that_spends_every_ink_is_caught() {
                 id: NodeId(4),
                 children: vec![Node::Text {
                     id: NodeId(5),
-                    text: "A card is the surface tone.".to_owned(),
+                    text: "A card is paper.".to_owned(),
                     links: Vec::new(),
                 }],
             },
@@ -686,13 +686,18 @@ fn a_screen_that_spends_every_ink_is_caught() {
             },
         ],
     );
-    let issue = over_budget
-        .validate(&CLARA_BW_METRICS)
-        .into_iter()
-        .find(|issue| matches!(issue.kind, LayoutIssueKind::ToneBudget { .. }));
+    // A card is paper with a line round it, so with one there are four.
+    let mut layout = over_budget.layout_for(&CLARA_BW_METRICS);
+    assert_eq!(tones_used(&layout), 4);
+    layout.nodes.push(LayoutNode {
+        id: NodeId(7),
+        rect: Rect::default(),
+        kind: LayoutKind::SelectionBar,
+        text_lines: Vec::new(),
+    });
     assert_eq!(
-        issue.map(|issue| issue.kind),
-        Some(LayoutIssueKind::ToneBudget { used: 5 }),
+        tones_used(&layout),
+        5,
         "ink, muted, hairline, surface and inverted is all five"
     );
 

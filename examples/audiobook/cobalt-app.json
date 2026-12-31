@@ -3,7 +3,7 @@
   "display_name": "Audiobooks",
   "short_label": "Audiobooks",
   "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Has free classics to download.",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "glyph": "headphones",
   "capabilities": [
     "network",
@@ -11,7 +11,7 @@
     "bluetooth-audio",
     "bluetooth-control"
   ],
-  "release_notes": "A short story comes ready to play and eight free classics are a tap to download. Play, skip and move through the current book from the library, with its cover.",
+  "release_notes": "The library and the player have a new, plainer look. Free classics download from the list with a Get button, and a tap on the player's line moves through the book.",
   "setup": {
     "steps": [
       {

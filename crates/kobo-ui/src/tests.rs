@@ -1243,7 +1243,7 @@ fn an_outlined_box_is_drawn_at_the_panel_rule_thickness() {
     let below = usize::try_from(card.rect.y + thickness).expect("inside the panel");
     assert_eq!(
         surface.pixels[below * stride + column],
-        tone::SURFACE,
+        tone::PAPER,
         "the border ran past the rule thickness into the card itself"
     );
 }

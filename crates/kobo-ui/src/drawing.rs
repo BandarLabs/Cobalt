@@ -172,6 +172,30 @@ pub enum Jacket<'a> {
     Lettered([u8; 3]),
 }
 
+/// The ground of the cover of a book that has none of its own. It goes by
+/// what the book is called where it is kept, so it is the same book wherever
+/// it is shown.
+#[must_use]
+pub fn cover_ground(id: &str, colour: bool) -> [u8; 3] {
+    const GREYS: [[u8; 3]; 4] = [[68; 3], [204; 3], [238; 3], [34; 3]];
+    const PAPERS: [[u8; 3]; 8] = [
+        [0x88, 0xBB, 0xEE], // cornflower
+        [0xEE, 0x99, 0x77], // terracotta
+        [0x88, 0xCC, 0xAA], // sage
+        [0xEE, 0xBB, 0x66], // ochre
+        [0xBB, 0xAA, 0xDD], // lilac
+        [0x77, 0xCC, 0xCC], // teal
+        [0xEE, 0xAA, 0xBB], // rose
+        [0xCC, 0xCC, 0x88], // olive
+    ];
+    let hash = ActionId::from_name(id).0 as usize;
+    if colour {
+        PAPERS[hash % PAPERS.len()]
+    } else {
+        GREYS[hash % GREYS.len()]
+    }
+}
+
 /// A book as a page shows it.
 #[derive(Clone, Copy, Debug)]
 pub struct BookCell<'a> {
@@ -215,6 +239,25 @@ impl Inks {
                 rest: [170; 3],
             }
         }
+    }
+}
+
+/// The line around a card and the one between its rows. The first is a tone
+/// darker, so a card is seen before what divides it.
+const CARD_LINE: [u8; 3] = [136; 3];
+const RULE_LINE: [u8; 3] = [187; 3];
+
+/// How far a point is outside `part` with its corners rounded off, and how
+/// far inside when that is less than nothing.
+fn rounded(part: Part) -> impl Fn(f32, f32) -> f32 + Copy {
+    const ROUND: f32 = 16.0;
+    let across = part.x as f32 + part.width as f32 / 2.0;
+    let down = part.y as f32 + part.height as f32 / 2.0;
+    let (wide, tall) = (part.width as f32 / 2.0, part.height as f32 / 2.0);
+    move |x, y| {
+        let x = (x - across).abs() - wide + ROUND;
+        let y = (y - down).abs() - tall + ROUND;
+        x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - ROUND
     }
 }
 
@@ -282,7 +325,9 @@ impl Drawing {
         self.across
     }
 
-    const fn room(&self) -> Room {
+    /// How large the page is.
+    #[must_use]
+    pub const fn room(&self) -> Room {
         Room {
             width: self.size.0,
             height: self.size.1,
@@ -432,23 +477,48 @@ impl Drawing {
         });
     }
 
+    /// `part` with its corners rounded off, filled.
+    pub fn plate(&mut self, part: Part, rgb: [u8; 3]) {
+        self.shape(part, rgb, rounded(part));
+    }
+
+    /// The thin line around things that belong together, just inside `part`.
+    /// What stands in it is drawn after, and is not cut by the corners.
+    pub fn card(&mut self, part: Part) {
+        let edge = rounded(part);
+        self.shape(part, CARD_LINE, |x, y| edge(x, y).max(-edge(x, y) - 2.5));
+    }
+
+    /// The line between two rows of a list or of a card.
+    pub fn rule(&mut self, (x, y): (i32, i32), width: i32) {
+        self.fill(Part::new(x, y, width, 2), RULE_LINE);
+    }
+
+    /// One of a few ways to see a page, and whether it is the one in use.
+    /// Gives back the part it takes, which is as wide as its words.
+    pub fn chip(&mut self, (x, y): (i32, i32), words: &str, chosen: bool) -> Part {
+        let width = self.width(words, Letters::Plain, 29) + 48;
+        let part = Part::new(x, y, width, 66);
+        let ink = if chosen {
+            self.plate(part, [34; 3]);
+            [255; 3]
+        } else {
+            self.card(part);
+            [0; 3]
+        };
+        self.words((x + 24, y + 16), words, Letters::Plain, 29, ink);
+        part
+    }
+
     /// A button that says what it does: on `ground` when it is the one thing
     /// to do here, and an outline on the page without.
     pub fn button(&mut self, part: Part, words: &str, size: i32, ground: Option<[u8; 3]>) {
-        const ROUND: f32 = 14.0;
-        let across = part.x as f32 + part.width as f32 / 2.0;
-        let down = part.y as f32 + part.height as f32 / 2.0;
-        let (wide, tall) = (part.width as f32 / 2.0, part.height as f32 / 2.0);
-        let edge = move |x: f32, y: f32| {
-            let x = (x - across).abs() - wide + ROUND;
-            let y = (y - down).abs() - tall + ROUND;
-            x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - ROUND
-        };
+        let edge = rounded(part);
         let ink = if let Some(ground) = ground {
             self.shape(part, ground, edge);
             Inks::on(ground).title
         } else {
-            self.shape(part, [0; 3], |x, y| edge(x, y).max(-edge(x, y) - 4.0));
+            self.shape(part, [0; 3], |x, y| edge(x, y).max(-edge(x, y) - 3.0));
             [0; 3]
         };
         let words = self.shortened(words, Letters::Plain, size, part.width - 32);
@@ -479,6 +549,18 @@ impl Drawing {
                 }
             }
         }
+    }
+
+    /// The mark of a word that opens a list under it, `size` across.
+    pub fn fold(&mut self, (x, y): (i32, i32), size: i32, rgb: [u8; 3]) {
+        let part = Part::new(x, y, size, size);
+        let (middle, top, half) = (x as f32 + size as f32 / 2.0, y as f32, size as f32 / 2.0);
+        self.shape(part, rgb, |x, y| {
+            let across = (x - middle).abs();
+            // Two strokes at forty-five degrees that meet at the bottom.
+            let from = (across + (y - top) - half - 1.5).abs() * std::f32::consts::FRAC_1_SQRT_2;
+            (from - 1.5).max(across - half)
+        });
     }
 
     /// A magnifying glass, `part` from the rim to the end of its handle.

@@ -308,19 +308,30 @@ fn chosen_sleeping_scene() -> Option<(kobo_ui::SleepScene, kobo_ui::SleepMoment)
 /// The key `request` loads, when it is one the runtime answers for Settings
 /// from the whole reader rather than from Settings' own store.
 #[cfg(unix)]
-fn asked_of_the_runtime(app: &str, request: &kobo_protocol::StoreRequest) -> Option<&'static str> {
+fn asked_of_the_runtime(app: &str, request: &kobo_protocol::StoreRequest) -> Option<String> {
     let kobo_protocol::StoreRequest::Load { key: asked } = request else {
         return None;
     };
+    if app == "launcher" && kobo_ui::on_home::answered_by(asked).is_some() {
+        return Some(asked.clone());
+    }
     [kobo_policy::storage::KEY, kobo_ui::OfferedWallpaper::KEY]
         .into_iter()
         .find(|key| app == "settings" && key == asked)
+        .map(str::to_owned)
 }
 
-/// What Settings is told under a key [`asked_of_the_runtime`] knows.
+/// What Settings or Home is told under a key [`asked_of_the_runtime`] knows.
 #[cfg(unix)]
-fn answer_settings(key: &str) -> Option<Vec<u8>> {
+fn answer_for_the_runtime(key: &str) -> Option<Vec<u8>> {
     let root = Path::new(COBALT_ROOT);
+    if let Some((app, kept)) = kobo_ui::on_home::answered_by(key) {
+        // Not of an application that was removed, whose store is still there.
+        if app != "books" {
+            kobod::app_store::installed_label_of(root, app)?;
+        }
+        return kobod::desk::left_for_home(&root.join("state"), app, &kept);
+    }
     if key == kobo_policy::storage::KEY {
         return kobod::storage::measure(root)
             .ok()
@@ -1311,7 +1322,7 @@ enum Event {
     PanelFree,
     #[cfg(unix)]
     /// An answer to one of Settings' own keys, worked out off the loop.
-    Asked(u64, u32, &'static str, Option<Vec<u8>>),
+    Asked(u64, u32, String, Option<Vec<u8>>),
     /// The process was asked to stop, and the session has to end the ordinary
     /// way so the panel, the touch device, the reader and the freeze watchdog
     /// all go back.
@@ -5647,10 +5658,7 @@ fn host_applications(
                 #[cfg(unix)]
                 Ok(Event::Asked(app, request_id, key, value)) => {
                     if let Some(index) = index_of(&apps, app) {
-                        let result = kobo_protocol::StoreResult::Loaded {
-                            key: key.into(),
-                            value,
-                        };
+                        let result = kobo_protocol::StoreResult::Loaded { key, value };
                         let _ = reply(&mut apps[index], request_id, Message::StoreResult(result));
                     }
                 }
@@ -7805,18 +7813,19 @@ fn host_applications(
                             if kobod::opening::reads_what_was_saved(&request) {
                                 apps[index].opening.asked();
                             }
-                            // These read-only keys exist only for Settings. A large
+                            // These read-only keys exist only for Settings and Home. A large
                             // library, or a card slow to list its applications,
                             // must never hold up input or the watchdog.
                             #[cfg(unix)]
                             if let Some(key) = asked_of_the_runtime(&apps[index].name, &request) {
                                 let (app, request_id) = (apps[index].id, frame.request_id);
                                 let done = sender.clone();
+                                let asked = key.clone();
                                 let started =
                                     thread::Builder::new().name("asked".into()).spawn(move || {
-                                        let value = answer_settings(key);
+                                        let value = answer_for_the_runtime(&asked);
                                         let _ =
-                                            done.send(Event::Asked(app, request_id, key, value));
+                                            done.send(Event::Asked(app, request_id, asked, value));
                                     });
                                 if started.is_err() {
                                     let _ = sender.send(Event::Asked(app, request_id, key, None));

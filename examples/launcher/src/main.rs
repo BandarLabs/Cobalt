@@ -17,14 +17,15 @@
 
 use kobo_sdk::{
     action_id, ActionId, AppInfo, Capability, Context, DeviceIdentity, DeviceRequest, DeviceResult,
-    Drawing, Glyph, KoboApp, PictureHandle, PictureLink, Room, ScreenBuilder, StoreResult, Tile,
-    TilePicture, TileShape,
+    Drawing, Glyph, KoboApp, PictureHandle, PictureLink, Place, Room, ScreenBuilder, StoreResult,
+    Tile, TilePicture, TileShape,
 };
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 mod held;
 mod landing;
+mod left;
 mod notices;
 use kobo_bundles::{groups, welcome};
 #[cfg(test)]
@@ -143,15 +144,11 @@ enum View {
     /// screen says so, because the panel is slow enough that a tap with no
     /// visible answer reads as a tap that was missed.
     Starting(usize),
-    Leaving,
     /// The welcome a new owner sees once, before the grid.
     Welcome,
     /// The Notifications list, on this page, perhaps asking whether to clear
     /// it.
-    Notices {
-        page: usize,
-        asking: bool,
-    },
+    Notices { page: usize, asking: bool },
 }
 
 /// The action a tile carries.
@@ -201,6 +198,28 @@ enum Fetched {
     No,
     Asked,
     Failed,
+}
+
+/// A picture of something Home shows.
+#[derive(Clone, Debug)]
+struct Cover {
+    width: u32,
+    height: u32,
+    grey: Vec<u8>,
+    colour: Option<Vec<u8>>,
+}
+
+impl From<kobo_image::Picture> for Cover {
+    fn from(picture: kobo_image::Picture) -> Self {
+        let (width, height) = (picture.width(), picture.height());
+        let (grey, colour) = picture.into_planes();
+        Self {
+            width,
+            height,
+            grey,
+            colour,
+        }
+    }
 }
 
 /// A page already in the runtime's hands.
@@ -284,6 +303,8 @@ struct Launcher {
     banner_closed: bool,
     /// The home page as it was last drawn, and what of it can be tapped.
     drawn: Option<Drawn>,
+    /// What there is to go back to in Books and Audiobooks.
+    left: left::Left,
     /// The app a finger was held on. See [`held`].
     held: held::Held,
     #[cfg(test)]
@@ -300,6 +321,10 @@ impl Launcher {
             if !startup.catalogue || !startup.order || !startup.start_page {
                 return;
             }
+            // A page that said something else first would be drawn twice.
+            if self.draws_home(context) && !self.left.is_here() {
+                return;
+            }
             self.startup = None;
             if self.books_first && matches!(self.view, View::Home) && self.unseen.is_none() {
                 self.open_books(context);
@@ -309,7 +334,6 @@ impl Launcher {
         let screen = match self.view {
             View::Home => self.home(context),
             View::Starting(index) => self.starting(index),
-            View::Leaving => Self::leaving(),
             View::Welcome => match &mut self.welcome {
                 Some(welcome) => {
                     #[cfg(test)]
@@ -345,7 +369,7 @@ impl Launcher {
     /// 20 mm pitch, including the caption, with the pager and both bars reserved.
     /// Keep the regular grid at larger text sizes and in landscape.
     fn pages(&self, context: &Context) -> Vec<Vec<usize>> {
-        let tiles = self.tiles(context);
+        let tiles = self.tiles();
         let metrics = context.metrics();
         let pages = if metrics.height > metrics.width && metrics.text_scale.percent() <= 100 {
             let height = metrics.prose_area(true, true).height
@@ -382,11 +406,11 @@ impl Launcher {
     /// the catalogue exactly as it always was. Only the order changes: the
     /// grid, its cells and its captions are the same for any order, so a
     /// tile coming forward moves nothing else on the screen.
-    fn tiles(&self, context: &Context) -> Vec<usize> {
-        let tab = self.browser_tab(context);
+    fn tiles(&self) -> Vec<usize> {
         let mut tiles: Vec<usize> = (0..self.entry_count())
             .filter(|&index| ENTRIES.get(index).is_none_or(|entry| !entry.on_tab_bar))
-            .filter(|&index| Some(index) != tab)
+            // Audio is on the bar, by another name.
+            .filter(|&index| self.entry_name(index) != "audiobook")
             .collect();
         let place = |index: usize| {
             let name = self.entry_name(index);
@@ -420,14 +444,6 @@ impl Launcher {
         self.recent.insert(0, name.to_owned());
         self.recent.truncate(RECENT_KEPT);
         true
-    }
-
-    fn browser_tab(&self, context: &Context) -> Option<usize> {
-        let position = self.installed.iter().position(|app| app.id == "browser")?;
-        context
-            .metrics()
-            .nav_labels_fit(&["Apps", "Books", "Browse", "Settings", "Exit"])
-            .then_some(ENTRIES.len() + position)
     }
 
     fn app_grid(&self, screen: ScreenBuilder, entries: Vec<(DisplayEntry, bool)>) -> ScreenBuilder {
@@ -518,21 +534,8 @@ impl Launcher {
             .app_grid(screen, entries)
             .page_turns("previous", "next")
             .page_position(page_number, page_count)
-            .nav_bar_marked(0, self.tabs(context));
+            .places(Place::Home);
         self.with_notes(context, screen)
-    }
-
-    fn tabs(&self, context: &Context) -> Vec<(&'static str, &'static str, Glyph)> {
-        let mut tabs = vec![
-            ("home", "Apps", Glyph::App),
-            ("books", "Books", Glyph::Book),
-            ("settings", "Settings", Glyph::Settings),
-            ("reader", "Exit", Glyph::Reader),
-        ];
-        if self.browser_tab(context).is_some() {
-            tabs.insert(2, ("open-browser", "Browse", Glyph::Globe));
-        }
-        tabs
     }
 
     fn with_notes(&self, context: &Context, screen: ScreenBuilder) -> kobo_sdk::Screen {
@@ -573,7 +576,7 @@ impl Launcher {
             held
         } else {
             let mut on = Drawing::new(size, context.panel_shows_colour())?;
-            let places = landing::draw(&mut on, &page);
+            let places = landing::draw(&mut on, &page, &self.left.covers);
             let turning = on.turning();
             let made = on.finish()?;
             let (width, height) = (made.width(), made.height());
@@ -603,31 +606,70 @@ impl Launcher {
         if page_count > 1 {
             screen = screen.page_turns("previous", "next");
         }
-        let screen = screen.nav_bar_marked(0, self.tabs(context));
+        let screen = screen.places(Place::Home);
         Some(self.with_notes(context, screen))
     }
 
-    /// Everything home shows, a page at a time, and how many pixels a page
+    /// Home, and the pages of every app after it, with how many pixels a page
     /// has.
-    fn landing_pages(&self, context: &Context) -> (Room, Vec<landing::Page>) {
-        let mut tiles = self.tiles(context);
-        let lead = self.lead(&tiles);
-        // The Store keeps one place, and its updates stay on the first page.
-        tiles.sort_by_key(|&index| index != STORE);
-        let tiles = tiles
+    fn landing_pages(&mut self, context: &Context) -> (Room, Vec<landing::Page>) {
+        let tiles = self.tiles();
+        let app = self.lead(&tiles);
+        let installed: Vec<String> = self.installed.iter().map(|app| app.id.clone()).collect();
+        let mut others = self.left.others(context.panel_shows_colour(), |id| {
+            installed.iter().any(|here| here == id)
+        });
+        // The book being read, or else the app last used. Only somebody who
+        // has done neither is shown what there is to begin with.
+        let first = if let Some(book) = self.left.going() {
+            landing::First::Book(book)
+        } else if app.fact.is_empty() || app.name == ENTRIES[STORE].name {
+            landing::First::Book(others.remove(0))
+        } else {
+            landing::First::App(app)
+        };
+        let size = landing_size(context);
+        others.truncate(landing::beside(size.across));
+
+        let led = match &first {
+            landing::First::App(app) => Some(app.name.as_str()),
+            landing::First::Book(_) => None,
+        };
+        let mut all: Vec<landing::Tile> = tiles
             .into_iter()
             .map(|index| self.entry(index))
-            .filter(|entry| entry.name != lead.name)
             .map(|entry| {
-                let store = entry.name == "store" && self.updates > 0;
+                let store = entry.name == ENTRIES[STORE].name && self.updates > 0;
                 landing::Tile {
                     badge: store.then(|| self.updates.to_string()),
+                    // Its own mark is the reader, which is also what stands
+                    // for going back to the Kobo's.
+                    glyph: if entry.name == "browser" {
+                        Glyph::Globe
+                    } else {
+                        entry.glyph
+                    },
                     name: entry.name,
                     label: entry.label,
-                    glyph: entry.glyph,
                 }
             })
             .collect();
+        // The Store and the browser keep one place, whatever was opened last,
+        // and what nobody but a tinkerer needs comes after the rest.
+        let used = |name: &str| self.recent.iter().any(|recent| recent == name);
+        let mut home: Vec<landing::Tile> = all
+            .iter()
+            .filter(|tile| Some(tile.name.as_str()) != led)
+            .cloned()
+            .collect();
+        home.sort_by_key(|tile| match tile.name.as_str() {
+            "store" => 0,
+            "browser" => 1,
+            "terminal" if !used("terminal") => 3,
+            _ => 2,
+        });
+        all.sort_by_key(|tile| tile.label.to_lowercase());
+
         let here = |id: &str| self.is_here(id);
         // Somebody with no apps yet has the groups to choose from. After
         // that an app of the store's is shown now and then, not every time.
@@ -644,9 +686,12 @@ impl Launcher {
                     landing::Foot::App(app.clone())
                 })
         };
-        let size = landing_size(context);
         let groups = landing::groups_to_get(here, &self.catalog);
-        let spread = landing::spread(tiles, groups, size.across, size.down());
+        // Two columns are left before a group either way, and the way to
+        // every app is of more use there than a terminal nobody has opened.
+        if !groups.is_empty() && home.len() % 2 == 0 && !used("terminal") {
+            home.retain(|tile| tile.name != "terminal");
+        }
         let new = match self
             .notices
             .as_ref()
@@ -656,24 +701,26 @@ impl Launcher {
             count if count > 9 => Some("9+".to_owned()),
             count => Some(count.to_string()),
         };
-        let pages = spread
-            .pages
-            .into_iter()
-            .enumerate()
-            .map(|(nth, rows)| landing::Page {
-                lead: (nth == 0).then(|| lead.clone()),
-                bell: self.notices.is_some(),
-                new: new.clone(),
-                rows,
-                abreast: spread.abreast,
-                deep: spread.deep,
-                foot: if nth == 0 {
-                    foot.clone()
-                } else {
-                    landing::Foot::Nothing
-                },
-            })
-            .collect();
+        let units = (size.across, size.down());
+        let mut pages = vec![landing::Page::Home {
+            bell: self.notices.is_some(),
+            new,
+            first,
+            beside: others,
+            items: landing::grid(home, groups, units, foot != landing::Foot::Nothing),
+            foot,
+        }];
+        let every = landing::every_app(all, units.0, units.1);
+        let last = every.len();
+        pages.extend(
+            every
+                .into_iter()
+                .enumerate()
+                .map(|(nth, sections)| landing::Page::Apps {
+                    sections,
+                    more: nth + 1 < last,
+                }),
+        );
         (size, pages)
     }
 
@@ -740,11 +787,21 @@ impl Launcher {
             return false;
         };
         if action == action_id(landing::OFFER) {
-            let landing::Foot::App(app) = &drawn.page.foot else {
+            let landing::Page::Home {
+                foot: landing::Foot::App(app),
+                ..
+            } = &drawn.page
+            else {
                 return false;
             };
             let name = app.id.clone();
             self.about(context, &name);
+        } else if let Some((app, thing)) = left::tapped(action) {
+            context.launch_at(app, &thing);
+        } else if action == action_id(left::CLASSICS) {
+            self.about(context, "gutenbird");
+        } else if action == action_id(left::SAVING) {
+            self.about(context, "browser");
         } else if action == action_id(landing::CLOSE) {
             self.banner_closed = true;
             self.show(context);
@@ -806,17 +863,6 @@ impl Launcher {
                 format!("{} {}", entry.summary, entry.needs),
             )
             .button("back", "Back")
-            .build()
-    }
-
-    fn leaving() -> kobo_sdk::Screen {
-        ScreenBuilder::new("launcher-leaving")
-            .top_bar("Returning")
-            .splash(
-                Some(Glyph::Reader),
-                "Returning to the Kobo reader",
-                "The reader takes about a minute to start and rescan.",
-            )
             .build()
     }
 
@@ -938,6 +984,7 @@ impl KoboApp for Launcher {
         // for, so that page is drawn once.
         context.store().load(OPENED);
         context.store().load(RECENT);
+        self.left.ask(context);
         self.show(context);
     }
 
@@ -949,6 +996,12 @@ impl KoboApp for Launcher {
     /// probably cannot be written either, and a sheet that could not record
     /// being put away would come back at every start.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if self.left.answered(context, key, &result) {
+            if self.left.is_here() && matches!(self.view, View::Home) && self.welcome.is_none() {
+                self.show(context);
+            }
+            return;
+        }
         if key == START_PAGE {
             if let Some(startup) = &mut self.startup {
                 self.books_first = matches!(result, StoreResult::Loaded { value: Some(bytes), .. } if bytes == b"books");
@@ -1053,7 +1106,13 @@ impl KoboApp for Launcher {
     /// launcher is never told to go behind, and the splash stays up with the
     /// way back on it, which is exactly what that screen is for.
     fn on_background(&mut self, context: &mut Context) {
+        // Whoever comes back to Home finds Home, and not the page of every
+        // app that they left it from.
+        self.page = 0;
         let View::Starting(index) = self.view else {
+            if matches!(self.view, View::Home) {
+                self.show(context);
+            }
             return;
         };
         // The entry took the panel, which on this platform means it is now
@@ -1095,6 +1154,7 @@ impl KoboApp for Launcher {
         }
         context.applications().installed();
         context.device().read_identity();
+        self.left.ask(context);
         self.show(context);
     }
 
@@ -1113,21 +1173,19 @@ impl KoboApp for Launcher {
         {
             return;
         }
-        if action == action_id("home") {
-            self.check_updates = true;
-            // Apps tapped while already on Apps goes to its first page, as
-            // the tab a reader is on does everywhere else.
-            if matches!(self.view, View::Home) {
-                self.page = 0;
+        if let Some(place) = Place::tapped(action) {
+            if place == Place::Home {
+                self.check_updates = true;
+                // Home tapped while already there goes to its first page, as
+                // the tab a reader is on does everywhere else.
+                if matches!(self.view, View::Home) {
+                    self.page = 0;
+                }
+                self.view = View::Home;
+                self.show(context);
+            } else {
+                place.open(context);
             }
-            self.view = View::Home;
-            self.show(context);
-            return;
-        }
-        if action == action_id("settings") {
-            self.view = View::Starting(SETTINGS);
-            self.show(context);
-            context.launch(ENTRIES[SETTINGS].name);
             return;
         }
         if self.books_first && action == action_id("start-apps") && matches!(self.view, View::Home)
@@ -1135,10 +1193,6 @@ impl KoboApp for Launcher {
             self.books_first = false;
             context.store().save(START_PAGE, "apps");
             self.show(context);
-            return;
-        }
-        if action == action_id("books") {
-            self.open_books(context);
             return;
         }
         if action == action_id("next") || action == action_id("previous") {
@@ -1158,15 +1212,6 @@ impl KoboApp for Launcher {
                 self.page.saturating_sub(1)
             };
             self.show(context);
-            return;
-        }
-        if action == action_id("reader") {
-            self.view = View::Leaving;
-            // The screen is painted before leaving so the panel explains the
-            // wait. E Ink holds the last image at zero power, so this costs one
-            // refresh and nothing else.
-            self.show(context);
-            context.exit();
             return;
         }
         if action == action_id("back") {
@@ -1532,6 +1577,7 @@ mod tests {
     use super::{
         opening, Entry, Launcher, View, BOOKS, ENTRIES, RECENT, RECENT_KEPT, SETTINGS, STORE,
     };
+    use crate::Place;
     use kobo_sdk::{
         action_id, AppInfo, AppRunner, Command, DeviceRequest, DeviceResult, Glyph, Lifecycle,
         StoreRequest, StoreResult,
@@ -1574,7 +1620,7 @@ mod tests {
     }
 
     #[test]
-    fn browse_has_one_reachable_destination_on_every_panel_and_scale() {
+    fn every_place_on_the_bar_is_wide_enough_to_tap_on_every_panel_and_scale() {
         for (name, panel) in panels() {
             for text_scale in TextScale::STEPS {
                 let metrics = DisplayMetrics {
@@ -1582,30 +1628,25 @@ mod tests {
                     ..panel
                 };
                 let mut runner = AppRunner::with_metrics(Launcher::default(), metrics);
-                runner.start();
-                let screen = painted(runner.device_result(installed(&["Browser"])));
-                let layout = screen.layout_with(&metrics, &Chrome::with_back(false));
-                let browse = action_id("open-browser");
-                let targets = layout.nodes.iter().filter(|node| matches!(
-                    node.kind, LayoutKind::NavDestination(action, _) | LayoutKind::Tile(action, ..) if action == browse
-                )).collect::<Vec<_>>();
-                assert_eq!(targets.len(), 1, "{name} {text_scale:?}");
-                if metrics == CLARA_BW_METRICS {
-                    assert!(matches!(targets[0].kind, LayoutKind::NavDestination(..)));
-                }
-                for node in layout.nodes.iter().filter(|node| {
-                    matches!(
-                        node.kind,
-                        LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..)
-                    )
-                }) {
-                    assert!(node.rect.width >= metrics.touch_target_minimum(), "{name}");
-                }
-                assert!(layout.rect_of_action(action_id("reader")).is_some());
-                assert!(runner
-                    .action(browse)
+                let layout =
+                    painted(runner.start()).layout_with(&metrics, &Chrome::with_back(false));
+                let places: Vec<_> = layout
+                    .nodes
                     .iter()
-                    .any(|cmd| matches!(cmd, Command::Launch(id) if id == "browser")));
+                    .filter(|node| {
+                        matches!(
+                            node.kind,
+                            LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..)
+                        )
+                    })
+                    .collect();
+                assert_eq!(places.len(), Place::ALL.len(), "{name} {text_scale:?}");
+                for place in places {
+                    assert!(
+                        place.rect.width >= metrics.touch_target_minimum(),
+                        "{name} {text_scale:?}"
+                    );
+                }
             }
         }
     }
@@ -1648,7 +1689,7 @@ mod tests {
     }
 
     #[test]
-    fn the_way_back_to_the_reader_is_on_every_page_of_every_panel() {
+    fn settings_which_leads_back_to_the_reader_is_on_every_page_of_every_panel() {
         // The one control that must never be unreachable. Placed at the end of
         // the flow it is the first thing a long catalogue pushes off the
         // bottom, and the layout engine drops what does not fit in silence,
@@ -1659,7 +1700,7 @@ mod tests {
             let mut screen = painted(runner.start());
             loop {
                 let layout = screen.layout_with(&metrics, &Chrome::with_back(false));
-                let reader = action_id("reader");
+                let reader = action_id(Place::Settings.action());
                 let found = layout.nodes.iter().any(|node| {
                     matches!(
                         node.kind,
@@ -1700,7 +1741,7 @@ mod tests {
                     "{name}: page {page} offers the wrong backward control"
                 );
                 assert!(
-                    offered.contains(&action_id("reader")),
+                    offered.contains(&action_id(Place::Settings.action())),
                     "{name}: page {page} has no way back to the reader"
                 );
                 if !offered.contains(&action_id("next")) {
@@ -1844,7 +1885,11 @@ mod tests {
                 .count();
             assert_eq!(sections, 0, "{name}: the compact home grid grew a section");
             assert_eq!(tiles, tiled().len(), "{name}: a home tile was dropped");
-            assert_eq!(destinations, 4, "{name}: launcher navigation changed");
+            assert_eq!(
+                destinations,
+                Place::ALL.len(),
+                "{name}: launcher navigation changed"
+            );
         }
     }
 
@@ -2015,19 +2060,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn returning_to_the_reader_centres_the_wait_message() {
-        for (name, metrics) in panels() {
-            let layout = Launcher::leaving().layout_with(&metrics, &Chrome::measuring(false));
-            let title = layout
-                .nodes
-                .iter()
-                .find(|node| matches!(node.kind, LayoutKind::SplashTitle))
-                .expect("centred return message");
-            assert!(title.rect.y > metrics.height / 4, "{name}");
-        }
-    }
-
     /// A launch the runtime cannot satisfy leaves the panel on this screen and
     /// tells the launcher nothing, by design, ending the session over one
     /// missing entry would cost the owner the reader and every other running
@@ -2194,12 +2226,12 @@ mod tests {
             }
         )));
         let layout = home.layout_with(&CLARA_BW_METRICS, &Chrome::with_back(false));
-        // The grid is what the Apps tab shows, so that tab is the marked one.
+        // The grid is on Home, so that is the marked one.
         assert!(layout.nodes.iter().any(|node| {
             matches!(node.kind, LayoutKind::NavDestinationSelected(action, _)
-                if action == action_id("home"))
+                if action == action_id(Place::Home.action()))
         }));
-        for tab in ["books", "settings", "reader"] {
+        for tab in Place::ALL.map(Place::action).into_iter().skip(1) {
             assert!(
                 layout.nodes.iter().any(|node| {
                     matches!(node.kind, LayoutKind::NavDestination(action, _)
@@ -2211,22 +2243,25 @@ mod tests {
     }
 
     #[test]
-    fn the_books_tab_starts_the_books_application() {
-        let mut runner = AppRunner::new(Launcher::default());
-        runner.start();
-        let commands = runner.action(action_id("books"));
-        assert!(
-            commands
-                .iter()
-                .any(|command| matches!(command, Command::Launch(name) if name == "books")),
-            "the Books tab did not start the books application: {commands:?}"
-        );
-        assert!(
-            matches!(runner.app().view, View::Starting(BOOKS)),
-            "the Books tab did not leave a starting screen"
-        );
-        assert_eq!(ENTRIES[BOOKS].name, "books");
+    fn each_place_on_the_bar_opens_the_application_it_is_in() {
+        for (place, opens) in [
+            (Place::Library, "books#shelf-library"),
+            (Place::Articles, "books#shelf-articles"),
+            (Place::Audio, "audiobook"),
+            (Place::Settings, "settings"),
+        ] {
+            let mut runner = AppRunner::new(Launcher::default());
+            runner.start();
+            let commands = runner.action(action_id(place.action()));
+            assert!(
+                commands
+                    .iter()
+                    .any(|command| matches!(command, Command::Launch(name) if name == opens)),
+                "{place:?} did not open {opens}: {commands:?}"
+            );
+        }
     }
+
     #[test]
     fn terminal_launch_does_not_promise_reboot_will_undo_file_changes() {
         let app = Launcher::default();
@@ -2584,7 +2619,7 @@ mod tests {
         let asked = runner.action(action_id(&opening("chess")));
         assert!(saved_recent(&asked).is_none());
         // The owner gives up on the splash and comes back to the grid.
-        let screen = painted(runner.action(action_id("home")));
+        let screen = painted(runner.action(action_id(Place::Home.action())));
         assert_eq!(
             first_page(&screen),
             ["Store", "Terminal", "Almanac", "Chess", "Verses"]
@@ -2601,11 +2636,11 @@ mod tests {
             saved_recent(&runner.lifecycle(Lifecycle::Background)).as_deref(),
             Some("chess")
         );
-        for tab in ["settings", "books"] {
+        for tab in [Place::Settings, Place::Library] {
             runner.lifecycle(Lifecycle::Foreground);
-            runner.action(action_id(tab));
+            runner.action(action_id(tab.action()));
             let left = runner.lifecycle(Lifecycle::Background);
-            assert!(saved_recent(&left).is_none(), "{tab} was written down");
+            assert!(saved_recent(&left).is_none(), "{tab:?} was written down");
         }
         let launcher = runner.app();
         assert_eq!(launcher.recent, ["chess"]);
@@ -2680,7 +2715,7 @@ mod tests {
             1,
             "the grid has a second page to turn to"
         );
-        runner.action(action_id("home"));
+        runner.action(action_id(Place::Home.action()));
         assert_eq!(runner.app().page, 0);
     }
 
@@ -2987,11 +3022,6 @@ Tailscale: the app shows how much data the reader has received and sent.
         let home = runner.action(kobo_sdk::ActionId::BACK);
         assert_eq!(written_down(&home), None);
         assert!(sheet_title(&painted(home), &CLARA_BW_METRICS).is_some());
-
-        // Leaving for the reader paints its own screen, without it.
-        assert!(painted(runner.action(action_id("reader")))
-            .overlay
-            .is_none());
     }
 
     /// How many changes the sheet on `screen` was sent with.

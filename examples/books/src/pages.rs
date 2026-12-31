@@ -1,10 +1,9 @@
-//! The pages Books opens on: the book being read with what is waiting beside
-//! it, the library, and what was open lately, each drawn as one picture.
+//! The shelves of Books that are drawn whole, each as one picture: the
+//! covers of the library, and what was open lately.
 //!
-//! They are drawn for the same reason the Articles magazine is: covers on
-//! grounds of their own, names set by the space they have, and a number
-//! large enough to read across a room are not things a laid out screen has.
-//! Reading is also there as a list, which holds more of everything.
+//! A cover is what somebody looks for, so it is what the page is made of. It
+//! stands on the bare page with one short line under it, and nothing is put
+//! behind it or around it. What arranges the shelf is a line of words above.
 //!
 //! A drawn page is set by the panel and not by the text size, so an owner
 //! who reads at a large size, or holds the reader sideways, gets the laid
@@ -12,68 +11,52 @@
 //! went wrong: those screens carry the words and the way to put it right.
 
 use crate::{
-    action_id, articles, books_word, covers, drawable, held, printed, ActionId, Books, Context,
-    Document, Filter, Glyph, Screen, ScreenBuilder, Shelf, Thumb, View, CLEAR_SEARCH, FILTER, NEXT,
-    PREVIOUS, SEARCH, SORT,
+    action_id, articles, articles_word, books_word, clock_now, drawable, printed, ActionId, Books,
+    Context, Document, Filter, Glyph, Screen, ScreenBuilder, Shelf, Thumb, View, CLEAR_SEARCH,
+    FILTER, NEXT, PREVIOUS, SEARCH, SORT, SYNC,
 };
+use kobo_sdk::on_home::{self, OnHome};
 use kobo_sdk::{
-    grounds, Art, BookCell, Drawing, Ground, Inks, Jacket, Letters, Part, PictureHandle,
-    PictureLink, Room, Stand, StoreResult, TilePicture,
+    Accent, Art, Drawing, Inks, Jacket, KoboApp, Letters, Part, PictureHandle, PictureLink, Place,
+    Room, StoreResult, TilePicture,
 };
+use kobo_ui::cover_ground;
 
-/// Store key for how Reading was last shown.
-pub const KEY: &str = "reading-view";
-/// Store key for how the article Reading leads with begins, so the page is
-/// whole when Books opens rather than after a file has been read.
-pub const OPENING: &str = "reading-opening-v1";
-/// The bar control that turns Reading into a list, and the one back.
-pub const LIST: &str = "reading-list";
-pub const PAGE: &str = "reading-page";
-/// Reading's own place in the bar.
-const HOME: &str = "reading-home";
 const HANDLE: PictureHandle = PictureHandle(91);
-/// How much of an article's beginning is kept, which is more than is shown.
-const MOST_OPENING: usize = 400;
-/// Books on one page of a shelf.
-/// Books on the first page of Recent, and on those after it.
-const FIRST_RECENT: usize = 5;
-
-/// The least a cover and its name take across a page and down it.
-const CELL: (i32, i32) = (480, 275);
-/// The least a book takes of Recent, on its first page after the first few
-/// and on those after that.
-const RECENT_ROW: i32 = 176;
-const LATER_ROW: i32 = 215;
-/// How deep the title over a shelf is.
-const HEADER: i32 = 150;
-/// The most of a page the book it leads with has.
-const LEAD: i32 = 680;
-/// Where a line ends on the right.
-const RIGHT: i32 = 48;
+/// The margin of the page.
+const EDGE: i32 = 48;
+/// How deep the name of the page and the line of its shelves are together,
+/// and what the line that arranges a shelf adds.
+const HEADER: i32 = 192;
+const ARRANGED: i32 = 72;
+/// The least a cover takes across a page, and down it with its line.
+const CELL: (i32, i32) = (320, 500);
+const BETWEEN: i32 = 44;
+/// What stands under a cover.
+const UNDER: i32 = 60;
+/// The least a book takes of Recent.
+const ROW: i32 = 188;
+/// And an article of the list.
+const STORY: i32 = 156;
 
 fn whole(count: i32) -> usize {
     usize::try_from(count).unwrap_or(1)
 }
 
+/// The room a shelf is drawn in: under the clock, over the bar.
+fn shelf_room(context: &Context) -> Room {
+    let strip = context.metrics().status_band_height();
+    context
+        .page_room(false, true)
+        .less(u32::try_from(strip).unwrap_or(0))
+}
+
 /// How many books go across a shelf and down it.
 fn shelved(room: Room) -> (i32, i32) {
     (
-        Room::fit(room.across, CELL.0, 2),
-        Room::fit(room.down() - HEADER, CELL.1, 4),
+        Room::fit(room.across - 2 * EDGE + BETWEEN, CELL.0, 3),
+        Room::fit(room.down() - HEADER - ARRANGED, CELL.1, 2),
     )
-}
-
-/// How deep the book a page leads with is, and how many rows and columns of
-/// others go under it, beside the articles where there are `stories`.
-fn under_lead(across: i32, down: i32, stories: bool) -> (i32, i32, i32) {
-    let top = (down * 600 / 1306).min(LEAD);
-    let rows = Room::fit(down - top, 330, 2);
-    let columns = if stories {
-        Room::fit(across - CELL.0, CELL.0, 1)
-    } else {
-        Room::fit(across, CELL.0, 2)
-    };
-    (top, rows, columns)
 }
 
 const WHITE: [u8; 3] = [255; 3];
@@ -82,15 +65,12 @@ const QUIET: [u8; 3] = [85; 3];
 
 #[derive(Debug, Default)]
 pub struct State {
-    /// Whether Reading is shown as a list.
-    list: bool,
-    /// Whether the owner chose since Books opened, before the kept choice
-    /// was read.
-    chosen: bool,
     drawn: Option<Drawn>,
-    opening: Option<Opening>,
-    /// The article being read for how it begins.
-    reading: Option<String>,
+    /// What was last left for Home, and whose covers.
+    left: Option<Vec<OnHome>>,
+    left_covers: [Option<String>; on_home::MOST],
+    /// Which of those Home asked for, until the store says what it was.
+    asked: Option<usize>,
     /// Whether a test asked for the pages as they are drawn. Those written
     /// for the laid out shelves, which large text still gets, read the words
     /// and tiles on a screen, and a picture has neither.
@@ -116,74 +96,48 @@ enum Target {
     Action(&'static str),
 }
 
-/// How an article begins, and which edition of it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct Opening {
-    id: String,
-    bytes: u32,
-    words: String,
-}
-
 #[derive(Clone, Debug)]
 struct Entry {
     id: String,
     title: String,
     author: String,
     state: String,
-    /// The same for the right edge of a list, where "Page" goes unsaid.
-    short: String,
     /// How far in, of a thousand, in a book that is not finished.
     read: Option<u16>,
     finished: bool,
 }
 
-#[derive(Clone, Debug)]
-struct Headline {
-    id: String,
-    site: String,
-    title: String,
+/// One of the shelves a page can be turned to, and what goes there.
+type Tab = (&'static str, &'static str);
+
+/// How what is on a shelf is set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Setting {
+    Covers,
+    Books,
+    Articles,
 }
 
 /// Everything a page is drawn from but the covers.
 #[derive(Debug)]
-enum Sheet {
-    Reading {
-        lead: Entry,
-        others: Vec<Entry>,
-        stories: Vec<Headline>,
-        opening: String,
-    },
-    List {
-        going: Vec<Entry>,
-        others: Vec<Entry>,
-        books: String,
-        stories: Vec<Headline>,
-        unread: String,
-    },
-    Shelf {
-        title: String,
-        count: String,
-        controls: Vec<(&'static str, &'static str)>,
-        search: bool,
-        current: Option<String>,
-        books: Vec<Entry>,
-    },
-    Recent {
-        first: bool,
-        books: Vec<Entry>,
-    },
-}
-
-impl Sheet {
-    fn entries(&self) -> Vec<&Entry> {
-        match self {
-            Self::Reading { lead, others, .. } => {
-                std::iter::once(lead).chain(others.iter()).collect()
-            }
-            Self::List { going, others, .. } => going.iter().chain(others).collect(),
-            Self::Shelf { books, .. } | Self::Recent { books, .. } => books.iter().collect(),
-        }
-    }
+struct Sheet {
+    setting: Setting,
+    title: String,
+    /// The shelves the line under the title goes between, and which it is.
+    tabs: Vec<Tab>,
+    at: usize,
+    /// What can be done to the shelf, from the right of its title.
+    marks: Vec<(&'static str, Glyph)>,
+    /// What is said across from the shelves, where the page has no line for
+    /// what arranges it.
+    aside: String,
+    /// What arranges the shelf, and how many are on it.
+    arranged: Option<(Vec<Tab>, String)>,
+    /// Whether what is shown was searched for, which is put right from here.
+    sought: bool,
+    /// The bar's place this is a page of, or none when Back leads out of it.
+    place: Place,
+    books: Vec<Entry>,
 }
 
 impl Books {
@@ -196,28 +150,27 @@ impl Books {
         context.draws_pages() && !self.progress.failed && self.held.failed.is_none()
     }
 
-    /// Whether this shelf has a drawn page. Articles has the magazine.
+    /// Whether this shelf has a drawn page. One of articles does not while it
+    /// has a step to take on the computer to show, which is words and a
+    /// command to copy.
     pub(crate) fn draws_shelf(&self, context: &Context, pile: Shelf) -> bool {
-        !pile.lists_articles() && self.may_draw(context)
+        self.may_draw(context) && !(pile.lists_articles() && self.articles.said.is_some())
     }
 
     /// The shelf's books, a drawn page at a time.
-    pub(crate) fn drawn_pages(room: Room, pile: Shelf, count: usize) -> Vec<Vec<usize>> {
-        let down = room.down();
+    pub(crate) fn drawn_pages(context: &Context, pile: Shelf, count: usize) -> Vec<Vec<usize>> {
+        let room = shelf_room(context);
         let (columns, rows) = shelved(room);
-        let mut pages = Vec::new();
-        let mut from = 0;
-        while from < count {
-            let most = match (pile, pages.len()) {
-                (Shelf::Recent, 0) => FIRST_RECENT + whole((down - 1306).max(0) / RECENT_ROW),
-                (Shelf::Recent, _) => whole(Room::fit(down, LATER_ROW, 6)),
-                _ => whole(columns * rows),
-            };
-            let until = (from + most).min(count);
-            pages.push((from..until).collect());
-            from = until;
-        }
-        pages
+        let most = match pile {
+            Shelf::Recent => whole(Room::fit(room.down() - HEADER, ROW, 5)),
+            Shelf::Articles | Shelf::Archive => whole(Room::fit(room.down() - HEADER, STORY, 6)),
+            Shelf::Library | Shelf::KoboReader => whole(columns * rows),
+        };
+        (0..count)
+            .collect::<Vec<_>>()
+            .chunks(most)
+            .map(<[usize]>::to_vec)
+            .collect()
     }
 
     fn entry(&self, index: usize) -> Entry {
@@ -228,7 +181,6 @@ impl Books {
             .find(|recent| recent.id == document.id && recent.opened());
         let mut read = None;
         let mut finished = false;
-        let mut short = None;
         let state = if !document.on_card {
             "Not downloaded".to_owned()
         } else if document.belongs_here() && !document.opens_here(self.largest()) {
@@ -247,7 +199,6 @@ impl Books {
                 Some(place) => {
                     let share = u64::from(place.page) * 1000 / u64::from(place.pages.max(1));
                     read = Some(u16::try_from(share).unwrap_or(1000));
-                    short = Some(format!("{} of {}", place.page, place.pages));
                     format!("Page {} of {}", place.page, place.pages)
                 }
             }
@@ -262,38 +213,15 @@ impl Books {
                 .map(|site| drawable(&site))
                 .or_else(|| document.author.clone())
                 .unwrap_or_default(),
-            short: short.unwrap_or_else(|| state.clone()),
             state,
             read,
             finished,
         }
     }
 
-    /// The unread articles, newest first.
-    fn headlines(&self, most: usize) -> Vec<Headline> {
-        self.members(Shelf::Articles)
-            .into_iter()
-            .filter(|&index| self.is_unread(index))
-            .take(most)
-            .map(|index| {
-                let document = &self.documents[index];
-                Headline {
-                    id: document.id.clone(),
-                    site: self
-                        .kept(&document.id)
-                        .site
-                        .as_deref()
-                        .map(drawable)
-                        .unwrap_or_default(),
-                    title: document.title.clone(),
-                }
-            })
-            .collect()
-    }
-
-    /// The book Reading leads with: the one opened last, or the first there
-    /// is. An article read since is under Recent, and does not take the
-    /// place of the book somebody is in the middle of.
+    /// The book to go back to: the one opened last, or the first there is. An
+    /// article read since does not take the place of the book somebody is in
+    /// the middle of.
     fn leading(&self) -> Option<usize> {
         self.recent
             .iter()
@@ -306,137 +234,6 @@ impl Books {
             .or_else(|| self.members(Shelf::Library).first().copied())
     }
 
-    /// The places along the foot of every drawn page.
-    fn places(&self) -> Vec<(&'static str, &'static str, Glyph)> {
-        let mut places = vec![(HOME, "Reading", Glyph::Book)];
-        for (shelf, glyph) in [
-            (Shelf::Library, Glyph::Books),
-            (Shelf::Articles, Glyph::News),
-            (Shelf::Recent, Glyph::Clock),
-            (Shelf::KoboReader, Glyph::Reader),
-        ] {
-            let kept = shelf == Shelf::Articles
-                && (self.articles.computer.is_some() || !self.members(Shelf::Archive).is_empty());
-            if kept || !self.members(shelf).is_empty() {
-                places.push((shelf.name(), shelf.title(), glyph));
-            }
-        }
-        if places.len() < 5 {
-            places.push(("shelf-audio", "Audio", Glyph::Headphones));
-        }
-        places
-    }
-
-    /// What the bar of every one of these pages carries beside its own.
-    fn elsewhere(&self, screen: ScreenBuilder) -> ScreenBuilder {
-        let screen = if self.printed.count() > 0 {
-            screen.top_bar_glyph(printed::PILE, printed::TITLE, Glyph::Note)
-        } else {
-            screen
-        };
-        if self
-            .places()
-            .iter()
-            .any(|(name, ..)| *name == "shelf-audio")
-        {
-            screen
-        } else {
-            screen.top_bar_glyph("shelf-audio", "Audiobooks", Glyph::Headphones)
-        }
-    }
-
-    /// Reading, as a page or as a list.
-    pub(crate) fn drawn_home(&mut self, context: &mut Context) -> Option<Screen> {
-        if !self.may_draw(context) {
-            return None;
-        }
-        let lead = self.leading()?;
-        let screen = self.elsewhere(ScreenBuilder::new("books").top_bar("Books"));
-        let screen = screen.top_bar_glyph("stats", "Reading stats", Glyph::Chart);
-        let screen = if self.pages.list {
-            screen.top_bar_glyph(PAGE, "Magazine view", Glyph::Grid)
-        } else {
-            screen.top_bar_action(LIST, "List view")
-        };
-        let mut others: Vec<usize> = self
-            .members(Shelf::Library)
-            .into_iter()
-            .filter(|&index| index != lead)
-            .collect();
-        // This page is for what to read next, so a finished book gives its
-        // place to one that is not.
-        others.sort_by_key(|&index| self.entry(index).finished);
-        let sheet = if self.pages.list {
-            self.list_sheet(context, lead, &others)
-        } else {
-            let room = context.page_room(true, true);
-            let down = room.down();
-            let stories = self.headlines(whole(Room::fit(down, 200, 6)));
-            let (_, rows, columns) = under_lead(room.across, down, !stories.is_empty());
-            let most = whole(rows * columns);
-            Sheet::Reading {
-                lead: self.entry(lead),
-                others: others
-                    .into_iter()
-                    .take(most)
-                    .map(|index| self.entry(index))
-                    .collect(),
-                opening: stories
-                    .first()
-                    .and_then(|story| self.known_opening(&story.id))
-                    .unwrap_or_default(),
-                stories,
-            }
-        };
-        self.drawn(context, screen, HOME, &sheet, self.pages.list)
-    }
-
-    fn list_sheet(&self, context: &Context, lead: usize, others: &[usize]) -> Sheet {
-        let height = context.page_room(true, true).down();
-        let unread = self
-            .members(Shelf::Articles)
-            .into_iter()
-            .filter(|&index| self.is_unread(index))
-            .count();
-        let stories = self.headlines(whole(((height - 700) / 250).max(3)));
-        // The last row's own gap may go under the bar at the foot.
-        let mut left = height + 6 - LINE_SECTION;
-        if !stories.is_empty() {
-            left -= LINE_SECTION + LINE_STORY * i32::try_from(stories.len()).unwrap_or(0);
-        }
-        let going: Vec<Entry> = std::iter::once(lead)
-            .chain(others.iter().copied())
-            .map(|index| self.entry(index))
-            .filter(|entry| entry.read.is_some())
-            .take(if left > LINE_SECTION + LINE_BOOK * 4 {
-                3
-            } else {
-                2
-            })
-            .collect();
-        if !going.is_empty() {
-            left -= LINE_SECTION + LINE_BOOK * i32::try_from(going.len()).unwrap_or(0);
-        }
-        let rows = usize::try_from(left / LINE_BOOK).unwrap_or(0);
-        let others = std::iter::once(lead)
-            .chain(others.iter().copied())
-            .filter(|&index| {
-                !going
-                    .iter()
-                    .any(|entry| entry.id == self.documents[index].id)
-            })
-            .take(rows)
-            .map(|index| self.entry(index))
-            .collect();
-        Sheet::List {
-            going,
-            others,
-            books: self.how_many(self.members(Shelf::Library).len()),
-            stories,
-            unread: format!("{unread} unread"),
-        }
-    }
-
     /// How many books, saying so when the listing stopped before the last.
     fn how_many(&self, count: usize) -> String {
         if self.truncated {
@@ -444,6 +241,20 @@ impl Books {
         } else {
             books_word(count)
         }
+    }
+
+    /// The shelves of books there are, as the line under the title has them.
+    fn tabs(&self) -> Vec<Tab> {
+        let mut tabs = vec![(Shelf::Library.name(), "Books")];
+        for shelf in [Shelf::Recent, Shelf::KoboReader] {
+            if !self.members(shelf).is_empty() {
+                tabs.push((shelf.name(), shelf.title()));
+            }
+        }
+        if self.printed.count() > 0 {
+            tabs.push((printed::PILE, printed::TITLE));
+        }
+        tabs
     }
 
     /// One page of the Library, Kobo reader or Recent.
@@ -454,62 +265,104 @@ impl Books {
         page: &[usize],
         count: usize,
     ) -> Option<Screen> {
-        let books = page.iter().map(|&index| self.entry(index)).collect();
-        let screen = ScreenBuilder::new("books-shelf").owns_back(true);
-        if pile == Shelf::Recent {
-            let screen = self.elsewhere(screen.top_bar(pile.title()));
-            let sheet = Sheet::Recent {
-                first: self.page == 0,
-                books,
-            };
-            return self.drawn(context, screen, pile.name(), &sheet, false);
-        }
         let sought = !self.library.query.is_empty();
-        let title = if sought {
-            format!("Search: {}", self.library.query)
-        } else {
-            pile.title().to_owned()
-        };
-        let screen = screen.top_bar(title.clone());
-        let screen = if sought {
-            screen.top_bar_action(CLEAR_SEARCH, "Clear")
-        } else {
-            self.elsewhere(screen.top_bar_glyph(SEARCH, "Search", Glyph::Search))
-        };
-        let sheet = Sheet::Shelf {
-            title,
-            count: self.how_many(count),
-            controls: if sought {
-                vec![(CLEAR_SEARCH, "Clear")]
+        let tabs = self.tabs();
+        let sheet = Sheet {
+            title: if sought {
+                format!("\u{201c}{}\u{201d}", self.library.query)
             } else {
-                vec![
-                    (SORT, self.order(pile).chip()),
-                    (FILTER, self.library.filter.chip()),
-                ]
+                Shelf::Library.title().to_owned()
             },
-            search: !sought,
-            current: self
-                .leading()
-                .map(|index| self.documents[index].id.clone())
-                .filter(|_| pile == Shelf::Library && self.library.filter == Filter::All),
+            at: tabs
+                .iter()
+                .position(|(name, _)| *name == pile.name())
+                .unwrap_or(0),
+            tabs,
+            setting: if pile == Shelf::Recent {
+                Setting::Books
+            } else {
+                Setting::Covers
+            },
+            marks: if sought {
+                vec![(CLEAR_SEARCH, Glyph::Close)]
+            } else {
+                vec![(SEARCH, Glyph::Search), ("stats", Glyph::Chart)]
+            },
+            arranged: (pile != Shelf::Recent).then(|| {
+                (
+                    vec![
+                        (FILTER, self.library.filter.chip()),
+                        (SORT, self.order(pile).chip()),
+                    ],
+                    self.how_many(count),
+                )
+            }),
+            aside: String::new(),
+            sought,
+            place: Place::Library,
+            books: page.iter().map(|&index| self.entry(index)).collect(),
+        };
+        self.drawn(context, pile, &sheet)
+    }
+
+    /// One page of the articles as a list, or of those put away.
+    pub(crate) fn drawn_articles(
+        &mut self,
+        context: &mut Context,
+        pile: Shelf,
+        page: &[usize],
+    ) -> Option<Screen> {
+        let now = clock_now();
+        let books = page
+            .iter()
+            .map(|&index| {
+                let document = &self.documents[index];
+                let kept = self.kept(&document.id);
+                Entry {
+                    id: document.id.clone(),
+                    title: drawable(&document.title),
+                    author: kept.site.as_deref().map(drawable).unwrap_or_default(),
+                    state: kept
+                        .saved
+                        .zip(now)
+                        .and_then(|(saved, now)| kobo_sdk::when::spoken(saved, now))
+                        .unwrap_or_default(),
+                    read: None,
+                    finished: !self.is_unread(index),
+                }
+            })
+            .collect();
+        let mut tabs = vec![(Shelf::Articles.name(), "Saved")];
+        if self.members(Shelf::Archive).is_empty() {
+            // Nowhere to go from here, so only how many there are to read.
+            tabs.clear();
+        } else {
+            tabs.push((Shelf::Archive.name(), "Archived"));
+        }
+        let sheet = Sheet {
+            setting: Setting::Articles,
+            title: Shelf::Articles.title().to_owned(),
+            at: usize::from(pile == Shelf::Archive),
+            aside: articles_word(&self.members(pile), |index| self.is_unread(index)),
+            tabs,
+            marks: vec![
+                (crate::magazine::PAGES, Glyph::Grid),
+                (SYNC, Glyph::Refresh),
+            ],
+            arranged: None,
+            sought: false,
+            place: Place::Articles,
             books,
         };
-        self.drawn(context, screen, pile.name(), &sheet, false)
+        self.drawn(context, pile, &sheet)
     }
 
     /// Puts a sheet on the panel, drawing it only when something on it has
     /// changed since it was last drawn.
-    fn drawn(
-        &mut self,
-        context: &mut Context,
-        screen: ScreenBuilder,
-        place: &str,
-        sheet: &Sheet,
-        bar_stays: bool,
-    ) -> Option<Screen> {
+    fn drawn(&mut self, context: &mut Context, pile: Shelf, sheet: &Sheet) -> Option<Screen> {
         let wanted: Vec<Document> = sheet
-            .entries()
-            .into_iter()
+            .books
+            .iter()
             .filter_map(|entry| {
                 self.documents
                     .iter()
@@ -521,14 +374,18 @@ impl Books {
             self.on_panel.insert(document.id.clone());
             self.want(context, document);
         }
-        let places = self.places();
-        let at = places.iter().position(|(name, ..)| *name == place);
-        let screen = screen.nav_bar_marked(at, places);
+        // Back is the way out of a search or a filter. From the shelf itself
+        // there is only the bar, as there is at Home.
+        let arranged =
+            sheet.arranged.is_some() && (sheet.sought || self.library.filter != Filter::All);
+        let screen = ScreenBuilder::new("books-shelf")
+            .owns_back(arranged)
+            .places(sheet.place);
         if self.waiting_for_covers() {
             // Not shown: see `Books::show`.
             return Some(screen.build());
         }
-        let size = context.page_room(bar_stays, true);
+        let size = shelf_room(context);
         let own: Vec<bool> = wanted
             .iter()
             .map(|document| self.covers.contains_key(&document.id))
@@ -554,18 +411,8 @@ impl Books {
         let screen = screen
             .full_bleed_picture(picture, 500)
             .picture_links(self.links(size));
-        let screen = match (sheet, self.view) {
-            (Sheet::Shelf { .. } | Sheet::Recent { .. }, View::Shelf(pile)) => {
-                self.shelf_menu(screen.page_turns(PREVIOUS, NEXT), pile)
-            }
-            _ => screen,
-        };
-        let screen = self.under_held(screen).build();
-        Some(if bar_stays {
-            screen
-        } else {
-            screen.with_reading(true).with_auto_hidden_top_bar(true)
-        })
+        let screen = self.shelf_menu(screen.page_turns(PREVIOUS, NEXT), pile);
+        Some(self.under_held(screen).build())
     }
 
     /// The drawn page's picture in the runtime, sent when it is not there.
@@ -631,7 +478,7 @@ impl Books {
         if !shown {
             return None;
         }
-        let (x, y) = context.page_room(false, true).at((x, y));
+        let (x, y) = shelf_room(context).at((x, y));
         self.pages
             .drawn
             .as_ref()?
@@ -648,76 +495,84 @@ impl Books {
     }
 
     fn draw(&self, page: &mut Drawing, sheet: &Sheet, colour: bool) -> Vec<(Part, Target)> {
-        match sheet {
-            Sheet::Reading {
-                lead,
-                others,
-                stories,
-                opening,
-            } => self.draw_reading(page, lead, others, stories, opening, colour),
-            Sheet::List {
-                going,
-                others,
-                books,
-                stories,
-                unread,
-            } => {
-                let mut list = List {
-                    books: self,
-                    page,
-                    colour,
-                    y: 2,
-                    places: Vec::new(),
-                };
-                if !going.is_empty() {
-                    list.section("Reading", "", None);
-                    going.iter().for_each(|entry| list.book(entry));
-                }
-                if !others.is_empty() {
-                    list.section("Library", books, Some(Shelf::Library.name()));
-                    others.iter().for_each(|entry| list.book(entry));
-                }
-                if !stories.is_empty() {
-                    list.section("Articles", unread, Some(Shelf::Articles.name()));
-                    stories.iter().for_each(|story| list.story(story));
-                }
-                list.places
+        let mut places = draw_header(page, sheet);
+        match sheet.setting {
+            Setting::Books => {
+                self.draw_rows(page, &sheet.books, colour, &mut places);
+                return places;
             }
-            Sheet::Shelf {
-                title,
-                count,
-                controls,
-                search,
-                current,
-                books,
-            } => {
-                let mut places = draw_header(page, title, count, controls, *search);
-                let top = HEADER;
-                let columns = Room::fit(page.across(), CELL.0, 2);
-                let rows = Room::fit(page.height() - top, CELL.1, 4);
-                let (half, each) = (page.across() / columns, (page.height() - top) / rows);
-                let cells: Vec<_> = (0..)
-                    .zip(books)
-                    .map(|(nth, entry)| {
-                        let part =
-                            Part::new(nth % columns * half, top + nth / columns * each, half, each);
-                        let ground = if current.as_ref() == Some(&entry.id) {
-                            Ground::Dark
-                        } else if entry.read.is_some() {
-                            Ground::Tint
-                        } else {
-                            Ground::Paper
-                        };
-                        (part, ground, entry)
-                    })
-                    .collect();
-                for ((part, _, entry), ground) in cells.iter().zip(self.grounds(&cells, colour)) {
-                    page.book(*part, ground, 32, 30, self.cell(entry, colour));
-                    places.push((*part, Target::Open(entry.id.clone())));
-                }
-                places
+            Setting::Articles => {
+                draw_stories(page, &sheet.books, &mut places);
+                return places;
             }
-            Sheet::Recent { first, books } => self.draw_recent(page, *first, books, colour),
+            Setting::Covers => {}
+        }
+        let (columns, rows) = shelved(page.room());
+        let top = HEADER + ARRANGED;
+        let each = (page.across() - 2 * EDGE + BETWEEN) / columns;
+        let deep = (page.height() - top) / rows;
+        // The shape of a book, as large as its place allows.
+        let tall = (deep - UNDER - 34).min((each - BETWEEN) * 3 / 2);
+        let wide = tall * 2 / 3;
+        for (nth, entry) in (0..).zip(&sheet.books) {
+            // The outer ones stand on the margins, under the title.
+            let left = EDGE + nth % columns * (page.across() - 2 * EDGE - wide) / (columns - 1);
+            let foot = top + nth / columns * deep + tall;
+            let cover = Part::new(left, foot - tall, wide, tall);
+            self.cover_on(page, cover, entry, colour);
+            under(page, (left, foot), wide, entry, colour);
+            let part = Part::new(left - BETWEEN / 2, foot - tall, wide + BETWEEN, deep);
+            places.push((part, Target::Open(entry.id.clone())));
+        }
+        places
+    }
+
+    /// A cover with the edge of the paper it is on, which a white one needs.
+    fn cover_on(&self, page: &mut Drawing, part: Part, entry: &Entry, colour: bool) {
+        page.jacket(
+            part,
+            self.jacket(entry, colour),
+            &entry.title,
+            &entry.author,
+        );
+        page.frame(part, 2, [170; 3]);
+    }
+
+    /// What was open lately, a line to each: this is looked through for a
+    /// name and how far in, not for a cover.
+    fn draw_rows(
+        &self,
+        page: &mut Drawing,
+        books: &[Entry],
+        colour: bool,
+        places: &mut Vec<(Part, Target)>,
+    ) {
+        let rows = Room::fit(page.height() - HEADER, ROW, 5);
+        let deep = (page.height() - HEADER) / rows;
+        let (across, right) = (page.across(), page.across() - EDGE);
+        for (nth, entry) in (0..).zip(books) {
+            let top = HEADER + nth * deep;
+            if nth > 0 {
+                page.rule((EDGE, top), across - 2 * EDGE);
+            }
+            let tall = (deep - 40).min(210);
+            let cover = Part::new(EDGE, top + (deep - tall) / 2, tall * 2 / 3, tall);
+            self.cover_on(page, cover, entry, colour);
+            let x = cover.x + cover.width + 32;
+            let said = said(entry);
+            let left = page.words_to((right, cover.y), &said, Letters::Plain, 29, QUIET);
+            let title = page.shortened(&entry.title, Letters::Title, 36, left - 32 - x);
+            page.words((x, cover.y - 6), &title, Letters::Title, 36, BLACK);
+            let author = page.shortened(&entry.author, Letters::Plain, 29, right - x);
+            page.words((x, cover.y + 46), &author, Letters::Plain, 29, QUIET);
+            if let Some(read) = entry.read.filter(|read| *read > 0) {
+                let line = Part::new(x, cover.y + tall - 6, right - x, 6);
+                page.bar(line, read, inks(colour));
+            }
+            places.push((
+                Part::new(0, top, across, deep),
+                Target::Open(entry.id.clone()),
+            ));
         }
     }
 
@@ -730,323 +585,108 @@ impl Books {
                 colour: cover.colour.as_deref(),
             });
         }
-        Jacket::Lettered(if colour {
-            covers::paper(&entry.id)
-        } else {
-            [[68; 3], [204; 3], [238; 3], [34; 3]][action_id(&entry.id).0 as usize % 4]
-        })
+        Jacket::Lettered(cover_ground(&entry.id, colour))
     }
 
-    /// What is behind each book of a page. In colour it is near the book's
-    /// own cover's, so a book is known from across the room, unless what is
-    /// beside it already has that.
-    fn grounds(&self, cells: &[(Part, Ground, &Entry)], colour: bool) -> Vec<[u8; 3]> {
-        let stands: Vec<Stand> = cells
+    /// Leaves Home the book to go back to and the article to read next, with
+    /// their covers, when either is not what was left last.
+    pub(crate) fn leave_for_home(&mut self, context: &mut Context) {
+        // Not from half of what Books knows: a book would vanish from Home
+        // for as long as the card takes to be listed.
+        if self.starting || !self.arrivals.listed || !self.arrivals.recent_read {
+            return;
+        }
+        let story = self
+            .members(Shelf::Articles)
+            .into_iter()
+            .find(|&index| self.is_unread(index));
+        let things: Vec<usize> = self.leading().into_iter().chain(story).collect();
+        let left: Vec<OnHome> = things
             .iter()
-            .map(|(part, ground, entry)| Stand {
-                part: *part,
-                ground: *ground,
-                own: covers::accent(&entry.id, self.covers.get(&entry.id)),
-                seed: action_id(&entry.id).0,
+            .map(|&index| {
+                let entry = self.entry(index);
+                OnHome {
+                    state: if articles::is_article(&entry.id) {
+                        "Unread".to_owned()
+                    } else {
+                        entry.state
+                    },
+                    id: entry.id,
+                    title: entry.title,
+                    author: entry.author,
+                    read: entry.read,
+                    opened: 0,
+                }
             })
             .collect();
-        grounds(colour, &stands)
-    }
-
-    fn cell<'a>(&'a self, entry: &'a Entry, colour: bool) -> BookCell<'a> {
-        BookCell {
-            jacket: self.jacket(entry, colour),
-            title: &entry.title,
-            author: &entry.author,
-            state: &entry.state,
-            read: entry.read,
+        if self.pages.left.as_ref() != Some(&left) {
+            context
+                .store()
+                .save(on_home::WORDS, OnHome::encode_all(&left));
         }
-    }
-
-    fn draw_reading(
-        &self,
-        page: &mut Drawing,
-        lead: &Entry,
-        others: &[Entry],
-        stories: &[Headline],
-        opening: &str,
-        colour: bool,
-    ) -> Vec<(Part, Target)> {
-        let height = page.height();
-        let mut places = Vec::new();
-        let alone = others.is_empty() && stories.is_empty();
-        let (top, rows, columns) = under_lead(page.across(), height, !stories.is_empty());
-        let top = if alone { height * 900 / 1306 } else { top };
-        let column = if stories.is_empty() {
-            page.across() / columns
-        } else if columns == 1 {
-            560
-        } else {
-            CELL.0
-        };
-        let each = (height - top) / rows;
-        let mut cells = vec![(Part::new(0, 0, page.across(), top), Ground::Dark, lead)];
-        cells.extend((0..).zip(others).map(|(nth, entry)| {
-            let (across, down) = (nth % columns, nth / columns);
-            let part = Part::new(across * column, top + down * each, column, each);
-            let ground = if entry.read.is_some() {
-                Ground::Tint
-            } else if (stories.is_empty() || columns > 1) && (across + down) % 2 == 1 {
-                Ground::Paper
-            } else {
-                Ground::Pale
-            };
-            (part, ground, entry)
-        }));
-        for (nth, ((part, _, entry), ground)) in
-            cells.iter().zip(self.grounds(&cells, colour)).enumerate()
-        {
-            let cell = self.cell(entry, colour);
-            if nth == 0 {
-                page.lead(top, ground, 60, cell);
-            } else {
-                page.book(*part, ground, 36, 32, cell);
+        for (nth, thing) in left.iter().enumerate().take(on_home::MOST) {
+            if self.pages.left_covers[nth].as_ref() == Some(&thing.id) {
+                continue;
             }
-            places.push((*part, Target::Open(entry.id.clone())));
-        }
-        if stories.is_empty() {
-            return places;
-        }
-        let x = if others.is_empty() {
-            48
-        } else {
-            column * columns.min(i32::try_from(others.len()).unwrap_or(1)) + 44
-        };
-        let width = page.across() - x - RIGHT;
-        draw_stories(page, (x, top + 34), width, stories, opening, &mut places);
-        places
-    }
-
-    /// The later a book was open, the more of the page it has.
-    fn draw_recent(
-        &self,
-        page: &mut Drawing,
-        first: bool,
-        books: &[Entry],
-        colour: bool,
-    ) -> Vec<(Part, Target)> {
-        // The ground, the height, and the sizes of the name and the number.
-        const BANDS: [(Ground, i32, i32, i32); FIRST_RECENT] = [
-            (Ground::Dark, 410, 45, 150),
-            (Ground::Tint, 300, 42, 112),
-            (Ground::Paper, 232, 36, 86),
-            (Ground::Pale, 188, 30, 68),
-            (Ground::Paper, 176, 30, 68),
-        ];
-        let height = page.height();
-        let across = page.across();
-        let right = across - RIGHT;
-        // What the bands of a full first page come to, spread over the page.
-        let full = 1306 + (height - 1306).max(0) / RECENT_ROW * RECENT_ROW;
-        let mut places = Vec::new();
-        let mut y = 0;
-        let mut sizes = Vec::new();
-        let mut cells = Vec::new();
-        for (nth, entry) in books.iter().enumerate() {
-            let (ground, tall, size, number) = if first {
-                let (ground, tall, size, number) = BANDS[nth.min(FIRST_RECENT - 1)];
-                let ground = if nth >= FIRST_RECENT && nth % 2 == 1 {
-                    Ground::Pale
-                } else {
-                    ground
-                };
-                (ground, tall * height / full, size, number)
-            } else {
-                let ground = if nth % 2 == 0 {
-                    Ground::Pale
-                } else {
-                    Ground::Paper
-                };
-                let each = height / Room::fit(height, LATER_ROW, 6);
-                (ground, each, 34, 78)
+            // It may be on no page that is up, so nothing else has asked for
+            // it. Another call follows once it is here.
+            let Some(cover) = self.covers.get(&thing.id) else {
+                let document = self.documents[things[nth]].clone();
+                self.want(context, &document);
+                continue;
             };
-            let part = Part::new(0, y, across, tall);
-            y += tall;
-            sizes.push((size, number));
-            cells.push((part, ground, entry));
+            if let Some(kept) = on_home::encode_cover(
+                &thing.id,
+                (cover.width, cover.height),
+                &cover.grey,
+                cover.colour.as_deref(),
+            ) {
+                context.store().save(on_home::cover_key(nth), kept);
+            }
+            self.pages.left_covers[nth] = Some(thing.id.clone());
         }
-        let shades = self.grounds(&cells, colour);
-        for (((part, _, entry), (size, number)), ground) in cells.iter().zip(sizes).zip(shades) {
-            let tall = part.height;
-            page.block(*part, ground);
-            let inks = Inks::on(ground);
-            let pad = (tall / 10).max(20);
-            let cover = Part::new(48, part.y + pad, (tall - 2 * pad) * 2 / 3, tall - 2 * pad);
-            page.jacket(
-                cover,
-                self.jacket(entry, colour),
-                &entry.title,
-                &entry.author,
-            );
-            let percent = match entry.read {
-                Some(0) | None if !entry.finished => String::new(),
-                read => format!("{}%", read.map_or(100, |read| read / 10)),
-            };
-            let taken = page.width(&percent, Letters::Title, number);
-            // Centred on the band by the whole height of its line, which is
-            // where a number with nothing below its baseline looks centred.
-            page.words(
-                (right - taken, part.y + tall / 2 - number * 1485 / 2000),
-                &percent,
-                Letters::Title,
-                number,
-                inks.title,
-            );
-            let x = cover.x + cover.width + 36;
-            let room = right - taken - 40 - x;
-            let most = if tall > 350 {
-                4
-            } else if tall > 250 {
-                2
-            } else {
-                1
-            };
-            let size = page.unbroken(&entry.title, Letters::Title, size, room);
-            let below = page.lines(
-                (x, cover.y - 8),
-                &entry.title,
-                Letters::Title,
-                size,
-                (room, size * 122 / 100),
-                most,
-                inks.title,
-            );
-            let author = page.shortened(&entry.author, Letters::Plain, 27, room);
-            page.words((x, below + 4), &author, Letters::Plain, 27, inks.quiet);
-            page.words(
-                (x, cover.y + cover.height - 34),
-                &entry.state,
-                Letters::Plain,
-                27,
-                inks.title,
-            );
-            places.push((*part, Target::Open(entry.id.clone())));
-        }
-        places
+        self.pages.left = Some(left);
     }
 
-    /// How the article Reading leads with begins, if that is known of this
-    /// edition of it.
-    fn known_opening(&self, id: &str) -> Option<String> {
-        let opening = self.pages.opening.as_ref().filter(|known| known.id == id)?;
-        self.documents
-            .iter()
-            .any(|document| document.id == id && document.bytes == opening.bytes)
-            .then(|| opening.words.clone())
+    /// Whether `id` is one of the things Home shows, whose cover is worth
+    /// reading wherever it is.
+    pub(crate) fn is_left_at_home(&self, id: &str) -> bool {
+        self.pages.left.iter().flatten().any(|thing| thing.id == id)
     }
 
-    /// Asks for the first unread article when Reading does not know how it
-    /// begins. After everything the shelves want, because the page is whole
-    /// without it.
-    pub(crate) fn read_opening(&mut self, context: &mut Context) -> bool {
-        if self.view != View::Home
-            || self.pages.list
-            || self.pages.reading.is_some()
-            || !self.may_draw(context)
-        {
-            return false;
-        }
-        let Some(first) = self.headlines(1).pop() else {
-            return false;
-        };
-        if self.known_opening(&first.id).is_some() {
-            return false;
-        }
-        let whole = self
-            .documents
-            .iter()
-            .any(|document| document.id == first.id && !document.in_ranges());
-        if !whole {
-            return false;
-        }
-        self.pages.reading = Some(first.id.clone());
-        context.device().read_library(first.id);
-        true
+    /// Home was tapped on the `nth` thing Books left there. Books may have
+    /// been started by the tap, and then only its store knows what that was.
+    pub(crate) fn open_from_home(&mut self, context: &mut Context, nth: usize) {
+        self.pages.asked = Some(nth);
+        context.store().load(on_home::WORDS);
     }
 
-    /// The article asked for has arrived, or `None` when it cannot be read,
-    /// which is remembered so it is not asked for again.
-    pub(crate) fn opening_read(&mut self, context: &mut Context, id: &str, file: Option<&[u8]>) {
-        if self.pages.reading.as_deref() != Some(id) {
-            return;
-        }
-        self.pages.reading = None;
-        let document = file.and_then(|bytes| kobo_doc::epub::parse(bytes).ok());
-        if let Some(document) = &document {
-            self.count_words(id, document);
-        }
-        let words = document
-            .map(|document| crate::magazine::opening(&document))
-            .unwrap_or_default();
-        let words: String = drawable(&words).chars().take(MOST_OPENING).collect();
-        let Some(bytes) = self
-            .documents
-            .iter()
-            .find(|document| document.id == id)
-            .map(|document| document.bytes)
-        else {
-            return;
-        };
-        context
-            .store()
-            .save(OPENING, format!("{id}\t{bytes}\t{words}").into_bytes());
-        self.pages.opening = Some(Opening {
-            id: id.to_owned(),
-            bytes,
-            words,
-        });
-    }
-
-    pub(crate) fn pages_loaded(&mut self, key: &str, result: &StoreResult) {
+    /// What Home was shown, read back, and the thing asked for in it.
+    pub(crate) fn left_loaded(&mut self, result: &StoreResult) -> Option<String> {
+        let nth = self.pages.asked.take()?;
         let StoreResult::Loaded {
             value: Some(kept), ..
         } = result
         else {
-            return;
+            return None;
         };
-        if key == KEY {
-            if !self.pages.chosen {
-                self.pages.list = kept == b"list";
-            }
-            return;
-        }
-        let text = String::from_utf8_lossy(kept);
-        let mut fields = text.splitn(3, '\t');
-        if let (Some(id), Some(Ok(bytes)), Some(words)) =
-            (fields.next(), fields.next().map(str::parse), fields.next())
-        {
-            self.pages.opening.get_or_insert(Opening {
-                id: id.to_owned(),
-                bytes,
-                words: words.to_owned(),
-            });
-        }
+        OnHome::decode_all(kept)
+            .get(nth)
+            .map(|thing| thing.id.clone())
     }
 
-    /// Moves between the places and between Reading's two views. Returns
-    /// whether the action was one of those.
-    pub(crate) fn pages_action(&mut self, context: &mut Context, action: ActionId) -> bool {
-        if action == action_id(HOME) && matches!(self.view, View::Home | View::Shelf(_)) {
-            if self.view != View::Home {
-                self.go_home(context);
-            }
-            return true;
-        }
-        let list = action == action_id(LIST);
-        if self.view != View::Home || !(list || action == action_id(PAGE)) {
+    /// A tap on the bar of Cobalt's places. Two of them are here.
+    pub(crate) fn place_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        let Some(place) = Place::tapped(action) else {
             return false;
+        };
+        match place {
+            Place::Library => self.go_home(context),
+            Place::Articles => {
+                self.on_action(context, action_id(Shelf::Articles.name()));
+            }
+            Place::Home | Place::Audio | Place::Settings => place.open(context),
         }
-        self.pages.list = list;
-        self.pages.chosen = true;
-        context
-            .store()
-            .save(KEY, if list { "list" } else { "page" });
-        self.show(context);
         true
     }
 
@@ -1055,183 +695,139 @@ impl Books {
         self.library.query.clear();
         self.library.menu = None;
         self.library.filter = Filter::All;
-        self.held = held::State::default();
+        self.held = crate::held::State::default();
         self.view = View::Home;
         self.show(context);
     }
 }
 
-/// The article to read next, set as the front page's own story, then as many
-/// more as there is room for.
-fn draw_stories(
-    page: &mut Drawing,
-    (x, mut y): (i32, i32),
-    width: i32,
-    stories: &[Headline],
-    opening: &str,
-    places: &mut Vec<(Part, Target)>,
-) {
-    let height = page.height();
-    for (nth, story) in stories.iter().enumerate() {
-        let first = nth == 0;
-        let (size, leading) = if first { (44, 55) } else { (32, 41) };
-        let size = page.unbroken(&story.title, Letters::Title, size, width);
-        let from = y;
-        if !first {
-            // A rule, the site and two lines of a headline, or nothing.
-            if y + 18 + 34 + 2 * leading > height - 12 {
-                break;
-            }
-            page.fill(Part::new(x, y, width, 3), [170; 3]);
-            y += 18;
+/// The articles as a list: the site small over the headline, and when it was
+/// saved across from it. One that was read is set lighter, which is all that
+/// has to be told of it.
+fn draw_stories(page: &mut Drawing, stories: &[Entry], places: &mut Vec<(Part, Target)>) {
+    let rows = Room::fit(page.height() - HEADER, STORY, 6);
+    let deep = (page.height() - HEADER) / rows;
+    let (across, right) = (page.across(), page.across() - EDGE);
+    for (nth, story) in (0..).zip(stories) {
+        let top = HEADER + nth * deep;
+        if nth > 0 {
+            page.rule((EDGE, top), across - 2 * EDGE);
         }
-        let source = page.shortened(&story.site, Letters::Plain, 26, width);
-        page.words((x, y), &source, Letters::Plain, 26, QUIET);
-        y += if source.is_empty() {
+        let ink = if story.finished { QUIET } else { BLACK };
+        let room = right - EDGE;
+        let lines = page.count(&story.title, Letters::Title, 34, room).min(2);
+        // One whose site and day are not known is its name alone.
+        let over = if story.author.is_empty() && story.state.is_empty() {
             0
-        } else if first {
-            36
         } else {
-            34
+            38
         };
-        let most = usize::try_from((height - 12 - y) / leading)
-            .unwrap_or(1)
-            .clamp(1, 3);
-        y = page.lines(
-            (x, y),
+        let y = top + (deep - over - 4 - 44 * lines) / 2 - 4;
+        let left = page.words_to((right, y), &story.state, Letters::Plain, 27, QUIET);
+        let site = page.shortened(&story.author, Letters::Plain, 27, left - 32 - EDGE);
+        page.words((EDGE, y), &site, Letters::Plain, 27, QUIET);
+        page.lines(
+            (EDGE, y + over),
             &story.title,
             Letters::Title,
-            size,
-            (width, leading),
-            most,
-            BLACK,
+            34,
+            (room, 44),
+            2,
+            ink,
         );
-        if first && !opening.is_empty() {
-            y = page.lines(
-                (x, y + 12),
-                opening,
-                Letters::Reading,
-                29,
-                (width, 42),
-                4,
-                [34; 3],
-            ) + 6;
-        }
-        y += 18;
         places.push((
-            Part::new(x - 22, from, width + 44, (y - from).min(height - from)),
+            Part::new(0, top, across, deep),
             Target::Open(story.id.clone()),
         ));
     }
 }
 
-/// The name of a shelf, how many are on it, and the controls that arrange
-/// it, set from the right edge inwards.
-fn draw_header(
-    page: &mut Drawing,
-    title: &str,
-    count: &str,
-    controls: &[(&'static str, &'static str)],
-    search: bool,
-) -> Vec<(Part, Target)> {
-    let mut places = Vec::new();
-    let mut right = page.across() - RIGHT;
-    if search {
-        page.glass(Part::new(right - 46, 50, 46, 46), 5, BLACK);
-        places.push((Part::new(right - 72, 14, 120, 126), Target::Action(SEARCH)));
-        right -= 80;
+/// The blue of a bar on a reader that has it, and nothing else on a page of
+/// covers: they are the colour there.
+fn inks(colour: bool) -> Inks {
+    Inks {
+        bar: if colour {
+            Accent::Cobalt.shades().strong
+        } else {
+            [34; 3]
+        },
+        rest: [204; 3],
+        ..Inks::on(WHITE)
     }
-    for (action, label) in controls {
-        let width = page.width(label, Letters::Plain, 28) + 52;
-        let left = right - width;
-        page.pill(Part::new(left, 42, width, 60), 2, [119; 3]);
-        page.words((left + 26, 54), label, Letters::Plain, 28, BLACK);
+}
+
+/// How far in a book is, as short as it can be said.
+fn said(entry: &Entry) -> String {
+    match entry.read {
+        Some(read) if read >= 10 => format!("{}% read", read / 10),
+        _ => entry.state.clone(),
+    }
+}
+
+/// The line under a cover, and how far in over it.
+fn under(page: &mut Drawing, (x, y): (i32, i32), width: i32, entry: &Entry, colour: bool) {
+    if let Some(read) = entry.read.filter(|read| *read >= 10) {
+        page.bar(Part::new(x, y + 10, width, 5), read, inks(colour));
+    }
+    let words = page.shortened(&said(entry), Letters::Plain, 28, width);
+    page.words((x, y + 22), &words, Letters::Plain, 28, QUIET);
+}
+
+/// The name of the page, the shelves it goes between and what arranges the
+/// one that is up.
+fn draw_header(page: &mut Drawing, sheet: &Sheet) -> Vec<(Part, Target)> {
+    let mut places = Vec::new();
+    let mut right = page.across() - EDGE;
+    let mut mark = |page: &mut Drawing, glyph: Glyph, action: &'static str| {
+        page.glyph((right - 52, 24), glyph, 52, BLACK);
+        places.push((Part::new(right - 74, 0, 96, 100), Target::Action(action)));
+        right -= 100;
+    };
+    for (action, glyph) in &sheet.marks {
+        mark(page, *glyph, action);
+    }
+    let title = page.shortened(&sheet.title, Letters::Title, 56, right - 20 - EDGE);
+    page.words((EDGE, 12), &title, Letters::Title, 56, BLACK);
+
+    let line = HEADER - 24;
+    page.rule((EDGE, line), page.across() - 2 * EDGE);
+    let mut x = EDGE;
+    for (nth, (action, label)) in sheet.tabs.iter().enumerate() {
+        let here = nth == sheet.at;
+        let width = page.width(label, Letters::Plain, 31);
+        let ink = if here { BLACK } else { QUIET };
+        page.words((x, line - 54), label, Letters::Plain, 31, ink);
+        if here {
+            page.fill(Part::new(x, line - 4, width, 6), BLACK);
+        }
         places.push((
-            Part::new(left - 8, 14, width + 16, 126),
+            Part::new(x - 22, line - 70, width + 44, 82),
             Target::Action(action),
         ));
-        right = left - 16;
+        x += width + 48;
     }
-    let left = page.words_to((right - 8, 54), count, Letters::Plain, 28, QUIET);
-    let title = page.shortened(title, Letters::Title, 62, left - 24 - 48);
-    page.words((48, 28), &title, Letters::Title, 62, BLACK);
+
+    if sheet.tabs.is_empty() {
+        page.words((EDGE, line - 54), &sheet.aside, Letters::Plain, 29, QUIET);
+    } else {
+        let right = page.across() - EDGE;
+        page.words_to((right, line - 52), &sheet.aside, Letters::Plain, 28, QUIET);
+    }
+
+    if let Some((controls, count)) = &sheet.arranged {
+        let y = HEADER - 4;
+        let mut x = EDGE;
+        for (action, label) in controls {
+            let width = page.width(label, Letters::Plain, 28);
+            page.words((x, y), label, Letters::Plain, 28, BLACK);
+            page.fold((x + width + 14, y + 13), 16, BLACK);
+            places.push((
+                Part::new(x - 22, y - 16, width + 72, 68),
+                Target::Action(action),
+            ));
+            x += width + 74;
+        }
+        page.words_to((page.across() - EDGE, y), count, Letters::Plain, 28, QUIET);
+    }
     places
-}
-
-const LINE_SECTION: i32 = 58;
-const LINE_BOOK: i32 = 168;
-const LINE_STORY: i32 = 97;
-
-/// Reading as a list, from the top down.
-struct List<'a> {
-    books: &'a Books,
-    page: &'a mut Drawing,
-    colour: bool,
-    y: i32,
-    places: Vec<(Part, Target)>,
-}
-
-impl List<'_> {
-    fn section(&mut self, title: &str, value: &str, opens: Option<&'static str>) {
-        let y = self.y;
-        let page = &mut *self.page;
-        let (across, right) = (page.across(), page.across() - RIGHT);
-        page.words((48, y + 6), title, Letters::Plain, 28, QUIET);
-        let from = 48 + page.width(title, Letters::Plain, 28) + 14;
-        let until = if value.is_empty() {
-            right
-        } else {
-            page.words_to((right, y + 6), value, Letters::Plain, 28, QUIET) - 14
-        };
-        page.fill(Part::new(from, y + 23, until - from, 3), [153; 3]);
-        if let Some(name) = opens {
-            self.places
-                .push((Part::new(0, y, across, LINE_SECTION), Target::Action(name)));
-        }
-        self.y += LINE_SECTION;
-    }
-
-    fn book(&mut self, entry: &Entry) {
-        let y = self.y;
-        let jacket = self.books.jacket(entry, self.colour);
-        let page = &mut *self.page;
-        let (across, right) = (page.across(), page.across() - RIGHT);
-        let cover = Part::new(51, y + 3, 96, 144);
-        page.fill(Part::new(48, y, 102, 150), [119; 3]);
-        page.jacket(cover, jacket, &entry.title, &entry.author);
-        let x = 182;
-        let left = page.words_to((right, y + 14), &entry.short, Letters::Plain, 30, BLACK);
-        let title = page.shortened(&entry.title, Letters::Title, 36, left - 40 - x);
-        page.words((x, y + 4), &title, Letters::Title, 36, BLACK);
-        let author = page.shortened(&entry.author, Letters::Plain, 29, right - x);
-        page.words((x, y + 60), &author, Letters::Plain, 29, QUIET);
-        if let Some(read) = entry.read {
-            let inks = Inks {
-                rest: [187; 3],
-                ..Inks::on(WHITE)
-            };
-            page.bar(Part::new(x, y + 120, right - x, 8), read, inks);
-        }
-        self.places.push((
-            Part::new(0, y, across, LINE_BOOK),
-            Target::Open(entry.id.clone()),
-        ));
-        self.y += LINE_BOOK;
-    }
-
-    fn story(&mut self, story: &Headline) {
-        let y = self.y;
-        let page = &mut *self.page;
-        let across = page.across();
-        let room = across - 48 - RIGHT;
-        let title = page.shortened(&story.title, Letters::Title, 33, room);
-        page.words((48, y), &title, Letters::Title, 33, BLACK);
-        let site = page.shortened(&story.site, Letters::Plain, 27, room);
-        page.words((48, y + 48), &site, Letters::Plain, 27, QUIET);
-        self.places.push((
-            Part::new(0, y, across, LINE_STORY),
-            Target::Open(story.id.clone()),
-        ));
-        self.y += LINE_STORY;
-    }
 }

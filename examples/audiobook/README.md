@@ -42,16 +42,18 @@ place kept. Has free classics to download.
   library lists the books on the go first with how much is left in each.
 - Losing the headphones keeps your place. Play carries on from where the
   sound stopped once they are back.
-- Backing out of the player keeps the book playing; the library's first row
-  leads back to it. The page keys skip half a minute either way.
+- Backing out of the player keeps the book playing; the book at the top of the
+  library leads back to it. The page keys skip half a minute either way, and a
+  tap on the line goes to that part of the book.
 - Plays through Bluetooth headphones or speakers on the MediaTek readers:
   Clara BW, Clara Colour, Libra Colour and Elipsa 2E. If none is connected,
   tapping a book opens a device picker, and the book starts once one
   connects.
 - *The Gift of the Magi* by O. Henry comes with the app, ready to play with no
   account, computer or Wi-Fi.
-- Eight well-known books to download, 13 to 96 MB each. A download carries on
-  where it stopped after losing Wi-Fi or closing the app.
+- Eight well-known books to download, 13 to 96 MB each, with **Get** beside
+  each one. A download carries on where it stopped after losing Wi-Fi or
+  closing the app.
 - The book you are listening to leads the library with its cover, and plays,
   pauses, skips half a minute and moves along its line from there.
 - Everything plays offline. Nothing on the reader is uploaded anywhere.
@@ -75,8 +77,8 @@ whose volunteers give them to the public domain. The files come from the
 
 ## Setup
 
-1. Open Audiobooks. *The Gift of the Magi* is ready to play, and **Free
-   classics** has eight more to download.
+1. Open Audiobooks. *The Gift of the Magi* is ready to play, and there are
+   eight free classics under it to download.
 2. To add your own, send a file over Wi-Fi with `kobo send story.m4b` or from
    the Mac app, and tap its notification when it arrives. Files already on the
    reader are found by themselves, wherever its own books go, including an SD

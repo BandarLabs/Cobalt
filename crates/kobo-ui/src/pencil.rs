@@ -342,7 +342,7 @@ pub(super) fn layout(
             vec![],
         );
         let mut label = |value: u8, area: Rect, inverted: bool, kind: fn(bool) -> LayoutKind| {
-            let pad = metrics.rule_thickness() * 2;
+            let pad = metrics.board_rule() * 2;
             let area = Rect {
                 x: area.x + pad,
                 y: area.y + pad,
@@ -518,7 +518,7 @@ pub(super) fn draw_mark(
         peer,
         box_mask,
     } = style;
-    let line = metrics.rule_thickness().max(1);
+    let line = metrics.board_rule().max(1);
     match kind {
         PencilMarkKind::Dot => {
             let side = (line * 3).max(4);
@@ -662,7 +662,7 @@ pub(super) fn draw_edge(
     if state == 0 {
         return;
     }
-    let thickness = metrics.rule_thickness().max(1) * 2;
+    let thickness = metrics.board_rule().max(1) * 2;
     if state == 3 {
         let side = if vertical { rect.width } else { rect.height } / 3;
         draw_vector(

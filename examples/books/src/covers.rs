@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use kobo_image::Picture;
-use kobo_sdk::Accent;
 
 /// A tile-sized cover. Only colour readers keep an RGB plane.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,27 +48,7 @@ impl Thumb {
 /// Bind a cover to the library ID, so loading metadata, sorting the shelf
 /// or moving the book to the front of a pile never changes its paper.
 pub fn paper(id: &str) -> [u8; 3] {
-    const PAPERS: [[u8; 3]; 8] = [
-        [0x88, 0xBB, 0xEE], // cornflower
-        [0xEE, 0x99, 0x77], // terracotta
-        [0x88, 0xCC, 0xAA], // sage
-        [0xEE, 0xBB, 0x66], // ochre
-        [0xBB, 0xAA, 0xDD], // lilac
-        [0x77, 0xCC, 0xCC], // teal
-        [0xEE, 0xAA, 0xBB], // rose
-        [0xCC, 0xCC, 0x88], // olive
-    ];
-    let hash = kobo_sdk::action_id(id).0;
-    PAPERS[hash as usize % PAPERS.len()]
-}
-
-/// The accent nearest a book's own cover, or none when it has no colour in
-/// it: an engraving, or a plain scan.
-pub fn accent(id: &str, cover: Option<&Thumb>) -> Option<Accent> {
-    match cover {
-        Some(cover) => cover.colour.as_deref().and_then(Accent::nearest),
-        None => Accent::nearest(&paper(id)),
-    }
+    kobo_ui::cover_ground(id, true)
 }
 
 /// A single swatch fills the exposed part of a book behind the front one.
