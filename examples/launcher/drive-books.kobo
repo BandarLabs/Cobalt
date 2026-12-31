@@ -1,5 +1,10 @@
-# Library on the bar must start the bundled application, not sit as a dead view.
-tap Library
-expect Starting
-expect Books
-shot launcher-starting-books
+# Library on the bar opens the reader's own library. The page stays as it is
+# until Library has the panel, with no page in between to say it is starting.
+wait-for-id open-store
+wait-idle
+tap-id place-library
+wait-idle
+expect-missing Starting
+expect Library
+wait-for-id open-store
+shot launcher-to-library

@@ -10,7 +10,7 @@ wait-for-id book-0
 expect-missing No books yet
 expect-missing could not be read
 shot books-shelf
-input touch 3 47 0;3 57 9;3 53 300;3 54 772;0 0 0
+input touch 3 47 0;3 57 9;3 53 470;3 54 892;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for A Walk by the River
@@ -36,11 +36,11 @@ shot books-larger
 tap-id 4294967295
 wait-idle
 expect-missing 110%
-expect reading marker
+expect marker
 tap-id 4294967295
 wait-for-id book-0
 shot books-closed
-input touch 3 47 0;3 57 9;3 53 300;3 54 772;0 0 0
+input touch 3 47 0;3 57 9;3 53 470;3 54 892;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for A Walk by the River

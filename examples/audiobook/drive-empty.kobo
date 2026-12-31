@@ -17,13 +17,6 @@ wait-for-id classic-get
 wait-idle
 clean
 shot audiobook-classic
-# The bar goes to the first page of the library from here.
-tap Audio
-wait-for-id sample
-wait-idle
-tap-id classic-0
-wait-for Free classics
-wait-idle
 tap back
 wait-for-id sample
 wait-idle

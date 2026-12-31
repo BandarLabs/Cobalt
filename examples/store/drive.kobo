@@ -1,56 +1,54 @@
-# The simulator's catalog has every app installed except Sudoku.
-# First run: the filters, the labelled browser link, and updates first.
-# At the largest text size the tabs give up their counts so their names
-# stay whole, and the open tab's heading carries its count.
-wait-for Available
-expect Store
-expect Link a browser
-expect Updates
-shot store-catalog
-tap-id filter-available
-wait-for Available to install
-expect Sudoku
-# A failed install stays on the app, and its error banner offers to try
-# again.
+# From the front page to an app's own page, and what installing says: with no
+# Wi-Fi, with it, and taking the app off again.
+#
+# The pages are drawn pictures with no words to look for. An app is reached by
+# its name in the catalog, and what can be tapped says which state it is in:
+# install-sudoku is Get, open-sudoku is Open, remove-sudoku is Uninstall.
+wait-for-id app-sudoku
+wait-for-id filter-every
+wait-for-id filter-installed
+wait-for-id filter-updates
+wait-for-id store-search
+wait-idle
+shot store-front
 scenario offline
-tap Sudoku
-wait-for Not installed
-tap Install
-wait-for Check Wi-Fi and try again.
-expect Try again
+tap-id app-sudoku
+wait-for-id install-sudoku
+wait-idle
+shot store-app-page
+tap-id install-sudoku
+wait-idle 1500
+wait-for-id install-sudoku
 shot store-install-failed
-# Trying again with Wi-Fi back installs it and stays on the app, with Open.
 scenario normal
-tap Try again
-wait-for Sudoku is installed.
-expect Open
-expect Uninstall
-expect-missing Not installed
+tap-id install-sudoku
+wait-for-id open-sudoku
+wait-for-id remove-sudoku
+wait-idle
 shot store-installed
-# Uninstall asks first, and Cancel keeps the app.
-tap Uninstall
+tap-id remove-sudoku
 wait-for Uninstall Sudoku?
 expect Its saved data stays on this reader
 shot store-uninstall-confirm
 tap Cancel
 expect-missing Uninstall Sudoku?
-expect Open
-tap Uninstall
+wait-for-id open-sudoku
+tap-id remove-sudoku
 wait-for Uninstall Sudoku?
 tap-id confirm-remove
-wait-for Sudoku is uninstalled.
+wait-for-id install-sudoku
+wait-idle
 shot store-uninstalled
-# Install on the row opens the app's page, so its permissions are read
-# before anything is installed; the page's own Install installs it.
-tap Install
-wait-for Permissions
-expect Not installed
-shot store-install-from-row
+# Get on a row installs from the list, without the app's page.
+tap-id store-leave
+wait-for-id filter-every
 tap-id install-sudoku
-wait-for Sudoku is installed.
-expect Open
-tap-id 4294967295
-wait-for Every app in the catalog is installed.
+wait-idle 1500
 shot store-installed-from-row
+tap-id app-sudoku
+wait-for-id open-sudoku
+tap-id store-leave
+wait-for-id filter-updates
 tap-id filter-updates
-wait-for Every installed app is up to date.
+wait-idle
+shot store-updates-empty

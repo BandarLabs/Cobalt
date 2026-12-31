@@ -9,8 +9,6 @@ wait-idle
 tap-id book-0
 wait-for hill behind the house
 tap-id 4294967295
-wait-idle
-tap-id 4294967295
 wait-for-id book-0
 shot resumed
 tap-id stats

@@ -2,22 +2,12 @@
 # Three web articles clipped from saved pages sit in the card's Articles
 # folder beside one book. They get a shelf of their own, a list with each
 # one's site and when it arrived, and the Library shelf keeps to the books.
-# The first page is a drawn picture. It lists unread articles only, so all
-# three being on it, after the book, says that three are unread.
-wait-for-id book-2
-wait-for-id book-0
-wait-for-id book-1
-wait-for-id book-3
-expect Library
-clean
-shot books-articles-home
 # The Library is a picture too: search, sort, filter and then its one book,
 # with the bar at its foot straight after.
 tap Library
 wait-for-id shelf-sort
 wait-idle
 wait-for-id book-2
-expect-state /layout#/nodes/5/kind "NavBar"
 tap Articles
 # The shelf opens as the magazine, whose bar waits for a tap at the top. The
 # rest of this route is about the list.
@@ -27,64 +17,78 @@ shot books-articles-magazine
 tap-at 536,20
 wait-for-id articles-list
 tap-id articles-list
-wait-for The Harbour Gazette
-expect Longform Monthly
-expect Notes from the Slipway
-expect-missing A Walk by the River
+# The list is a drawn picture. An article on it is reached by its place in
+# the listing, and a finger held on one brings up what can be done with it.
+wait-for-id book-0
+wait-for-id book-1
+wait-for-id book-3
+wait-idle
 clean
 shot books-articles-shelf
 # An article opens in the shared reader like any book, and Back returns to
 # the shelf it was opened from.
-tap Harbour wall to be rebuilt after winter storms
+tap-at 500,552
 wait-for The east wall of the harbour
 expect Mara Lindqvist
 expect The Harbour Gazette
 clean
 shot books-article-open
 tap-id 4294967295
-wait-for The Harbour Gazette
-expect Harbour wall to be rebuilt after winter storms
-# Archive, from the row's menu, puts an article away under Archived, and
-# Move back to Articles brings it back. Rows are named by their place: the
-# last page clipped is the newest and the first row.
-tap-id article-menu-0
-wait-for Archive
+wait-for-id book-1
+wait-idle
+# Archive puts an article away. The last page clipped is the newest and the
+# first row.
+input touch 3 47 0;3 57 9;3 53 380;3 54 572;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for The last lighthouse keepers
+expect Archive
 clean
 shot books-article-menu
 tap Archive
-wait-for Archived
-expect-missing The last lighthouse keepers
-tap Archived
-wait-for The last lighthouse keepers
-expect Archived articles
+wait-idle
+wait-for-id archived
+tap-id archived
+wait-idle
 clean
 shot books-articles-archived
-tap-id article-menu-0
+input touch 3 47 0;3 57 9;3 53 380;3 54 572;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
 wait-for Move back to Articles
+expect The last lighthouse keepers
 tap Move back to Articles
 wait-for No archived articles
 tap-id 4294967295
-wait-for The Harbour Gazette
-expect The last lighthouse keepers
-expect-missing Archived
+wait-for-id book-3
+wait-idle
 # Delete asks first. Keep article leaves it on the shelf; Delete article
 # takes it off the reader.
-tap-id article-menu-2
-wait-for Delete
+input touch 3 47 0;3 57 9;3 53 728;3 54 572;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for Measuring tide heights with a pressure sensor
 tap Delete
 wait-for Delete this article?
 clean
 shot books-article-delete
 tap Keep article
+wait-idle
+wait-for-id book-3
+input touch 3 47 0;3 57 9;3 53 728;3 54 572;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
 wait-for Measuring tide heights with a pressure sensor
-tap-id article-menu-2
-wait-for Delete
 tap Delete
 wait-for Delete this article?
 tap Delete article
-wait-for The Harbour Gazette
+wait-for-id book-0
 wait-idle
-expect-missing Measuring tide heights with a pressure sensor
-expect Harbour wall to be rebuilt after winter storms
 clean
 shot books-articles-after-delete
+# Where it was there is nothing to hold any more.
+input touch 3 47 0;3 57 9;3 53 728;3 54 572;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-idle
+expect-missing Measuring tide heights with a pressure sensor

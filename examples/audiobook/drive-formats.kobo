@@ -4,7 +4,7 @@
 # book is opened by its place in the listing, play-0 to play-8, and what it
 # is comes from the player.
 wait-for-id play-0
-wait-for-id play-5
+wait-for-id play-3
 wait-idle
 clean
 shot audiobook-formats
@@ -48,7 +48,7 @@ tap-id play-5
 wait-for-id audio-volume-down
 wait-idle
 tap-id 4294967295
-wait-for-id place-audio
+wait-for-id shelf-audio
 wait-idle
 page next
 wait-for-id play-7
@@ -56,7 +56,7 @@ tap-id play-7
 wait-for-id audio-volume-down
 wait-idle
 tap-id 4294967295
-wait-for-id place-audio
+wait-for-id shelf-audio
 wait-idle
 page next
 wait-for-id play-8
@@ -64,4 +64,4 @@ tap-id play-8
 wait-for-id audio-volume-down
 wait-idle
 tap-id 4294967295
-wait-for-id place-audio
+wait-for-id shelf-audio

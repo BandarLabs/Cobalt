@@ -2,5 +2,5 @@
 # place is shortened, never broken in the middle of a word. The names are part
 # of the picture, so this one is for looking at.
 wait-for-id open-backgammon
-wait-for-id open-audiobook
+wait-for-id open-store
 shot launcher-labels

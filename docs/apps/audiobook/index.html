@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1a41a8">
 <title>Audiobooks for Kobo e-readers | Cobalt</title>
-<meta name="description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Has free classics to download. Install it on a supported Kobo e-reader with Cobalt.">
+<meta name="description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Search LibriVox for free ones to download. Install it on a supported Kobo e-reader with Cobalt.">
 <link rel="canonical" href="https://bandarlabs.github.io/Cobalt/apps/audiobook/">
 <link rel="icon" href="../../logo.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Audiobooks for Kobo e-readers | Cobalt">
-<meta property="og:description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Has free classics to download. Install it on a supported Kobo e-reader with Cobalt.">
+<meta property="og:description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Search LibriVox for free ones to download. Install it on a supported Kobo e-reader with Cobalt.">
 <meta property="og:url" content="https://bandarlabs.github.io/Cobalt/apps/audiobook/">
 <meta property="og:site_name" content="Cobalt">
 <meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/audiobook.png">
@@ -19,17 +19,17 @@
 <meta property="og:image:alt" content="An audiobook player with cover art and playback controls on a Kobo">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Audiobooks for Kobo e-readers | Cobalt">
-<meta name="twitter:description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Has free classics to download. Install it on a supported Kobo e-reader with Cobalt.">
+<meta name="twitter:description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Search LibriVox for free ones to download. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/audiobook.png">
 <meta name="twitter:image:alt" content="An audiobook player with cover art and playback controls on a Kobo">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-S840cJPZSIyrFoHAX01WCoo+kvtkxu0czkRdrrutGQc='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-IXQFlRDOFL/qPFcc87DE1K3zIorBdzf8dcBmAG38Wdk='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
     {
       "@type": "SoftwareApplication",
       "name": "Audiobooks",
-      "description": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Has free classics to download.",
+      "description": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Search LibriVox for free ones to download.",
       "url": "https://bandarlabs.github.io/Cobalt/apps/audiobook/",
       "image": {
         "@type": "ImageObject",
@@ -41,7 +41,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "MultimediaApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "2.1.0",
+      "softwareVersion": "2.2.0",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -92,19 +92,19 @@
     </nav>
   </div>
 </header>
-<main data-app-id="audiobook" data-minimum-cobalt-version="0.3.94">
+<main data-app-id="audiobook" data-minimum-cobalt-version="0.3.100">
   <div class="app-head wrap">
     <div>
       <p class="crumb"><a href="../../#apps">Apps</a> / <a href="../../#reading">Reading and listening</a></p>
       <h1>Audiobooks</h1>
-      <p class="lede">Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Has free classics to download.</p>
+      <p class="lede">Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Search LibriVox for free ones to download.</p>
       <div class="actions">
         <a class="btn primary" href="#setup-panel">Install on your Kobo</a>
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/examples/audiobook">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>2.1.0</dd></div>
-        <div><dt>Needs</dt><dd>Cobalt 0.3.94 or newer</dd></div>
+        <div><dt>Version</dt><dd>2.2.0</dd></div>
+        <div><dt>Needs</dt><dd>Cobalt 0.3.100 or newer</dd></div>
         <div><dt>May use</dt><dd>The network, sound, Bluetooth headphones, Bluetooth control</dd></div>
       </dl>
     </div>
@@ -128,10 +128,8 @@
     <ol>
       <li>Set up the reader once over USB, if you have not already.
         <code class="setup-command">kobo setup</code></li>
-      <li>Tap a free classic to download it. To add your own, open Send to Kobo in the Cobalt app on your computer and drop in an .m4b, .m4a, .mp3, .ogg, .opus, .flac or .wav file. It arrives over Wi-Fi.</li>
+      <li>Tap a free classic to download it, or tap + to search LibriVox for another. To add your own, open Send to Kobo in the Cobalt app on your computer and drop in an .m4b, .m4a, .mp3, .ogg, .opus, .flac or .wav file. It arrives over Wi-Fi.</li>
       <li>Open Audiobooks, tap a book, and connect headphones or a speaker when asked. Tapping a book later carries on where you left it.</li>
-      <li>To make a book from a topic instead, create an API key with Exa, OpenAI and ElevenLabs, save them in ~/.exa, ~/.openai and ~/.elevenlabs, and install each with its command. It shows the time and cost before anything is spent.
-        <code class="setup-command">kobo secret set exa</code></li>
     </ol>
     <p class="setup-tool">Commands need the <code>kobo</code> command on macOS, Linux or Windows WSL. This installs it ready-built, without touching the reader:
       <code class="setup-command">curl -fsSL https://bandarlabs.github.io/Cobalt/install.sh | sh -s -- --no-setup</code></p>
@@ -168,8 +166,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 2.1.0</h2>
-    <p>A short story comes ready to play and eight free classics are a tap to download. Play, skip and move through the current book from the library, with its cover.</p>
+    <h2>New in 2.2.0</h2>
+    <p>The plus sign searches LibriVox for free audiobooks by title or author and downloads them. The library and the player have a new, plainer look, and a tap on the player's line moves through the book.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>

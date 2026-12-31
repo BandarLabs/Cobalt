@@ -60,6 +60,8 @@ tap-id reader-forward
 wait-idle
 tap-id reader-forward
 wait-idle
+tap-id reader-forward
+wait-idle
 expect The end of the walk.
 clean
 shot article-end

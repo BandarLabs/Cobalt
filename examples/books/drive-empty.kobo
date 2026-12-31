@@ -1,9 +1,10 @@
 # sweep: --bare
 # Empty-shelf path, run with --bare: no documents on the card. The shelf says
 # how to add books instead of only that there are none.
-expect Books
+expect Library
 expect No books yet
-expect copy EPUB, Markdown, HTML or text files
+expect choose Send to Kobo
+expect Get free classics
 expect-missing not readable yet
 shot books-empty
 dump

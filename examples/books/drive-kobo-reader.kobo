@@ -3,23 +3,21 @@
 # Both sit on the Kobo reader shelf, and each says where it can be read.
 #
 # The shelf is one drawn picture. A finger held on a book brings up a sheet
-# that names it, and the picture is followed in the layout by its controls,
-# its books and then the bar, so where the bar comes counts the books.
-wait-for Kobo reader
-tap Kobo reader
+# that names it.
+wait-for-id shelf-kobo-reader
+tap-id shelf-kobo-reader
 wait-for-id shelf-sort
 wait-for-id book-1
 wait-for-id book-2
-expect-state /layout#/nodes/6/kind "NavBar"
 shot books-kobo-reader
-input touch 3 47 0;3 57 9;3 53 290;3 54 772;0 0 0
+input touch 3 47 0;3 57 9;3 53 470;3 54 892;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for A Winter Crossing
 expect Not downloaded
 tap-id 4294967295
 wait-idle
-input touch 3 47 0;3 57 9;3 53 290;3 54 236;0 0 0
+input touch 3 47 0;3 57 9;3 53 470;3 54 536;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for The Lighthouse Keeper
@@ -41,7 +39,7 @@ tap-id shelf-sort
 wait-for Largest
 tap-id order-author
 wait-idle
-input touch 3 47 0;3 57 9;3 53 290;3 54 772;0 0 0
+input touch 3 47 0;3 57 9;3 53 470;3 54 892;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for The Lighthouse Keeper
@@ -51,8 +49,8 @@ tap-id shelf-filter
 wait-for Downloaded
 tap-id filter-cloud
 wait-idle
-expect-state /layout#/nodes/5/kind "NavBar"
-input touch 3 47 0;3 57 9;3 53 290;3 54 772;0 0 0
+wait-for-id book-1
+input touch 3 47 0;3 57 9;3 53 470;3 54 892;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for A Winter Crossing
@@ -62,8 +60,8 @@ tap-id shelf-filter
 wait-for Downloaded
 tap-id filter-downloaded
 wait-idle
-expect-state /layout#/nodes/5/kind "NavBar"
-input touch 3 47 0;3 57 9;3 53 290;3 54 772;0 0 0
+wait-for-id book-2
+input touch 3 47 0;3 57 9;3 53 470;3 54 892;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for The Lighthouse Keeper

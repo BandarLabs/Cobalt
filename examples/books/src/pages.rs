@@ -142,8 +142,6 @@ struct Sheet {
     aside: String,
     /// What arranges the shelf, and how many are on it.
     arranged: Option<(Vec<Tab>, String)>,
-    /// Whether what is shown was searched for, which is put right from here.
-    sought: bool,
     /// The bar's place this is a page of, or none when Back leads out of it.
     place: Place,
     books: Vec<Entry>,
@@ -333,7 +331,6 @@ impl Books {
                 )
             }),
             aside: String::new(),
-            sought,
             place: Place::Library,
             books: page.iter().map(|&index| self.entry(index)).collect(),
             turned,
@@ -387,7 +384,6 @@ impl Books {
                 (SYNC, Glyph::Refresh),
             ],
             arranged: None,
-            sought: false,
             place: Place::Articles,
             books,
             turned,
@@ -412,13 +408,11 @@ impl Books {
             self.on_panel.insert(document.id.clone());
             self.want(context, document);
         }
-        // Back is the way out of a search or a filter. From the shelf itself
-        // there is only the bar, as there is at Home.
-        let arranged =
-            sheet.arranged.is_some() && (sheet.sought || self.library.filter != Filter::All);
-        let screen = ScreenBuilder::new("books-shelf")
-            .owns_back(arranged)
-            .places(sheet.place);
+        // The shelf never asks for Back, not even with a filter or a search
+        // on: it has no bar to put one in, and the runtime would draw its own
+        // over the one in the picture. The filter's menu and the cross in the
+        // search are the way out, and the bar at the foot leads elsewhere.
+        let screen = ScreenBuilder::new("books-shelf").places(sheet.place);
         if self.waiting_for_covers() {
             // Not shown: see `Books::show`.
             return Some(screen.build());

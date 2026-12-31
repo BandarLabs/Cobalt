@@ -5,14 +5,14 @@ wait-for-id open-store
 expect Home
 expect Library
 expect Articles
-expect Audio
+expect Browse
 expect Settings
 expect-missing Exit
 wait-for-id next
 shot launcher-home
 tap-id next
 wait-for-id previous
-wait-for-id open-rss
+wait-for-id open-crossword
 shot launcher-page-two
 tap-id previous
 wait-for-id open-store
@@ -21,7 +21,7 @@ wait-for-id open-store
 input touch 3 47 0;3 57 9;3 53 900;3 54 271;0 0 0
 input touch 3 53 905;3 54 311;0 0 0
 input touch 3 57 -1;0 0 0
-wait-for-id open-rss
+wait-for-id open-crossword
 expect-missing Starting
 input touch 3 47 0;3 57 9;3 53 900;3 54 311;0 0 0
 input touch 3 53 905;3 54 271;0 0 0
@@ -37,22 +37,18 @@ shot launcher-starting-brief
 tap Back
 wait-for-id open-store
 expect-missing Starting
-# Settings on the bar starts Settings and says what it changes, with the same
-# way back if it never takes the panel.
+# Settings on the bar leaves the page up until Settings has the panel.
 tap-id place-settings
-wait-for Starting
-expect Manages Wi-Fi and Bluetooth.
-shot launcher-starting-settings
-tap Back
+wait-idle
+expect-missing Starting
 wait-for-id open-store
 # Opening an app and coming back: the simulator runs only the launcher, so
 # going behind and returning stands in for the app taking the panel. Home is
 # back at once, and on the page it was left at.
 tap-id next
 wait-for-id previous
-tap-id open-rss
+tap-id open-crossword
 wait-for Starting
-expect Connects to online services
 lifecycle background
 lifecycle foreground
 wait-for-id previous
@@ -60,20 +56,18 @@ expect-missing Starting
 shot launcher-back
 # Home on the bar is the first page, where the app just used comes first.
 tap-id place-home
-wait-for-id open-rss
+wait-for-id open-crossword
 wait-for-id open-store
 shot launcher-lead
-# Now and then an app that is not on the reader is shown at the foot, and
-# leads to its own page in the Store. Put away, it stays away.
+# The large place takes turns with an app that is not on the reader. Its
+# button leads to the app's own page in the Store.
 lifecycle background
 lifecycle foreground
-wait-for-id landing-offer
+wait-for-id news-sudoku
+wait-idle
 shot launcher-offer
-tap-id landing-offer
+tap-id news-sudoku
 wait-for Starting
 expect Store
 tap Back
-wait-for-id landing-close
-tap-id landing-close
-wait-for-id open-brief
-shot launcher-offer-away
+wait-for-id open-store

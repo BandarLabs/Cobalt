@@ -1,138 +1,68 @@
-# Browsing the catalog: the filters, turning its pages, an installed app's
-# page, a built-in app's page, the refresh that fails without Wi-Fi, and the
-# installs that fail for want of room or permission. The title is not
-# what the route waits on: at the largest size the bar cuts it short.
-wait-for Link a browser
-wait-for 1 of
-expect All
-expect Installed
-expect Updates
-expect Available
-expect-missing refreshing
-# The list turns forward and back, and its footer says where it is.
-tap-id next
-wait-for 2 of
-shot store-catalog-page-two
-tap-id previous
-wait-for 1 of
-# An installed app's row opens the app; the mark at its edge opens its page,
-# which says what it may do in words and offers Open and Uninstall only.
-# At the largest size the facts turn onto a second page of their own.
-tap-id app-audiobook
-wait-for Permissions
-expect Can play sound
-expect Open
-expect Uninstall
-expect-missing bluetooth-audio
-shot store-detail-installed
-maybe-tap-id detail-next
-wait-for Managed by the Store
-expect-missing Not installed
-maybe-tap-id detail-previous
-wait-for Permissions
-tap-id 4294967295
-wait-for 1 of
-# The Installed tab lists built-in apps too; Updates has none to offer here.
-tap-id filter-installed
-wait-for Installed
-expect-missing Available to install
-tap-id filter-updates
-wait-for Every installed app is up to date.
-shot store-updates-empty
-tap-id filter-all
-wait-for 1 of
-# Built-in apps come last. Their page offers Open and nothing that would
-# remove them. Turn until the last page at either text size.
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-maybe-tap-id next
-wait-for Built in
-expect Terminal
-expect-missing More
-shot store-catalog-last-page
-tap-id app-terminal
-wait-for Built into Cobalt
-expect Open
-expect-missing Uninstall
-shot store-detail-built-in
-tap-id 4294967295
-wait-for Built in
-# A refresh with no Wi-Fi keeps the list and says how to fix it; a refresh
-# that works takes the banner away.
-scenario offline
-tap-id refresh
-wait-for Could not look for updates
-expect Connect to Wi-Fi and refresh.
-expect All
-shot store-refresh-offline
-scenario normal
-tap-id refresh
+# sweep: --bare
+# The Store's other pages: the front page turned through, every app from A to
+# Z, what is on the reader, an app that came with Cobalt, installs that fail,
+# the updates and a group.
+#
+# The pages are drawn pictures, so each is known by what can be tapped on it.
+wait-for-id app-sudoku
+wait-for-id next
 wait-idle
-expect-missing Could not look for updates
-# A reader that is full keeps the app off and says what to check, with Try
-# again on the app's page.
-tap-id filter-available
-wait-for Sudoku
-tap Sudoku
-wait-for Not installed
+shot store-front
+tap-id next
+wait-for-id previous
+wait-idle
+shot store-front-page-two
+tap-id previous
+wait-for-id group-puzzles
+tap-id group-puzzles
+wait-for-id app-crossword
+wait-idle
+shot store-group
+tap-id store-leave
+wait-for-id filter-every
+# Every app, from A to Z, turned like a book.
+tap-id filter-every
+wait-for-id next
+wait-idle
+shot store-every-app
+tap-id next
+wait-for-id previous
+wait-idle
+shot store-every-app-page-two
+# What is on the reader. An app that came with Cobalt opens and cannot be
+# taken off.
+tap-id filter-installed
+wait-for-id app-audiobook
+wait-idle
+shot store-installed
+tap-id app-audiobook
+wait-for-id open-audiobook
+wait-for-id remove-audiobook
+wait-idle
+shot store-detail-installed
+tap-id store-leave
+wait-for-id filter-installed
+# A reader with no room keeps the app off, and one that does not allow app
+# changes does too. The way to try again stays where Get was.
+tap-id filter-all
+wait-for-id app-sudoku
 scenario storage-full
+tap-id app-sudoku
+wait-for-id install-sudoku
 tap-id install-sudoku
-wait-for Couldn't save the change.
-expect Try again
-expect Not installed
+wait-idle 1500
+wait-for-id install-sudoku
 shot store-install-no-room
-# A runtime that does not allow app changes says so in words.
 scenario permission-denied
-tap Try again
-wait-for App management isn't available.
-expect Not installed
+tap-id install-sudoku
+wait-idle 1500
+wait-for-id install-sudoku
 shot store-install-not-allowed
 scenario normal
 tap-id install-sudoku
-wait-for Sudoku is installed.
-# Back from a page clears its banner.
-tap-id 4294967295
-wait-for Every app in the catalog is installed.
-expect-missing Sudoku is installed.
-# Link a browser opens its own screen and comes back to the list. The
-# simulator has no browser link, so the screen says that in the link's own
-# words rather than about installing, and offers no button that cannot work.
-tap-id filter-all
-tap Link a browser
-wait-for Browser links are unavailable
-expect This version of Cobalt cannot link a browser on this reader.
-expect-missing install apps
-expect-missing Reset link
-shot store-link-browser
-tap-id 4294967295
-wait-for Link a browser
-expect All
+wait-for-id open-sudoku
+tap-id store-leave
+wait-for-id filter-updates
+tap-id filter-updates
+wait-idle
+shot store-updates-empty

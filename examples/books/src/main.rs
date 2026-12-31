@@ -7602,6 +7602,32 @@ mod tests {
         assert_eq!(runner.app().view, View::Shelf(Shelf::Articles));
     }
 
+    /// A shelf is one picture with its title in it. Asking for Back had the
+    /// runtime put a bar of its own, saying "books", over that title.
+    #[test]
+    fn a_filter_or_a_search_puts_no_second_title_over_the_shelf() {
+        let mut books = Books::empty();
+        books.documents = fixtures();
+        books.pages.drawn_in_tests = true;
+        books.view = View::Shelf(Shelf::Library);
+        let mut runner = AppRunner::new(books);
+        let started = runner.start();
+        turn_the_pages(&mut runner, started, true);
+        let filtered = runner.action(action_id("filter-epub"));
+        let filtered = turn_the_pages(&mut runner, filtered, true);
+        assert_eq!(runner.app().library.filter, super::Filter::Epub);
+        assert!(filtered.top_bar.is_none(), "this is the drawn shelf");
+        assert!(!filtered.owns_back);
+        runner.action(action_id(super::SEARCH));
+        let found = runner.type_text("e");
+        let found = turn_the_pages(&mut runner, found, true);
+        assert_eq!(runner.app().library.query, "e");
+        assert!(found.top_bar.is_none(), "this is the drawn shelf");
+        assert!(!found.owns_back);
+        runner.action(action_id(super::CLEAR_SEARCH));
+        assert!(runner.app().library.query.is_empty());
+    }
+
     /// The buttons that turn a shelf stand under it, and what makes room for
     /// them is one book fewer and not a book under a button.
     #[test]
