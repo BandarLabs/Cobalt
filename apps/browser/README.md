@@ -30,6 +30,8 @@ Use **More → Page tools** for Reader, Page view, sections and links.
 Reader paginates text and uses native controls. Page view preserves supported
 styles and images. Tap a link on the page or choose it from Links. Tap or
 drag the thin scrollbar at the right edge to jump within a document.
+Drag a web page up or down to move it by as much as your finger went, or flick
+it to turn a whole screen.
 The display refreshes when you lift your finger. On older runtimes, the page
 arrows still work. Use Zoom to increase, decrease or reset the size.
 Browse uses the page’s own form actions, links and submit buttons.

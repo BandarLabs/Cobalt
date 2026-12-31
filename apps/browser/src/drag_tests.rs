@@ -20,6 +20,7 @@ pub(super) fn act(reader: &mut Reader, action: ActionId) {
 pub(super) fn draw(reader: &mut Reader, dots: i32) {
     act(reader, PageTurns::dragged(dots));
 }
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn slide(reader: &mut Reader, fraction: f32) {
     let step = (fraction * f32::from(u16::MAX)) as u32;
     act(reader, ActionId(0x7ffc_0000 + step));
@@ -37,9 +38,8 @@ pub(super) fn picture(commands: &[Command]) -> Option<Vec<u8>> {
     })
 }
 pub(super) fn words() -> String {
-    (0..200)
-        .map(|n| format!("<p>Paragraph {n} has some words to read</p>"))
-        .collect()
+    let words = (0..200).map(|n| format!("<p>Paragraph {n} has some words to read</p>"));
+    words.collect::<Vec<_>>().concat()
 }
 
 #[test]

@@ -305,8 +305,7 @@ impl Glass {
     /// The place that begins at this height to the dot, wherever that is in a
     /// line, but no lower than this.
     fn place_at(&self, y: f32, lowest: f32) -> Place {
-        // Whole dots, so that letters look as they do where a screen begins.
-        let y = (y.clamp(0.0, lowest) * self.scale).round() / self.scale;
+        let y = y.clamp(0.0, lowest);
         let screen = if self.shows_end(y) {
             self.tops.len() - 1
         } else {
@@ -338,14 +337,19 @@ impl Glass {
         // The last screen begins on a whole line, which may be lower than a
         // page can be drawn. It does not jump back as somebody pulls at it.
         let lowest = self.lowest().max(from);
-        self.put(self.place_at(from + dots as f32 / self.scale, lowest));
+        self.put(self.place_at(self.on_a_dot(from) + dots as f32 / self.scale, lowest));
         self.onward = dots >= 0;
         (self.rest() - from).abs() * self.scale >= 0.5
     }
     /// Goes this far of the way down, as the scroll bar says.
     pub(crate) fn slide_to(&mut self, fraction: f32) {
         let lowest = self.lowest();
-        self.put(self.place_at(fraction * lowest, lowest));
+        self.put(self.place_at(self.on_a_dot(fraction * lowest), lowest));
+    }
+    /// The nearest place that begins with a dot, so that all of a page looks as
+    /// it did, and only higher or lower.
+    fn on_a_dot(&self, y: f32) -> f32 {
+        (y * self.scale).round() / self.scale
     }
 
     /// Where a page that lies anywhere is once it is turned by one screen: at
@@ -547,7 +551,7 @@ impl Glass {
                 y += self.top();
             }
             nth < cover.over as usize
-                && !(cover.fixed && !self.is_at_start())
+                && (!cover.fixed || self.is_at_start())
                 && x <= left + 0.5
                 && y <= from + 0.5
                 && x + w >= right - 0.5

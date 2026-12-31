@@ -1460,6 +1460,70 @@ mod tests {
         assert!(look(&mut p, 1600.0));
     }
 
+    /// A page of nine pictures, each 800 high, one under the other.
+    fn nine_pictures(before: &str) -> crate::LivePage {
+        let options = crate::Options {
+            width: 536,
+            height: 635,
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..crate::Options::default()
+        };
+        let mut p = crate::LivePage::new("https://a.test/", options, Box::new(Shelf::default()));
+        p.set_decoder(Box::new(Numbers));
+        let img =
+            |n: usize| format!("<img src=/{n} style='display:block;width:536px;height:800px'>");
+        let all: String = (0..9).map(img).collect();
+        p.read(&format!(
+            "<!DOCTYPE html><body style='margin:0'>{before}{all}"
+        ));
+        p.end();
+        p
+    }
+
+    #[test]
+    fn the_next_pictures_are_made_beside_those_in_front_and_taken_out_again() {
+        let mut p = nine_pictures("");
+        for _ in 0..40 {
+            p.run(std::time::Duration::from_millis(100));
+        }
+        let mut scene = p.scene().unwrap();
+        let there = |scene: &Scene| -> Vec<usize> {
+            let images = scene.pictures.iter().enumerate();
+            let has_pixels = |s: &Source| match &scene.items[s.item] {
+                Item::Image { image, .. } => !image.rgba.is_empty(),
+                _ => false,
+            };
+            images.filter(|s| has_pixels(s.1)).map(|s| s.0).collect()
+        };
+        p.develop(&mut scene, 0.0, 635.0);
+        assert_eq!(there(&scene), [0]);
+        let filled = p.develop_beside(&mut scene, 635.0, 1270.0).unwrap();
+        assert_eq!(there(&scene), [0, 1]);
+        assert_eq!(filled.len(), 1, "the first was there already");
+        take_back(Rc::make_mut(&mut scene), &filled);
+        assert_eq!(there(&scene), [0]);
+        // More than may be kept beside each other, and somebody who waits.
+        assert!(p.develop_beside(&mut scene, 635.0, 7000.0).is_none());
+        assert_eq!(there(&scene), [0]);
+        let made = p.unless(Rc::new(|| true), |p| {
+            p.develop_beside(&mut scene, 1600.0, 2235.0)
+        });
+        assert!(made.flatten().is_none());
+        assert_eq!(there(&scene), [0]);
+    }
+
+    #[test]
+    fn a_picture_fills_the_screen_that_was_turned_to_after_it_was_sent_for() {
+        let gap = "<div style='height:2000px'></div>";
+        for (top, fills) in [(1700.0, true), (0.0, false)] {
+            let mut p = nine_pictures(gap);
+            assert!(p.scene().is_some());
+            p.scrolled_to(0.0, top);
+            p.run(std::time::Duration::from_millis(100));
+            assert_eq!(p.can_fill_the_screen(false), fills, "{top}");
+        }
+    }
+
     #[test]
     fn a_script_that_waited_for_its_picture_can_draw_it() {
         let options = crate::Options {
