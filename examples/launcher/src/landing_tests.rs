@@ -168,6 +168,25 @@ fn an_app_of_the_stores_is_shown_now_and_then_until_it_is_put_away() {
 }
 
 #[test]
+fn an_app_chosen_at_the_first_start_is_new_until_it_is_opened() {
+    let mut context =
+        AppRunner::with_metrics(launcher(), panel("clara-bw-391", TextScale::Default, false))
+            .context();
+    let mut home = Launcher {
+        installed: vec![info("rss", "Feeds", true)],
+        ..Launcher::default()
+    };
+    home.finish_setup(&mut context, vec!["rss".to_owned()]);
+    let fact = |home: &Launcher| home.lead(&home.tiles(&context)).fact;
+    assert_eq!(fact(&home), "New");
+    home.counts.insert("rss".to_owned(), 1);
+    assert_eq!(fact(&home), "Opened last");
+    // A reader from before openings were counted knows only the order.
+    home.counts.clear();
+    assert_eq!(fact(&home), "Opened last");
+}
+
+#[test]
 fn what_the_catalog_does_not_carry_is_not_offered() {
     let all = missing("puzzles", |_| false, &[]);
     assert!(all.len() > 1);

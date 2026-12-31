@@ -542,11 +542,13 @@ impl Check<'_> {
 
     /// Each app by name while it installs, and every way it can end.
     fn endings(&mut self, welcome: &mut Welcome) {
-        for (nth, pick) in picks().enumerate() {
+        // Of the drawn ones, the one whose name takes the most room will do.
+        let longest = picks().map(|pick| pick.name.len()).max();
+        for pick in picks() {
+            if self.drawn && Some(pick.name.len()) != longest {
+                continue;
+            }
             for stopping in [false, true] {
-                if self.drawn && stopping && nth > 0 {
-                    continue;
-                }
                 welcome.show_installing(pick, stopping);
                 // Pressed once, Stop has been taken and is no button any more.
                 let expected: &[&str] = if stopping { &[] } else { &[STOP] };
@@ -617,6 +619,7 @@ fn walk(context: &mut Context, on: &str, drawn: bool) -> usize {
             continue;
         }
         for (standing, entries) in &standings {
+            // The two ends will do for drawn pages: every app, and none.
             if drawn && *standing == "as it ships" {
                 continue;
             }

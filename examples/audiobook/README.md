@@ -16,6 +16,10 @@ place kept. Has free classics to download.
 <td width="50%" valign="top"><img width="300" src="screenshots/sleep.png" alt="The sleep timer"><br>The sleep timer</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/headphones.png" alt="Choosing headphones"><br>Play asks for headphones when none are connected</td>
 </tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/classics.png" alt="A short story ready to play and four classics to download"><br>A reader with no audiobooks yet</td>
+<td></td>
+</tr>
 </table>
 
 ## Features

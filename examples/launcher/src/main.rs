@@ -86,6 +86,7 @@ const RECENT: &str = "recent";
 const RECENT_KEPT: usize = 18;
 
 /// How often each application was opened, one to a line, the count first.
+/// None for one that was chosen at the first start and not opened since.
 const OPENED: &str = "opened";
 
 /// How many openings make an application the one opened most. Once is only
@@ -705,9 +706,13 @@ impl Launcher {
             })
             .and_then(|(name, _)| Some((entry(name)?, "Opened most".to_owned())));
         let last = || {
-            self.recent
-                .iter()
-                .find_map(|name| Some((entry(name)?, "Opened last".to_owned())))
+            self.recent.iter().find_map(|name| {
+                let fact = match self.counts.get(name) {
+                    Some(0) => "New",
+                    _ => "Opened last",
+                };
+                Some((entry(name)?, fact.to_owned()))
+            })
         };
         let (entry, fact) = most.or_else(last).unwrap_or_else(|| {
             let apps = match self.catalog.len() {
@@ -1353,6 +1358,11 @@ impl Launcher {
             self.recent = installed;
             self.recent.truncate(RECENT_KEPT);
             context.store().save(RECENT, self.recent.join("\n"));
+            // Here and not opened yet, which is not the same as no record.
+            for name in &self.recent {
+                self.counts.entry(name.clone()).or_default();
+            }
+            context.store().save(OPENED, counts_record(&self.counts));
         }
         self.view = View::Home;
         self.page = 0;
