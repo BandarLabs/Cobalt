@@ -1048,6 +1048,30 @@ fn columns_before_what_goes_over_them_are_balanced_although_others_are_filled() 
 }
 
 #[test]
+fn balanced_columns_keep_each_border_with_its_padding() {
+    for (top, bottom) in [(40., 0.), (0., 40.), (40., 40.)] {
+        let (mut f, root) = columns(2, Len::Auto, false);
+        add(
+            &mut f,
+            root,
+            Style {
+                display: Display::Block,
+                border: [top, 0., bottom, 0.],
+                padding: [
+                    Len::Px(top * 1.5),
+                    Len::ZERO,
+                    Len::Px(bottom * 1.5),
+                    Len::ZERO,
+                ],
+                ..Style::default()
+            },
+        );
+        f.lay_out();
+        assert_eq!(f.place(root).size[1], 100.0);
+    }
+}
+
+#[test]
 fn a_column_does_not_end_between_a_block_and_the_first_or_last_thing_in_it() {
     let (mut f, root) = columns(2, Len::Auto, false);
     let around = add(
