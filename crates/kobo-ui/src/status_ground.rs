@@ -68,7 +68,16 @@ pub(super) fn stays(layout: &Layout, metrics: &DisplayMetrics) -> bool {
 /// Worked out from each pixel and not repainted, so whatever the row comes to
 /// hold is carried over with it.
 pub(super) fn stand(surface: &mut Surface, row: Rect, clip: Rect, ground: [u8; 3]) {
+    if ground == [255; 3] {
+        // It was painted on paper to begin with.
+        return;
+    }
     let ink = if luma(ground) < 128 { 255 } else { 0 };
+    // A grey is laid down as one. Mixing it in as a colour gives the surface a
+    // colour plane, and with one every picture after it is drawn a pixel at a
+    // time: a page as large as the panel took a third of a second longer on a
+    // reader that shows no colour at all.
+    let grey = ground[0] == ground[1] && ground[1] == ground[2];
     for y in row.y.max(clip.y)..(row.y + row.height).min(clip.y + clip.height) {
         for x in row.x.max(clip.x)..(row.x + row.width).min(clip.x + clip.width) {
             let Some(paper) = surface.grey_at(x, y) else {
@@ -78,7 +87,11 @@ pub(super) fn stand(surface: &mut Surface, row: Rect, clip: Rect, ground: [u8; 3
                 let part = u16::from(part) * u16::from(paper) + ink * u16::from(255 - paper);
                 u8::try_from(part / 255).unwrap_or(u8::MAX)
             });
-            surface.blend_colour(x, y, mixed, 255);
+            if grey {
+                surface.blend(x, y, mixed[0], 255);
+            } else {
+                surface.blend_colour(x, y, mixed, 255);
+            }
         }
     }
 }
