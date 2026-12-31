@@ -1186,7 +1186,7 @@ fn load(vm: &mut Vm, n: NodeId, picked: Option<(String, f64)>) -> Res<()> {
         // There is nothing to fetch.
         let file = Url::parse(&full, None).and_then(|u| crate::fetch::data::read(&u));
         let size = file.and_then(|f| Size::seen(look(&f.1)));
-        arrived_at(vm, &full, how, size);
+        arrived_at(vm, &full, how, size, false);
         return Ok(());
     }
     let mut coming = images(vm).coming.values();
@@ -1280,7 +1280,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         if crate::csp::went_on(real(&asked), &h.url) && !may_go_on(vm, &asked, &h.url) {
             images(vm).coming.remove(&id);
             page(vm).wire.borrow_mut().cancel(id);
-            arrived_at(vm, &asked, how, None);
+            arrived_at(vm, &asked, how, None, false);
             return true;
         }
     }
@@ -1328,6 +1328,7 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
     else {
         return true;
     };
+    let mut wait_for_error = false;
     if !matches!(what, Arrival::Done | Arrival::Failed(_)) {
         // The rest of it is for whoever draws it.
         if !crate::scene::pictures::is_on(vm) {
@@ -1341,14 +1342,18 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
                 // Its elements are told before the rest of it is there.
                 crate::performance::is_there(vm, id);
             }
-            crate::scene::pictures::take_over(vm, id, &url, body);
+            let filing = crate::scene::pictures::take_over(vm, id, &url, body);
+            // The first bytes can rule out a picture before the download
+            // ends. Where timing covers the whole file, wait for its entry
+            // before dispatching the error, just as for a successful load.
+            wait_for_error = cfg!(feature = "large") && size.is_none() && filing;
         }
     }
-    arrived_at(vm, &url, how, size);
+    arrived_at(vm, &url, how, size, wait_for_error);
     images(vm).has_filled |= is_seen;
     true
 }
-fn arrived_at(vm: &mut Vm, url: &str, how: How, size: Option<Size>) {
+fn arrived_at(vm: &mut Vm, url: &str, how: How, size: Option<Size>, wait_for_error: bool) {
     let s = images(vm);
     if let Some(size) = size {
         if s.seen.len() > 1000 {
@@ -1375,11 +1380,16 @@ fn arrived_at(vm: &mut Vm, url: &str, how: How, size: Option<Size>) {
                 Phase::Broken
             };
             i.size = size.unwrap_or_default();
+            i.is_filing = wait_for_error;
             (i.before, i.back) = (None, None);
         }
         crate::windows::in_realm_of(vm, n, |vm| {
             crate::boxes::resized(page(vm), n);
-            tell_later(vm, n, size.is_some());
+            if wait_for_error {
+                hold(vm, n);
+            } else {
+                tell_later(vm, n, size.is_some());
+            }
         });
     }
 }
@@ -1431,6 +1441,11 @@ pub fn has_file(vm: &mut Vm, address: &str, good: bool) {
     }
     page(vm).dom.sort(&mut all, |&n| n);
     for n in all {
+        let good = good
+            && images(vm)
+                .all
+                .get(&n)
+                .is_some_and(|i| i.phase != Phase::Broken);
         crate::windows::in_realm_of(vm, n, |vm| tell(vm, n, good));
     }
 }
@@ -1721,6 +1736,64 @@ mod tests {
         p.run(Duration::from_millis(100));
         assert_eq!(p.eval("a.naturalWidth + a.currentSrc").unwrap(), "0");
     }
+    #[test]
+    fn a_broken_picture_has_a_timing_entry_when_its_error_fires() {
+        struct Refuse;
+        impl crate::scene::pictures::Decoder for Refuse {
+            fn decode(
+                &mut self,
+                _: &str,
+                _: Option<&[u8]>,
+                _: [u32; 2],
+                _: bool,
+            ) -> Option<kobo_paint::scene::Image> {
+                None
+            }
+        }
+        for status in [200, 404] {
+            let (mut p, desk) = slow("<!doctype html><body>");
+            p.set_decoder(Box::new(Refuse));
+            p.eval("let results = [], image = new Image();
+                image.onerror = () => {
+                    let entries = performance.getEntriesByName(image.src);
+                    results.push([entries.length, entries[0]?.responseStatus, entries[0]?.decodedBodySize]);
+                };
+                image.onload = () => results.push('load');
+                document.body.append(image);
+                image.src = '/broken.png';").unwrap();
+            p.run(Duration::from_millis(100));
+            let (id, url, _) = desk.borrow().asked[0].clone();
+            let head = crate::net::Head {
+                url,
+                status,
+                reason: String::new(),
+                headers: vec![("Content-Type".into(), "image/png".into())],
+            };
+            desk.borrow_mut().came.extend([
+                (id, Arrival::Head(head)),
+                (id, Arrival::Data(vec![b'x'; 20])),
+            ]);
+            p.run(Duration::from_millis(100));
+            if cfg!(feature = "large") {
+                assert_eq!(p.eval("results.length").unwrap(), "0");
+            }
+            desk.borrow_mut()
+                .came
+                .extend([(id, Arrival::Data(vec![b'y'; 5])), (id, Arrival::Done)]);
+            p.run(Duration::from_millis(100));
+            let bytes = if cfg!(feature = "large") { 25 } else { 20 };
+            assert_eq!(
+                p.eval("results.join()").unwrap(),
+                format!("1,{status},{bytes}")
+            );
+            assert_eq!(
+                p.eval("performance.getEntriesByName(image.src).length")
+                    .unwrap(),
+                "1"
+            );
+        }
+    }
+
     #[test]
     fn a_picture_that_nobody_sees_is_told_of_once_all_of_it_is_there_to_be_drawn() {
         struct Black;
