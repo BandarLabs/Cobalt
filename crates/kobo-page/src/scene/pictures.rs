@@ -483,17 +483,18 @@ impl Pictures {
     }
 }
 /// An `img` has seen how large its picture is. The rest of the file is read
-/// here.
-pub fn take_over(vm: &mut Vm, id: u64, address: &str, body: Vec<u8>) {
+/// here. Returns whether this request will report its completion.
+pub fn take_over(vm: &mut Vm, id: u64, address: &str, body: Vec<u8>) -> bool {
     let p = pictures(vm);
     let address: Rc<str> = address.into();
     if (p.files.get(&address)).is_some_and(|e| !matches!(e.file, File::Left)) {
         page(vm).wire.borrow_mut().cancel(id);
-        return;
+        return false;
     }
     p.put(&address, File::Coming, None);
     p.size += body.len();
     p.coming.insert(id, (address, body));
+    true
 }
 /// Whether the file of a picture is still on its way. With `asks` it is sent for
 /// when it is not here, as when it had to go for others.
