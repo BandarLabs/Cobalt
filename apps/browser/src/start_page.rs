@@ -19,12 +19,14 @@ pub(crate) struct Site {
     pub search: &'static str,
 }
 
-/// In the order they are offered. The first is what a reader starts with.
+/// In the order they are offered. The first is what a reader starts with, so
+/// it has to answer somebody who has no account: Kagi asks them to prove that
+/// they are human, with a check Browse does not yet get through.
 pub(crate) const SITES: [Site; 4] = [
     Site {
-        id: "kagi",
-        name: "Kagi",
-        home: "https://kagi.com/",
+        id: "duckduckgo",
+        name: "DuckDuckGo",
+        home: "https://html.duckduckgo.com/html/",
         search: kobo_browser_core::address::DEFAULT_SEARCH,
     },
     Site {
@@ -40,12 +42,26 @@ pub(crate) const SITES: [Site; 4] = [
         search: "https://www.google.com/search?q=",
     },
     Site {
-        id: "duckduckgo",
-        name: "DuckDuckGo",
-        home: "https://duckduckgo.com/",
-        search: "https://duckduckgo.com/?q=",
+        id: "kagi",
+        name: "Kagi",
+        home: "https://kagi.com/",
+        search: "https://kagi.com/search?q=",
     },
 ];
+
+/// What choosing `DuckDuckGo` kept as the start page up to Browse 0.1.39.
+const EARLIER_DUCKDUCKGO: &str = "https://duckduckgo.com/";
+
+/// The start page that was kept, as it is opened now. Whoever chose `DuckDuckGo`
+/// before its plain page was used goes on having `DuckDuckGo` chosen, and not a
+/// page of their own that Settings no longer knows the name of.
+pub(crate) fn kept_home(kept: &str) -> &str {
+    if kept == EARLIER_DUCKDUCKGO {
+        SITES[0].home
+    } else {
+        kept
+    }
+}
 
 /// The site that was kept, or the first when nothing readable was.
 pub(crate) fn kept(value: Option<&[u8]>) -> &'static Site {
@@ -122,11 +138,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_unknown_settings_open_and_search_kagi() {
+    fn missing_or_unknown_settings_open_and_search_duckduckgo() {
         for value in [None, Some(&b""[..]), Some(&b"altavista"[..])] {
-            assert_eq!(kept(value).home, "https://kagi.com/");
+            assert_eq!(kept(value).home, "https://html.duckduckgo.com/html/");
             assert_eq!(kept(value).search, address::DEFAULT_SEARCH);
-            assert_eq!(kept(value).search, "https://kagi.com/search?q=");
+            assert_eq!(kept(value).search, "https://html.duckduckgo.com/html/?q=");
         }
     }
 }
