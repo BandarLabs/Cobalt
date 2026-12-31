@@ -126,6 +126,9 @@ struct Stands {
     open: QuickMap<NodeId, [bool; 4]>,
     marks: QuickMap<NodeId, Stand>,
     links: QuickMap<NodeId, Stand>,
+    /// A pointer over the element itself need not be over its mark.
+    hovered: Option<One>,
+    hovered_group: Option<NodeId>,
     /// How far all was scrolled when this was found out.
     at: Vec<(f64, f64)>,
     /// It is being found out.
@@ -144,6 +147,11 @@ impl Part for Stands {
         self.open.retain(|n, _| !gone(*n));
         self.marks.retain(|n, _| !gone(*n));
         self.links.retain(|n, _| !gone(*n));
+        if self.hovered.is_some_and(|(n, _)| gone(n)) {
+            self.hovered = None;
+            self.hovered_group = None;
+        }
+        self.hovered_group = self.hovered_group.filter(|&n| !gone(n));
     }
 }
 fn is_stand(at: Option<Stand>, s: State) -> bool {
@@ -157,6 +165,15 @@ fn is_stand(at: Option<Stand>, s: State) -> bool {
 /// Whether one of these parts of an element is in a state.
 pub fn is_in(p: &Page, n: NodeId, which: Which, s: State) -> bool {
     let all = p.part_ref::<Stands>();
+    if matches!(s, State::Hover) {
+        return all.is_some_and(|a| match which {
+            Which::Group => a.hovered_group == Some(n),
+            Which::Mark => a.hovered == Some((n, MARK)),
+            Which::Button(i) => a.hovered == Some((n, BUTTON + i)),
+            // Several columns can share one style for their position.
+            Which::Column(_) => false,
+        });
+    }
     match which {
         Which::Group => false,
         Which::Mark => is_stand(all.and_then(|a| a.marks.get(&n).copied()), s),
@@ -960,11 +977,58 @@ pub fn under(vm: &mut Vm, n: NodeId, at: (f64, f64)) -> Option<One> {
     if !steers::is_any() || !is_any(p) {
         return None;
     }
-    let doc = p.dom.node(n).doc;
+    part_at(vm, n, at).filter(|&(_, i)| i != GROUP)
+}
+
+fn part_at(vm: &mut Vm, n: NodeId, at: (f64, f64)) -> Option<One> {
+    let doc = page(vm).dom.node(n).doc;
     let found = crate::geometry::ask(vm, |b, p| b.at(p, doc, at, false))?;
     let first = found.iter().find(|f| f.is_touched)?;
-    let part = first.part.filter(|i| *i != GROUP && first.node == n)?;
-    Some((n, part))
+    Some((n, first.part.filter(|_| first.node == n)?))
+}
+
+/// A mark stands in its group, even though the two belong to different
+/// elements. Moving between a mark and its element changes only the part.
+pub fn hover(vm: &mut Vm, over: Option<NodeId>, at: (f64, f64)) {
+    if !steers::is_any() {
+        return;
+    }
+    let p = page(vm);
+    let Some(boxes) = p.part_ref::<Boxes>() else {
+        return;
+    };
+    let target = over.filter(|n| boxes.parts.contains_key(n));
+    if target.is_none() && p.part_ref::<Stands>().is_none_or(|s| s.hovered.is_none()) {
+        return;
+    }
+    let hit = target.and_then(|n| part_at(vm, n, at));
+    let p = page(vm);
+    let group = hit.and_then(|one @ (n, i)| {
+        if i == GROUP {
+            return Some(n);
+        }
+        let b = p.part_ref::<Boxes>()?;
+        let d = b.doc(p, n)?;
+        let parent = d.flow.parent(b.part_id(one)?);
+        d.of(parent).filter(|&(_, part)| part == GROUP).map(|x| x.0)
+    });
+    let s = p.part::<Stands>();
+    if (s.hovered, s.hovered_group) == (hit, group) {
+        return;
+    }
+    let moved = [s.hovered, hit].map(|h| h.map(|x| x.0));
+    let mut changed: Vec<_> = moved
+        .into_iter()
+        .chain([s.hovered_group, group])
+        .flatten()
+        .collect();
+    changed.sort_unstable();
+    changed.dedup();
+    s.hovered = hit;
+    s.hovered_group = group;
+    matching::look_at(vm, &changed);
+    super::restyled(page(vm), &changed);
+    crate::layout::changed(page(vm));
 }
 /// From when to when a click on one of them is told of.
 pub fn press(p: &mut Page, on: bool) {
