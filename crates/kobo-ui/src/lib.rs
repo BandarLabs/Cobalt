@@ -13,16 +13,23 @@
 
 mod board;
 mod browser_controls;
+mod drawing;
+mod grounds;
 mod landscape;
 mod lettering;
 mod loading;
+pub mod logo;
 mod notice;
+mod now_playing;
 mod restart;
 mod story;
+pub use drawing::{Art, BookCell, Drawing, Inks, Jacket, Letters, Part, Room, ACROSS};
+pub use grounds::{grounds, Ground, Stand};
 pub use lettering::Cut;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
-pub use restart::{draw_restart, draw_restart_with_appearance};
+pub use now_playing::{Controls, Listened, NowPlaying, SEEK_STEPS};
+pub use restart::draw_restart;
 pub use story::{draw_stories, Story, StoryArea, StoryCell, StoryLook};
 pub use wallpaper::{
     draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, AppPage, AppWallpaper,
@@ -1083,6 +1090,7 @@ pub use from_right::{reads_from_right, FROM_RIGHT};
 pub use hyphenate::Hyphenation;
 mod deck_icons;
 mod scheme;
+mod status_ground;
 mod sweep;
 mod terminal_cells;
 pub mod vector;
@@ -1244,6 +1252,16 @@ impl ActionId {
     /// For a picture that holds several things a reader may hold, where one
     /// [`Screen::hold`] could not say which was meant.
     pub const PICTURE_HOLD: Self = Self(0x6cff_ffff);
+
+    /// Says that a picture is a page of the application's own, set in ink on
+    /// paper, and so turns to paper on ink with everything else on a dark
+    /// screen. Any other picture stays as it is drawn, because a photograph
+    /// reversed is a negative. A link with this action takes no taps.
+    pub const PICTURE_TURNS: Self = Self(0x6eff_ffff);
+
+    /// Says that this part of a picture that [turns](Self::PICTURE_TURNS)
+    /// does not: a cover or a photograph on the page. It takes no taps.
+    pub const PICTURE_KEEPS: Self = Self(0x6eff_fffe);
 
     /// Where on the picture the finger was held, in panel pixels from its
     /// top left corner.
@@ -1720,6 +1738,45 @@ pub fn top_bar_touch(
         (TopBarState::Shown, false) => Some(TopBarState::Hidden),
         _ => None,
     }
+}
+
+/// [`top_bar_touch`] for a touch at a known place across the panel, which is
+/// what a runtime asks.
+///
+/// A page drawn to its top edge may put controls of its own there, and under
+/// a hidden bar none of them could be tapped: every touch in the band asked
+/// for the bar. A link no taller than a control is one of those and keeps its
+/// touches, and so does a menu hanging from one; a story or a cover that
+/// happens to begin at the top of the page does not. The two fifths of
+/// the band on the side Back is on are the way out whatever the page draws
+/// there, so no page can keep the bar from coming back.
+#[must_use]
+pub fn top_bar_touch_at(
+    screen: &Screen,
+    metrics: &DisplayMetrics,
+    chrome: &Chrome,
+    state: TopBarState,
+    (x, y): (i32, i32),
+) -> Option<TopBarState> {
+    let meant = top_bar_touch(screen, metrics, chrome, state, y)?;
+    if meant != TopBarState::Shown || x < metrics.width * 2 / 5 {
+        return Some(meant);
+    }
+    let band = metrics.top_bar_height().max(metrics.tenth_mm(135));
+    let menu = matches!(
+        screen.overlay.as_ref().map(|overlay| overlay.kind),
+        Some(OverlayKind::Popover { .. })
+    );
+    let layout = screen.layout_with(metrics, chrome);
+    let kept = layout.nodes.iter().any(|node| {
+        node.rect.contains(x, y)
+            && match node.kind {
+                LayoutKind::QuietLink(_) => node.rect.height * 2 <= band * 3,
+                LayoutKind::Overlay => menu,
+                _ => false,
+            }
+    });
+    (!kept).then_some(meant)
 }
 
 /// A single tappable label in a bar.
@@ -2870,6 +2927,12 @@ impl Screen {
             .as_ref()
             .map_or(0, |status| layout_status_band(status, metrics, &mut layout));
         cursor = cursor.saturating_add(band);
+        // A home page drawn whole begins right under the band, with no margin
+        // of paper between the two.
+        let drawn_whole = matches!(self.nodes.first(), Some(Node::Picture { bleed: true, .. }));
+        if band > 0 && self.top_bar.is_none() && drawn_whole {
+            cursor = band;
+        }
         // A bar the reader called back over a screen that hides it is drawn
         // over the page, as the stock reader draws its own, rather than above
         // it. The shell only leaves such a bar in place while it is shown, so
@@ -3268,6 +3331,14 @@ impl Screen {
             height: metrics.height,
         };
         let content_bounds = layout.content;
+        // A page drawn to its top edge may have a control there, see
+        // `top_bar_touch_at`. Dropped for starting above the margin, it was
+        // drawn and answered to nothing.
+        let to_the_top = Rect {
+            y: 0,
+            height: content_bounds.y + content_bounds.height,
+            ..content_bounds
+        };
         let pinned_bottom = self.bottom_action.as_ref().map(|action| action.id);
         layout.nodes.retain(|node| {
             if !is_enabled_interactive(node.kind) {
@@ -3278,6 +3349,8 @@ impl Screen {
                 || layout.address_bar == Some(node.id)
             {
                 panel
+            } else if bar_over_content && matches!(node.kind, LayoutKind::QuietLink(_)) {
+                to_the_top
             } else {
                 content_bounds
             };
@@ -7702,6 +7775,10 @@ pub struct Layout {
     pub pinch: Option<PinchActions>,
     /// Secondary actions reached by holding their owning row or tile.
     pub context_actions: Vec<(Rect, ActionId)>,
+    /// Pictures that are pages in ink on paper, and turn on a dark screen.
+    pub turned_pictures: Vec<Rect>,
+    /// What on those pictures stays as it is drawn.
+    pub kept_parts: Vec<Rect>,
     /// Word rectangles derived during layout. These are kept outside `nodes`
     /// so selectable prose does not spend the bounded semantic-node budget on
     /// every word in a novel.
@@ -8071,6 +8148,12 @@ impl Layout {
                 ) && node.rect.contains(x, y)
             })
             .map(|node| node.rect)
+    }
+
+    /// Whether a picture is what lies at this point.
+    #[must_use]
+    pub fn on_picture(&self, x: i32, y: i32) -> bool {
+        self.picture_at(x, y).is_some()
     }
 
     /// Swipes on an enlarged picture must never turn a page, even at the edge.
@@ -12444,7 +12527,15 @@ fn layout_node(
             // follows a heading bleeds sideways but must not climb over what
             // it follows.
             let (x, width, y, bottom) = if *bleed {
-                let top = if y <= metrics.screen_margin() { 0 } else { y };
+                let under_band = layout
+                    .nodes
+                    .iter()
+                    .any(|node| matches!(node.kind, LayoutKind::StatusBand));
+                let top = if y <= metrics.screen_margin() && !under_band {
+                    0
+                } else {
+                    y
+                };
                 (0, metrics.width, top, metrics.height)
             } else {
                 (x, width, y, bottom)
@@ -12492,6 +12583,15 @@ fn layout_node(
                     };
                     if link.action == ActionId::PICTURE_HOLD {
                         layout.context_actions.push((rect, link.action));
+                    } else if link.action == ActionId::PICTURE_TURNS {
+                        layout.turned_pictures.push(Rect {
+                            x: origin,
+                            y,
+                            width: drawn_width,
+                            height: drawn_height,
+                        });
+                    } else if link.action == ActionId::PICTURE_KEEPS {
+                        layout.kept_parts.push(rect);
                     } else if rect.width > 0 && rect.height > 0 {
                         layout.nodes.push(LayoutNode {
                             id: *id,
@@ -17745,6 +17845,11 @@ impl Surface {
         self.invert_rounded(inner, radius);
     }
 
+    /// How light one pixel is, if it is on the surface.
+    pub(crate) fn grey_at(&self, x: i32, y: i32) -> Option<u8> {
+        self.pixels.get(self.index_of(x, y)?).copied()
+    }
+
     /// Mixes `value` into one pixel by `coverage`, where 0 leaves the pixel
     /// untouched and 255 replaces it.
     ///
@@ -19164,9 +19269,21 @@ fn validate_content_bounds(
             .iter()
             .map(|laid_out| laid_out.rect)
             .collect::<Vec<_>>();
+        // The controls drawn into such a picture go as high as it does, but
+        // no lower than the bar at the foot, which would take their taps.
+        let reachable = if pinned {
+            panel
+        } else if matches!(node, Node::Picture { bleed: true, .. }) {
+            Rect {
+                y: 0,
+                height: layout.content.y + layout.content.height,
+                ..layout.content
+            }
+        } else {
+            layout.content
+        };
         let offscreen_interactive = laid_out.iter().find(|laid_out| {
-            is_enabled_interactive(laid_out.kind)
-                && !rect_is_inside(laid_out.rect, if pinned { panel } else { layout.content })
+            is_enabled_interactive(laid_out.kind) && !rect_is_inside(laid_out.rect, reachable)
         });
         let expected_interactions = node_enabled_interaction_count(node);
         let visible_interactions = laid_out
@@ -20451,6 +20568,8 @@ fn paint_layout(
         }
     }
     scheme::keep_boards(&layout.nodes);
+    let mut status_ground = status_ground::under(&layout, metrics, pictures);
+    let row_stays = status_ground::stays(&layout, metrics);
     // Book controls lie on the page. Separate them with the same quiet
     // rule as the top bar and leave the raised sheet for dialogs.
     let reading_popup = prose == Face::Reading && layout.popover_anchor.is_some();
@@ -20460,6 +20579,26 @@ fn paint_layout(
     let openings = book::openings(screen);
     let mut browser_popup = false;
     for (index, node) in layout.nodes.into_iter().enumerate() {
+        // The status row is laid out first and is done with once anything
+        // else comes.
+        let in_row = matches!(
+            node.kind,
+            LayoutKind::StatusBand | LayoutKind::StatusClock | LayoutKind::StatusMark(_)
+        );
+        if let Some(ground) = status_ground.take_if(|_| !in_row) {
+            let row = Rect {
+                x: 0,
+                y: 0,
+                width: metrics.width,
+                height: metrics.status_band_height(),
+            };
+            status_ground::stand(surface, row, clip, ground);
+            // The row is the top of the band under it, and turns or stays
+            // with it.
+            if row_stays {
+                scheme::keep(row);
+            }
+        }
         if node.kind == LayoutKind::Overlay {
             browser_popup = browser && layout.popover_anchor.is_some();
         }
@@ -22252,7 +22391,13 @@ fn paint_layout(
             LayoutKind::Picture(handle) => {
                 if let Some(pixels) = pictures.get(handle) {
                     draw_picture(surface, node.rect, pixels, clip);
-                    if !scheme::is_ink_drawing(pixels, node.rect, surface.height) {
+                    if layout.turned_pictures.contains(&node.rect) {
+                        for part in &layout.kept_parts {
+                            if let Some(part) = part.intersection(node.rect) {
+                                scheme::keep(part);
+                            }
+                        }
+                    } else if !scheme::is_ink_drawing(pixels, node.rect, surface.height) {
                         scheme::keep(node.rect);
                     }
                 }

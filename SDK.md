@@ -2069,6 +2069,8 @@ in the inspector, or with a `scenario` step in a drive script, to exercise the
 `network-timeout`, `storage-full` and `cache-pressure` paths.
 The foreground and background buttons deliver real SDK lifecycle messages.
 `KOBO_SIM_OFFLINE=1` remains available for headless or scripted development.
+`KOBO_SIM_NEW_READER=1` starts with no app from the Store installed, and
+`KOBO_SIM_APPS=rss,lichess` with only the ones it names.
 
 The simulator's diagnostics panel is part of the normal development loop. It
 reports content beyond the fold, clipping, undersized targets, text overflow,

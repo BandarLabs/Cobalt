@@ -7,7 +7,7 @@ fn folio_card_tile_keeps_its_body_label_caption_and_live_value() {
         vec![Node::TileGrid {
             id: NodeId(1),
             shape: TileShape::Card,
-            tiles: vec![Tile::new(ActionId(7), "App Store", Glyph::Download)
+            tiles: vec![Tile::new(ActionId(7), "Store", Glyph::Download)
                 .with_caption("Updates")
                 .with_value("3")],
         }],
@@ -87,6 +87,62 @@ fn the_way_back_the_shell_draws_can_actually_be_reached_by_a_finger() {
         layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
         Some(ActionId::BACK)
     );
+}
+
+/// A page drawn to the top of the panel, with `links` on it.
+fn drawn_page(links: Vec<PictureLink>) -> Screen {
+    let nodes = vec![Node::Picture {
+        id: NodeId(2),
+        handle: PictureHandle(1),
+        source: (1072, 1448),
+        max_height_tenths_mm: 5000,
+        framed: false,
+        bleed: true,
+        links,
+    }];
+    Screen::new(1, nodes)
+        .with_reading(true)
+        .with_auto_hidden_top_bar(true)
+}
+
+fn part(x: u32, y: u32, width: u32, height: u32) -> PictureLink {
+    PictureLink {
+        action: ActionId(9),
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn a_control_drawn_under_a_hidden_bar_keeps_its_own_taps() {
+    let metrics = &CLARA_BW_METRICS;
+    let chrome = Chrome::with_back(true);
+    let page = drawn_page(vec![part(560, 14, 180, 126), part(0, 150, 1072, 600)]);
+    let asked = |at| top_bar_touch_at(&page, metrics, &chrome, TopBarState::Hidden, at);
+    assert_eq!(asked((650, 70)), None, "the control was tapped");
+    assert_eq!(asked((900, 70)), Some(TopBarState::Shown), "bare page");
+    assert_eq!(
+        asked((650, 155)),
+        Some(TopBarState::Shown),
+        "a cover that begins under the bar is not a control of it"
+    );
+    assert_eq!(asked((650, 400)), None, "below the band");
+}
+
+#[test]
+fn no_page_can_keep_the_way_out_from_coming_back() {
+    let metrics = &CLARA_BW_METRICS;
+    let chrome = Chrome::with_back(true);
+    let greedy = drawn_page(vec![part(0, 0, 1072, 150)]);
+    for x in [0, 60, 200, 420] {
+        assert_eq!(
+            top_bar_touch_at(&greedy, metrics, &chrome, TopBarState::Hidden, (x, 40)),
+            Some(TopBarState::Shown),
+            "{x}"
+        );
+    }
 }
 
 #[test]

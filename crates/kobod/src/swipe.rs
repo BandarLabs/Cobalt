@@ -14,7 +14,7 @@
 //! the same size whichever way the reader is held. What it meant is read in
 //! the screen's own, because "left" is the reader's left.
 
-use kobo_hal::gesture::HOLD_SLIP_PIXELS;
+use kobo_hal::gesture::{HOLD_MILLIS, HOLD_SLIP_PIXELS};
 use kobo_hal::TouchEvent;
 use kobo_ui::{ActionId, Chrome, DisplayMetrics, Layout, Screen, TopBarState};
 
@@ -28,6 +28,11 @@ use kobo_ui::{ActionId, Chrome, DisplayMetrics, Layout, Screen, TopBarState};
 /// slipping out of a hold and swiping at once. A page turn drawn on purpose
 /// covers several times as much.
 const TAP_DRIFT_TENTH_MM: i32 = 50;
+
+/// The share of a tap's drift a quick finger has to cover to be a flick. Half
+/// of it is two and a half millimetres, several times what a fingertip rolls
+/// in a tap, and less than anybody means as a swipe but a hurried one.
+const FLICK: u32 = 2;
 
 /// How many times as far along as across a finger must go for its direction to
 /// be clear. Twice is within 27 degrees of straight, which leaves a gap
@@ -49,12 +54,17 @@ pub struct Travel {
     pub owner: u64,
     pub from: (u32, u32),
     pub to: (u32, u32),
+    /// It was quick and went no further than a tap may drift. It is one,
+    /// unless it was drawn over a page of tiles: see [`meaning`].
+    pub flick: bool,
 }
 
 /// Follows one finger from its landing to its lift.
 #[derive(Clone, Debug, Default)]
 pub struct Swiper {
     landed: Option<(u64, u32, u32)>,
+    /// When it landed.
+    since: u64,
     travelled: bool,
 }
 
@@ -65,10 +75,21 @@ impl Swiper {
     ///
     /// The furthest point counts and not only the last one: a finger that
     /// went out and came back to where it landed was not tapping.
-    pub fn observe(&mut self, owner: u64, event: TouchEvent, drift: u32) -> Option<Travel> {
+    ///
+    /// A finger that lifted sooner than a hold, at `millis` on a clock that
+    /// only goes forward, and some way from where it landed is told of too,
+    /// as a flick.
+    pub fn observe(
+        &mut self,
+        owner: u64,
+        event: TouchEvent,
+        drift: u32,
+        millis: u64,
+    ) -> Option<Travel> {
         match event {
             TouchEvent::Down { x, y } => {
                 self.landed = Some((owner, x, y));
+                self.since = millis;
                 self.travelled = false;
                 None
             }
@@ -82,10 +103,15 @@ impl Swiper {
                 self.reached(x, y, drift);
                 let travelled = std::mem::take(&mut self.travelled);
                 let (owner, from_x, from_y) = self.landed.take()?;
-                travelled.then_some(Travel {
+                let quick = millis.saturating_sub(self.since) < HOLD_MILLIS;
+                let flick = !travelled
+                    && quick
+                    && x.abs_diff(from_x).max(y.abs_diff(from_y)) > drift / FLICK;
+                (travelled || flick).then_some(Travel {
                     owner,
                     from: (from_x, from_y),
                     to: (x, y),
+                    flick,
                 })
             }
             TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
@@ -139,6 +165,33 @@ pub enum Meaning {
     Nothing,
 }
 
+/// Reads a `flick`, as [`meaning`] reads a swipe.
+///
+/// Only a page of tiles is read this way. They cover it from edge to edge, so
+/// whatever a short swipe began on is something that would open, and that
+/// costs far more than a page turned by mistake. Anywhere else, and when it
+/// went no clear way, it is the tap it always was.
+#[must_use]
+pub fn flicked(
+    screen: &Screen,
+    layout: &Layout,
+    metrics: &DisplayMetrics,
+    chrome: &Chrome,
+    top_bar: TopBarState,
+    from: (i32, i32),
+    to: (i32, i32),
+) -> Meaning {
+    let tiles = screen.page_turns.is_some()
+        && chrome.notice.is_none()
+        && layout.on_picture(from.0, from.1)
+        && !layout.pans_picture()
+        && kobo_ui::top_bar_touch_at(screen, metrics, chrome, top_bar, from).is_none();
+    tiles
+        .then(|| direction(from, to, tap_drift(metrics) / FLICK))
+        .flatten()
+        .map_or(Meaning::Touch, |forward| Meaning::Turn { forward })
+}
+
 /// Reads a swipe, its two ends given in the screen's own coordinates on the
 /// layout the panel is showing.
 #[must_use]
@@ -163,7 +216,7 @@ pub fn meaning(
             };
         }
     }
-    let asked = |(_, y)| kobo_ui::top_bar_touch(screen, metrics, chrome, top_bar, y);
+    let asked = |at| kobo_ui::top_bar_touch_at(screen, metrics, chrome, top_bar, at);
     let bar = match top_bar {
         // A finger drawn up the page may well end where the bar hides. Only
         // one that stayed there was asking for it.
@@ -218,16 +271,18 @@ mod tests {
     const NEXT: ActionId = ActionId(12);
 
     /// One finger that lands on the first point, passes the ones between and
-    /// lifts on the last.
+    /// lifts on the last, and whether it went further than a tap may drift.
     fn drawn(points: &[(u32, u32)], drift: u32) -> Option<Travel> {
         let mut swiper = Swiper::default();
         let (&(x, y), rest) = points.split_first().expect("a landing");
-        assert_eq!(swiper.observe(7, TouchEvent::Down { x, y }, drift), None);
+        assert_eq!(swiper.observe(7, TouchEvent::Down { x, y }, drift, 0), None);
         let (&(to_x, to_y), between) = rest.split_last().expect("a lift");
         for &(x, y) in between {
-            assert_eq!(swiper.observe(7, TouchEvent::Move { x, y }, drift), None);
+            assert_eq!(swiper.observe(7, TouchEvent::Move { x, y }, drift, 0), None);
         }
-        swiper.observe(7, TouchEvent::Up { x: to_x, y: to_y }, drift)
+        swiper
+            .observe(7, TouchEvent::Up { x: to_x, y: to_y }, drift, 0)
+            .filter(|travel| !travel.flick)
     }
 
     fn page() -> Screen {
@@ -274,6 +329,7 @@ mod tests {
             owner: 7,
             from: (900, 700),
             to: (200, 690),
+            flick: false,
         });
         assert_eq!(drawn(&[(900, 700), (500, 710), (200, 690)], 59), travel);
         // The last position and the lift can come in one report.
@@ -311,12 +367,15 @@ mod tests {
             },
         ] {
             let mut swiper = Swiper::default();
-            swiper.observe(7, TouchEvent::Down { x: 100, y: 100 }, 59);
-            swiper.observe(7, TouchEvent::Move { x: 400, y: 100 }, 59);
+            swiper.observe(7, TouchEvent::Down { x: 100, y: 100 }, 59, 0);
+            swiper.observe(7, TouchEvent::Move { x: 400, y: 100 }, 59, 0);
             assert!(swiper.travelling());
-            assert_eq!(swiper.observe(7, ending, 59), None);
+            assert_eq!(swiper.observe(7, ending, 59, 0), None);
             assert!(!swiper.travelling());
-            assert_eq!(swiper.observe(7, TouchEvent::Up { x: 900, y: 9 }, 59), None);
+            assert_eq!(
+                swiper.observe(7, TouchEvent::Up { x: 900, y: 9 }, 59, 0),
+                None
+            );
         }
     }
 
@@ -468,13 +527,87 @@ mod tests {
         ));
 
         let mut swiper = Swiper::default();
-        swiper.observe(7, TouchEvent::Down { x: 1000, y: 200 }, 59);
+        swiper.observe(7, TouchEvent::Down { x: 1000, y: 200 }, 59, 0);
         swiper.excuse();
-        swiper.observe(7, TouchEvent::Move { x: 1000, y: 900 }, 59);
+        swiper.observe(7, TouchEvent::Move { x: 1000, y: 900 }, 59, 0);
         assert!(!swiper.travelling());
         assert_eq!(
-            swiper.observe(7, TouchEvent::Up { x: 300, y: 900 }, 59),
+            swiper.observe(7, TouchEvent::Up { x: 300, y: 900 }, 59, 0),
             None
         );
+    }
+
+    /// A page of tiles: one picture with something to tap at every point.
+    fn tiles() -> Screen {
+        let (width, height) = (1072, 1448);
+        let picture = Node::Picture {
+            id: NodeId(1),
+            handle: kobo_ui::PictureHandle(1),
+            source: (width, height),
+            max_height_tenths_mm: 5_000,
+            bleed: true,
+            framed: false,
+            links: vec![kobo_ui::PictureLink {
+                action: ActionId(40),
+                x: 0,
+                y: 0,
+                width,
+                height,
+            }],
+        };
+        Screen::new(1, vec![picture])
+    }
+
+    fn flick(screen: &Screen, from: (i32, i32), to: (i32, i32)) -> Meaning {
+        let chrome = Chrome::default();
+        flicked(
+            screen,
+            &screen.layout_with(&CLARA_BW_METRICS, &chrome),
+            &CLARA_BW_METRICS,
+            &chrome,
+            TopBarState::Hidden,
+            from,
+            to,
+        )
+    }
+
+    #[test]
+    fn a_quick_finger_that_moves_a_little_is_a_flick_and_a_slow_or_still_one_a_tap() {
+        let lifts = |to: u32, millis: u64| {
+            let mut swiper = Swiper::default();
+            swiper.observe(7, TouchEvent::Down { x: 500, y: 700 }, 59, 1_000);
+            swiper.observe(7, TouchEvent::Up { x: to, y: 700 }, 59, 1_000 + millis)
+        };
+        assert_eq!(lifts(529, 90), None);
+        assert!(lifts(530, 90).is_some_and(|travel| travel.flick));
+        assert_eq!(lifts(550, HOLD_MILLIS), None);
+        // Further than that it is a swipe, however long it takes.
+        assert!(lifts(560, 5_000).is_some_and(|travel| !travel.flick));
+    }
+
+    #[test]
+    fn a_flick_over_a_page_of_tiles_turns_it_and_opens_nothing() {
+        let page = tiles().with_page_turns(PREVIOUS, NEXT);
+        let from = (500, 700);
+        assert_eq!(
+            flick(&page, from, (460, 705)),
+            Meaning::Turn { forward: true }
+        );
+        assert_eq!(
+            flick(&page, from, (540, 690)),
+            Meaning::Turn { forward: false }
+        );
+        assert_eq!(
+            flick(&page, from, (505, 660)),
+            Meaning::Turn { forward: true }
+        );
+        // No clear way is the tap it always was.
+        assert_eq!(flick(&page, from, (535, 735)), Meaning::Touch);
+    }
+
+    #[test]
+    fn a_flick_is_a_tap_where_there_are_no_tiles_or_no_page_to_turn() {
+        assert_eq!(flick(&tiles(), (500, 700), (460, 700)), Meaning::Touch);
+        assert_eq!(flick(&page(), (500, 700), (460, 700)), Meaning::Touch);
     }
 }

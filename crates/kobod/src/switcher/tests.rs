@@ -1047,7 +1047,7 @@ fn the_list_has_no_way_back_and_keeps_the_status_band() {
 fn an_application_is_called_what_its_owner_knows_it_as() {
     assert_eq!(title("launcher", None, None), HOME);
     assert_eq!(title("launcher", Some("Launcher"), None), HOME);
-    assert_eq!(title("store", None, None), "App Store");
+    assert_eq!(title("store", None, None), "Store");
     assert_eq!(title("books", None, None), "Books");
     assert_eq!(title("settings", None, None), "Settings");
     assert_eq!(title("terminal", None, None), "Terminal");

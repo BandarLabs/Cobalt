@@ -2271,7 +2271,7 @@ fn valid_text_request(
         })
 }
 
-/// Current state of the runtime-owned App Store browser link.
+/// Current state of the runtime-owned Store browser link.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AppLinkState {
     Unpaired,
@@ -2539,7 +2539,7 @@ pub enum DeviceResult {
         word: String,
         entries: Vec<DictionaryEntry>,
     },
-    /// Current state of the App Store browser link.
+    /// Current state of the Store browser link.
     AppLink(AppLinkState),
     /// Outcome of the latest remote installation request.
     RemoteInstall(RemoteInstallOutcome),
@@ -4387,6 +4387,36 @@ fn is_hex_digest(digest: &str) -> bool {
 
 /// Only the host chooses the handler. Never treat a URL as a program name.
 pub const WEB_BROWSER: &str = "browser";
+
+/// What begins the identifier in a [`Message::OpenDocument`] that names a
+/// page of the application rather than a document. No document's identifier
+/// begins so: each begins with the number of the folder it was found in.
+pub const PLACE: &str = "place:";
+
+/// Splits what a [`Message::Launch`] asks for into the application and the
+/// page of it, for `books#shelf-library`. The page comes back as the
+/// identifier the application is sent.
+///
+/// It goes as a document because every application there has been takes one
+/// of those and leaves alone what it does not know. Anything that is not an
+/// application and a page is given back whole, to be refused as it always
+/// was.
+#[must_use]
+pub fn place_in(target: String) -> (String, Option<String>) {
+    let named = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 32
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    };
+    match target.split_once('#') {
+        Some((app, page)) if named(app) && named(page) => {
+            (app.to_owned(), Some(format!("{PLACE}{page}")))
+        }
+        _ => (target, None),
+    }
+}
 
 /// Recognise a bounded web destination. The browser parses the full URL
 /// before navigating. Refuse credentials and ambiguous authorities here.

@@ -546,6 +546,23 @@ impl AudioPlayer {
         }
     }
 
+    /// Goes to a place in the book, for a page with a line of its own to tap.
+    pub fn seek_to(&mut self, context: &mut Context, position: Duration) {
+        if self.loaded == LoadState::Loaded && self.duration_ms > 0 {
+            let position = u32::try_from(position.as_millis()).unwrap_or(u32::MAX);
+            self.seek(context, position);
+        }
+    }
+
+    /// Plays or pauses, for a page with a control of its own. Says whether
+    /// the player has something to ask first, which is what to listen on:
+    /// its own screen is where that is answered.
+    pub fn toggle(&mut self, context: &mut Context) -> bool {
+        self.view = View::Player;
+        self.press(context, action_id(PLAY));
+        self.view != View::Player
+    }
+
     /// Pauses, for an application that is leaving the player behind.
     pub fn pause(&mut self, context: &mut Context) {
         if self.is_running() {

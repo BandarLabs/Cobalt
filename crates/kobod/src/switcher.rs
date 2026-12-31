@@ -223,7 +223,7 @@ pub fn title(name: &str, known: Option<&str>, screen: Option<&Screen>) -> String
         "launcher" => Some(HOME),
         "books" => Some("Books"),
         "settings" => Some("Settings"),
-        "store" => Some("App Store"),
+        "store" => Some("Store"),
         "terminal" => Some("Terminal"),
         _ => None,
     };

@@ -45,6 +45,7 @@ impl Reader {
             owner: self.app.id,
             from,
             to,
+            flick: false,
         };
         let turn = self.app.landscape_turn;
         let tap = deliver_swipe(
@@ -225,6 +226,7 @@ fn a_finger_that_landed_on_an_application_no_longer_in_front_does_nothing_to_the
         owner: reader.app.id + 1,
         from: (900, 700),
         to: (200, 700),
+        flick: false,
     };
     let turn = reader.app.landscape_turn;
     let tap = deliver_swipe(
@@ -259,10 +261,18 @@ fn the_swipe_a_developer_command_draws_is_one() {
     let mut swiper = Swiper::default();
     let mut ended = None;
     for (_, event) in contacts {
-        let travel = swiper.observe(1, event, drift);
+        let travel = swiper.observe(1, event, drift, 0);
         if matches!(event, TouchEvent::Up { .. }) {
             ended = travel;
         }
     }
-    assert_eq!(ended, Some(Travel { owner: 1, from, to }));
+    assert_eq!(
+        ended,
+        Some(Travel {
+            owner: 1,
+            from,
+            to,
+            flick: false
+        })
+    );
 }
