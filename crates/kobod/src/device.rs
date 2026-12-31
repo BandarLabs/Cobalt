@@ -10971,11 +10971,6 @@ fn start_application(
             Some(admitted.binary),
             Some(admitted.label),
         )
-    } else if path.starts_with(Path::new(COBALT_ROOT).join("trial")) {
-        match crate::app_store::admit(Path::new(COBALT_ROOT), &expected_name) {
-            Ok(admitted) => (admitted.declared, None, Some(admitted.label)),
-            Err(_) => (Declared::default(), None, None),
-        }
     } else if let Some(declared) = crate::app_store::builtin_declared(&expected_name) {
         (declared, None, None)
     } else {
@@ -11325,14 +11320,6 @@ pub(crate) fn reap_leftover_radio_daemons(executables: &[&str]) {
 fn resolve(catalogue: &Path, name: &str) -> Result<PathBuf, String> {
     if !valid_application_name(name) {
         return Err(format!("{name:?} is not a valid application name"));
-    }
-    // TRIAL BUILD ONLY, never in a pull request.
-    let trial = Path::new(COBALT_ROOT)
-        .join("trial")
-        .join(format!("kobo-{name}"));
-    if trial.is_file() {
-        println!("trial build of {name} chosen");
-        return Ok(trial);
     }
     // Only the path is chosen here. Every path this returns goes to
     // `start_application`, which admits a Store binary from one verified read,

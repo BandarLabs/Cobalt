@@ -17,10 +17,13 @@ fn frame(version: u8, message: Message) -> Frame {
     }
 }
 
+/// What arrives of `screen` at the other end. The edition of the type is not
+/// sent: it is read off the version, which other tests hold to, so it is set
+/// back here and the rest can be compared whole.
 fn round_trip(version: u8, screen: &Screen) -> Screen {
     let bytes = encode(&frame(version, Message::SetScreen(screen.clone()))).expect("encodes");
     match decode(&bytes).expect("decodes").message {
-        Message::SetScreen(screen) => screen,
+        Message::SetScreen(arrived) => arrived.with_typography(screen.typography),
         other => panic!("expected a screen, got {other:?}"),
     }
 }
@@ -73,10 +76,7 @@ fn spans_of(screen: &Screen) -> Vec<RichTextSpan> {
 #[test]
 fn a_screen_that_takes_sweeps_says_so_and_names_the_colour_of_its_wash() {
     for tint in [None, Some(Accent::Amber), Some(Accent::Purple)] {
-        let screen = page(None)
-            .with_hold(ActionId(9))
-            .with_sweep(tint)
-            .with_typography(kobo_ui::Typography::Fine);
+        let screen = page(None).with_hold(ActionId(9)).with_sweep(tint);
         assert_eq!(round_trip(SWEEP_VERSION, &screen), screen);
     }
 }
