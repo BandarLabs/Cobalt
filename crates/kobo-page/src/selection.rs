@@ -162,20 +162,26 @@ pub fn of_root(vm: &mut Vm, c: &Call) -> Res<Value> {
     page(vm).hold(o, move |v| v.push(root));
     Ok(o.into())
 }
-/// A place as those see it who asked for the selection: what is in a shadow
-/// tree that they are not in is where its host is.
+/// The document can follow a selection into open trees. Keep looking up
+/// for an enclosing closed tree even when the innermost tree is open.
+/// A shadow root sees places in its own tree, at the host for nested trees.
 fn seen_by(vm: &mut Vm, c: &Call, mut at: Point) -> Option<Point> {
     let id = vm.page_thing(c.this).map_or(0, |t| t.1);
     let own = NodeId::from_raw(id);
     let dom = &page(vm).dom;
+    let mut node = at.0;
     loop {
-        let root = dom.root(at.0);
-        let shadow = dom.shadow(root);
-        if shadow.is_none() || own == Some(root) {
-            return (own.is_none() || own == Some(root)).then_some(at);
+        let root = dom.root(node);
+        if own == Some(root) {
+            return Some(at);
         }
-        let host = shadow?.host;
-        at = (dom.parent(host)?, dom.index_of(host));
+        let Some(shadow) = dom.shadow(root) else {
+            return own.is_none().then_some(at);
+        };
+        node = shadow.host;
+        if own.is_some() || !shadow.open {
+            at = (dom.parent(node)?, dom.index_of(node));
+        }
     }
 }
 fn this(vm: &mut Vm, c: &Call) -> Res<()> {
@@ -847,7 +853,41 @@ mod tests {
         }
     }
     #[test]
-    fn what_is_marked_in_a_shadow_tree_is_at_its_host_for_those_outside() {
+    fn the_document_sees_the_live_range_in_an_open_tree_unless_a_closed_tree_encloses_it() {
+        let net = Box::new(Offline::new());
+        let mut p = LivePage::new("https://example.org/", Options::default(), net);
+        p.read("<body><div id=h></div><div id=k></div>");
+        p.end();
+        p.eval(
+            "function mark(host) {
+                let root = host.attachShadow({mode: 'open'});
+                let t = root.appendChild(document.createTextNode('marked'));
+                let s = document.getSelection();
+                s.collapse(t, 1);
+                s.extend(t, 4);
+                return t;
+             }
+             var t = mark(h), s = getSelection(), r = s.getRangeAt(0)",
+        )
+        .unwrap();
+        let view = p.eval(
+            "[s.anchorNode === t, s.anchorOffset, s.focusNode === t, s.focusOffset,
+              r === s.getRangeAt(0), r.startContainer === t].join()",
+        );
+        assert_eq!(view.as_deref(), Ok("true,1,true,4,true,true"));
+        assert_eq!(p.eval("r.setEnd(t, 3); s.focusOffset").as_deref(), Ok("3"));
+        let outer = p.eval(
+            "var outerTree = k.attachShadow({mode: 'closed'});
+             var inner = outerTree.appendChild(document.createElement('div'));
+             mark(inner);
+             [s.anchorNode === document.body, s.anchorOffset, s.focusOffset,
+              s.getRangeAt(0).startContainer === document.body,
+              outerTree.getSelection().anchorNode === outerTree].join()",
+        );
+        assert_eq!(outer.as_deref(), Ok("true,1,1,true,true"));
+    }
+    #[test]
+    fn what_is_marked_in_a_closed_tree_is_at_its_host_for_those_outside() {
         let net = Box::new(Offline::new());
         let mut p = LivePage::new("https://example.org/", Options::default(), net);
         p.read("<body><p>one</p><div id=h></div>");
