@@ -1290,6 +1290,44 @@ fn a_page_of_another_origin_is_not_told_where_it_is_sent() {
 }
 
 #[test]
+fn a_frame_refreshing_itself_uses_its_own_referrer_policy() {
+    for (inner, expected) in [
+        ("<p>inside", "https://example.com/near?item=5"),
+        ("<meta name=referrer content=no-referrer>", ""),
+        (
+            "<meta name=referrer content=origin>",
+            "https://example.com/",
+        ),
+    ] {
+        let body = "<iframe id=a src='/near?item=5#section'></iframe>";
+        let (mut p, _) = shown(Frames::All, body, inner);
+        assert_eq!(
+            ask(&mut p, "a.contentDocument.referrer"),
+            "https://example.com/"
+        );
+        ask(
+            &mut p,
+            "const old = a.contentDocument;
+             const m = old.createElement('meta');
+             m.setAttribute('http-equiv', 'refresh');
+             m.setAttribute('content', '0');
+             old.head.appendChild(m); ''",
+        );
+        settle(&mut p);
+        assert_eq!(ask(&mut p, "old !== a.contentDocument"), "true");
+        assert_eq!(ask(&mut p, "a.contentDocument.referrer"), expected);
+        assert_eq!(ask(&mut p, "a.contentWindow.location.hash"), "#section");
+        assert_eq!(
+            ask(
+                &mut p,
+                "a.contentWindow.performance.getEntriesByType('navigation')[0].type"
+            ),
+            "reload"
+        );
+    }
+}
+
+#[test]
 fn a_page_knows_whether_it_was_loaded_again() {
     let (mut p, _) = shown_with(with_windows(0), "<iframe id=a src=/near></iframe>", "");
     let script = "a.contentWindow.performance.getEntriesByType('navigation')[0].type";

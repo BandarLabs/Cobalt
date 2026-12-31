@@ -136,7 +136,9 @@ fn go(vm: &mut Vm, _: Value) -> Res<()> {
     // The same page once more. What the whole page asks for goes to the program
     // as any other address, which says how often a page may do so by itself.
     if own != crate::windows::MAIN && url == crate::handler::page_url(vm) {
-        return crate::location::reload(vm);
+        // The frame itself sent the refresh, so its document supplies the
+        // referrer and decides how much of it may be sent.
+        return crate::location::reload_from(vm, Some(own));
     }
     crate::location::navigate(vm, &url, true, own)
 }
