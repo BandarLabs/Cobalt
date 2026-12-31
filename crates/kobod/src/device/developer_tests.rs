@@ -98,11 +98,11 @@ fn a_developer_tap_marks_both_contacts_as_simulated() {
     );
     assert!(matches!(
         events.try_recv(),
-        Ok(Event::SimulatedTouch(TouchEvent::Down { x: 10, y: 20 }))
+        Ok(Event::SimulatedTouch(TouchEvent::Down { x: 10, y: 20 }, _))
     ));
     assert!(matches!(
         events.try_recv(),
-        Ok(Event::SimulatedTouch(TouchEvent::Up { x: 10, y: 20 }))
+        Ok(Event::SimulatedTouch(TouchEvent::Up { x: 10, y: 20 }, _))
     ));
     assert!(events.try_recv().is_err());
     let _ignored = std::fs::remove_dir_all(root);
@@ -119,7 +119,7 @@ fn a_developer_swipe_marks_every_contact_as_simulated() {
     let contacts: Vec<TouchEvent> = events
         .try_iter()
         .map(|event| match event {
-            Event::SimulatedTouch(contact) => contact,
+            Event::SimulatedTouch(contact, _) => contact,
             _ => panic!("expected a simulated touch"),
         })
         .collect();

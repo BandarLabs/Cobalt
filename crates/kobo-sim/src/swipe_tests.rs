@@ -3,7 +3,7 @@
 
 use super::{install_typeface, AppState, POSE};
 use kobo_protocol::Message;
-use kobo_ui::{ActionId, ControlState, Emphasis, Node, NodeId, Screen};
+use kobo_ui::{ActionId, ControlState, Emphasis, Node, NodeId, PageTurns, Screen};
 
 const PREVIOUS: ActionId = ActionId(11);
 const NEXT: ActionId = ActionId(12);
@@ -61,6 +61,44 @@ fn a_screen_without_page_turns_hears_a_swipe_as_a_page_key() {
         drawn(&mut state, (800, 700), (200, 700)),
         [Message::PageTurn { forward: true }]
     );
+}
+
+/// Has the finger lie on the glass for as long as this.
+fn drawn_for(state: &mut AppState, from: (u32, u32), to: (u32, u32), millis: u64) -> Vec<Message> {
+    let (x, y) = POSE.display_to_touch(from.0, from.1).expect("on the panel");
+    let (to_x, to_y) = POSE.display_to_touch(to.0, to.1).expect("on the panel");
+    let mut said = Vec::new();
+    for (source, at) in [
+        (format!("3 47 0;3 57 1;3 53 {x};3 54 {y};0 0 0"), 0),
+        (format!("3 53 {to_x};3 54 {to_y};0 0 0"), millis),
+        ("3 57 -1;0 0 0".to_owned(), millis),
+    ] {
+        let events = state.input.touch(&source, &POSE, at).expect("a touch");
+        said.extend(state.touched(events, at));
+    }
+    said
+}
+
+#[test]
+fn a_web_page_moves_by_as_much_as_a_finger_draws_it_and_turns_when_it_is_thrown() {
+    let page = |zoom_in: &str| {
+        buttons()
+            .with_page_turns(
+                PageTurns::scroll_up(0),
+                ActionId::from_name(PageTurns::SCROLL_DOWN),
+            )
+            .with_pinch_zoom(ActionId::from_name(zoom_in), ActionId(41))
+    };
+    let tells = |action| [Message::Action { action }];
+    let next = ActionId::from_name(PageTurns::SCROLL_DOWN);
+    let (from, to) = ((500, 900), (500, 683));
+    let mut state = showing(page(PageTurns::ZOOM_IN_AND_DRAG));
+    let mut draw = |from, to, millis| drawn_for(&mut state, from, to, millis);
+    assert_eq!(draw(from, to, 300), tells(PageTurns::dragged(217)));
+    assert_eq!(draw(to, from, 900), tells(PageTurns::dragged(-217)));
+    assert_eq!(draw(from, (500, 300), 200), tells(next));
+    let mut older = showing(page("zoom-more"));
+    assert_eq!(drawn_for(&mut older, from, to, 900), tells(next));
 }
 
 #[test]

@@ -1283,6 +1283,18 @@ impl ActionId {
 
     const BROWSER_SCROLL_BASE: u32 = 0x7ffc_0000;
 
+    /// How far a finger drew the page of a compact browser, in logical
+    /// display pixels: up, which moves on through the page, is positive.
+    #[must_use]
+    pub fn browser_drag(self) -> Option<i32> {
+        let pixels = u16::try_from(self.0.checked_sub(Self::BROWSER_DRAG_BASE)?).ok()?;
+        Some(i32::from(pixels) - Self::BROWSER_DRAG_NONE)
+    }
+
+    const BROWSER_DRAG_BASE: u32 = 0x7ffa_0000;
+    /// No distance at all, as half of what sixteen bits hold lies either way.
+    const BROWSER_DRAG_NONE: i32 = 0x8000;
+
     /// A zoom gesture on a picture that opted into point events.
     #[must_use]
     pub const fn picture_pinch(self) -> Option<(u32, u32, bool)> {
@@ -2575,6 +2587,26 @@ impl PageTurns {
         u16::try_from(previous.0.checked_sub(Self::SCROLL_UP_BASE)?).ok()
     }
 
+    /// The zoom-in action of a compact browser whose page may be drawn along
+    /// by a finger, and comes to rest where the finger left it.
+    ///
+    /// It says so without changing the wire format: an older host sends it
+    /// back on a spread like any other name and goes on turning whole
+    /// screens, and an application that does not know of it is never sent a
+    /// distance.
+    pub const ZOOM_IN_AND_DRAG: &'static str = "browser-zoom-in-and-drag";
+
+    /// What a browser hears of a page drawn this far up. See
+    /// [`ActionId::browser_drag`].
+    #[must_use]
+    pub fn dragged(up: i32) -> ActionId {
+        let pixels = up.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+        ActionId(
+            ActionId::BROWSER_DRAG_BASE
+                + u32::try_from(pixels + ActionId::BROWSER_DRAG_NONE).unwrap_or_default(),
+        )
+    }
+
     fn scrollable(self) -> bool {
         Self::scroll_fraction(self.previous).is_some()
             && self.next == ActionId::from_name(Self::SCROLL_DOWN)
@@ -2639,6 +2671,16 @@ const BACK_ZONE: i32 = 3;
 const MENU_COLUMNS: i32 = 3;
 
 impl Screen {
+    /// Whether a finger drawn up or down this page moves it by as much as
+    /// the finger went. See [`PageTurns::ZOOM_IN_AND_DRAG`].
+    #[must_use]
+    pub fn follows_a_drag(&self) -> bool {
+        self.page_turns.is_some_and(PageTurns::scrollable)
+            && self.pinch.is_some_and(|pinch| {
+                pinch.zoom_in == ActionId::from_name(PageTurns::ZOOM_IN_AND_DRAG)
+            })
+    }
+
     #[must_use]
     pub fn new(id: u32, nodes: Vec<Node>) -> Self {
         Self {

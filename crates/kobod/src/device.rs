@@ -1287,8 +1287,10 @@ const APP_STOP_GRACE: Duration = Duration::from_secs(3);
 /// awake between taps, which on a device that idles at zero power costs real
 /// battery life.
 enum Event {
-    Touch(TouchEvent),
-    SimulatedTouch(TouchEvent),
+    /// With when it came. The loop may be painting then, and a finger that
+    /// was on the glass for a moment is not to pass for a slow one.
+    Touch(TouchEvent, Instant),
+    SimulatedTouch(TouchEvent, Instant),
     Live(live::Request),
     LiveKey(kobo_hal::keys::KeyEvent, Sender<bool>),
     /// A button or orientation report from the `gpio-keys` node.
@@ -3104,7 +3106,7 @@ fn ask_consent(
             break crate::consent::Decision::Declined;
         };
         match events.recv_timeout(remaining) {
-            Ok(Event::Touch(TouchEvent::Up { x, y })) => {
+            Ok(Event::Touch(TouchEvent::Up { x, y }, _)) => {
                 let (x, y) = (
                     i32::try_from(x).unwrap_or(-1),
                     i32::try_from(y).unwrap_or(-1),
@@ -3343,7 +3345,7 @@ fn next_calibration_tap(events: &mpsc::Receiver<Event>, deadline: Instant) -> Ca
             return CalibrationTap::Stopped("the dots went untapped");
         };
         match events.recv_timeout(remaining) {
-            Ok(Event::Touch(TouchEvent::Up { x, y })) => return CalibrationTap::At(x, y),
+            Ok(Event::Touch(TouchEvent::Up { x, y }, _)) => return CalibrationTap::At(x, y),
             Ok(Event::Gpio(GpioEvent::Button {
                 button: gpio::Button::Power,
                 pressed: true,
@@ -5139,7 +5141,7 @@ fn host_applications(
                         say("the cover was closed; going to sleep");
                         apply_power_effect(&mut apps, effect)?;
                         if finger_down {
-                            let _ = sender.send(Event::Touch(TouchEvent::Cancel));
+                            let _ = sender.send(Event::Touch(TouchEvent::Cancel, Instant::now()));
                         }
                     }
                     Err(reason) if since.elapsed() >= COVER_ASKS_FOR => {
@@ -5510,8 +5512,8 @@ fn host_applications(
                 None => events.recv_timeout(wait),
             };
             let next = match arrived {
-                Ok(Event::SimulatedTouch(_)) if tools.sending_keys() => continue,
-                Ok(Event::SimulatedTouch(event)) => Ok(Event::Touch(event)),
+                Ok(Event::SimulatedTouch(..)) if tools.sending_keys() => continue,
+                Ok(Event::SimulatedTouch(event, at)) => Ok(Event::Touch(event, at)),
                 other => other,
             };
             let received = match next {
@@ -5536,7 +5538,7 @@ fn host_applications(
                     }
                     Ok(Event::Key(key))
                 }
-                Ok(Event::Touch(event)) if tools.busy() => {
+                Ok(Event::Touch(event, _)) if tools.busy() => {
                     last_activity = Instant::now();
                     if tools.saving_for_storage() {
                         continue;
@@ -5571,7 +5573,7 @@ fn host_applications(
             };
             quiet = matches!(received, Err(RecvTimeoutError::Timeout));
             match received {
-                Ok(Event::Live(_) | Event::LiveKey(..) | Event::SimulatedTouch(_)) => continue,
+                Ok(Event::Live(_) | Event::LiveKey(..) | Event::SimulatedTouch(..)) => continue,
                 Ok(Event::Stopping(number)) => {
                     return Ok(finish(
                         &apps,
@@ -6136,8 +6138,10 @@ fn host_applications(
                                             // here, so nothing stays pressed
                                             // or held across the sleep.
                                             if finger_down {
-                                                let _ =
-                                                    sender.send(Event::Touch(TouchEvent::Cancel));
+                                                let _ = sender.send(Event::Touch(
+                                                    TouchEvent::Cancel,
+                                                    Instant::now(),
+                                                ));
                                             }
                                         }
                                         Err(reason) => {
@@ -6194,7 +6198,7 @@ fn host_applications(
                         GpioEvent::Button { .. } | GpioEvent::Orientation(_) => {}
                     }
                 }
-                Ok(Event::Touch(mut event)) => {
+                Ok(Event::Touch(mut event, came)) => {
                     if !matches!(event, TouchEvent::Move { .. } | TouchEvent::Up { .. }) {
                         scroll_drag = None;
                     }
@@ -6205,7 +6209,7 @@ fn host_applications(
                         front,
                         event,
                         kobod::swipe::tap_drift(&crate::device_metrics()),
-                        since(gesture_started),
+                        millis_between(gesture_started, came),
                     );
                     last_activity = Instant::now();
                     finger_down = match event {
@@ -9379,7 +9383,7 @@ fn rest_here(
                         }))
                         | Err(_) => break,
                         Ok(
-                            Event::Touch(_)
+                            Event::Touch(..)
                             | Event::Key(_)
                             | Event::Gpio(_)
                             | Event::Developer(..)
@@ -9398,7 +9402,7 @@ fn rest_here(
             // Nor is the panel being free of anything: the sleeping picture
             // is on it, and the session draws afresh when the rest ends.
             Ok(
-                Event::Touch(_)
+                Event::Touch(..)
                 | Event::Key(_)
                 | Event::Gpio(_)
                 | Event::Developer(..)
@@ -9633,7 +9637,7 @@ fn input_waiting(events: &mpsc::Receiver<Event>, sender: &Sender<Event>) -> bool
     let mut input = false;
     while let Ok(event) = events.try_recv() {
         match event {
-            Event::Touch(_) | Event::Key(_) | Event::Gpio(GpioEvent::Button { .. }) => {
+            Event::Touch(..) | Event::Key(_) | Event::Gpio(GpioEvent::Button { .. }) => {
                 input = true;
             }
             Event::Stopping(number) => {
@@ -9679,7 +9683,7 @@ fn called_back(
                 button: gpio::Button::Power,
                 pressed: true,
             }) => why = Some("the power button was pressed again"),
-            Event::Touch(_) | Event::Key(_) | Event::Gpio(GpioEvent::Button { .. }) => {
+            Event::Touch(..) | Event::Key(_) | Event::Gpio(GpioEvent::Button { .. }) => {
                 ignored += 1;
             }
             Event::Stopping(number) => {
@@ -11674,7 +11678,10 @@ const WASH_GRACE: Duration = Duration::from_secs(3);
 
 /// Milliseconds since `start`, on the clock holds are measured by.
 fn since(start: Instant) -> u64 {
-    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    millis_between(start, Instant::now())
+}
+fn millis_between(start: Instant, end: Instant) -> u64 {
+    u64::try_from(end.saturating_duration_since(start).as_millis()).unwrap_or(u64::MAX)
 }
 
 /// The run being drawn out, a rectangle a line, where those lines are on the
@@ -12536,7 +12543,11 @@ fn deliver_swipe(
             i32::try_from(y).ok()?,
         ))
     };
-    let (from, to) = (logical(travel.from)?, logical(travel.to)?);
+    let way = kobod::swipe::Way {
+        from: logical(travel.from)?,
+        to: logical(travel.to)?,
+        millis: travel.millis,
+    };
     let metrics = metrics_for(screen).oriented(app.orientation);
     let layout = screen.layout_shown(&metrics, chrome);
     let read = if travel.flick {
@@ -12544,7 +12555,7 @@ fn deliver_swipe(
     } else {
         kobod::swipe::meaning
     };
-    let meaning = read(screen, &layout, &metrics, chrome, app.top_bar, from, to);
+    let meaning = read(screen, &layout, &metrics, chrome, app.top_bar, way);
     let tap = match meaning {
         Meaning::Touch => return None,
         Meaning::Bar(state) => Tap::TopBar(state),
@@ -12559,8 +12570,15 @@ fn deliver_swipe(
             );
             Tap::Handled
         }
-        Meaning::Turn { forward } => {
-            if let Some(message) = page_key_message(screen, chrome, forward) {
+        Meaning::Turn { .. } | Meaning::Scroll(_) => {
+            // A page under a dialog neither turns nor moves.
+            let forward = matches!(meaning, Meaning::Turn { forward: true });
+            let turn = page_key_message(screen, chrome, forward);
+            let message = match meaning {
+                Meaning::Scroll(action) => turn.map(|_| Message::Action { action }),
+                _ => turn,
+            };
+            if let Some(message) = message {
                 hand_to(
                     &app.outbox,
                     Frame {
@@ -12576,7 +12594,8 @@ fn deliver_swipe(
     };
     // Said for the same reason a tap's landing is: a swipe that turned
     // nothing has to be told from one that never arrived.
-    let note = format!("swipe {from:?} to {to:?} -> {meaning:?}");
+    let kobod::swipe::Way { from, to, millis } = way;
+    let note = format!("swipe {from:?} to {to:?} in {millis} ms -> {meaning:?}");
     trace(&note);
     println!("{note}");
     Some(tap)
@@ -13015,7 +13034,7 @@ impl TouchSink {
             // Between applications there is no destination, and a tap then is
             // deliberately dropped rather than queued: a tap meant for the
             // application that just closed must not act on the next one.
-            let _ignored = sender.send(Event::Touch(event));
+            let _ignored = sender.send(Event::Touch(event, Instant::now()));
         }
     }
 
@@ -13377,7 +13396,10 @@ fn answer_developer(line: &str, root: &Path, panel: (u32, u32), sender: &Sender<
         kobod::developer::Command::Tap { .. } | kobod::developer::Command::Swipe { .. } => {
             for (pause, contact) in command.contacts() {
                 thread::sleep(pause);
-                if sender.send(Event::SimulatedTouch(contact)).is_err() {
+                if sender
+                    .send(Event::SimulatedTouch(contact, Instant::now()))
+                    .is_err()
+                {
                     return answer_error(CLOSING);
                 }
             }

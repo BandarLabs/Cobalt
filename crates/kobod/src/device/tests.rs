@@ -1273,7 +1273,7 @@ fn touches_follow_the_application_that_is_on_the_panel_now() {
     sink.send(TouchEvent::Up { x: 1, y: 1 });
     assert!(matches!(
         launcher.try_recv(),
-        Ok(Event::Touch(TouchEvent::Up { x: 1, y: 1 }))
+        Ok(Event::Touch(TouchEvent::Up { x: 1, y: 1 }, _))
     ));
 
     let (second, application) = mpsc::channel();
@@ -1281,7 +1281,7 @@ fn touches_follow_the_application_that_is_on_the_panel_now() {
     sink.send(TouchEvent::Up { x: 2, y: 2 });
     assert!(matches!(
         application.try_recv(),
-        Ok(Event::Touch(TouchEvent::Up { x: 2, y: 2 }))
+        Ok(Event::Touch(TouchEvent::Up { x: 2, y: 2 }, _))
     ));
     // and not to the application that just closed.
     assert!(launcher.try_recv().is_err());
