@@ -327,6 +327,30 @@ fn a_part_of_a_drawing_that_is_used_again_hears_of_the_mouse_there() {
     assert_eq!(say(&mut p, "said.join()"), "r,g,u,u");
 }
 #[test]
+fn a_click_on_a_use_keeps_the_instance_path_inside_the_drawing_part() {
+    let mut p = page_of(
+        "<style>body{margin:0}</style><svg id=s width=300 height=100 style='display:block'>
+         <defs><g id=g><rect id=r width=50 height=50 /></g></defs>
+         <use id=u href='#g' x=100 /></svg>
+         <script>
+         function hear(e) {
+             const ids = e.composedPath().filter(n => n.id).map(n => n.id).join('');
+             said.push(e.currentTarget.id + ':' + ids);
+         }
+         for (const n of [r, g, u, s]) n.addEventListener('click', hear);
+         s.addEventListener('click', hear, true);
+         </script>",
+    );
+    drag(&mut p, &[(120.0, 20.0)]);
+    assert_eq!(say(&mut p, "said.join()"), "s:us,r:rgus,g:rgus,u:us,s:us");
+    say(
+        &mut p,
+        "said.length = 0; u.dispatchEvent(new MouseEvent('click', {bubbles:true}))",
+    );
+    assert_eq!(say(&mut p, "said.join()"), "s:us,u:us,s:us");
+}
+
+#[test]
 fn what_is_typed_in_a_field_is_marked_by_drawing_over_it() {
     let mut p = page_of("<input id=i value='iiiiiiiiii'>");
     drag(&mut p, &[(3.0, 10.0), (100.0, 10.0), (190.0, 10.0)]);
