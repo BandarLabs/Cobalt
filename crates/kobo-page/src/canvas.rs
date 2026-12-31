@@ -1161,6 +1161,16 @@ mod tests {
         move |code, wanted| assert_eq!(p.eval(code).as_deref(), Ok(wanted), "{code}")
     }
     #[test]
+    fn null_characters_do_not_advance_the_canvas_pen() {
+        let mut is = page();
+        is(r"x.measureText('\u0000').width", "0");
+        is(
+            r"x.measureText('a\u0000b').width === x.measureText('ab').width",
+            "true",
+        );
+    }
+
+    #[test]
     fn a_font_is_told_in_pixels_and_one_that_hangs_on_others_is_none() {
         let mut is = page();
         is(

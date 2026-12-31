@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
-  "version": "0.1.37",
-  "release_notes": "Very long and complex pages use less memory and are drawn faster.",
+  "version": "0.1.38",
+  "release_notes": "Browse opens Kagi by default and keeps your saved start page. Settings lets you turn off ad and tracker blocking or share a location with this page. Text in scaled columns stays in place.",
   "glyph": "reader",
   "capabilities": [
     "network",

@@ -10972,6 +10972,7 @@ fn start_application(
     // The jail has its own copy now. Several megabytes for a large
     // application, and held until it had said hello they were held at the
     // very moment it was reading itself into memory.
+    let signed_app = verified.is_some();
     drop(verified);
     let AppLaunch {
         listener,
@@ -10988,6 +10989,11 @@ fn start_application(
         &child_socket,
         reader_offset_minutes(),
     );
+    if let Some(city) =
+        kobod::desk::browser_city(Path::new(COBALT_ROOT), &expected_name, signed_app)
+    {
+        command.env("KOBO_BROWSER_CITY", city);
+    }
     // Settings shows the reader's Wi-Fi address, which an owner needs for
     // `--device` and for their router's client list. Applications cannot open
     // sockets, so the runtime looks it up for Settings and for nothing else:

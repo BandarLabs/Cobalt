@@ -37,6 +37,8 @@ struct Around {
     last: usize,
     /// It is not in a box, but in the set itself.
     is_set: bool,
+    /// A transformed ancestor needs its origin in each occupied column.
+    transformed: bool,
     /// All that is in it stays where it is.
     is_whole: bool,
 }
@@ -228,6 +230,7 @@ impl Flow {
             page: 0,
             last: COLUMNS - 1,
             is_set: true,
+            transformed: false,
             is_whole: false,
         };
         for y in [run.first, run.last].into_iter().flatten() {
@@ -348,7 +351,8 @@ impl Flow {
             && s.pages.ends_in(from + size).min(around.last) > page;
         // What is out of the flow in it may reach into other columns.
         let holds = goes != Goes::Whole && look.holds_absolute() && self.holds_any(id);
-        let slice = (is_split || holds).then(|| s.slice(from, page, last));
+        let moved = around.transformed && page != 0 && s.pages.ends_in(from + size) <= page;
+        let slice = (is_split || holds || moved).then(|| s.slice(from, page, last));
         let has_slice = slice.is_some();
         let n = self.node_mut(id);
         match slice {
@@ -367,6 +371,7 @@ impl Flow {
                 page,
                 last,
                 is_set: false,
+                transformed: around.transformed || (has_slice && look.holds_fixed),
                 is_whole: is_whole && !is_bare,
             };
             for k in self.held_by(id) {
@@ -516,7 +521,11 @@ impl Flow {
             slice.breaks = (0..count).map(own).collect();
             let mode = slice.mode;
             self.node_mut(id).rare().column_slice = Some(slice);
+            let holder = self.node(id).place.holder;
+            let transformed = self.node(id).look.holds_fixed
+                || (holder != crate::PAGE && self.node(holder).look.holds_fixed);
             let inner = Around {
+                transformed,
                 axes: Axes::in_box(mode, size),
                 from,
                 page,

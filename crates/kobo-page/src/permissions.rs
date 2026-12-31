@@ -70,7 +70,13 @@ fn status(vm: &mut Vm, c: &Call) -> Res<Value> {
     let Some(s) = vm.host_data::<Status>(c.this) else {
         return illegal_this(vm);
     };
-    let t = if c.data == 0 { s.0 } else { s.1 };
+    let t = if c.data == 0 {
+        s.0
+    } else if s.0 == "geolocation" {
+        crate::geolocation::permission(vm)
+    } else {
+        s.1
+    };
     Ok(vm.new_str(t))
 }
 fn query(vm: &mut Vm, c: &Call) -> Res<Value> {
@@ -97,6 +103,9 @@ fn query(vm: &mut Vm, c: &Call) -> Res<Value> {
     };
     let state = if is_kept(p) { "denied" } else { said };
     let s = new_object(vm, &PERMISSION_STATUS, Status(found.0, state));
+    if found.0 == "geolocation" {
+        crate::geolocation::observe(vm, s);
+    }
     Ok(streams::resolved(vm, s.into()).into())
 }
 /// What the program around the page says of the clipboard. A page that has to
@@ -104,6 +113,7 @@ fn query(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// that a person says yes to that.
 fn by_program(vm: &mut Vm, name: &str) -> Option<&'static str> {
     match name {
+        "geolocation" => Some(crate::geolocation::permission(vm)),
         "clipboard-read" => {
             let r = vm.realm();
             if crate::asker::is_stranger(page(vm), r) {
@@ -231,6 +241,7 @@ pub fn install_common(vm: &mut Vm) {
 pub fn install(vm: &mut Vm) {
     install_common(vm);
     if crate::window::is_secure(vm) {
+        crate::geolocation::install(vm);
         // Only a page can be asked about, and not one of its workers.
         let storage = crate::idl::install(vm, &STORAGE_MANAGER);
         members(vm, storage, &[], &[op("persist", 0, not_kept)]);
