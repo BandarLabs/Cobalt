@@ -2094,7 +2094,7 @@ impl Browser {
                     self.home_page = value
                         .as_deref()
                         .and_then(|v| std::str::from_utf8(v).ok())
-                        .and_then(|v| Url::parse(v).ok())
+                        .and_then(|v| Url::parse(start_page::kept_home(v)).ok())
                         .filter(|url| samples_enabled() || !sample_address(url))
                         .or_else(|| Url::parse(start_page::SITES[0].home).ok());
                 }
