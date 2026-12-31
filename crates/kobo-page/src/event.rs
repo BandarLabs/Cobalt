@@ -1125,13 +1125,16 @@ pub fn dispatch_shown(vm: &mut Vm, target: Target, shown: Target, e: Obj) -> Res
     }
     if let Some(n) = shown.node() {
         let all = used_parts(vm, n, e);
+        let count = all.len();
         let related = path.first().and_then(|s| s.related);
         let step = |(i, k): (usize, NodeId)| Step {
             at: Target::Node(k),
             target: (i == 0).then_some(Target::Node(k)),
             shown: None,
             related,
-            closed_root: false,
+            // A use instance has no separate shadow root on this path.
+            // Its outermost part closes the tree for listeners outside.
+            closed_root: i + 1 == count,
             closed_slot: false,
             in_shadow: true,
         };
