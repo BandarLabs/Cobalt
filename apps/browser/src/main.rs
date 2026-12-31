@@ -28,6 +28,7 @@ use kobo_web_layout::{
 use sites::Sites;
 
 mod agent;
+mod ahead;
 mod archive;
 #[cfg(test)]
 mod arrival_observation;
@@ -523,6 +524,10 @@ struct Browser {
     filling: Option<filling::Filling>,
     /// Ends the time that the last letter of a password can be seen.
     peek: Option<TaskId>,
+    /// Calls Browse again once it has done all it was asked for.
+    later: Option<TaskId>,
+    /// The page was turned and has not been shown since.
+    owes_screen: bool,
     /// What a page has put aside to be pasted.
     copied: String,
     editing: Option<(usize, usize)>,
@@ -632,6 +637,8 @@ impl Default for Browser {
             form_entry: InlineField::new(kobo_ui::FieldKind::Text),
             filling: None,
             peek: None,
+            later: None,
+            owes_screen: false,
             copied: String::new(),
             editing: None,
             pending: None,
@@ -1339,6 +1346,7 @@ impl Browser {
             {
                 self.bring_text_up(context);
             }
+            self.look_ahead(context);
             return true;
         }
         false
@@ -1395,7 +1403,7 @@ impl Browser {
             News::Look => {
                 self.paint_page(context);
                 if self.on_glass() {
-                    self.show(context);
+                    self.show_unless_wanted(context);
                 }
                 self.see_to_wishes(context);
             }
@@ -1607,10 +1615,7 @@ impl Browser {
         let Some(glass) = self.glass.as_mut() else {
             return false;
         };
-        let forward = action == action_id("next-page")
-            || action == action_id(kobo_ui::PageTurns::SCROLL_DOWN);
-        let back = action == action_id("previous-page")
-            || kobo_ui::PageTurns::scroll_fraction(action).is_some();
+        let (forward, back) = (turns_on(action), turns_back(action));
         if forward || back {
             if glass.turn(forward) {
                 let top = glass.top();
@@ -4034,6 +4039,7 @@ impl Browser {
     }
 
     fn show(&mut self, context: &mut Context) {
+        self.owes_screen = false;
         let filling = self.filling.as_ref();
         if !self.address.is_open() && filling.is_none_or(|f| f.keyboard().is_none()) {
             if let Some(page) = &mut self.scripted {
@@ -4088,6 +4094,7 @@ impl Browser {
                 .is_some_and(|glass| glass.publish(context, color, keyboard))
             {
                 context.set_screen(self.screen(&context.metrics()).build());
+                self.look_ahead(context);
                 return;
             }
             if let (Some(page), Some(glass)) = (&mut self.scripted, &self.glass) {
@@ -5996,7 +6003,11 @@ impl KoboApp for Browser {
             return;
         }
         if self.glass_action(context, action) {
-            self.show(context);
+            if moves_a_page(action) {
+                self.show_unless_wanted(context);
+            } else {
+                self.show(context);
+            }
             return;
         }
         if let Some(fraction) = action.browser_scroll() {
@@ -6296,6 +6307,9 @@ impl KoboApp for Browser {
                 });
                 self.show(context);
             }
+            return;
+        }
+        if self.has_come_back(context, task) {
             return;
         }
         self.keep_cookies(context);
@@ -6894,6 +6908,22 @@ fn plain_page(body: &[u8]) -> String {
     html
 }
 
+fn turns_on(action: ActionId) -> bool {
+    action == action_id("next-page") || action == action_id(kobo_ui::PageTurns::SCROLL_DOWN)
+}
+fn turns_back(action: ActionId) -> bool {
+    action == action_id("previous-page") || kobo_ui::PageTurns::scroll_fraction(action).is_some()
+}
+/// Whether this goes to another part of a painted page and does nothing else.
+fn moves_a_page(action: ActionId) -> bool {
+    turns_on(action)
+        || turns_back(action)
+        || action.browser_scroll().is_some()
+        || action.browser_drag().is_some()
+}
+
+#[cfg(test)]
+mod ahead_tests;
 #[cfg(test)]
 mod cookie_tests;
 #[cfg(test)]

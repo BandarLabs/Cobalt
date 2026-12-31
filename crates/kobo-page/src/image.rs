@@ -1350,8 +1350,17 @@ pub fn arrived(vm: &mut Vm, id: u64, what: &Arrival) -> bool {
         }
     }
     arrived_at(vm, &url, how, size, wait_for_error);
+    // It may have been far down when it was sent for, and be in front of the
+    // reader by now.
+    let is_seen = is_seen || is_in_sight(vm, &url);
     images(vm).has_filled |= is_seen;
     true
+}
+fn is_in_sight(vm: &mut Vm, url: &str) -> bool {
+    let shows = |i: &(&NodeId, &Image)| i.1.url == url;
+    let all: Vec<NodeId> = images(vm).all.iter().filter(shows).map(|i| *i.0).collect();
+    let p = page(vm);
+    all.into_iter().any(|n| is_near(p, n, 0.0))
 }
 fn arrived_at(vm: &mut Vm, url: &str, how: How, size: Option<Size>, wait_for_error: bool) {
     let s = images(vm);

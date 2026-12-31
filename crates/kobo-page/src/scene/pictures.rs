@@ -842,6 +842,22 @@ impl Pictures {
         self.awaited.push(order.key);
         None
     }
+    /// A picture that is not seen yet, made only if there is room for it beside
+    /// all that is on the screen. `None` within for one that is not here.
+    fn pixels_beside(&mut self, address: &str, need: [u32; 2]) -> Result<Option<Image>, ()> {
+        let order = match self.find(address, need, false) {
+            Ok(image) => return Ok(image),
+            Err(None) => return Ok(None),
+            Err(Some(order)) => order,
+        };
+        let [w, h] = order.key.1.map(|n| n as usize);
+        let rest = self.room_kept.checked_sub(w * h * order.each).ok_or(())?;
+        if self.helpers.is_some() {
+            return Err(());
+        }
+        self.lessen(rest).ok_or(())?;
+        self.make(order).map(Some).ok_or(())
+    }
     /// How many bytes a picture will have, unless a helper has it already.
     fn is_to_begin(&self, order: &Order) -> Option<usize> {
         let is_new = self.under_way.values().all(|w| w.0 != order.key);
@@ -1040,6 +1056,71 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
     }
     let _ = p.lessen(p.room_kept);
     tell_lost(vm);
+}
+/// Decodes the pictures of a screen that nobody looks at yet beside those of
+/// the one in front, which stay. Says what was put into the scene, to be taken
+/// out by [`take_back`].
+///
+/// `None` with nothing put in if whoever may want something else does, or if
+/// there is no room for a picture that would be seen: a screen without it
+/// looks otherwise than it will.
+pub fn develop_beside(
+    vm: &mut Vm,
+    scene: &mut Scene,
+    top: f32,
+    bottom: f32,
+    density: f32,
+) -> Option<Vec<usize>> {
+    let over = page(vm).over.clone();
+    let p = pictures(vm);
+    let Scene {
+        items,
+        pictures: sources,
+        ..
+    } = &mut *scene;
+    let places = heights(items, top, bottom);
+    let is_seen = |s: &&Source| (places.get(&s.item)).is_some_and(|p| p[0] < bottom && p[1] > top);
+    let mut filled = Vec::new();
+    let mut is_done = true;
+    // What stays on the glass is there already.
+    for s in sources.iter().filter(|s| !s.fixed).filter(is_seen) {
+        if over.as_ref().is_some_and(|over| over()) {
+            is_done = false;
+            break;
+        }
+        let Some(Item::Image { image, to, .. }) = items.get_mut(s.item) else {
+            continue;
+        };
+        if !image.rgba.is_empty() {
+            continue;
+        }
+        let need = kobo_paint::raster::pixels(to, density);
+        match p.pixels_beside(&s.address, need) {
+            Ok(Some(i)) => {
+                *image = i;
+                filled.push(s.item);
+            }
+            // It is still to come, and leaves a hole there in any case.
+            Ok(None) => {}
+            Err(()) => {
+                is_done = false;
+                break;
+            }
+        }
+    }
+    if !is_done {
+        take_back(scene, &filled);
+    }
+    tell_lost(vm);
+    is_done.then_some(filled)
+}
+/// Takes out of a scene what [`develop_beside`] has put into it.
+pub fn take_back(scene: &mut Scene, filled: &[usize]) {
+    for n in filled {
+        if let Some(Item::Image { image, .. }) = scene.items.get_mut(*n) {
+            image.rgba = Rc::new([]);
+        }
+    }
 }
 /// The same, but all that is seen is there afterwards, however long it takes.
 pub fn develop_all(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f32) {

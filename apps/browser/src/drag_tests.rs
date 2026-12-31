@@ -13,11 +13,11 @@ const HOME: &str = "https://example.com/";
 /// Dots to a CSS pixel on the reader of these tests.
 const DOTS: f32 = 2.0;
 
-fn act(reader: &mut Reader, action: ActionId) {
+pub(super) fn act(reader: &mut Reader, action: ActionId) {
     let commands = reader.runner.action(action);
     reader.serve(commands);
 }
-fn draw(reader: &mut Reader, dots: i32) {
+pub(super) fn draw(reader: &mut Reader, dots: i32) {
     act(reader, PageTurns::dragged(dots));
 }
 fn slide(reader: &mut Reader, fraction: f32) {
@@ -28,7 +28,7 @@ fn is_at(reader: &Reader, dots: f32) -> bool {
     (glass(reader).top() * DOTS - dots).abs() < 0.6
 }
 /// The dots of the page that these commands send.
-fn picture(commands: &[Command]) -> Option<Vec<u8>> {
+pub(super) fn picture(commands: &[Command]) -> Option<Vec<u8>> {
     commands.iter().rev().find_map(|command| match command {
         Command::PutPicture { handle, pixels, .. } if *handle == page_mode::HANDLE => {
             Some(pixels.clone())
@@ -36,7 +36,7 @@ fn picture(commands: &[Command]) -> Option<Vec<u8>> {
         _ => None,
     })
 }
-fn words() -> String {
+pub(super) fn words() -> String {
     (0..200)
         .map(|n| format!("<p>Paragraph {n} has some words to read</p>"))
         .collect()
