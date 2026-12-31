@@ -183,8 +183,8 @@ pub(super) fn pair(
                     return true;
                 };
                 match event {
-                    Event::Touch(TouchEvent::Down { x, y }) => down = hit(x, y),
-                    Event::Touch(TouchEvent::Up { x, y }) => {
+                    Event::Touch(TouchEvent::Down { x, y }, _) => down = hit(x, y),
+                    Event::Touch(TouchEvent::Up { x, y }, _) => {
                         let action = down.take().filter(|a| Some(*a) == hit(x, y));
                         if action == Some(CANCEL) {
                             return false;
@@ -197,8 +197,8 @@ pub(super) fn pair(
                             return true;
                         }
                     }
-                    Event::Touch(TouchEvent::Move { .. }) => {}
-                    Event::Touch(_) => down = None,
+                    Event::Touch(TouchEvent::Move { .. }, _) => {}
+                    Event::Touch(..) => down = None,
                     other if interrupts(&other, app.id) => {
                         held.push(other);
                         return false;

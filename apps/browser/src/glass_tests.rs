@@ -6,14 +6,14 @@ use kobo_paint::scene::{Target, TargetKind};
 
 const HOME: &str = "https://example.com/";
 
-fn painted(files: &[(&'static str, &str)]) -> Reader {
+pub(super) fn painted(files: &[(&'static str, &str)]) -> Reader {
     let mut reader = Reader::new(files);
     reader.runner.app_mut().plain = false;
     reader.open(HOME);
     reader
 }
 
-fn glass(reader: &Reader) -> &glass::Glass {
+pub(super) fn glass(reader: &Reader) -> &glass::Glass {
     let app = reader.runner.app();
     assert!(
         app.on_glass(),
@@ -25,13 +25,13 @@ fn glass(reader: &Reader) -> &glass::Glass {
     app.glass.as_ref().unwrap()
 }
 
-fn target(reader: &Reader, kind: TargetKind) -> Target {
+pub(super) fn target(reader: &Reader, kind: TargetKind) -> Target {
     let scene = glass(reader).scene();
     let found = scene.targets.iter().find(|target| target.kind == kind);
     found.cloned().expect("something of that kind to tap")
 }
 
-fn tap(reader: &mut Reader, kind: TargetKind) {
+pub(super) fn tap(reader: &mut Reader, kind: TargetKind) {
     let node = target(reader, kind).node;
     reader.act(&format!("glass-{node}"));
 }
@@ -202,7 +202,7 @@ fn a_field_on_a_painted_page_opens_the_keyboard_with_what_it_says() {
 
 // Exercise the published tap rectangles and the same letter keys as the
 // reader. Assigning the parsed form value would bypass the painted page.
-fn finger(reader: &mut Reader, name: &str) {
+pub(super) fn finger(reader: &mut Reader, name: &str) {
     let screen = reader.screen.as_ref().expect("a displayed page");
     let metrics = reader.runner.context().metrics();
     let layout = screen.layout_with(&metrics, &page_mode::drawn_around(screen));

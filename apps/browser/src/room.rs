@@ -68,6 +68,11 @@ impl Watch {
     }
 }
 
+/// Whether there is enough for something that is only nice to have.
+pub(crate) fn is_ample() -> bool {
+    is_held() && is_there(2 * LITTLE)
+}
+
 /// Whether a script had better stop where it is, as there is hardly any memory
 /// for it. Asked while it runs.
 pub(crate) fn is_tight() -> bool {

@@ -192,6 +192,12 @@ pub fn parts_that_differ(
     (count * 4 < i64::from(window.width) * i64::from(window.height) * 3).then_some(parts)
 }
 impl Last {
+    /// Takes its scene out and puts another in. Whoever changes a scene would
+    /// have all of it copied as long as this has it too. Before anything is
+    /// painted again the one that it was made from has to be back.
+    pub fn swap_scene(&mut self, scene: Rc<Scene>) -> Rc<Scene> {
+        std::mem::replace(&mut self.scene, scene)
+    }
     /// Whether it is the same part of the page on the same ground.
     fn is_like(&self, scene: &Scene, window: &Window) -> bool {
         self.window == *window && self.scene.ground == scene.ground

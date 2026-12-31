@@ -57,6 +57,7 @@ impl Browser {
         if !page.stand_still(context) {
             return;
         }
+        glass.drop_ahead();
         let left = Left {
             position: stepped_from.unwrap_or(now),
             url,

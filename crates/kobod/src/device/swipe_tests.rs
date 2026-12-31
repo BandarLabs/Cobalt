@@ -7,7 +7,7 @@ use kobo_hal::touch::TouchEvent;
 use kobo_protocol::{channel::Stream, Message};
 use kobo_ui::{
     ActionId, Chrome, ControlState, Emphasis, LandscapeTurn, Node, NodeId, Orientation, Overlay,
-    Screen, TopBarState,
+    PageTurns, Screen, TopBarState,
 };
 use kobod::swipe::{Swiper, Travel};
 use std::path::PathBuf;
@@ -41,10 +41,20 @@ impl Reader {
         from: (u32, u32),
         to: (u32, u32),
     ) -> (Option<Tap>, Option<Message>) {
+        self.draw_for(screen, from, to, 300)
+    }
+    fn draw_for(
+        &mut self,
+        screen: &Screen,
+        from: (u32, u32),
+        to: (u32, u32),
+        millis: u64,
+    ) -> (Option<Tap>, Option<Message>) {
         let travel = Travel {
             owner: self.app.id,
             from,
             to,
+            millis,
             flick: false,
         };
         let turn = self.app.landscape_turn;
@@ -126,6 +136,57 @@ fn a_screen_that_declares_no_page_turns_hears_what_a_page_key_would_send() {
     let right = reader.draw(&buttons(), (200, 700), (900, 700));
     let back = Message::PageTurn { forward: false };
     assert_eq!(right, (Some(Tap::Handled), Some(back)));
+}
+
+/// The same as a compact browser asks for it, whose page follows a finger.
+fn web_page(zoom_in: &str) -> Screen {
+    buttons()
+        .with_page_turns(
+            PageTurns::scroll_up(0),
+            ActionId::from_name(PageTurns::SCROLL_DOWN),
+        )
+        .with_pinch_zoom(ActionId::from_name(zoom_in), ActionId(41))
+}
+
+#[test]
+fn a_web_page_is_told_how_far_it_was_drawn_and_turned_when_it_was_thrown() {
+    let mut reader = Reader::new();
+    let page = web_page(PageTurns::ZOOM_IN_AND_DRAG);
+    let next = ActionId::from_name(PageTurns::SCROLL_DOWN);
+    let (from, to) = ((500, 900), (500, 683));
+    assert_eq!(
+        reader.draw_for(&page, from, to, 300),
+        told_to(PageTurns::dragged(217))
+    );
+    assert_eq!(
+        reader.draw_for(&page, to, from, 900),
+        told_to(PageTurns::dragged(-217))
+    );
+    assert_eq!(reader.draw_for(&page, from, (500, 300), 200), told_to(next));
+    // One that does not know of this goes on as it did.
+    let older = web_page("zoom-more");
+    assert_eq!(reader.draw_for(&older, from, to, 300), told_to(next));
+    assert_eq!(reader.draw_for(&older, from, to, 3_000), told_to(next));
+}
+
+#[test]
+fn a_web_page_under_a_dialog_does_not_follow_a_finger() {
+    let mut reader = Reader::new();
+    let page = web_page(PageTurns::ZOOM_IN_AND_DRAG).with_overlay(Overlay::modal(
+        NodeId(40),
+        "Leave?",
+        vec![Node::Button {
+            id: NodeId(41),
+            action: ActionId(6),
+            label: "Leave".to_owned(),
+            state: ControlState::Enabled,
+            emphasis: Emphasis::Primary,
+        }],
+    ));
+    assert_eq!(
+        reader.draw_for(&page, (500, 900), (500, 683), 900),
+        (Some(Tap::Handled), None)
+    );
 }
 
 #[test]
@@ -226,6 +287,7 @@ fn a_finger_that_landed_on_an_application_no_longer_in_front_does_nothing_to_the
         owner: reader.app.id + 1,
         from: (900, 700),
         to: (200, 700),
+        millis: 300,
         flick: false,
     };
     let turn = reader.app.landscape_turn;
@@ -272,6 +334,7 @@ fn the_swipe_a_developer_command_draws_is_one() {
             owner: 1,
             from,
             to,
+            millis: 0,
             flick: false
         })
     );

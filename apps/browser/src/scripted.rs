@@ -386,6 +386,8 @@ pub(crate) struct Scripted {
     pub(crate) url: Url,
     live: LivePage,
     room: Watch,
+    /// There was little of it since anybody asked.
+    was_short: bool,
     /// The document as it came, until there is time to read it.
     unread: Option<Vec<u8>>,
     desk: Rc<RefCell<Desk>>,
@@ -466,7 +468,12 @@ pub(crate) struct Scripted {
 }
 
 /// Whether the owner has done something that Browse has yet to hear of.
-fn owner_is_waiting() -> bool {
+pub(crate) fn owner_is_waiting() -> bool {
+    #[cfg(test)]
+    if let Some(left) = tests::WAITS.get().checked_sub(1) {
+        tests::WAITS.set(left);
+        return true;
+    }
     kobo_sdk::owner_is_waiting()
 }
 
@@ -568,6 +575,7 @@ impl Scripted {
             url: url.clone(),
             live,
             room: Watch::default(),
+            was_short: false,
             unread: Some(bytes.to_vec()),
             desk,
             asked: BTreeMap::new(),
@@ -667,6 +675,7 @@ impl Scripted {
         let mut room = self.room.look();
         if room == Room::Little {
             // In the order of what is missed least.
+            self.was_short = true;
             drop(self.kept.left().take());
             self.kept.fresh().give_back();
             self.live.give_back();
@@ -1077,6 +1086,14 @@ impl Scripted {
     /// Does something that may take the page long, but gives it up when its
     /// owner wants something meanwhile. `None` if so.
     fn unless_wanted<R>(&mut self, what: impl FnOnce(&mut LivePage) -> R) -> Option<R> {
+        // After each turn the pictures of the next screens come, and to put a
+        // long page together with them takes a reader most of a second. Nobody
+        // sees what comes of it yet, so it does not hold anybody up at all.
+        let holds_on = if self.has_only_more_below() {
+            Duration::ZERO
+        } else {
+            LAYS_ASIDE
+        };
         let since = Instant::now();
         let over = move || {
             #[cfg(test)]
@@ -1084,9 +1101,18 @@ impl Scripted {
                 tests::BREAKS_OFF.set(left);
                 return true;
             }
-            since.elapsed() > LAYS_ASIDE && owner_is_waiting()
+            since.elapsed() >= holds_on && owner_is_waiting()
         };
         self.live.unless(Rc::new(over), what)
+    }
+
+    /// Whether nothing is new but pictures that are on none of what is seen.
+    fn has_only_more_below(&mut self) -> bool {
+        self.shown != 0
+            && self.live.page().dom.version == self.shown
+            && self.goes_to.is_none()
+            && self.live.pictures().0
+            && !self.live.can_fill_the_screen(false)
     }
 
     /// Whether the page is no longer as it was last shown.
@@ -1167,9 +1193,14 @@ impl Scripted {
             return true;
         }
         let start = Instant::now();
+        let has_pictures = self.live.pictures().0;
         let scene = self.unless_wanted(LivePage::scene);
         self.laid_out_in = start.elapsed();
         let done = scene.is_some();
+        if !done && has_pictures {
+            // They are in no scene yet, and would never be asked about again.
+            kobo_page::scene::pictures::renewed(&mut self.live.vm);
+        }
         self.ready = scene.flatten();
         done
     }
@@ -1709,6 +1740,47 @@ impl Scripted {
         self.live.develop(glass.scene_mut(), top, bottom);
     }
 
+    /// Paints the screen that is likely to be next, with its pictures, as long
+    /// as nobody wants anything. Whoever turns to it does not wait for it then.
+    pub(crate) fn paint_ahead(&mut self, glass: &mut Glass, color: bool) {
+        let Some([top, bottom]) = glass.wants_ahead(color) else {
+            return;
+        };
+        if !room::is_ample() {
+            glass.refuse_ahead();
+            return;
+        }
+        glass.takes_scene();
+        let filled = self.live.unless(Rc::new(owner_is_waiting), |live| {
+            live.develop_beside(glass.own_scene(), top, bottom)
+        });
+        match filled {
+            Some(Some(filled)) => {
+                glass.paint_ahead(color, &owner_is_waiting);
+                let scene = Rc::make_mut(glass.own_scene());
+                kobo_page::scene::pictures::take_back(scene, &filled);
+            }
+            // There is no room for its pictures beside those in front.
+            Some(None) => glass.refuse_ahead(),
+            None => {}
+        }
+        glass.shares_scene();
+    }
+    /// Whether nothing is about to change what is painted of the page. An
+    /// answer that is on its way may, but nobody knows when it comes.
+    pub(crate) fn rests(&mut self) -> bool {
+        !self.settling
+            && !self.held
+            && self.typed.is_none()
+            && !self.live.is_aside()
+            && !self.has_changed()
+            && (self.desk.borrow().waits() == 0 || self.touched.elapsed() > UNASKED)
+    }
+    /// Whether memory was short since this was last asked.
+    pub(crate) fn was_short(&mut self) -> bool {
+        std::mem::take(&mut self.was_short)
+    }
+
     /// Where its scripts have scrolled the page to since this was last asked.
     #[expect(clippy::cast_precision_loss, reason = "no page is that long")]
     pub(crate) fn goes_to(&mut self) -> Option<f32> {
@@ -2036,6 +2108,8 @@ pub(crate) mod tests {
     thread_local! {
         /// So many times more is a page that is being laid out told to stop.
         pub(crate) static BREAKS_OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// So many times more is somebody said to wait.
+        pub(crate) static WAITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// The work after which a page may rest, if a test cannot wait for it.
         pub(crate) static CALM_AFTER: std::cell::Cell<Option<std::time::Duration>> =
             const { std::cell::Cell::new(None) };

@@ -1801,8 +1801,11 @@ impl AppState {
             &metrics,
             &self.chrome,
             self.top_bar,
-            from,
-            to,
+            kobod::swipe::Way {
+                from,
+                to,
+                millis: travel.millis,
+            },
         );
         self.record(format!("swipe: {meaning:?}"));
         match meaning {
@@ -1815,6 +1818,10 @@ impl AppState {
             }
             kobod::swipe::Meaning::Pan(action) => Swept::Taken(Some(Message::Action { action })),
             kobod::swipe::Meaning::Turn { forward } => Swept::Taken(self.page_message(forward)),
+            // A page under a dialog neither turns nor moves.
+            kobod::swipe::Meaning::Scroll(action) => {
+                Swept::Taken(self.page_message(false).map(|_| Message::Action { action }))
+            }
             kobod::swipe::Meaning::Nothing => Swept::Taken(None),
         }
     }

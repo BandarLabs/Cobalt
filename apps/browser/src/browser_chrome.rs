@@ -12,6 +12,14 @@ pub(crate) fn toolbar(builder: ScreenBuilder, _zoom: u16, typing: bool) -> Scree
     }
 }
 
+/// The same for a page that lies wherever a finger has drawn it.
+pub(crate) fn toolbar_and_drag(builder: ScreenBuilder) -> ScreenBuilder {
+    let zoom_in = kobo_ui::PageTurns::ZOOM_IN_AND_DRAG;
+    builder
+        .compact_browser_bar()
+        .pinch_zoom(zoom_in, "zoom-less")
+}
+
 pub(crate) fn address_keys(builder: ScreenBuilder, selected: bool) -> ScreenBuilder {
     builder
         .top_bar_action("url-clear", "Clear")

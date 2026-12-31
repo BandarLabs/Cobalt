@@ -1446,6 +1446,11 @@ impl ScreenBuilder {
     /// scrollbar. The thumb follows the given fraction of the document.
     /// Handle the release via `ActionId::browser_scroll`, and keep accepting
     /// the turn actions for hardware keys and older hosts.
+    ///
+    /// A page that can begin anywhere may name
+    /// [`kobo_ui::PageTurns::ZOOM_IN_AND_DRAG`] as the first action of
+    /// [`Self::pinch_zoom`]. It is told how far a finger drew it then, see
+    /// `ActionId::browser_drag`, where it would be turned by a whole screen.
     #[must_use]
     pub fn browser_scrollbar(mut self, fraction: u16) -> Self {
         if let Some(turns) = &mut self.page_turns {

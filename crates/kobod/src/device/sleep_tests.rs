@@ -24,7 +24,7 @@ fn looking_for_input_spends_touches_and_keeps_everything_else_for_the_loop() {
         "a finished update is not the owner"
     );
     sender
-        .send(Event::Touch(TouchEvent::Cancel))
+        .send(Event::Touch(TouchEvent::Cancel, Instant::now()))
         .expect("an open queue");
     assert!(input_waiting(&events, &sender));
     // The touch is gone and the update is still there for the loop.
@@ -50,8 +50,8 @@ fn only_the_button_the_cover_or_a_stop_calls_off_a_sleep_that_has_begun() {
     // A thumb on the glass, the touch controller letting go of it as it is
     // told to sleep, a page button, and the release of the press that asked.
     for ignored in [
-        Event::Touch(TouchEvent::Down { x: 40, y: 900 }),
-        Event::Touch(TouchEvent::Cancel),
+        Event::Touch(TouchEvent::Down { x: 40, y: 900 }, Instant::now()),
+        Event::Touch(TouchEvent::Cancel, Instant::now()),
         press(Button::Page193, true),
         press(Button::Power, false),
     ] {

@@ -28,6 +28,7 @@ use kobo_web_layout::{
 use sites::Sites;
 
 mod agent;
+mod ahead;
 mod archive;
 #[cfg(test)]
 mod arrival_observation;
@@ -523,6 +524,10 @@ struct Browser {
     filling: Option<filling::Filling>,
     /// Ends the time that the last letter of a password can be seen.
     peek: Option<TaskId>,
+    /// Calls Browse again once it has done all it was asked for.
+    later: Option<TaskId>,
+    /// The page was turned and has not been shown since.
+    owes_screen: bool,
     /// What a page has put aside to be pasted.
     copied: String,
     editing: Option<(usize, usize)>,
@@ -632,6 +637,8 @@ impl Default for Browser {
             form_entry: InlineField::new(kobo_ui::FieldKind::Text),
             filling: None,
             peek: None,
+            later: None,
+            owes_screen: false,
             copied: String::new(),
             editing: None,
             pending: None,
@@ -1339,6 +1346,7 @@ impl Browser {
             {
                 self.bring_text_up(context);
             }
+            self.look_ahead(context);
             return true;
         }
         false
@@ -1395,7 +1403,7 @@ impl Browser {
             News::Look => {
                 self.paint_page(context);
                 if self.on_glass() {
-                    self.show(context);
+                    self.show_unless_wanted(context);
                 }
                 self.see_to_wishes(context);
             }
@@ -1562,7 +1570,7 @@ impl Browser {
                     self.under_window = glass.top();
                     glass.go_to(0.0);
                 }
-                (Some(_), None) => glass.go_to(self.under_window),
+                (Some(_), None) => glass.put_back(self.under_window),
                 _ => {}
             }
         }
@@ -1607,10 +1615,7 @@ impl Browser {
         let Some(glass) = self.glass.as_mut() else {
             return false;
         };
-        let forward = action == action_id("next-page")
-            || action == action_id(kobo_ui::PageTurns::SCROLL_DOWN);
-        let back = action == action_id("previous-page")
-            || kobo_ui::PageTurns::scroll_fraction(action).is_some();
+        let (forward, back) = (turns_on(action), turns_back(action));
         if forward || back {
             if glass.turn(forward) {
                 let top = glass.top();
@@ -1623,10 +1628,21 @@ impl Browser {
             return true;
         }
         if let Some(fraction) = action.browser_scroll() {
-            glass.go_to_part(f32::from(fraction) / f32::from(u16::MAX));
+            glass.slide_to(f32::from(fraction) / f32::from(u16::MAX));
             let top = glass.top();
             if let Some(page) = &mut self.scripted {
                 page.scrolled(context, top);
+            }
+            return true;
+        }
+        if let Some(dots) = action.browser_drag() {
+            // The page is shown dot for dot, so it moves by what the finger
+            // went. A page that did not move has nothing to be told.
+            if glass.draw_along(dots) {
+                let top = glass.top();
+                if let Some(page) = &mut self.scripted {
+                    page.scrolled(context, top);
+                }
             }
             return true;
         }
@@ -4023,6 +4039,7 @@ impl Browser {
     }
 
     fn show(&mut self, context: &mut Context) {
+        self.owes_screen = false;
         let filling = self.filling.as_ref();
         if !self.address.is_open() && filling.is_none_or(|f| f.keyboard().is_none()) {
             if let Some(page) = &mut self.scripted {
@@ -4077,6 +4094,7 @@ impl Browser {
                 .is_some_and(|glass| glass.publish(context, color, keyboard))
             {
                 context.set_screen(self.screen(&context.metrics()).build());
+                self.look_ahead(context);
                 return;
             }
             if let (Some(page), Some(glass)) = (&mut self.scripted, &self.glass) {
@@ -5139,13 +5157,18 @@ impl Browser {
         let Some(loaded) = &self.loaded else {
             return builder;
         };
-        let glass = self.glass.as_ref().filter(|_| self.on_glass());
-        let (position, last) = if let Some(glass) = glass {
-            // The text underneath has pages of its own, which say nothing
-            // about how far down the painted page is.
-            let last = glass.screens().saturating_sub(1);
-            (glass.at() as u64, last as u64)
-        } else if let Some(painted) = &loaded.painted {
+        // The text underneath has pages of its own, which say nothing about
+        // how far down the painted page is.
+        if let Some(glass) = self.glass.as_ref().filter(|_| self.on_glass()) {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a part of the most there can be"
+            )]
+            let fraction = (glass.fraction() * f32::from(u16::MAX)) as u16;
+            return builder.browser_scrollbar(fraction);
+        }
+        let (position, last) = if let Some(painted) = &loaded.painted {
             let max = painted.view.max_scroll();
             (
                 u64::from(painted.scroll_position().min(max)),
@@ -5327,6 +5350,8 @@ impl Browser {
                 builder.loading_browser_bar()
             } else if matches!(self.view, View::Failed(..) | View::Unsupported(..)) {
                 builder.recovery_browser_bar()
+            } else if self.on_glass() {
+                browser_chrome::toolbar_and_drag(self.scroll_bar(builder))
             } else {
                 browser_chrome::toolbar(self.scroll_bar(builder), self.zoom, false)
             };
@@ -5776,6 +5801,12 @@ impl KoboApp for Browser {
         reason = "keep related view transitions together"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        // Two fingers drawn apart, by the name that lets one draw the page.
+        let action = if action == action_id(kobo_ui::PageTurns::ZOOM_IN_AND_DRAG) {
+            action_id("zoom-more")
+        } else {
+            action
+        };
         self.keep_cookies(context);
         if self.listening_action(context, action) {
             return;
@@ -5972,7 +6003,11 @@ impl KoboApp for Browser {
             return;
         }
         if self.glass_action(context, action) {
-            self.show(context);
+            if moves_a_page(action) {
+                self.show_unless_wanted(context);
+            } else {
+                self.show(context);
+            }
             return;
         }
         if let Some(fraction) = action.browser_scroll() {
@@ -6272,6 +6307,9 @@ impl KoboApp for Browser {
                 });
                 self.show(context);
             }
+            return;
+        }
+        if self.has_come_back(context, task) {
             return;
         }
         self.keep_cookies(context);
@@ -6870,12 +6908,30 @@ fn plain_page(body: &[u8]) -> String {
     html
 }
 
+fn turns_on(action: ActionId) -> bool {
+    action == action_id("next-page") || action == action_id(kobo_ui::PageTurns::SCROLL_DOWN)
+}
+fn turns_back(action: ActionId) -> bool {
+    action == action_id("previous-page") || kobo_ui::PageTurns::scroll_fraction(action).is_some()
+}
+/// Whether this goes to another part of a painted page and does nothing else.
+fn moves_a_page(action: ActionId) -> bool {
+    turns_on(action)
+        || turns_back(action)
+        || action.browser_scroll().is_some()
+        || action.browser_drag().is_some()
+}
+
+#[cfg(test)]
+mod ahead_tests;
 #[cfg(test)]
 mod cookie_tests;
 #[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]
 mod css_stage_tests;
+#[cfg(test)]
+mod drag_tests;
 #[cfg(all(test, debug_assertions))]
 mod fixture_tests;
 #[cfg(test)]
