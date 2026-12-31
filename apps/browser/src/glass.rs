@@ -60,6 +60,10 @@ pub(crate) struct Glass {
     /// Where each screen begins, in CSS pixels.
     tops: Vec<f32>,
     screen: usize,
+    /// Where the glass begins instead since a finger has drawn the page along
+    /// or let go of the scroll bar: anywhere, so a line may be cut in two at
+    /// either edge. `None` at the very top and wherever a screen begins.
+    loose: Option<f32>,
     /// Where the glass begins instead while a field further down is typed in.
     lifted: Option<f32>,
     /// What is on the glass: where it begins and how high it is.
@@ -149,6 +153,7 @@ impl Glass {
             scale,
             tops,
             screen: 0,
+            loose: None,
             lifted: None,
             sent: Cell::new(None),
             is_old: Cell::new(false),
@@ -163,14 +168,21 @@ impl Glass {
         self.scene = scene;
         self.bands = Bands::of(&self.scene);
         self.is_old.set(true);
-        let top = self.tops[self.screen];
-        self.begin_at(to.unwrap_or(top));
+        let top = self.rest();
+        if self.loose.is_some() {
+            // Whoever put the page there to the dot is not to see it jump to
+            // the next whole line because a picture has come.
+            self.tops = cuts(&self.scene, self.height(), 0.0);
+            self.put_back(to.unwrap_or(top));
+        } else {
+            self.begin_at(to.unwrap_or(top));
+        }
     }
     /// Has a screen begin at this height of the page, and turns to it. A
     /// heading that a link leads to is at the top then, and not wherever the
     /// screen that it falls on happens to have it.
     pub(crate) fn begin_at(&mut self, y: f32) {
-        self.tops = cuts(&self.scene, self.room.1 as f32 / self.scale, y);
+        self.tops = cuts(&self.scene, self.height(), y);
         // It may begin a little above that.
         self.go_to(y);
     }
@@ -188,13 +200,36 @@ impl Glass {
     pub(crate) fn screens(&self) -> usize {
         self.tops.len()
     }
-    /// Which of its screens is on the glass, from 0.
-    pub(crate) fn at(&self) -> usize {
-        self.screen
-    }
     /// The upper edge of what is on the glass, in CSS pixels.
     pub(crate) fn top(&self) -> f32 {
-        self.lifted.unwrap_or(self.tops[self.screen])
+        self.lifted.unwrap_or_else(|| self.rest())
+    }
+    /// The same when no field is typed in.
+    fn rest(&self) -> f32 {
+        self.loose.unwrap_or(self.tops[self.screen])
+    }
+    /// Whether that is the very top of the page, which is the one place where
+    /// what stays on the glass as a page scrolls is seen.
+    fn is_at_start(&self) -> bool {
+        self.loose.is_none() && self.screen == 0
+    }
+    /// How much of the page a screen shows.
+    fn height(&self) -> f32 {
+        self.room.1 as f32 / self.scale
+    }
+    /// The lowest place a page is drawn to. Its end is at the lower edge then.
+    fn lowest(&self) -> f32 {
+        (self.scene.size[1] - self.height()).max(0.0)
+    }
+    /// How far down the glass is of how far it goes, for the scroll bar.
+    pub(crate) fn fraction(&self) -> f32 {
+        if self.is_at_start() {
+            return 0.0;
+        }
+        if self.shows_end(self.rest()) {
+            return 1.0;
+        }
+        self.rest() / self.lowest()
     }
     #[cfg(test)]
     pub(crate) fn scene(&self) -> &Scene {
@@ -213,7 +248,7 @@ impl Glass {
     /// screen is seen as far as it goes, as in any window, and the next screen
     /// begins with all of it.
     pub(crate) fn bottom(&self) -> f32 {
-        let full = self.top() + self.room.1 as f32 / self.scale;
+        let full = self.top() + self.height();
         if self.lifted.is_some() {
             return full.min(self.scene.size[1]);
         }
@@ -222,13 +257,71 @@ impl Glass {
 
     /// Turns to the screen that shows this height of the page.
     pub(crate) fn go_to(&mut self, y: f32) {
+        self.loose = None;
         self.screen = self
             .tops
             .partition_point(|top| *top <= y + 0.5)
             .saturating_sub(1);
     }
+    /// Has the glass begin at this height to the dot, wherever that is in a
+    /// line, but no lower than this.
+    fn put(&mut self, y: f32, lowest: f32) {
+        // Whole dots, so that letters look as they do where a screen begins.
+        let y = (y.clamp(0.0, lowest) * self.scale).round() / self.scale;
+        self.go_to(y);
+        if self.shows_end(y) {
+            self.screen = self.tops.len() - 1;
+        }
+        let is_there = (self.tops[self.screen] - y).abs() * self.scale < 0.5;
+        self.loose = (!is_there).then_some(y);
+    }
+    /// Goes back to where the glass was before something else was shown.
+    pub(crate) fn put_back(&mut self, y: f32) {
+        let last = self.tops.last().copied().unwrap_or(0.0);
+        self.put(y, self.lowest().max(last));
+    }
+    /// Draws the page up by so many dots, or down. False when it did not move,
+    /// as at either end.
+    pub(crate) fn draw_along(&mut self, dots: i32) -> bool {
+        let from = self.rest();
+        // The last screen begins on a whole line, which may be lower than a
+        // page can be drawn. It does not jump back as somebody pulls at it.
+        let lowest = self.lowest().max(from);
+        self.put(from + dots as f32 / self.scale, lowest);
+        (self.rest() - from).abs() * self.scale >= 0.5
+    }
+    /// Goes this far of the way down, as the scroll bar says.
+    pub(crate) fn slide_to(&mut self, fraction: f32) {
+        self.put(fraction * self.lowest(), self.lowest());
+    }
+
+    /// Turns a page that lies anywhere by one screen, to the beginning of a
+    /// line. What was cut at the edge it goes over is whole after that.
+    fn turn_loose(&mut self, from: f32, forward: bool) -> bool {
+        let breaks = Breaks::of(&self.scene, self.height());
+        let to = if !forward {
+            breaks.back_from(from)
+        } else if self.shows_end(from) {
+            return false;
+        } else {
+            // The end of the page fills its screen, and a line or two of it
+            // are not left on a screen by themselves.
+            let last = breaks.first_from(self.lowest());
+            breaks.on_from(from + self.height()).min(last)
+        };
+        self.put_back(to);
+        true
+    }
+    /// Whether a screen that begins here has the end of the page on it.
+    fn shows_end(&self, y: f32) -> bool {
+        y + self.height() >= self.scene.size[1] - 0.5
+    }
+
     /// False at either end.
     pub(crate) fn turn(&mut self, forward: bool) -> bool {
+        if let Some(from) = self.loose {
+            return self.turn_loose(from, forward);
+        }
         let to = if forward {
             self.screen + 1
         } else {
@@ -251,7 +344,12 @@ impl Glass {
         }
         self.lifted = None;
         let found = self.scene.targets.iter().find(|t| t.node == node);
-        if let Some(y) = found.filter(|t| !t.fixed).map(|t| t.rect.at[1]) {
+        let Some(rect) = found.filter(|t| !t.fixed).map(|t| &t.rect) else {
+            return;
+        };
+        // One that is whole where the page was drawn to stays there.
+        let (y, end) = (rect.at[1], rect.at[1] + rect.size[1]);
+        if self.loose.is_none() || y < self.top() || end > self.bottom() {
             self.go_to(y);
         }
     }
@@ -263,7 +361,7 @@ impl Glass {
             self.lifted = None;
             return;
         };
-        let from = self.tops[self.screen];
+        let from = self.rest();
         let (y, tall) = (target.rect.at[1], target.rect.size[1]);
         let seen = height as f32 / self.scale;
         // Its name mostly stands above it.
@@ -289,11 +387,11 @@ impl Glass {
                 let [x, mut y] = target.rect.at;
                 let [w, h] = target.rect.size;
                 if target.fixed {
-                    if self.screen > 0 {
+                    if !self.is_at_start() {
                         return None;
                     }
                     y += top;
-                } else if let Some(stick) = target.stick.filter(|_| self.screen == 0) {
+                } else if let Some(stick) = target.stick.filter(|_| self.is_at_start()) {
                     y += stick.moved(top, bottom);
                 }
                 let (from, to) = (y.max(top), (y + h).min(bottom));
@@ -319,7 +417,7 @@ impl Glass {
                 y += self.top();
             }
             nth < cover.over as usize
-                && !(cover.fixed && self.screen > 0)
+                && !(cover.fixed && !self.is_at_start())
                 && x <= left + 0.5
                 && y <= from + 0.5
                 && x + w >= right - 0.5
@@ -584,9 +682,9 @@ impl Glass {
                 width: self.room.0,
                 height: used,
                 scale: self.scale,
-                fixed: self.screen == 0 && self.lifted.is_none(),
+                fixed: self.is_at_start() && self.lifted.is_none(),
                 // Bars that stick cost a part of every screen too.
-                stuck: self.screen == 0,
+                stuck: self.is_at_start(),
                 color,
             },
             &|| start.elapsed() >= self.patience,
@@ -682,17 +780,65 @@ impl EntryRect {
     }
 }
 
+/// The lines and pictures of a page that a screen must not cut in two.
+struct Breaks {
+    height: f32,
+    whole: Vec<[f32; 2]>,
+    /// Those of them that are kept whole at any cost.
+    lines: Vec<[f32; 2]>,
+}
+impl Breaks {
+    fn of(scene: &Scene, height: f32) -> Self {
+        let mut whole = scene.whole.clone();
+        whole.retain(|[from, to]| to - from < height * EMPTY);
+        whole.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut lines = whole.clone();
+        lines.retain(|[from, to]| to - from < height * LINE);
+        Self {
+            height,
+            whole,
+            lines,
+        }
+    }
+    /// The beginning of the line that this height goes through.
+    fn line_at(&self, y: f32) -> f32 {
+        cut(&self.lines, self.height * LINE, y, 0.0).unwrap_or(y)
+    }
+    /// Where a screen begins after one that ends here.
+    fn on_from(&self, end: f32) -> f32 {
+        let least = end - self.height * EMPTY;
+        cut(&self.whole, self.height * EMPTY, end, least)
+            .or_else(|| cut(&self.lines, self.height * LINE, end, least))
+            .unwrap_or(end)
+    }
+    /// Where the screen begins that comes before one that begins here, which
+    /// may be in the middle of something. All of that is on it.
+    fn back_from(&self, top: f32) -> f32 {
+        let is_cut = |[from, to]: &&[f32; 2]| *from < top && *to > top + 0.5;
+        let cut = self.whole.iter().filter(is_cut);
+        let end = cut.fold(top, |end, [_, to]| end.max(*to));
+        let least = end - self.height;
+        if least <= self.height * LINE {
+            return 0.0;
+        }
+        self.first_from(least)
+    }
+    /// The first place from here on where a screen can begin.
+    fn first_from(&self, least: f32) -> f32 {
+        let most = least + self.height * EMPTY;
+        cut_below(&self.whole, least, most)
+            .or_else(|| cut_below(&self.lines, least, most))
+            .unwrap_or(least)
+    }
+}
+
 /// Where the screens of a page begin, so that no line of text and no picture
 /// that fits on a screen is cut in two. One of them begins at `at`.
 fn cuts(scene: &Scene, height: f32, at: f32) -> Vec<f32> {
-    let mut whole = scene.whole.clone();
-    whole.retain(|[from, to]| to - from < height * EMPTY);
-    whole.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let mut lines = whole.clone();
-    lines.retain(|[from, to]| to - from < height * LINE);
+    let breaks = Breaks::of(scene, height);
     // Not in the middle of a line either. And pages scroll a dot or two for
     // reasons that have to do with phones.
-    let at = cut(&lines, height * LINE, at, 0.0).unwrap_or(at);
+    let at = breaks.line_at(at);
     let mut at = Some(at).filter(|at| *at > height * LINE && *at < scene.size[1] - 0.5);
     let mut tops = vec![0.0];
     let mut top = 0.0;
@@ -707,13 +853,28 @@ fn cuts(scene: &Scene, height: f32, at: f32) -> Vec<f32> {
         if end >= scene.size[1] - 0.5 {
             break;
         }
-        let least = end - height * EMPTY;
-        top = cut(&whole, height * EMPTY, end, least)
-            .or_else(|| cut(&lines, height * LINE, end, least))
-            .unwrap_or(end);
+        top = breaks.on_from(end);
         tops.push(top);
     }
     tops
+}
+
+/// The first place from `least` on that goes through none of `whole`, unless
+/// that is below `most`. They are in the order of their tops.
+fn cut_below(whole: &[[f32; 2]], least: f32, most: f32) -> Option<f32> {
+    let mut place = least;
+    for [from, to] in whole {
+        if *from >= place {
+            break;
+        }
+        if *to > place + 0.5 {
+            place = *to;
+        }
+        if place > most {
+            return None;
+        }
+    }
+    Some(place)
 }
 
 /// The last place up to `end` that goes through none of `whole`, unless that is
@@ -909,6 +1070,141 @@ mod tests {
         // One that shrinks shows its end.
         glass.change(Rc::new(page(700.0, 20.0)), None);
         assert_eq!(glass.screen, glass.screens() - 1);
+    }
+
+    #[test]
+    fn a_page_is_drawn_by_as_much_as_the_finger_went_and_no_further_than_its_ends() {
+        let mut glass = glass(page(3000.0, 20.0));
+        let (dots, height) = (glass.scale, glass.height());
+        assert!(glass.draw_along(217));
+        assert!((glass.top() - 217.0 / dots).abs() < 0.01);
+        assert!(glass.draw_along(-100));
+        assert!((glass.top() - 117.0 / dots).abs() < 0.01);
+        assert!(glass.draw_along(-500));
+        assert!(glass.top().abs() < f32::EPSILON && glass.is_at_start());
+        assert!(!glass.draw_along(-1), "it is at the top already");
+        assert!(glass.draw_along(30_000));
+        assert!((glass.bottom() - 3000.0).abs() < 0.3, "{}", glass.bottom());
+        assert!((glass.top() - (3000.0 - height)).abs() < 0.3);
+        assert!((glass.fraction() - 1.0).abs() < f32::EPSILON);
+        assert!(!glass.draw_along(1));
+        assert!(!glass.turn(true), "there is nothing after that");
+    }
+
+    #[test]
+    fn the_last_screen_does_not_jump_back_when_somebody_pulls_at_it() {
+        let mut glass = glass(page(1750.0, 20.0));
+        while glass.turn(true) {}
+        let top = glass.top();
+        assert!(top > glass.lowest() + 10.0, "there is room under the end");
+        assert!(!glass.draw_along(80));
+        assert!((glass.top() - top).abs() < f32::EPSILON);
+        assert!(glass.draw_along(-10));
+        assert!((top - glass.top() - 10.0 / glass.scale).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_page_that_was_drawn_turns_to_whole_lines_and_none_is_left_out() {
+        // Lines of two heights, and pictures among them.
+        let mut scene = page(9000.0, 23.0);
+        scene.whole.extend((0..40_u8).map(|n| {
+            let top = f32::from(n) * 220.0 + 100.0;
+            [top, top + 130.0]
+        }));
+        let starts_whole = |glass: &Glass| {
+            let top = glass.top();
+            let mut lines = scene.whole.iter().filter(|[from, to]| to - from < 60.0);
+            !lines.any(|[from, to]| *from < top - 0.5 && *to > top + 0.5)
+        };
+        for dots in [60, 217, 333, 1000, 2777, 5001] {
+            let mut glass = glass(scene.clone());
+            glass.draw_along(dots);
+            let begun = glass.top();
+            let mut before = (begun, glass.bottom());
+            let mut turns = 0;
+            while glass.turn(true) {
+                assert!(starts_whole(&glass), "{dots}: {}", glass.top());
+                assert!(glass.top() > before.0 && glass.top() <= before.1 + 0.01);
+                before = (glass.top(), glass.bottom());
+                turns += 1;
+            }
+            assert!(turns > 3);
+            assert!(glass.bottom() >= 9000.0 - 0.5);
+            // And all the way back.
+            while glass.turn(false) {
+                assert!(starts_whole(&glass), "{dots}: {}", glass.top());
+                assert!(glass.top() < before.0 && glass.bottom() >= before.0 - 0.01);
+                before = (glass.top(), glass.bottom());
+            }
+            assert!(glass.is_at_start());
+            // One back from where it was drawn to leaves nothing out either.
+            glass.draw_along(dots);
+            let cut = scene
+                .whole
+                .iter()
+                .filter(|[from, to]| *from < begun && *to > begun);
+            let end = cut.fold(begun, |end, [_, to]| end.max(*to));
+            assert!(glass.turn(false));
+            assert!(glass.bottom() >= end - 0.01 || glass.is_at_start());
+        }
+    }
+
+    #[test]
+    fn a_page_that_nobody_has_drawn_keeps_the_screens_it_had() {
+        let mut glass = glass(page(5000.0, 23.0));
+        let tops = glass.tops.clone();
+        for top in &tops[1..] {
+            assert!(glass.turn(true));
+            assert!((glass.top() - top).abs() < f32::EPSILON);
+        }
+        // Drawn away and back to where one of them begins is there again.
+        glass.go_to(tops[2]);
+        glass.draw_along(-80);
+        glass.draw_along(80);
+        assert!((glass.top() - tops[2]).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_page_that_changes_stays_to_the_dot_where_it_was_drawn_to() {
+        let mut glass = glass(page(5000.0, 20.0));
+        glass.draw_along(217);
+        let top = glass.top();
+        glass.change(Rc::new(page(9000.0, 21.0)), None);
+        assert!((glass.top() - top).abs() < 0.01);
+        // Something above it has grown.
+        glass.change(Rc::new(page(9000.0, 21.0)), Some(top + 300.0));
+        assert!((glass.top() - top - 300.0).abs() < 0.5);
+        // It has become too short for that.
+        glass.change(Rc::new(page(700.0, 20.0)), None);
+        assert!(glass.bottom() >= 699.0 && glass.top() < 700.0);
+    }
+
+    #[test]
+    fn what_can_be_tapped_is_where_it_is_seen_on_a_page_that_was_drawn() {
+        let mut scene = page(5000.0, 20.0);
+        let at = |node, y, fixed| Target {
+            rect: Rect {
+                at: [10.0, y],
+                size: [100.0, 18.0],
+            },
+            node,
+            kind: TargetKind::Link,
+            fixed,
+            stick: None,
+        };
+        scene.targets = vec![at(1, 100.0, false), at(2, 40.0, false), at(3, 5.0, true)];
+        let mut glass = glass(scene);
+        assert!(glass.target(target_action(3)).is_some());
+        glass.draw_along(150);
+        let link = |glass: &Glass, node| {
+            let found = glass.on_screen().find(|(target, _)| target.node == node);
+            found.map(|(_, dots)| dots)
+        };
+        let [_, top, _, bottom] = link(&glass, 1).expect("it is on the glass");
+        assert!((top - (200.0 - 150.0)).abs() < 0.5, "{top}");
+        assert!((bottom - top - 36.0).abs() < 0.5);
+        assert!(link(&glass, 2).is_none(), "it has gone over the edge");
+        assert!(link(&glass, 3).is_none(), "bars are on the first screen");
     }
 
     #[test]
