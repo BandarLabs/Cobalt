@@ -1668,6 +1668,10 @@ impl Boxes {
             d.flow.look(id).position == Position::Fixed && d.flow.place(id).holder == PAGE
         })
     }
+    pub fn is_rendered_legend(&self, p: &Page, n: NodeId) -> bool {
+        self.find(p, n)
+            .is_some_and(|(d, id)| d.flow.stands_on_border(id))
+    }
     pub fn is_plain_inline(&self, p: &Page, n: NodeId) -> bool {
         self.find(p, n).is_some_and(|(d, id)| {
             matches!(d.flow.kind(id), Kind::Box) && d.flow.look(id).display == Display::Inline
