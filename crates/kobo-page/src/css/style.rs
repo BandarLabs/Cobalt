@@ -795,7 +795,16 @@ fn used(vm: &mut Vm, k: cascade::Key, name: &str, v: &str) -> Option<String> {
     // What goes along in lines has no size of its own.
     let in_lines = &*display == "inline" || display.starts_with("ruby");
     if in_lines && !is_replaced(vm, k.0) {
-        return None;
+        // A fieldset lays its title out as a block without changing the
+        // computed display. Other legends can still be ordinary inlines.
+        let p = page(vm);
+        if !p.dom.is_html(k.0, &local_name!("legend"))
+            || !p
+                .part_ref::<crate::boxes::Boxes>()
+                .is_some_and(|boxes| boxes.is_rendered_legend(p, k.0))
+        {
+            return None;
+        }
     }
     Some(size_told(vm, k, name, &b))
 }
