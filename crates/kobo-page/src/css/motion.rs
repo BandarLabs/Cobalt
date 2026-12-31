@@ -1107,30 +1107,30 @@ fn came(vm: &mut Vm, fresh: &[NodeId], is_first: bool) -> Vec<NodeId> {
         .take(FIRST)
         .collect()
 }
-/// Has an element that was not shown before come from where `@starting-style`
-/// has it. What is around it is as it is from now on.
-fn appear(vm: &mut Vm, m: &Moving) {
-    let Some(all) = matching::starting(vm, m.k.0) else {
-        return;
-    };
-    let Some((_, group)) = all.iter().find(|g| g.0 == m.k.1) else {
-        return;
-    };
-    let old = cascade::put_under(vm, m.k, group.clone());
+/// Values on first appearance. The surrounding elements already have
+/// their usual styles. Only the element or pseudo-element appears here.
+fn starting_values(vm: &mut Vm, k: Key, of: &[Way], now: &Values) -> Option<Values> {
+    let all = matching::starting(vm, k.0)?;
+    let (_, group) = all.iter().find(|g| g.0 == k.1)?;
+    let old = cascade::put_under(vm, k, group.clone());
     // One that would not be shown there either has nowhere to come from.
-    let is_there = &*cascade::named(vm, m.k, "display") != "none";
-    let was = is_there.then(|| values(vm, m.k, &m.of));
+    let is_there = &*cascade::named(vm, k, "display") != "none";
+    let was = is_there.then(|| values(vm, k, of));
     cascade::put_back(vm, old);
-    if let Some(mut was) = was {
-        let dom = &page(vm).dom;
-        if m.k.1 == 0 && dom.is_html(m.k.0, &local_name!("legend")) {
-            // The title of a set of fields comes from no line, whatever is said.
-            let is_line =
-                |x: &(Name, Going)| *x.0.text() == *"display" && x.1.text.starts_with("inline");
-            for (x, now) in was.iter_mut().zip(&m.now).filter(|(x, _)| is_line(x)) {
-                x.1.text = now.1.text.clone();
-            }
+    let mut was = was?;
+    let dom = &page(vm).dom;
+    if k.1 == 0 && dom.is_html(k.0, &local_name!("legend")) {
+        // The title of a set of fields comes from no line, whatever is said.
+        let is_line =
+            |x: &(Name, Going)| *x.0.text() == *"display" && x.1.text.starts_with("inline");
+        for (x, now) in was.iter_mut().zip(now).filter(|(x, _)| is_line(x)) {
+            x.1.text = now.1.text.clone();
         }
+    }
+    Some(was)
+}
+fn appear(vm: &mut Vm, m: &Moving) {
+    if let Some(was) = starting_values(vm, m.k, &m.of, &m.now) {
         set_out(vm, m, &was);
     }
 }
