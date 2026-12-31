@@ -153,7 +153,7 @@ def main():
                 folio = get('layout')
                 if not can_reach(folio, 'folio-store'):
                     drive('tap-id panel-next', 'wait-idle')
-                drive('tap App Store', 'wait-idle')
+                drive('tap Store', 'wait-idle')
                 chosen = capture('flow-1-chosen')
                 assert 'Mrs Dalloway' in words(chosen), words(chosen)
                 drive('tap Download it', 'wait-idle')
@@ -182,7 +182,7 @@ def main():
                 out = capture('flow-8-out')
                 # Back where it started: the reference, on the panel the job
                 # was begun from, rather than one step further back than that.
-                assert 'App Store' in words(out), words(out)
+                assert 'Store' in words(out), words(out)
                 checks.append('every step of the job had a way back out of it')
 
                 (output/'result.json').write_text(json.dumps({

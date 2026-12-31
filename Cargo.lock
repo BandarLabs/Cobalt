@@ -1547,6 +1547,7 @@ dependencies = [
  "kobo-image",
  "kobo-json",
  "kobo-read",
+ "kobo-reading-stats",
  "kobo-sdk",
  "kobo-text",
  "kobo-ui",
@@ -1696,6 +1697,7 @@ dependencies = [
  "kobo-policy",
  "kobo-profile",
  "kobo-protocol",
+ "kobo-reading-stats",
  "kobo-screen",
  "kobo-sdk",
  "kobo-sim",
@@ -2399,6 +2401,16 @@ dependencies = [
  "kobo-protocol",
  "kobo-read",
  "kobo-sdk",
+ "kobo-ui",
+]
+
+[[package]]
+name = "kobo-reading-stats"
+version = "0.3.98"
+dependencies = [
+ "kobo-image",
+ "kobo-sdk",
+ "kobo-text",
  "kobo-ui",
 ]
 

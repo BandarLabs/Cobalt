@@ -1712,10 +1712,10 @@ impl Settings {
         let chosen = opposite_channel(current);
         let explanation = match chosen {
             UpdateChannel::Beta => {
-                "Cobalt and the App Store will offer Beta versions, which come sooner and may have more problems. Your apps, their data and your saved keys are kept."
+                "Cobalt and its Store will offer Beta versions, which come sooner and may have more problems. Your apps, their data and your saved keys are kept."
             }
             UpdateChannel::Stable => {
-                "Cobalt and the App Store will offer Stable versions from now on. Nothing is downgraded, and your apps, their data and your saved keys are kept."
+                "Cobalt and its Store will offer Stable versions from now on. Nothing is downgraded, and your apps, their data and your saved keys are kept."
             }
         };
         let confirm = format!("Use {} updates", channel_name(chosen));
@@ -6725,9 +6725,7 @@ mod tests {
 
     #[test]
     fn preview_requires_developer_mode_and_can_only_draw() {
-        use kobo_bundles::welcome::{
-            APPS, BACK, BOOKS, DONE, INSTALL, INTERESTS, NEXT, SAMPLE, SKIP,
-        };
+        use kobo_bundles::welcome::{APPS, BACK, BOOKS, DONE, INSTALL, NEXT, SAMPLE, SKIP};
         use kobo_sdk::{Command, KoboApp};
         for kept in [None, Some("off")] {
             let (mut settings, mut context) = about_with_developer_mode(kept);
@@ -6738,18 +6736,16 @@ mod tests {
         for path in [
             &[SKIP][..],
             &[NEXT, BOOKS],
-            &[NEXT, SAMPLE, NEXT, NEXT, INSTALL],
-            &[NEXT, APPS, "set-puzzles", "welcome-app-sudoku", DONE],
+            &[NEXT, SAMPLE, NEXT, INSTALL],
             &[
                 NEXT,
                 APPS,
-                INTERESTS,
-                "welcome-bundle-news",
+                "welcome-bundle-puzzles",
                 NEXT,
-                BACK,
-                BACK,
-                SKIP,
+                "welcome-app-sudoku",
+                DONE,
             ],
+            &[NEXT, APPS, "welcome-bundle-news", NEXT, BACK, BACK, SKIP],
         ] {
             for name in std::iter::once(super::PREVIEW_WELCOME).chain(path.iter().copied()) {
                 settings.on_action(&mut context, action_id(name));

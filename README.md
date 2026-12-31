@@ -28,7 +28,7 @@ over Wi-Fi, and your Kobo's own reader stays as it was.
 </p>
 
 <p align="center">
-  <img src="docs/media/site/apps/launcher.png" width="31%" alt="The launcher with three updates beside App Store">
+  <img src="docs/media/site/apps/launcher.png" width="31%" alt="The launcher with three updates beside the Cobalt Store">
   <img src="docs/media/site/apps/launcher/books.png" width="31%" alt="Resume Pride and Prejudice from Books">
   <img src="docs/media/site/apps/settings/storage.png" width="31%" alt="Storage use by app, largest first"><br>
   <sub>Apps, Books and Storage in the Clara BW simulator. <a href="docs/cobalt-tour.mp4">Watch the tour recorded on a Clara BW with Cobalt 0.3.35.</a></sub>
@@ -81,14 +81,14 @@ building from source.
 
 - **Cobalt** updates from **Settings** on the reader. Settings also switches
   between the Stable and Beta channels, keeping your apps and data.
-- **Apps** update from **App Store**.
+- **Apps** update from the **Store**.
 - **The `kobo` command** on your computer updates with `kobo update`, or
   `kobo update --channel beta`. This never changes the reader.
 
 ## Apps
 
-Install and remove apps from **App Store** on the reader, or from an app's
-page on the website: tap **Link a browser** in App Store to link a phone or
+Install and remove apps from the **Store** on the reader, or from an app's
+page on the website: tap **Link a browser** in the Store to link a phone or
 computer, then use **Install** on any
 [app page](https://bandarlabs.github.io/Cobalt/#apps). The launcher, App
 Store, Settings and Terminal come with Cobalt and cannot be removed.
@@ -98,7 +98,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 <!-- store-apps:start -->
 <table>
 <tr>
-<td width="33%" valign="top"><a href="examples/audiobook/README.md"><img width="230" src="docs/media/site/apps/audiobook.png" alt="An audiobook player with cover art and playback controls on a Kobo"></a><br><b><a href="examples/audiobook/README.md">Audiobooks</a></b><br>Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic.</td>
+<td width="33%" valign="top"><a href="examples/audiobook/README.md"><img width="230" src="docs/media/site/apps/audiobook.png" alt="An audiobook player with cover art and playback controls on a Kobo"></a><br><b><a href="examples/audiobook/README.md">Audiobooks</a></b><br>Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Has free classics to download.</td>
 <td width="33%" valign="top"><a href="apps/backgammon/README.md"><img width="230" src="docs/media/site/apps/backgammon.png" alt="Backgammon on a Kobo in the middle of a game against the computer, with its last move marked on the board and described below it."></a><br><b><a href="apps/backgammon/README.md">Backgammon</a></b><br>Play complete solo or pass-and-play backgammon on one Kobo.</td>
 <td width="33%" valign="top"><a href="apps/birds/README.md"><img width="230" src="docs/media/site/apps/birds.png" alt="A labelled collage of public-domain bird plates filling a Kobo screen."></a><br><b><a href="apps/birds/README.md">Birds</a></b><br>Show the birds heard by BirdNET-Go on your Mac or Linux computer. Needs your computer.</td>
 </tr>

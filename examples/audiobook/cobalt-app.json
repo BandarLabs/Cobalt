@@ -2,8 +2,8 @@
   "id": "audiobook",
   "display_name": "Audiobooks",
   "short_label": "Audiobooks",
-  "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic.",
-  "version": "2.0.7",
+  "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Has free classics to download.",
+  "version": "2.1.0",
   "glyph": "headphones",
   "capabilities": [
     "network",
@@ -11,7 +11,7 @@
     "bluetooth-audio",
     "bluetooth-control"
   ],
-  "release_notes": "Back from a book that could not be created now goes to your audiobooks instead of closing the app.",
+  "release_notes": "A short story comes ready to play and eight free classics are a tap to download. Play, skip and move through the current book from the library, with its cover.",
   "setup": {
     "steps": [
       {
@@ -19,7 +19,7 @@
         "command": "kobo setup"
       },
       {
-        "text": "Use Send on a computer with audio support, or copy files over USB into Audiobooks. For example, an .m4b, .m4a, .mp3, .ogg, .opus, .flac or .wav file is one book, and a folder of numbered files is one book with a part per file."
+        "text": "Tap a free classic to download it. To add your own, open Send to Kobo in the Cobalt app on your computer and drop in an .m4b, .m4a, .mp3, .ogg, .opus, .flac or .wav file. It arrives over Wi-Fi."
       },
       {
         "text": "Open Audiobooks, tap a book, and connect headphones or a speaker when asked. Tapping a book later carries on where you left it."

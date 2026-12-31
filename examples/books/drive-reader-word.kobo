@@ -2,8 +2,8 @@
 # no dictionary installed, so the screen says so and shows the command that
 # adds one. From there the word is highlighted and given a note, and both are
 # still in the book after a restart.
-wait-for River
-tap River
+wait-for-id book-0
+tap-id book-0
 wait-for Marker 1
 # A hold is a finger kept down, which the tap steps cannot do, so it is
 # replayed as the panel's own touch records: down on "move" in the first
@@ -67,13 +67,13 @@ wait-for Edit note
 tap-at 120,1220
 expect-missing Edit note
 wait-for Marker 1
-expect-missing Continue reading
+expect-missing Library
 # The highlight and its note come back after a restart.
 tap-id 4294967295
-wait-for Continue reading
+wait-for-id book-0
 restart
-wait-for Continue reading
-tap Continue reading
+wait-for-id book-0
+tap-id book-0
 wait-for Marker 1
 tap-id reader-controls
 wait-for Page 1 of

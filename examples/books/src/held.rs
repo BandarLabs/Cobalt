@@ -258,7 +258,9 @@ impl Books {
         let index = row
             .or_else(|| (0..self.documents.len()).find(|&index| held == action_id(&action(index))));
         let index = index.or_else(|| {
-            let id = self.held_on_page(context, held)?;
+            let id = self
+                .held_on_page(context, held)
+                .or_else(|| self.held_on_drawn(context, held))?;
             self.documents.iter().position(|document| document.id == id)
         });
         let Some(index) = index else {
@@ -281,7 +283,11 @@ impl Books {
             self.recent.retain(|recent| recent.id != id);
             self.covers.remove(id);
             self.lettered.remove(id);
-            if self.articles.kept.remove(id).is_some() {
+            if let Some(kept) = self.articles.kept.remove(id) {
+                if kept.read {
+                    self.days.article_gone(kept.words.unwrap_or(0));
+                    self.keep_days(context, true);
+                }
                 self.save_articles(context);
             }
             context.store().save(RECENT, self.recent_record());

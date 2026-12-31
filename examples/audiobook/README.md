@@ -1,7 +1,7 @@
 # Audiobooks
 
 Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your
-place kept. Or make one from a topic with your own accounts.
+place kept. Has free classics to download.
 
 <table>
 <tr>
@@ -20,7 +20,7 @@ place kept. Or make one from a topic with your own accounts.
 
 ## Features
 
-- Plays what you copy onto the reader over USB: MP3, M4B and M4A (AAC), Ogg
+- Plays what you send or copy onto the reader: MP3, M4B and M4A (AAC), Ogg
   Vorbis, Ogg Opus, FLAC and WAV, and the `.mp3z` archives the reader's own
   store uses. A folder of numbered files is one book with a part per file,
   which is how a ripped set of discs arrives.
@@ -44,8 +44,17 @@ place kept. Or make one from a topic with your own accounts.
   Clara BW, Clara Colour, Libra Colour and Elipsa 2E. If none is connected,
   tapping a book opens a device picker, and the book starts once one
   connects.
-- A free sample plays without any accounts.
+- *The Gift of the Magi* by O. Henry comes with the app, ready to play with no
+  account, computer or Wi-Fi.
+- Eight well-known books to download, 13 to 96 MB each. A download carries on
+  where it stopped after losing Wi-Fi or closing the app.
+- The book you are listening to leads the library with its cover, and plays,
+  pauses, skips half a minute and moves along its line from there.
 - Everything plays offline. Nothing on the reader is uploaded anywhere.
+
+The recordings and their covers are from [LibriVox](https://librivox.org),
+whose volunteers give them to the public domain. The files come from the
+[Internet Archive](https://archive.org).
 
 ### Making a book
 
@@ -62,17 +71,13 @@ place kept. Or make one from a topic with your own accounts.
 
 ## Setup
 
-1. Set up the reader once over USB, if you have not already:
-
-   ```sh
-   kobo setup
-   ```
-
-2. Send an audio file with `kobo send story.m4b` and tap its arrival notification,
-   or open Books → Library → Audio. For USB, copy audiobooks into a folder
-   called `Audiobooks`. One file is one book; a folder of numbered files is
-   one book with a part per file. The folder can be anywhere the reader's
-   own books go, including the SD card.
+1. Open Audiobooks. *The Gift of the Magi* is ready to play, and **Free
+   classics** has eight more to download.
+2. To add your own, send a file over Wi-Fi with `kobo send story.m4b` or from
+   the Mac app, and tap its notification when it arrives. Files already on the
+   reader are found by themselves, wherever its own books go, including an SD
+   card. One file is one book; a folder of numbered files is one book with a
+   part per file.
 3. Open Audiobooks and tap a book. Connect headphones or a speaker when
    asked.
 

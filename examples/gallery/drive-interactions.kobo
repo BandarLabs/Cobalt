@@ -156,7 +156,7 @@ tap Folio
 wait-for COBALT
 # The worked download: Not now and Stop each go back a step, closing the
 # book goes back to it arrived, and Back from the first step leaves the job.
-tap-paged App Store
+tap-paged Store
 wait-for Downloading a book
 tap Download it
 wait-for Download Mrs Dalloway?

@@ -5,7 +5,7 @@ back to the Kobo reader.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/home.png" alt="The App Store icon shows three available updates"><br>Apps</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/home.png" alt="The Store icon shows three available updates"><br>Apps</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/books.png" alt="Pride and Prejudice with the last page saved"><br>Books</td>
 </tr>
 </table>
@@ -14,9 +14,8 @@ back to the Kobo reader.
 
 Choose **Books** to open your library each time Cobalt starts. To change
 back, return to the launcher and tap **Start with Apps**. Choose **Apps**
-to look through starter sets or combine interests. **Browse** is selected
-by default with every set or interest. You can untick it and review each
-app’s permissions before installing.
+to pick what interests you. **Browse** is selected with every interest. You
+can untick any app and read what it may do before installing.
 
 **Try a poem** works offline. **Skip** takes you straight to the app grid.
 
@@ -26,7 +25,7 @@ app’s permissions before installing.
   **Browse** joins them when installed and all five labels fit.
 - Apps are shown as a paged grid. The page arrows appear only when there is
   a page in that direction.
-- The number beside **App Store** counts available updates. Open **Updates**
+- The number beside **Store** counts available updates. Open **Updates**
   to review apps that ask for new permissions.
 - A recently opened app shows a **Resume** mark.
 - **Kobo reader** ends the Cobalt session and returns to the stock reader.

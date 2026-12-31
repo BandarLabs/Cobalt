@@ -2,26 +2,29 @@
 //!
 //! The launcher and the developer preview share the same screens. Only the
 //! launcher reads the catalog, remembers a start page or installs anything.
-//! A reader can skip setup, choose Books, browse starter sets, combine
-//! interests or read a short poem offline.
+//! A reader can skip setup, choose Books, combine interests or read a short
+//! poem offline.
 //!
-//! The drawing is what gives way. A screen is measured with its words, its
-//! buttons and nothing else, and the drawing is then cut to the room that is
-//! left, so larger type or a smaller panel makes a smaller picture and never
-//! a shorter sentence.
+//! Each screen is drawn whole where that suits the reader, see
+//! [`crate::pages`]. At large type or held sideways it is laid out instead,
+//! and there the drawing is what gives way. A screen is measured with its
+//! words, its buttons and nothing else, and the drawing is then cut to the
+//! room that is left, so larger type or a smaller panel makes a smaller
+//! picture and never a shorter sentence.
 
+use crate::figure::Figure;
+use crate::pages::{self, Button, Choice, Cuts, Page, Weight};
 use crate::{described, may, Art, Bundle, Pick, BUNDLES};
 use kobo_sdk::{
     ActionId, AppInfo, BandAlign, Chrome, Context, DeviceError, DeviceRequest, DeviceResult,
-    DisplayMetrics, Glyph, PictureHandle, PictureLink, RowState, Screen, ScreenBuilder, SlotWidth,
-    Space, TilePicture,
+    DisplayMetrics, Drawing, Glyph, PictureHandle, PictureLink, Room, RowState, Screen,
+    ScreenBuilder, SlotWidth, Space, TilePicture,
 };
 use std::collections::BTreeSet;
 
 pub const BOOKS: &str = "welcome-books";
 pub const APPS: &str = "welcome-apps";
 pub const SAMPLE: &str = "welcome-sample";
-pub const INTERESTS: &str = "welcome-interests";
 pub const SKIP: &str = "welcome-skip";
 pub const NEXT: &str = "welcome-next";
 pub const BACK: &str = "welcome-back";
@@ -35,6 +38,8 @@ pub const DONE: &str = "welcome-done";
 
 /// The first picture handle the welcome uses. The launcher draws no others.
 const FIRST_PICTURE: u32 = 100;
+/// The one a page drawn whole has.
+const PAGE: PictureHandle = PictureHandle(99);
 
 /// The least a drawing may be, in tenths of a millimetre. Smaller than this
 /// it reads as a mark somebody forgot, so the words have the screen.
@@ -43,18 +48,35 @@ const LEAST_ART: i32 = 220;
 /// The least a bundle's drawing may be on the choice screen.
 const LEAST_CARD: i32 = 120;
 
-const CHOOSE_TITLE: &str = "What interests you?";
+pub(crate) const CHOOSE_TITLE: &str = "What interests you?";
 /// The same question where the type is too large for all of it.
 const CHOOSE_TITLE_SHORT: &str = "What do you like?";
-const CHOOSE_HINT: &str = "Pick one or more. You can review each app before installing.";
+pub(crate) const CHOOSE_HINT: &str = "Pick one or more. You can review each app before installing.";
 const REVIEW_TITLE: &str = "Install these apps?";
+const INTRO: &str = "Add apps for reading, news and games. Your books stay on your Kobo.";
+const OFFLINE_TITLE: &str = "Check your Wi-Fi";
+const OFFLINE: &str = "The apps couldn\u{2019}t be reached. Your choices are kept.";
+
+/// Emily Dickinson, “Hope”, Poems, Second Series (1891).
+const POEM: [&str; 12] = [
+    "Hope is the thing with feathers",
+    "That perches in the soul,",
+    "And sings the tune without the words,",
+    "And never stops at all,",
+    "And sweetest in the gale is heard;",
+    "And sore must be the storm",
+    "That could abash the little bird",
+    "That kept so many warm.",
+    "I’ve heard it in the chillest land,",
+    "And on the strangest sea;",
+    "Yet, never, in extremity,",
+    "It asked a crumb of me.",
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
     Intro,
     Start,
-    Sets,
-    Sample,
     Poem(usize),
     /// What the owner wants to do, and the page of the list at large type.
     Choose(usize),
@@ -95,7 +117,8 @@ enum Catalog {
 enum Source {
     #[default]
     Interests,
-    Set(&'static str),
+    /// One group, asked for from the home page, where leaving leads back.
+    Group(&'static str),
     Poem(usize),
 }
 
@@ -123,6 +146,19 @@ pub struct Welcome {
     pages: usize,
     /// The drawings the runtime holds, and at what size.
     pictures: Vec<(Art, TilePicture)>,
+    /// The page that is up, when it was drawn whole.
+    drawn: Option<Drawn>,
+    cuts: Cuts,
+    /// Whether screens are always laid out, for a test that reads the words.
+    laid_out: bool,
+}
+
+/// A page drawn whole, kept for as long as it says the same.
+struct Drawn {
+    page: Page,
+    room: Room,
+    picture: TilePicture,
+    links: Vec<PictureLink>,
 }
 
 impl Default for Welcome {
@@ -144,6 +180,9 @@ impl Default for Welcome {
             stopping: false,
             pages: 1,
             pictures: Vec::new(),
+            drawn: None,
+            cuts: Cuts::default(),
+            laid_out: false,
         }
     }
 }
@@ -333,7 +372,39 @@ const fn because(error: DeviceError) -> &'static str {
     match error {
         DeviceError::Unreachable | DeviceError::TimedOut => "Check that Wi-Fi is connected.",
         DeviceError::Backend => "Check that your Kobo has free space.",
-        _ => "You can also get them later from App Store.",
+        _ => "You can also get them later from the Store.",
+    }
+}
+
+const fn intro_note(preview: bool) -> &'static str {
+    if preview {
+        "Preview only. Nothing will be saved or installed."
+    } else {
+        "Tap Exit to return to your Kobo books at any time."
+    }
+}
+
+const fn start_note(preview: bool) -> &'static str {
+    if preview {
+        "Preview only. Your start page won\u{2019}t change."
+    } else {
+        "Cobalt will open here each time."
+    }
+}
+
+fn already(held: &[&str]) -> String {
+    format!("Already on your Kobo: {}.", listed(held))
+}
+
+/// What to say when there is no app to offer.
+fn nothing(held: &[&str]) -> (&'static str, String) {
+    if held.is_empty() {
+        (
+            "No apps available",
+            "Go back to choose another interest or visit the Store later.".to_owned(),
+        )
+    } else {
+        ("Already on your Kobo", format!("{}.", listed(held)))
     }
 }
 
@@ -347,13 +418,35 @@ impl Welcome {
         }
     }
 
+    /// One group's apps, straight to what each may do and one button for all
+    /// of them. For the home page, long after the welcome.
+    #[must_use]
+    pub fn of_group(id: &'static str) -> Self {
+        Self {
+            step: Step::Review(0),
+            source: Source::Group(id),
+            ..Self::default()
+        }
+    }
+
+    /// Lays every screen out, so that a test can read what it says.
+    pub const fn lay_out(&mut self) {
+        self.laid_out = true;
+    }
+
+    /// Whether this is one group's offer and not the welcome itself.
+    #[must_use]
+    pub const fn is_group(&self) -> bool {
+        matches!(self.source, Source::Group(_))
+    }
+
     fn includes(&self, bundle: &Bundle, chosen: bool, pick: &Pick) -> bool {
-        // Offer the News bundle's Browse pick with every starter set and
-        // interest, without changing the bundles in the App Store.
+        // Offer the News bundle's Browse pick with every interest, without
+        // changing the bundles in the Store.
         let browse = pick.id == "browser";
         match self.source {
             Source::Interests => chosen || (browse && self.chosen.contains(&true)),
-            Source::Set(id) => bundle.id == id || browse,
+            Source::Group(id) => bundle.id == id,
             Source::Poem(_) => pick.id == "verses",
         }
     }
@@ -443,10 +536,10 @@ impl Welcome {
             return true;
         }
         let (width, height) = outline.source;
-        let colour = context.panel_shows_colour();
-        let placed = art.cut(width, height, colour).is_some_and(|cut| {
+        // In one ink, like the pages that are drawn whole.
+        let placed = art.cut(width, height, false).is_some_and(|cut| {
             context
-                .put_picture_shown(outline.handle, cut.width, cut.height, cut.grey, cut.colour)
+                .put_picture_shown(outline.handle, cut.width, cut.height, cut.grey, None)
                 .is_some()
         });
         self.pictures.retain(|(other, _)| *other != art);
@@ -474,11 +567,6 @@ impl Welcome {
                     screen.owns_back(true).top_bar("Preview onboarding")
                 }
                 Step::Start => screen.owns_back(true).top_bar("Start page"),
-                Step::Sets => screen
-                    .owns_back(true)
-                    .top_bar("Cobalt")
-                    .top_bar_action(SKIP, "Skip"),
-                Step::Sample => screen.owns_back(true).top_bar("A first reading"),
                 _ => screen,
             }
         };
@@ -527,9 +615,7 @@ impl Welcome {
             .content_used();
         // Set on the page inside the margins, as a plate is in a book.
         let width = metrics.content_width();
-        let tallest = if art == Art::Starters {
-            width / 2
-        } else if matches!(art, Art::Bookplate | Art::Nook | Art::Wren) || art.fills() {
+        let tallest = if art.fills() {
             width * 2 / 3
         } else {
             width * 5 / 6
@@ -554,11 +640,13 @@ impl Welcome {
 
     /// The screen for where the owner is.
     pub fn screen(&mut self, context: &mut Context) -> Screen {
+        if let Some(screen) = self.drawn_screen(context) {
+            return screen;
+        }
+        self.drawn = None;
         match self.step {
             Step::Intro => self.intro(context),
             Step::Start => self.start_page(context),
-            Step::Sets => self.sets(context),
-            Step::Sample => self.sample(context),
             Step::Poem(page) => self.poem(context, page),
             Step::Choose(page) => self.choose(context, page),
             Step::Review(page) => self.review(context, page),
@@ -568,21 +656,336 @@ impl Welcome {
         }
     }
 
+    /// The same, drawn whole, where that suits the reader.
+    fn drawn_screen(&mut self, context: &mut Context) -> Option<Screen> {
+        if self.laid_out || !context.draws_pages() {
+            return None;
+        }
+        let preview = self.catalog == Catalog::Preview;
+        // The launcher has the clock over its pages. Settings, which shows the
+        // preview, hides its bar and gives a page all of the panel.
+        let taken = if preview {
+            0
+        } else {
+            context.metrics().status_band_height()
+        };
+        let room = context
+            .page_room(false, false)
+            .less(u32::try_from(taken).unwrap_or(0));
+        let mut on = Drawing::new(room, context.panel_shows_colour())?;
+        let page = self.page(&on);
+        let held = self
+            .drawn
+            .take()
+            .filter(|held| held.page == page && held.room == room);
+        let drawn = if let Some(held) = held {
+            held
+        } else {
+            let places = page.draw(&mut on, &mut self.cuts);
+            let turning = on.turning();
+            let made = on.finish()?;
+            let (width, height) = (made.width(), made.height());
+            let (grey, rgb) = made.into_planes();
+            let picture = context.put_picture_shown(PAGE, width, height, grey, rgb)?;
+            Drawn {
+                links: turning
+                    .into_iter()
+                    .chain(pages::links(room, &places))
+                    .collect(),
+                page,
+                room,
+                picture,
+            }
+        };
+        let mut screen = ScreenBuilder::new(self.name());
+        if preview {
+            screen = screen.top_bar("Preview onboarding").owns_back(true);
+        }
+        screen = screen
+            .full_bleed_picture(drawn.picture, 500)
+            .picture_links(drawn.links.clone());
+        self.drawn = Some(drawn);
+        if self.pages > 1 && matches!(self.step, Step::Review(_)) {
+            screen = screen.page_turns(LESS, MORE);
+        }
+        Some(
+            screen
+                .build()
+                .with_reading(preview)
+                .with_auto_hidden_top_bar(preview),
+        )
+    }
+
+    const fn name(&self) -> &'static str {
+        match self.step {
+            Step::Intro => "welcome-page",
+            Step::Start => "welcome-start",
+            Step::Poem(_) => "welcome-poem",
+            Step::Choose(_) => "welcome-choose",
+            Step::Review(_) => "welcome-review",
+            Step::Offline => "welcome-offline",
+            Step::Installing => "welcome-installing",
+            Step::Short => "welcome-short",
+        }
+    }
+
+    /// Everything the screen says, for one that is drawn whole.
+    fn page(&mut self, on: &Drawing) -> Page {
+        let preview = self.catalog == Catalog::Preview;
+        let plate = |figure, title: &str, body: &str, buttons| Page::Plate {
+            figure,
+            title: title.to_owned(),
+            body: body.to_owned(),
+            note: String::new(),
+            back: false,
+            progress: None,
+            buttons,
+        };
+        match self.step {
+            Step::Intro => Page::Plate {
+                figure: Figure::Rabbit,
+                title: "Welcome to Cobalt".to_owned(),
+                body: INTRO.to_owned(),
+                note: intro_note(preview).to_owned(),
+                back: false,
+                progress: None,
+                buttons: vec![
+                    Button::quiet(SKIP, "Skip"),
+                    Button::main(NEXT, "Get started"),
+                ],
+            },
+            Step::Start => Page::Start {
+                note: start_note(preview),
+            },
+            Step::Poem(_) => {
+                self.pages = 1;
+                Page::Poem {
+                    lines: &POEM,
+                    buttons: vec![
+                        Button::quiet(SKIP, "Go to apps"),
+                        Button::main(NEXT, "View Verses"),
+                    ],
+                }
+            }
+            Step::Choose(_) => self.choice_page(),
+            Step::Review(page) => self.review_page(on, page),
+            Step::Offline => plate(
+                Figure::Footmen,
+                OFFLINE_TITLE,
+                OFFLINE,
+                vec![
+                    Button::quiet(SKIP, "Not now"),
+                    Button::quiet(WIFI, "Settings"),
+                    Button::main(AGAIN, "Try again"),
+                ],
+            ),
+            Step::Installing => {
+                let at = self.total - self.queue.len();
+                let name = self.queue.first().map_or("", |pick| pick.name);
+                Page::Plate {
+                    figure: self.figure(),
+                    title: format!("Installing {name}"),
+                    body: String::new(),
+                    note: String::new(),
+                    back: false,
+                    progress: Some(((at + 1).min(self.total), self.total)),
+                    buttons: vec![if self.stopping {
+                        Button::new(STOP, "Stopping after this app", Weight::Off)
+                    } else {
+                        Button::quiet(STOP, "Stop")
+                    }],
+                }
+            }
+            Step::Short => {
+                let (title, long, brief) = self.outcome();
+                // A long list of names is a count, never a cut.
+                let says = if long.len() > 160 { &brief } else { &long };
+                plate(
+                    Figure::Humpty,
+                    &title,
+                    says,
+                    if self.done.is_empty() {
+                        vec![
+                            Button::quiet(DONE, "Continue"),
+                            Button::main(AGAIN, "Try again"),
+                        ]
+                    } else {
+                        vec![
+                            Button::quiet(AGAIN, "Try again"),
+                            Button::main(DONE, "Continue"),
+                        ]
+                    },
+                )
+            }
+        }
+    }
+
+    fn choice_page(&self) -> Page {
+        let rows = BUNDLES.iter().zip(self.chosen).map(|(bundle, ticked)| {
+            let names: Vec<&str> = bundle
+                .picks
+                .iter()
+                .filter(|pick| pick.ticked)
+                .map(|pick| pick.name)
+                .collect();
+            Choice {
+                action: choice(bundle),
+                title: bundle.title.to_owned(),
+                about: listed(&names),
+                ticked,
+            }
+        });
+        let next = if self.chosen.contains(&true) {
+            Weight::Main
+        } else {
+            Weight::Off
+        };
+        Page::Choose {
+            rows: rows.collect(),
+            buttons: vec![
+                Button::quiet(SKIP, "Not now"),
+                Button::new(NEXT, "Review apps", next),
+            ],
+        }
+    }
+
+    fn review_page(&mut self, on: &Drawing, page: usize) -> Page {
+        let held = self.held();
+        let rows: Vec<Choice> = self
+            .offered()
+            .into_iter()
+            .map(|pick| Choice {
+                action: toggle(pick),
+                title: pick.name.to_owned(),
+                about: self.about(pick),
+                ticked: self.is_ticked(pick),
+            })
+            .collect();
+        if rows.is_empty() {
+            let (title, body) = nothing(&held);
+            return Page::Plate {
+                figure: self.figure(),
+                title: title.to_owned(),
+                body,
+                note: String::new(),
+                back: true,
+                progress: None,
+                buttons: vec![Button::main(DONE, "Done")],
+            };
+        }
+        let had = (!held.is_empty()).then(|| already(&held));
+        let mut notes: Vec<String> = had.iter().cloned().collect();
+        let mut pages = pages::folds(on, &notes, &rows);
+        if pages.len() > 1 {
+            notes.extend(self.together());
+            pages = pages::folds(on, &notes, &rows);
+        }
+        self.pages = pages.len();
+        let page = page.min(pages.len() - 1);
+        let (from, to) = pages[page];
+        if page > 0 {
+            notes.retain(|note| Some(note) != had.as_ref());
+        }
+        Page::Review {
+            figure: self.figure(),
+            title: self.review_title().to_owned(),
+            notes,
+            rows: rows[from..to].to_vec(),
+            earlier: page > 0,
+            later: page + 1 < pages.len(),
+            buttons: vec![self.review_button()],
+        }
+    }
+
+    /// The figure that goes with what is being offered.
+    fn figure(&self) -> Figure {
+        match self.source {
+            Source::Group(id) => pages::figure_of(id),
+            Source::Interests => Figure::Turtle,
+            Source::Poem(_) => Figure::Gryphon,
+        }
+    }
+
+    fn review_title(&self) -> &'static str {
+        match self.source {
+            Source::Group(id) => crate::bundle(id).map_or(REVIEW_TITLE, |bundle| bundle.title),
+            Source::Poem(_) => "Verses",
+            Source::Interests => REVIEW_TITLE,
+        }
+    }
+
+    /// What an app is for, and what it may do once the catalog has said.
+    fn about(&self, pick: &Pick) -> String {
+        self.app(pick).map_or_else(
+            || pick.note.to_owned(),
+            |app| described(pick, &app.capabilities),
+        )
+    }
+
+    /// Install takes the apps on every page, so what they may do together is
+    /// on every page too. On a single page each row has said it.
+    fn together(&self) -> Option<String> {
+        may(self
+            .wanted()
+            .into_iter()
+            .filter_map(|pick| self.app(pick))
+            .flat_map(|app| &app.capabilities))
+        .map(|may| format!("Together these apps can {may}."))
+    }
+
+    fn review_button(&self) -> Button {
+        if self.catalog == Catalog::Preview {
+            return Button::main(DONE, "Finish preview");
+        }
+        if self.waiting && self.catalog == Catalog::Asked {
+            return Button::new(INSTALL, "Getting the list of apps", Weight::Off);
+        }
+        match self.wanted().len() {
+            0 => Button::quiet(DONE, "Continue without these"),
+            _ if self.catalog != Catalog::Here => Button::main(INSTALL, "Check availability"),
+            1 => Button::main(INSTALL, "Install 1 app"),
+            more => Button::main(INSTALL, format!("Install {more} apps")),
+        }
+    }
+
+    /// How the installs ended: a title, which apps are missing and why, and
+    /// the same with a count for the names.
+    fn outcome(&self) -> (String, String, String) {
+        let names: Vec<&str> = self.failed.iter().map(|pick| pick.name).collect();
+        let why = self.why.map_or("", because);
+        let title = match self.done.len() {
+            0 => "No apps were installed".to_owned(),
+            1 => "1 app is ready".to_owned(),
+            ready => format!("{ready} apps are ready"),
+        };
+        let long = format!("Not installed: {}. {why}", listed(&names));
+        let brief = format!(
+            "{} {} not installed. {why}",
+            names.len(),
+            if names.len() == 1 {
+                "app was"
+            } else {
+                "apps were"
+            }
+        );
+        (
+            title,
+            long.trim_end().to_owned(),
+            brief.trim_end().to_owned(),
+        )
+    }
+
     fn intro(&mut self, context: &mut Context) -> Screen {
         let preview = self.catalog == Catalog::Preview;
         self.illustrated(
             context,
             "welcome-page",
-            Art::Bookplate,
+            Art::Rabbit,
             &|screen| {
                 screen
                     .heading("Welcome to Cobalt")
-                    .text("Add apps for reading, news and games. Your books stay on your Kobo.")
-                    .secondary(if preview {
-                        "Preview only. Nothing will be saved or installed."
-                    } else {
-                        "Tap Exit to return to your Kobo books at any time."
-                    })
+                    .text(INTRO)
+                    .secondary(intro_note(preview))
             },
             &|screen| screen.action_pair((SKIP, "Skip"), (NEXT, "Get started")),
         )
@@ -593,15 +996,11 @@ impl Welcome {
         self.illustrated(
             context,
             "welcome-start",
-            Art::Nook,
+            Art::Armchair,
             &|screen| {
                 screen
                     .heading("Where would you like to start?")
-                    .secondary(if preview {
-                        "Preview only. Your start page won’t change."
-                    } else {
-                        "Cobalt will open here each time."
-                    })
+                    .secondary(start_note(preview))
                     .rows([
                         (BOOKS, "Books", "Go straight to your library.", Glyph::Book),
                         (APPS, "Apps", "Choose apps for your Kobo.", Glyph::App),
@@ -611,60 +1010,7 @@ impl Welcome {
         )
     }
 
-    fn sets(&mut self, context: &mut Context) -> Screen {
-        self.illustrated(
-            context,
-            "welcome-sets",
-            Art::Starters,
-            &|screen| {
-                screen
-                    .heading("Pick a starter set")
-                    .secondary("See what’s inside before you install.")
-                    .rows([
-                        (
-                            "set-books",
-                            "Books and audiobooks",
-                            "Classics, poems and comics",
-                            1u16,
-                        ),
-                        ("set-puzzles", "Puzzles", "Sudoku, crosswords and more", 2),
-                        (
-                            "set-news",
-                            "News and articles",
-                            "Web pages, feeds and stories",
-                            3,
-                        ),
-                    ])
-            },
-            &|screen| screen.bottom_action(INTERESTS, "Choose by interest"),
-        )
-    }
-
-    fn sample(&mut self, context: &mut Context) -> Screen {
-        self.illustrated(
-            context, "welcome-sample", Art::Wren,
-            &|screen| screen.heading("One small poem")
-                .text("Meet Verses, an app that brings you a poem each day. Try a page here without installing anything."),
-            &|screen| screen.action_pair((SKIP,"Skip"),(NEXT,"Read the poem")),
-        )
-    }
-
-    /// Emily Dickinson, “Hope”, Poems, Second Series (1891).
     fn poem(&mut self, context: &Context, page: usize) -> Screen {
-        const LINES: [&str; 12] = [
-            "Hope is the thing with feathers",
-            "That perches in the soul,",
-            "And sings the tune without the words,",
-            "And never stops at all,",
-            "And sweetest in the gale is heard;",
-            "And sore must be the storm",
-            "That could abash the little bird",
-            "That kept so many warm.",
-            "I’ve heard it in the chillest land,",
-            "And on the strangest sea;",
-            "Yet, never, in extremity,",
-            "It asked a crumb of me.",
-        ];
         let build = |from: usize, to: usize, page: usize, of: usize| {
             let mut screen = ScreenBuilder::new("welcome-poem")
                 .top_bar("Verses")
@@ -674,14 +1020,14 @@ impl Welcome {
             let mut line = from;
             while line < to {
                 let end = (line / 4 * 4 + 4).min(to);
-                screen = screen.text(LINES[line..end].join("\n"));
+                screen = screen.text(POEM[line..end].join("\n"));
                 line = end;
             }
             turning(screen, page, of)
                 .action_bar([(SKIP, "Go to apps"), (NEXT, "View Verses")])
                 .build()
         };
-        let pages = folds(LINES.len(), &context.metrics(), &build);
+        let pages = folds(POEM.len(), &context.metrics(), &build);
         let page = page.min(pages.len() - 1);
         self.pages = pages.len();
         build(pages[page].0, pages[page].1, page, pages.len())
@@ -819,78 +1165,40 @@ impl Welcome {
         let metrics = context.metrics();
         let offered = self.offered();
         let held = self.held();
-        let wanted = self.wanted().len();
         if offered.is_empty() {
-            let screen = ScreenBuilder::new("welcome-review")
+            let (title, body) = nothing(&held);
+            let mark = (!held.is_empty()).then_some(Glyph::Check);
+            return ScreenBuilder::new("welcome-review")
                 .top_bar("Nothing to install")
-                .owns_back(true);
-            return if held.is_empty() {
-                screen.splash(
-                    None,
-                    "No apps available",
-                    "Go back to choose another interest or visit the App Store later.",
-                )
-            } else {
-                screen.splash(
-                    Some(Glyph::Check),
-                    "Already on your Kobo",
-                    format!("{}.", listed(&held)),
-                )
-            }
-            .bottom_action(DONE, "Done")
-            .build();
+                .owns_back(true)
+                .splash(mark, title, body)
+                .bottom_action(DONE, "Done")
+                .build();
         }
-        let waiting = self.waiting && self.catalog == Catalog::Asked;
-        // Install takes the apps on every page, so what they may do together
-        // is on every page too. On a single page each row has said it.
-        let together = may(self
-            .wanted()
-            .into_iter()
-            .filter_map(|pick| self.app(pick))
-            .flat_map(|app| &app.capabilities));
+        let foot = self.review_button();
+        let together = self.together();
         let build = |from: usize, to: usize, page: usize, of: usize| {
             let mut screen = ScreenBuilder::new("welcome-review")
-                .top_bar(match self.source {
-                    Source::Set(id) => crate::bundle(id).map_or(REVIEW_TITLE, |b| b.title),
-                    Source::Poem(_) => "Verses",
-                    Source::Interests => REVIEW_TITLE,
-                })
+                .top_bar(self.review_title())
                 .owns_back(true);
             if from == 0 && !held.is_empty() {
-                screen = screen.secondary(format!("Already on your Kobo: {}.", listed(&held)));
+                screen = screen.secondary(already(&held));
             }
             if let (Some(together), true) = (&together, of > 1) {
-                screen = screen.secondary(format!("Together these apps can {together}."));
+                screen = screen.secondary(together.clone());
             }
             let screen = screen.checked_rows(offered[from..to].iter().map(|pick| {
-                let note = self.app(pick).map_or_else(
-                    || pick.note.to_owned(),
-                    |app| described(pick, &app.capabilities),
-                );
                 (
                     toggle(pick),
                     pick.name,
-                    note,
+                    self.about(pick),
                     Glyph::App,
                     ticked_state(self.is_ticked(pick)),
                 )
             }));
-            let screen = turning(screen, page, of);
-            if self.catalog == Catalog::Preview {
-                screen.bottom_action(DONE, "Finish preview")
-            } else if waiting {
-                screen.bottom_action(INSTALL, "Getting the list of apps")
-            } else {
-                match wanted {
-                    0 => screen.bottom_action(DONE, "Continue without these"),
-                    _ if self.catalog != Catalog::Here => {
-                        screen.bottom_action(INSTALL, "Check availability")
-                    }
-                    1 => screen.bottom_action(INSTALL, "Install 1 app"),
-                    more => screen.bottom_action(INSTALL, format!("Install {more} apps")),
-                }
-            }
-            .build()
+            turning(screen, page, of)
+                .bottom_action(foot.action, foot.words.clone())
+                .build()
         };
         let pages = folds(offered.len(), &metrics, &build);
         let page = page.min(pages.len() - 1);
@@ -904,11 +1212,7 @@ impl Welcome {
     /// nowhere, so both ways on are offered.
     fn offline() -> Screen {
         ScreenBuilder::new("welcome-offline")
-            .splash(
-                Some(Glyph::Wifi),
-                "Check your Wi-Fi",
-                "The apps couldn't be reached. Your choices are kept.",
-            )
+            .splash(Some(Glyph::Wifi), OFFLINE_TITLE, OFFLINE)
             .action_bar([(SKIP, "Not now"), (WIFI, "Settings"), (AGAIN, "Try again")])
             .build()
     }
@@ -952,36 +1256,19 @@ impl Welcome {
 
     /// Some apps arrived and some did not. Says which, why, and what now.
     fn short(&mut self, context: &mut Context) -> Screen {
-        let names: Vec<&str> = self.failed.iter().map(|pick| pick.name).collect();
         let metrics = context.metrics();
-        let why = self.why.map_or("", because);
-        let title = match self.done.len() {
-            0 => "No apps were installed".to_owned(),
-            1 => "1 app is ready".to_owned(),
-            ready => format!("{ready} apps are ready"),
-        };
-        // At the largest type a long list of names is a count, never a cut.
-        let long = format!("Not installed: {}. {why}", listed(&names));
-        let brief = format!(
-            "{} {} not installed. {why}",
-            names.len(),
-            if names.len() == 1 {
-                "app was"
-            } else {
-                "apps were"
-            }
-        );
+        let (title, long, brief) = self.outcome();
         let build = |says: String| {
             ScreenBuilder::new("welcome-short")
                 .splash(Some(Glyph::Download), title.clone(), says)
                 .action_bar([(DONE, "Continue"), (AGAIN, "Try again")])
                 .build()
         };
-        let screen = build(long.trim_end().to_owned());
+        let screen = build(long);
         if whole(&screen, &metrics) {
             screen
         } else {
-            build(brief.trim_end().to_owned())
+            build(brief)
         }
     }
 
@@ -1019,11 +1306,12 @@ impl Welcome {
             Step::Intro if is(action, NEXT) => self.step = Step::Start,
             Step::Start if back => self.step = Step::Intro,
             Step::Start if is(action, BOOKS) => return Outcome::Books,
-            Step::Start if is(action, APPS) => self.step = Step::Sets,
-            Step::Start if is(action, SAMPLE) => self.step = Step::Sample,
-            Step::Sample | Step::Sets if back => self.step = Step::Start,
-            Step::Sample if is(action, NEXT) => self.step = Step::Poem(0),
-            Step::Poem(_) if back => self.step = Step::Sample,
+            Step::Start if is(action, APPS) => {
+                self.source = Source::Interests;
+                self.step = Step::Choose(0);
+            }
+            Step::Start if is(action, SAMPLE) => self.step = Step::Poem(0),
+            Step::Poem(_) | Step::Choose(_) if back => self.step = Step::Start,
             Step::Poem(page) if is(action, MORE) => {
                 self.step = Step::Poem((page + 1).min(self.pages.saturating_sub(1)));
             }
@@ -1032,21 +1320,6 @@ impl Welcome {
                 self.source = Source::Poem(page);
                 self.step = Step::Review(0);
             }
-            Step::Sets if is(action, INTERESTS) => {
-                self.source = Source::Interests;
-                self.step = Step::Choose(0);
-            }
-            Step::Sets => {
-                let Some(id) = ["books", "puzzles", "news"]
-                    .into_iter()
-                    .find(|id| is(action, &format!("set-{id}")))
-                else {
-                    return Outcome::Stay;
-                };
-                self.source = Source::Set(id);
-                self.step = Step::Review(0);
-            }
-            Step::Choose(_) if back => self.step = Step::Sets,
             Step::Choose(_) if is(action, NEXT) && self.chosen.contains(&true) => {
                 self.step = Step::Review(0);
             }
@@ -1063,11 +1336,13 @@ impl Welcome {
                 };
                 self.chosen[at] = !self.chosen[at];
             }
+            Step::Review(_) if back && matches!(self.source, Source::Group(_)) => {
+                return Outcome::Finished(Vec::new());
+            }
             Step::Review(_) if back => {
                 self.waiting = false;
                 self.step = match self.source {
-                    Source::Interests => Step::Choose(0),
-                    Source::Set(_) => Step::Sets,
+                    Source::Interests | Source::Group(_) => Step::Choose(0),
                     Source::Poem(page) => Step::Poem(page),
                 };
             }

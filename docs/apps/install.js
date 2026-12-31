@@ -385,10 +385,10 @@ function resultMessage(state) {
         : " a newer release";
       return { tone: "warning", text: `This app requires Cobalt${required}. Update Cobalt on your Kobo, then send it again.` };
     }
-    return { tone: "error", text: "The install could not be completed. Open App Store on your Kobo and try again." };
+    return { tone: "error", text: "The install could not be completed. Open the Store on your Kobo and try again." };
   }
   if (!state.device_online) {
-    return { tone: "warning", text: "Waiting for your Kobo — open Cobalt App Store to continue." };
+    return { tone: "warning", text: "Waiting for your Kobo. Open the Store to continue." };
   }
   return { tone: "", text: state.state === "installing" ? "Installing on your Kobo…" : "Sent to your Kobo…" };
 }
@@ -477,7 +477,7 @@ pairForm.addEventListener("submit", async event => {
     installPanel.querySelector("h2").focus();
     setStatus(
       installStatus,
-      claimed.device_online ? "Ready to install." : "Linked. Open Cobalt App Store on your Kobo to receive installs.",
+      claimed.device_online ? "Ready to install." : "Linked. Open the Store on your Kobo to receive installs.",
       claimed.device_online ? "success" : "warning"
     );
   } catch (error) {

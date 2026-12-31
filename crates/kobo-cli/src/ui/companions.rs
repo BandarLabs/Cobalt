@@ -48,6 +48,13 @@ const QUESTIONS: &[Question] = &[
         words: &["apps", "installed"],
         of_reader: true,
     },
+    // Asking also brings the numbers over, so the picture that is drawn
+    // from them next needs no second connection to the reader.
+    Question {
+        name: "stats",
+        words: &["stats"],
+        of_reader: true,
+    },
     Question {
         name: "sleep",
         words: &["sleep", "status"],
@@ -439,32 +446,52 @@ pub fn picture(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(name) => name,
         Err(refusal) => return refusal,
     };
+    picture_from(
+        shared,
+        &["wallpaper", "get", name.as_str()],
+        &reader,
+        "That picture is drawn by the reader.",
+    )
+}
+
+/// `GET /api/reader/stats.png?reader=NAME`: the picture of what has been
+/// read, drawn from the numbers `read?what=stats` last brought over. The
+/// reader is not asked again.
+pub fn stats_picture(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    match reader_named(
+        &shared.machine,
+        request.head.query("reader").as_deref(),
+        true,
+    ) {
+        Ok(reader) => picture_from(
+            shared,
+            &["stats", "--kept"],
+            &reader,
+            "The picture could not be drawn.",
+        ),
+        Err(refusal) => refusal,
+    }
+}
+
+/// The picture a command writes with `--out`, as an answer. `missing` is
+/// said when the command succeeds and there is no picture.
+fn picture_from(shared: &Arc<Shared>, words: &[&str], reader: &str, missing: &str) -> Response {
     let folder = fresh_folder(&shared.machine.scratch, "picture");
     if fs::create_dir_all(&folder).is_err() {
         return failed("The picture could not be kept on this computer.");
     }
     let out = folder.join("picture");
-    let line: Vec<String> = [
-        "wallpaper",
-        "get",
-        name.as_str(),
-        "--out",
-        &out.display().to_string(),
-        "--reader",
-        reader.as_str(),
-    ]
-    .iter()
-    .map(|word| (*word).to_owned())
-    .collect();
+    let mut line: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+    line.extend([
+        "--out".to_owned(),
+        out.display().to_string(),
+        "--reader".to_owned(),
+        reader.to_owned(),
+    ]);
     let answer = match run_change(&shared.machine.program, &line) {
         Ok(_) => match fs::read(&out) {
             Ok(bytes) => Response::picture(&bytes),
-            Err(_) => Response::refusal(
-                404,
-                "Not Found",
-                "not_found",
-                "That picture is drawn by the reader.",
-            ),
+            Err(_) => Response::refusal(404, "Not Found", "not_found", missing),
         },
         Err(refusal) => refusal,
     };

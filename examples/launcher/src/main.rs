@@ -17,12 +17,18 @@
 
 use kobo_sdk::{
     action_id, ActionId, AppInfo, Capability, Context, DeviceIdentity, DeviceRequest, DeviceResult,
-    Glyph, KoboApp, ScreenBuilder, StoreResult, Tile, TileShape,
+    Drawing, Glyph, KoboApp, PictureHandle, PictureLink, Room, ScreenBuilder, StoreResult, Tile,
+    TilePicture, TileShape,
 };
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+mod held;
+mod landing;
 mod notices;
-use kobo_bundles::welcome;
+use kobo_bundles::{groups, welcome};
+#[cfg(test)]
+mod landing_tests;
 #[cfg(test)]
 mod welcome_tests;
 mod whats_new;
@@ -65,6 +71,8 @@ const SETTINGS: usize = 0;
 /// The Books tab is a launch, not a view this application draws. A missing
 /// handler left the tab on the bar as a control that answered with nothing.
 const BOOKS: usize = 1;
+/// Where the Store sits in [`ENTRIES`].
+const STORE: usize = 2;
 
 /// Where the names of the applications last opened are kept, newest first,
 /// one to a line.
@@ -76,6 +84,16 @@ const RECENT: &str = "recent";
 /// and a list that grew with every application ever opened would be read and
 /// written whole on each launch for the sake of tiles nobody is looking for.
 const RECENT_KEPT: usize = 18;
+
+/// How often each application was opened, one to a line, the count first.
+const OPENED: &str = "opened";
+
+/// How many openings make an application the one opened most. Once is only
+/// the one opened.
+const OPENED_MOST: u32 = 2;
+
+/// The home page's picture. The welcome's begin at a hundred.
+const LANDING: PictureHandle = PictureHandle(50);
 
 const ENTRIES: &[Entry] = &[
     Entry {
@@ -98,8 +116,8 @@ const ENTRIES: &[Entry] = &[
     },
     Entry {
         name: "store",
-        title: "App Store",
-        label: "App Store",
+        title: "Store",
+        label: "Store",
         summary: "Install, update or remove apps.",
         needs: "Uses Wi-Fi to refresh Cobalt's signed GitHub app catalog.",
         glyph: Glyph::Download,
@@ -172,7 +190,28 @@ enum Newcomer {
     Settled,
 }
 
+/// Whether this launcher has gone to the network for the list of apps.
+///
+/// Only where none was ever kept: a page that offers nothing is no home for
+/// somebody new, and any other reader has the list the Store left.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Fetched {
+    #[default]
+    No,
+    Asked,
+    Failed,
+}
+
+/// A page already in the runtime's hands.
+struct Drawn {
+    page: landing::Page,
+    size: Room,
+    picture: TilePicture,
+    links: Vec<PictureLink>,
+}
+
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
 struct Launcher {
     startup: Option<Startup>,
     view: View,
@@ -228,6 +267,26 @@ struct Launcher {
     sheet_up: bool,
     newcomer: Newcomer,
     books_first: bool,
+    /// How often each application was opened, by name.
+    counts: BTreeMap<String, u32>,
+    /// The last signed catalog, for what could still be installed.
+    catalog: Vec<AppInfo>,
+    /// Whether the catalog was asked for over the network, and refused.
+    fetched: Fetched,
+    /// A new number each time home comes to the front, so the app it shows
+    /// from the Store is seldom the same twice running.
+    turn: u64,
+    /// How many times home came back to the front since Cobalt was started.
+    returns: u32,
+    /// Whether the app it shows was put away, which lasts until Cobalt is
+    /// next started.
+    banner_closed: bool,
+    /// The home page as it was last drawn, and what of it can be tapped.
+    drawn: Option<Drawn>,
+    /// The app a finger was held on. See [`held`].
+    held: held::Held,
+    #[cfg(test)]
+    drawn_in_tests: bool,
     /// The welcome, while it is showing.
     welcome: Option<Box<welcome::Welcome>>,
 }
@@ -251,7 +310,13 @@ impl Launcher {
             View::Starting(index) => self.starting(index),
             View::Leaving => Self::leaving(),
             View::Welcome => match &mut self.welcome {
-                Some(welcome) => welcome.screen(context),
+                Some(welcome) => {
+                    #[cfg(test)]
+                    if !self.drawn_in_tests {
+                        welcome.lay_out();
+                    }
+                    welcome.screen(context)
+                }
                 None => self.home(context),
             },
             View::Notices { page, asking } => notices::screen(
@@ -369,6 +434,7 @@ impl Launcher {
             TileShape::Square,
             entries.into_iter().map(|(entry, busy)| {
                 let badge = entry.name == "store" && self.updates > 0;
+                let holding = action_id(&held::holding(&entry.name));
                 (
                     opening(&entry.name),
                     entry.label,
@@ -378,7 +444,9 @@ impl Launcher {
                     // tiles once any has one, so a caption that came and went
                     // moved the whole grid each time an app was left open.
                     move |tile: Tile| {
-                        let tile = tile.with_caption(if busy { "Resume" } else { " " });
+                        let tile = tile
+                            .with_caption(if busy { "Resume" } else { " " })
+                            .with_menu(holding);
                         if badge {
                             tile.with_badge(self.updates.to_string())
                         } else {
@@ -407,7 +475,10 @@ impl Launcher {
     /// against is now handled where it belongs: the splash names what is
     /// starting and carries the way back, so a mistaken tap is one tap to
     /// undo.
-    fn home(&mut self, context: &Context) -> kobo_sdk::Screen {
+    fn home(&mut self, context: &mut Context) -> kobo_sdk::Screen {
+        if let Some(screen) = self.drawn_home(context) {
+            return screen;
+        }
         // Home is every application on the device, paged the way the drawer
         // is. It used to be a short row of six with the wordmark set as
         // display type above it, which spent the top eighth of the panel on
@@ -442,6 +513,15 @@ impl Launcher {
         if self.books_first {
             screen = screen.top_bar_action("start-apps", "Start with Apps");
         }
+        let screen = self
+            .app_grid(screen, entries)
+            .page_turns("previous", "next")
+            .page_position(page_number, page_count)
+            .nav_bar_marked(0, self.tabs(context));
+        self.with_notes(context, screen)
+    }
+
+    fn tabs(&self, context: &Context) -> Vec<(&'static str, &'static str, Glyph)> {
         let mut tabs = vec![
             ("home", "Apps", Glyph::App),
             ("books", "Books", Glyph::Book),
@@ -451,11 +531,11 @@ impl Launcher {
         if self.browser_tab(context).is_some() {
             tabs.insert(2, ("open-browser", "Browse", Glyph::Globe));
         }
-        let screen = self
-            .app_grid(screen, entries)
-            .page_turns("previous", "next")
-            .page_position(page_number, page_count)
-            .nav_bar_marked(0, tabs);
+        tabs
+    }
+
+    fn with_notes(&self, context: &Context, screen: ScreenBuilder) -> kobo_sdk::Screen {
+        let screen = self.under_held(screen);
         // The sheet goes on last, after everything that takes an identifier,
         // so the screen under it is node for node the screen without it and
         // nothing that addresses the grid by position has to know about it.
@@ -463,6 +543,235 @@ impl Launcher {
             .as_ref()
             .and_then(|notes| whats_new::over(&screen, notes, &context.metrics()))
             .unwrap_or_else(|| screen.build())
+    }
+
+    /// Whether home is the drawn page just now.
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    fn draws_home(&self, context: &Context) -> bool {
+        #[cfg(test)]
+        if !self.drawn_in_tests {
+            return false;
+        }
+        context.draws_pages()
+    }
+
+    /// The home page drawn whole. See [`landing`].
+    fn drawn_home(&mut self, context: &mut Context) -> Option<kobo_sdk::Screen> {
+        if !self.draws_home(context) {
+            return None;
+        }
+        let (size, pages) = self.landing_pages(context);
+        self.page = self.page.min(pages.len() - 1);
+        let page_count = pages.len();
+        let page = pages.into_iter().nth(self.page)?;
+        let held = self
+            .drawn
+            .take()
+            .filter(|held| held.page == page && held.size == size);
+        let drawn = if let Some(held) = held {
+            held
+        } else {
+            let mut on = Drawing::new(size, context.panel_shows_colour())?;
+            let places = landing::draw(&mut on, &page);
+            let turning = on.turning();
+            let made = on.finish()?;
+            let (width, height) = (made.width(), made.height());
+            let (grey, rgb) = made.into_planes();
+            let picture = context.put_picture_shown(LANDING, width, height, grey, rgb)?;
+            Drawn {
+                links: turning
+                    .into_iter()
+                    .chain(landing::links(size, &places))
+                    .chain([PictureLink {
+                        action: ActionId::PICTURE_HOLD,
+                        x: 0,
+                        y: 0,
+                        width: size.width,
+                        height: size.height,
+                    }])
+                    .collect(),
+                page,
+                size,
+                picture,
+            }
+        };
+        let mut screen = ScreenBuilder::new("launcher")
+            .full_bleed_picture(drawn.picture, 500)
+            .picture_links(drawn.links.clone());
+        self.drawn = Some(drawn);
+        if page_count > 1 {
+            screen = screen.page_turns("previous", "next");
+        }
+        let screen = screen.nav_bar_marked(0, self.tabs(context));
+        Some(self.with_notes(context, screen))
+    }
+
+    /// Everything home shows, a page at a time, and how many pixels a page
+    /// has.
+    fn landing_pages(&self, context: &Context) -> (Room, Vec<landing::Page>) {
+        let mut tiles = self.tiles(context);
+        let lead = self.lead(&tiles);
+        // The Store keeps one place, and its updates stay on the first page.
+        tiles.sort_by_key(|&index| index != STORE);
+        let tiles = tiles
+            .into_iter()
+            .map(|index| self.entry(index))
+            .filter(|entry| entry.name != lead.name)
+            .map(|entry| {
+                let store = entry.name == "store" && self.updates > 0;
+                landing::Tile {
+                    badge: store.then(|| self.updates.to_string()),
+                    name: entry.name,
+                    label: entry.label,
+                    glyph: entry.glyph,
+                }
+            })
+            .collect();
+        let here = |id: &str| self.is_here(id);
+        // Somebody with no apps yet has the groups to choose from. After
+        // that an app of the store's is shown now and then, not every time.
+        let shows = !self.installed.is_empty() && !self.banner_closed && self.returns % 3 == 2;
+        let foot = if self.books_first {
+            landing::Foot::StartHere
+        } else if self.fetched == Fetched::Failed && self.catalog.is_empty() {
+            landing::Foot::Unreachable
+        } else {
+            shows
+                .then(|| landing::to_show(&self.catalog, here, self.turn))
+                .flatten()
+                .map_or(landing::Foot::Nothing, |app| {
+                    landing::Foot::App(app.clone())
+                })
+        };
+        let size = landing_size(context);
+        let groups = landing::groups_to_get(here, &self.catalog);
+        let spread = landing::spread(tiles, groups, size.across, size.down());
+        let new = match self
+            .notices
+            .as_ref()
+            .map_or(0, kobo_sdk::NoticeList::unread)
+        {
+            0 => None,
+            count if count > 9 => Some("9+".to_owned()),
+            count => Some(count.to_string()),
+        };
+        let pages = spread
+            .pages
+            .into_iter()
+            .enumerate()
+            .map(|(nth, rows)| landing::Page {
+                lead: (nth == 0).then(|| lead.clone()),
+                bell: self.notices.is_some(),
+                new: new.clone(),
+                rows,
+                abreast: spread.abreast,
+                deep: spread.deep,
+                foot: if nth == 0 {
+                    foot.clone()
+                } else {
+                    landing::Foot::Nothing
+                },
+            })
+            .collect();
+        (size, pages)
+    }
+
+    fn is_here(&self, id: &str) -> bool {
+        ENTRIES.iter().any(|entry| entry.name == id)
+            || self.installed.iter().any(|app| app.id == id)
+    }
+
+    /// What the large tile opens: the application opened most, or
+    /// the last one until there is such a one, or the Store on a reader
+    /// nothing was opened on yet.
+    fn lead(&self, tiles: &[usize]) -> landing::Lead {
+        // Only an app with a tile: one with a tab is always a tap away.
+        let entry = |name: &str| {
+            tiles
+                .iter()
+                .find(|&&index| self.entry_name(index) == name)
+                .map(|&index| self.entry(index))
+        };
+        let recency = |name: &str| self.recent.iter().position(|recent| recent == name);
+        let most = self
+            .counts
+            .iter()
+            .filter(|(name, count)| **count >= OPENED_MOST && entry(name).is_some())
+            .max_by_key(|(name, count)| {
+                (
+                    **count,
+                    std::cmp::Reverse(recency(name).unwrap_or(usize::MAX)),
+                )
+            })
+            .and_then(|(name, _)| Some((entry(name)?, "Opened most".to_owned())));
+        let last = || {
+            self.recent
+                .iter()
+                .find_map(|name| Some((entry(name)?, "Opened last".to_owned())))
+        };
+        let (entry, fact) = most.or_else(last).unwrap_or_else(|| {
+            let apps = match self.catalog.len() {
+                0 => String::new(),
+                1 => "1 app".to_owned(),
+                apps => format!("{apps} apps"),
+            };
+            (self.entry(STORE), apps)
+        });
+        landing::Lead {
+            name: entry.name,
+            label: entry.label,
+            glyph: entry.glyph,
+            fact,
+        }
+    }
+
+    /// Does what a tap on the drawn page asked for. Returns whether `action`
+    /// was one of its own.
+    fn landing_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if !matches!(self.view, View::Home) {
+            return false;
+        }
+        let Some(drawn) = &self.drawn else {
+            return false;
+        };
+        if action == action_id(landing::OFFER) {
+            let landing::Foot::App(app) = &drawn.page.foot else {
+                return false;
+            };
+            let name = app.id.clone();
+            self.about(context, &name);
+        } else if action == action_id(landing::CLOSE) {
+            self.banner_closed = true;
+            self.show(context);
+        } else if action == action_id(landing::AGAIN) {
+            self.fetched = Fetched::Asked;
+            context.applications().refresh_catalog();
+            self.show(context);
+        } else if action == action_id(landing::WIFI) {
+            self.view = View::Starting(SETTINGS);
+            self.show(context);
+            context.launch(ENTRIES[SETTINGS].name);
+        } else if let Some(group) = groups::GROUPS
+            .into_iter()
+            .find(|group| action == action_id(&landing::offering(group)))
+        {
+            let mut welcome = Box::new(welcome::Welcome::of_group(group));
+            welcome.has(&self.installed);
+            welcome.begin(context);
+            self.welcome = Some(welcome);
+            self.view = View::Welcome;
+            self.show(context);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Takes in a signed catalog, wherever it came from.
+    fn know_catalog(&mut self, result: &DeviceResult) {
+        if let DeviceResult::Apps { entries } = result {
+            self.catalog.clone_from(entries);
+        }
     }
 
     /// Painted between tapping a tile and that application appearing.
@@ -501,7 +810,7 @@ impl Launcher {
             .splash(
                 Some(Glyph::Reader),
                 "Returning to the Kobo reader",
-                "The reader takes about half a minute to start and rescan.",
+                "The reader takes about a minute to start and rescan.",
             )
             .build()
     }
@@ -531,6 +840,40 @@ impl Launcher {
             glyph: entry.glyph,
         }
     }
+}
+
+/// How many pixels the drawn page has: from under the status row down to the
+/// bar at the foot.
+fn landing_size(context: &Context) -> Room {
+    let taken = context.metrics().status_band_height();
+    let room = context.page_room(false, true);
+    room.less(u32::try_from(taken).unwrap_or(0))
+}
+
+/// Seconds, for a number that is not the last one.
+fn moment() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// How often each application was opened, from its record.
+fn counted(record: &str) -> BTreeMap<String, u32> {
+    record
+        .lines()
+        .filter_map(|line| {
+            let (count, name) = line.split_once('\t')?;
+            Some((name.to_owned(), count.parse().ok()?))
+        })
+        .collect()
+}
+
+fn counts_record(counts: &BTreeMap<String, u32>) -> String {
+    counts
+        .iter()
+        .map(|(name, count)| format!("{count}\t{name}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What a Store app will reach for, in the words the Store used for it.
@@ -585,6 +928,10 @@ impl KoboApp for Launcher {
         if self.startup.is_some() {
             context.store().load(START_PAGE);
         }
+        self.turn = moment();
+        // Before the recent ones, whose answer is what the first page waits
+        // for, so that page is drawn once.
+        context.store().load(OPENED);
         context.store().load(RECENT);
         self.show(context);
     }
@@ -602,6 +949,15 @@ impl KoboApp for Launcher {
                 self.books_first = matches!(result, StoreResult::Loaded { value: Some(bytes), .. } if bytes == b"books");
                 startup.start_page = true;
                 self.show(context);
+            }
+            return;
+        }
+        if key == OPENED {
+            if let StoreResult::Loaded {
+                value: Some(value), ..
+            } = result
+            {
+                self.counts = counted(&String::from_utf8_lossy(&value));
             }
             return;
         }
@@ -706,8 +1062,13 @@ impl KoboApp for Launcher {
         // two of the places from applications that do.
         let on_tab_bar = ENTRIES.get(index).is_some_and(|entry| entry.on_tab_bar);
         let name = self.entry_name(index).to_owned();
-        if !on_tab_bar && self.opened(&name) {
-            context.store().save(RECENT, self.recent.join("\n"));
+        if !on_tab_bar {
+            if self.opened(&name) {
+                context.store().save(RECENT, self.recent.join("\n"));
+            }
+            let count = self.counts.entry(name).or_default();
+            *count = count.saturating_add(1);
+            context.store().save(OPENED, counts_record(&self.counts));
         }
         self.view = View::Home;
         self.show(context);
@@ -719,6 +1080,8 @@ impl KoboApp for Launcher {
     /// is one of the applications the owner can leave for, and it installs.
     fn on_foreground(&mut self, context: &mut Context) {
         self.check_updates = true;
+        self.turn = moment();
+        self.returns += 1;
         if !matches!(self.view, View::Home | View::Notices { .. } | View::Welcome) {
             self.view = View::Home;
         }
@@ -739,7 +1102,10 @@ impl KoboApp for Launcher {
         if self.sheet_action(context, action) {
             return;
         }
-        if self.notice_action(context, action) {
+        if self.notice_action(context, action)
+            || self.held_action(context, action)
+            || self.landing_action(context, action)
+        {
             return;
         }
         if action == action_id("home") {
@@ -771,7 +1137,11 @@ impl KoboApp for Launcher {
             return;
         }
         if action == action_id("next") || action == action_id("previous") {
-            let pages = self.pages(context).len();
+            let pages = if self.draws_home(context) {
+                self.landing_pages(context).1.len()
+            } else {
+                self.pages(context).len()
+            };
             self.page = if action == action_id("next") {
                 // Clamped rather than wrapped, to match a bar that only offers
                 // a direction there is a page in. Nothing dispatches this at
@@ -835,6 +1205,11 @@ impl KoboApp for Launcher {
         result: DeviceResult,
     ) {
         if request == DeviceRequest::ReadAppCatalog {
+            self.know_catalog(&result);
+            if self.catalog.is_empty() && self.fetched == Fetched::No && self.draws_home(context) {
+                self.fetched = Fetched::Asked;
+                context.applications().refresh_catalog();
+            }
             // Count the same entries as the Store's Updates tab, even if
             // an added permission keeps one out of Update all.
             self.updates = match result {
@@ -853,6 +1228,17 @@ impl KoboApp for Launcher {
             }
             return;
         }
+        if request == DeviceRequest::RefreshAppCatalog {
+            self.know_catalog(&result);
+            self.fetched = if self.catalog.is_empty() {
+                Fetched::Failed
+            } else {
+                Fetched::Asked
+            };
+            if self.welcome.is_none() && matches!(self.view, View::Home) {
+                self.show(context);
+            }
+        }
         if let (DeviceRequest::OpenNotice { .. }, DeviceResult::Failed(_)) = (&request, &result) {
             self.notice_trouble = Some("That article is no longer on this reader.");
             self.show(context);
@@ -861,6 +1247,11 @@ impl KoboApp for Launcher {
         if let Some(welcome) = &mut self.welcome {
             let outcome = welcome.answered(context, &request, &result);
             self.welcomed(context, outcome);
+        }
+        if matches!(request, DeviceRequest::UninstallApp { .. }) {
+            context.applications().installed();
+            context.applications().cached_catalog();
+            return;
         }
         if request == DeviceRequest::ListInstalledApps {
             if let Some(startup) = &mut self.startup {
@@ -883,7 +1274,9 @@ impl KoboApp for Launcher {
                 if let Some(welcome) = &mut self.welcome {
                     welcome.has(&self.installed);
                 }
-                self.page = self.page.min(self.pages(context).len() - 1);
+                if !self.draws_home(context) {
+                    self.page = self.page.min(self.pages(context).len() - 1);
+                }
                 self.show(context);
             }
             (DeviceRequest::ReadIdentity, DeviceResult::Identity(identity)) => {
@@ -929,6 +1322,15 @@ impl Launcher {
                 context.store().save(START_PAGE, "books");
                 self.finish_setup(context, Vec::new());
                 self.open_books(context);
+            }
+            welcome::Outcome::Finished(_)
+                if self.welcome.as_ref().is_some_and(|w| w.is_group()) =>
+            {
+                self.welcome = None;
+                self.view = View::Home;
+                self.check_updates = true;
+                context.applications().installed();
+                self.show(context);
             }
             welcome::Outcome::Finished(installed) => {
                 self.finish_setup(context, installed);
@@ -1117,7 +1519,9 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::whats_new::{parse, Change, Release, DONE, SEEN};
-    use super::{opening, Entry, Launcher, View, BOOKS, ENTRIES, RECENT, RECENT_KEPT, SETTINGS};
+    use super::{
+        opening, Entry, Launcher, View, BOOKS, ENTRIES, RECENT, RECENT_KEPT, SETTINGS, STORE,
+    };
     use kobo_sdk::{
         action_id, AppInfo, AppRunner, Command, DeviceRequest, DeviceResult, Glyph, Lifecycle,
         StoreRequest, StoreResult,
@@ -1126,9 +1530,6 @@ mod tests {
         render_with, tone, Chrome, DisplayMetrics, LayoutIssueKind, LayoutKind, Node, Surface,
         TextScale, TileShape, CLARA_BW_METRICS,
     };
-
-    /// Where the App Store sits in [`ENTRIES`]: the first entry with a tile.
-    const STORE: usize = 2;
 
     /// The entries the grid draws, which is every one without a tab.
     fn tiled() -> Vec<&'static Entry> {
@@ -1890,7 +2291,7 @@ mod tests {
         &tiles
             .iter()
             .find(|tile| tile.action == store)
-            .expect("App Store")
+            .expect("Store")
             .badge
     }
 
@@ -2094,7 +2495,7 @@ mod tests {
         let screen = painted(runner.device_result(installed(&["Verses", "Almanac", "Chess"])));
         assert_eq!(
             first_page(&screen),
-            ["App Store", "Terminal", "Almanac", "Chess", "Verses"]
+            ["Store", "Terminal", "Almanac", "Chess", "Verses"]
         );
     }
 
@@ -2108,14 +2509,14 @@ mod tests {
         assert_eq!(saved_recent(&left).as_deref(), Some("chess"));
         assert_eq!(
             first_page(&painted(left)),
-            ["Chess", "App Store", "Terminal", "Almanac", "Verses"]
+            ["Chess", "Store", "Terminal", "Almanac", "Verses"]
         );
         runner.action(action_id(&opening("verses")));
         let left = runner.lifecycle(Lifecycle::Background);
         assert_eq!(saved_recent(&left).as_deref(), Some("verses\nchess"));
         assert_eq!(
             first_page(&painted(left)),
-            ["Verses", "Chess", "App Store", "Terminal", "Almanac"]
+            ["Verses", "Chess", "Store", "Terminal", "Almanac"]
         );
     }
 
@@ -2129,10 +2530,12 @@ mod tests {
             if notes {
                 runner.store_result(seen(Some(env!("CARGO_PKG_VERSION"))));
             }
-            runner.store_result(StoreResult::Loaded {
-                key: super::START_PAGE.to_owned(),
-                value: None,
-            });
+            for key in [super::START_PAGE, super::OPENED] {
+                runner.store_result(StoreResult::Loaded {
+                    key: key.to_owned(),
+                    value: None,
+                });
+            }
             let apps = installed(&["Verses", "Chess"]);
             let order = recent(Some("chess"));
             let commands = if order_first {
@@ -2149,13 +2552,17 @@ mod tests {
     #[test]
     fn the_order_kept_from_the_last_session_is_the_order_this_one_opens_with() {
         let mut runner = started();
+        runner.store_result(StoreResult::Loaded {
+            key: super::OPENED.to_owned(),
+            value: None,
+        });
         runner.device_result(installed(&["Verses", "Almanac", "Chess"]));
         // A name with no tile, as after an application is removed, brings
         // nothing forward and leaves no gap.
         let screen = painted(runner.store_result(recent(Some("almanac\nremoved\nstore"))));
         assert_eq!(
             first_page(&screen),
-            ["Almanac", "App Store", "Terminal", "Chess", "Verses"]
+            ["Almanac", "Store", "Terminal", "Chess", "Verses"]
         );
     }
 
@@ -2170,7 +2577,7 @@ mod tests {
         let screen = painted(runner.action(action_id("home")));
         assert_eq!(
             first_page(&screen),
-            ["App Store", "Terminal", "Almanac", "Chess", "Verses"]
+            ["Store", "Terminal", "Almanac", "Chess", "Verses"]
         );
     }
 

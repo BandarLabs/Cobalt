@@ -272,11 +272,15 @@ def main():
                 # creation attempt names the command for every missing key,
                 # keeps the topic, and spends nothing.
                 start()
-                drive('wait-for No audiobooks yet')
+                # The library is a drawn page with its words in a picture, so
+                # these steps go by what can be tapped on it: the free book
+                # before it is saved, and a saved one as the book playing.
+                drive('wait-for-id sample', 'wait-idle')
                 capture('audiobook-empty')
-                drive('tap-id sample', 'wait-for The Quiet Shelf', 'wait 2500')
+                drive('tap-id sample', 'wait-for Now playing',
+                      'expect The Gift of the Magi', 'wait 2500')
                 capture('audiobook-sample-player')
-                drive('tap back', 'wait-for The Quiet Shelf')
+                drive('tap back', 'wait-for-id now-playing', 'wait-idle')
                 drive('tap Create', 'wait-for Your topic')
                 drive('tap Type any topic', 'type the moon', 'tap Create',
                       'wait-for Add your keys', 'expect kobo secret set exa',
@@ -325,7 +329,7 @@ def main():
                 providers.tts_delay = 5.0
                 drive('wait-for Narrating part 1 of 3')
                 capture('audiobook-narrating')
-                drive('wait-for Now playing', 'wait 2000')
+                drive('wait-for Now playing', 'expect The Moon Tonight', 'wait 2000')
                 capture('audiobook-player')
                 assert providers.total('exa') == 1, providers.calls['exa']
                 assert providers.total('openai') == 1, providers.calls['openai']
@@ -345,7 +349,7 @@ def main():
                     status='passed'))
 
                 # Phase D: a narration call fails; Resume spends only that call.
-                drive('tap back', 'wait-for The Moon Tonight')
+                drive('tap back', 'wait-for-id now-playing', 'wait-idle')
                 drive('tap Create', 'wait-for Your topic')
                 providers.tts_fail_at = providers.total('elevenlabs') + 2
                 drive('tap Type any topic', 'type the tides', 'tap Create',
@@ -366,20 +370,20 @@ def main():
 
                 # Phase E: cancel once part 1 is saved; after a simulator
                 # restart, Resume reads part 1 back and pays for 2 and 3 only.
-                drive('tap back', 'wait-for Audiobooks')
+                drive('tap back', 'wait-for-id now-playing', 'wait-idle')
                 drive('tap Create', 'wait-for Your topic')
                 providers.tts_delay_at = providers.total('elevenlabs') + 2
                 providers.tts_delay = 8.0
                 drive('tap Type any topic', 'type the stars', 'tap Create',
                       'wait-for Before you start', 'tap-id start',
                       'wait-for Narrating part 2 of 3', 'wait 1500')
-                drive('tap Cancel', 'wait-for Audiobooks', 'wait 1500')
+                drive('tap Cancel', 'wait-for-id now-playing', 'wait 1500')
                 saved = parts_on_shelf()
                 assert saved == ['the-moon-tonight.part-001'], saved
                 stop()
                 time.sleep(9)
                 start()
-                drive('wait-for The Quiet Shelf')
+                drive('wait-for-id play-0', 'wait-for-id play-1', 'wait-idle')
                 drive('tap Create', 'wait-for Your topic', 'expect Resume part 2 of 3')
                 capture('audiobook-compose-resume')
                 restart_base = providers.total('elevenlabs')
@@ -397,7 +401,7 @@ def main():
 
                 # Phase F: offline. The failure says so and Try again keeps
                 # the topic rather than asking for a new one.
-                drive('tap back', 'wait-for Audiobooks', 'scenario offline',
+                drive('tap back', 'wait-for-id now-playing', 'wait-idle', 'scenario offline',
                       'tap Create', 'wait-for Your topic', 'tap Type any topic', 'type the sea',
                       'tap Create', 'wait-for Before you start', 'tap-id start',
                       'wait-for Could not create audiobook', 'expect not on Wi-Fi',
@@ -424,13 +428,15 @@ def main():
                     status='passed'))
 
                 # Phase H: library and player are one path both ways.
-                drive('tap Edit topic', 'wait-for Your topic', 'tap back', 'wait-for Audiobooks')
-                drive('tap The Moon Tonight', 'wait-for Now playing', 'wait 1500')
+                drive('tap Edit topic', 'wait-for Your topic', 'tap back',
+                      'wait-for-id now-playing', 'wait-idle')
+                drive('tap-id now-playing', 'wait-for Now playing',
+                      'expect The Moon Tonight', 'wait 1500')
                 capture('audiobook-library-player')
-                drive('tap back', 'wait-for The Moon Tonight')
+                drive('tap back', 'wait-for-id now-playing')
                 archives = sorted(shelf.glob('*.mp3z'))
                 names = [item.name for item in archives]
-                assert 'the-quiet-shelf.mp3z' in names, names
+                assert (shelf / 'the-gift-of-the-magi.opus').is_file(), sorted(shelf.iterdir())
                 assert names.count('the-moon-tonight.mp3z') == 1, names
                 result['checks'].append(dict(
                     name='library and player round trip',

@@ -26,7 +26,7 @@ expect Uninstall
 expect-missing bluetooth-audio
 shot store-detail-installed
 maybe-tap-id detail-next
-wait-for Managed by App Store
+wait-for Managed by the Store
 expect-missing Not installed
 maybe-tap-id detail-previous
 wait-for Permissions

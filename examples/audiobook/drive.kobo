@@ -1,15 +1,14 @@
 # The reader's audiobooks: a book as one file and a book as a folder of
 # parts, seeded by scripts/check-apps-sim.py. Open the book offline, then
 # tap Play to connect the simulated headphones.
-wait-for Audiobooks
-expect The Quiet Shelf
-expect Two Tones
-expect M4B
-expect 2 parts
-expect-missing No audiobooks yet
+# The library is one drawn page with no words to look for, so a book is
+# opened by its place in the listing: The Quiet Shelf, then Two Tones.
+wait-for-id play-0
+wait-for-id play-1
+wait-idle
 clean
 shot audiobook-library
-tap The Quiet Shelf
+tap-id play-0
 wait-for Now playing
 wait-for 0:00 of 0:06
 expect Not connected
@@ -69,13 +68,26 @@ wait-for Play
 clean
 shot audiobook-paused
 tap back
-wait-for Audiobooks
-# The book playing is listed once, by its own row, which says it is paused.
-expect Paused
-expect-missing Now playing
+# The book playing leads the page, with controls that work where they are. It
+# is on the page once: after the picture and the lead comes the other book,
+# whose action play-1 has this number.
+wait-for-id now-playing
+wait-idle
+expect-state /layout#/nodes/2/action 2152542497
 clean
 shot audiobook-library-playing
-tap Two Tones
+tap-id lead-forward
+wait-idle
+clean
+shot audiobook-library-skipped
+# The player says it is where that left it.
+tap-id now-playing
+wait-for 0:06 of 0:06
+expect The Quiet Shelf
+tap back
+wait-for-id play-1
+wait-idle
+tap-id play-1
 wait-for Now playing
 wait 1500
 expect Two Tones
@@ -83,7 +95,8 @@ expect 1 of 2
 clean
 shot audiobook-folder-book
 tap back
-wait-for Audiobooks
+wait-for-id now-playing
+wait-idle
 # With no keys on the reader, Create names the exact command for each key,
 # keeps the topic, and checks again rather than throwing the topic away.
 tap Create

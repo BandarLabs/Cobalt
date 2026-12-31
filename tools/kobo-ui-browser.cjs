@@ -92,6 +92,18 @@ const url = "http://127.0.0.1:7800/";
         ],
       },
     };
+    const stats = (q) => ({
+      received: 1798700000,
+      kept: q.get("reader") === other.name,
+      year: 2026,
+      days_read: 292,
+      days_in_a_row: 6,
+      books: 212,
+      finished: 12,
+      pages: 4310,
+      articles_read: 86,
+      words: 214903,
+    });
     let releaseWifi;
     const pendingWifi = new Promise((resolve) => {
       releaseWifi = resolve;
@@ -140,6 +152,7 @@ const url = "http://127.0.0.1:7800/";
           timezone: { zone: null },
           zones: { zones: [{ id: "Asia/Kolkata", city: "Kolkata", offset_minutes: 330 }] },
           updates: { channel: "stable", apps: true, cobalt: false },
+          stats: stats(q),
           notes: {
             can_update_now: true,
             channel: "stable",
@@ -206,6 +219,10 @@ const url = "http://127.0.0.1:7800/";
       if (path === "/") return route.fulfill({ path: join(assets, "index.html") });
       if (["/app.js", "/app.css", "/logic.mjs", "/path.mjs", "/panels.mjs", "/recording.mjs"].includes(path))
         return route.fulfill({ path: join(assets, path.slice(1)) });
+      if (path === "/api/reader/stats.png") {
+        calls.push([path, {}, q.toString()]);
+        return route.fulfill({ path: process.env.KOBO_TEST_STATS_PNG || join(__dirname, "../assets/wallpapers/great-wave.jpg") });
+      }
       if (!path.startsWith("/api/") || path === "/api/shot" || path === "/api/reader/picture")
         return route.fulfill({ status: 404 });
       const body = path.endsWith("/file") ? {} : (req.postDataJSON() ?? {});
@@ -231,6 +248,28 @@ const url = "http://127.0.0.1:7800/";
     assert.equal(calls.filter(([path]) => path === "/api/readers/find").length, 1);
     await click("Check connection");
     await click("Done");
+    await go("tools/stats");
+    const picture = page.getByRole("img", { name: /292 days read in 2026/ });
+    await picture.waitFor();
+    await page.waitForFunction(() => document.querySelector(".stats-picture").complete);
+    assert(await picture.evaluate((image) => image.naturalWidth > 0));
+    const saved = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Download PNG" }).click();
+    assert.equal((await saved).suggestedFilename(), "My reading.png");
+    assert(calls.every(([p, _, q]) => p !== "/api/reader/stats.png" || q.includes("received=1798700000")));
+    if (process.env.KOBO_TEST_PICTURES) {
+      const { width } = page.viewportSize();
+      await page.setViewportSize({ width, height: 1000 });
+      await page.screenshot({ path: join(process.env.KOBO_TEST_PICTURES, "browser-dark.png") });
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.getByRole("combobox").first().selectOption(other.name);
+      await page.getByText("Libra Colour is not answering").waitFor();
+      await page.waitForFunction(() => document.querySelector(".stats-picture").complete);
+      await page.screenshot({ path: join(process.env.KOBO_TEST_PICTURES, "browser-light-kept.png") });
+      await page.getByRole("combobox").first().selectOption(clara.name);
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.setViewportSize({ width, height: 850 });
+    }
     await go("settings/timezone");
     const zone = page.getByLabel("Time zone", { exact: true });
     await zone.waitFor();

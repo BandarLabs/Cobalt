@@ -206,7 +206,7 @@ struct Store {
     batch: Vec<String>,
     batch_size: usize,
     /// Which bundle leads the All list. Every minute has its own, so one
-    /// opening of App Store seldom shows the same as the last.
+    /// opening of the Store seldom shows the same as the last.
     turn: u64,
     lead: Option<&'static str>,
     /// How the bundle is drawn over the first page of the list.
@@ -214,6 +214,9 @@ struct Store {
     /// The bundle an app's page or a batch was opened from, where Back and
     /// the end of the batch lead.
     from_bundle: Option<&'static str>,
+    /// The app another application asked for the page of, until the catalog
+    /// that has it is here.
+    asked_for: Option<String>,
     bundle_page: usize,
     pictures: Vec<(kobo_bundles::Art, TilePicture)>,
 }
@@ -245,6 +248,7 @@ impl Default for Store {
             lead: None,
             top: None,
             from_bundle: None,
+            asked_for: None,
             bundle_page: 0,
             pictures: Vec::new(),
         }
@@ -643,7 +647,7 @@ impl Store {
                 .splash(
                     Some(Glyph::Check),
                     "Browser linked",
-                    "Install requests are checked while App Store is open. Requests sent while this Kobo is offline remain queued for up to 72 hours.",
+                    "Install requests are checked while the Store is open. Requests sent while this Kobo is offline remain queued for up to 72 hours.",
                 )
                 .facts([(
                     "Linked browsers",
@@ -824,7 +828,7 @@ impl Store {
                 if is_system_app(id) {
                     "Built into Cobalt".to_owned()
                 } else {
-                    "Managed by App Store".to_owned()
+                    "Managed by the Store".to_owned()
                 },
             ),
         ]
@@ -871,7 +875,7 @@ impl Store {
     ) -> ScreenBuilder {
         let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else {
             return ScreenBuilder::new("store-missing")
-                .top_bar("App Store")
+                .top_bar("Store")
                 .owns_back(true)
                 .error_state("This app is no longer in the verified catalog.");
         };
@@ -1015,9 +1019,9 @@ impl Store {
             "Keep Cobalt open until this finishes.".to_owned()
         };
         // Back leaves the install under way and returns to the page it was
-        // asked for on. Unclaimed, it closed App Store in the middle of one.
+        // asked for on. Unclaimed, it closed the Store in the middle of one.
         ScreenBuilder::new("store-working")
-            .top_bar("App Store")
+            .top_bar("Store")
             .owns_back(true)
             .splash(Some(Glyph::Download), format!("{action} {title}"), detail)
             .build()
@@ -1031,6 +1035,7 @@ impl Store {
                 .then_with(|| left.id.cmp(&right.id))
         });
         self.entries = entries;
+        self.show_asked_for();
     }
 
     fn title_of(&self, id: &str) -> String {
@@ -1205,6 +1210,19 @@ impl Store {
         }
     }
 
+    /// Turns to the page that was asked for, once the catalog has it. Never
+    /// away from an app being installed or removed.
+    fn show_asked_for(&mut self) {
+        let Some(id) = &self.asked_for else {
+            return;
+        };
+        let busy = matches!(self.view, View::Working { .. } | View::ConfirmUninstall(_));
+        if !busy && self.entries.iter().any(|entry| entry.id == *id) {
+            self.view = View::Detail(id.clone());
+            self.asked_for = None;
+        }
+    }
+
     fn request_uninstall(&mut self, context: &mut Context, id: String) {
         self.notice = None;
         self.view = View::Working {
@@ -1296,6 +1314,16 @@ impl KoboApp for Store {
         context.applications().cached_catalog();
         context.store().read_link();
         context.applications().installed();
+    }
+
+    /// Home names an app here: `app/` and its identifier.
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        let Some(id) = place.strip_prefix("app/") else {
+            return;
+        };
+        self.asked_for = Some(id.to_owned());
+        self.show_asked_for();
+        self.show(context);
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
@@ -1523,7 +1551,7 @@ impl KoboApp for Store {
 
     fn on_background(&mut self, context: &mut Context) {
         self.link_poll.stop(context);
-        // App Store waits behind the launcher rather than closing, so coming
+        // The Store waits behind the launcher rather than closing, so coming
         // back to it is an opening too, and the next bundle leads.
         self.lead = None;
         self.turn += 1;
@@ -1648,7 +1676,7 @@ fn denied(reason: DenyReason) -> &'static str {
 const fn link_refusal(reason: DenyReason) -> &'static str {
     match reason {
         DenyReason::NotDeclared | DenyReason::PolicyRejected => {
-            "Cobalt does not allow the App Store to link a browser."
+            "Cobalt does not allow the Store to link a browser."
         }
         DenyReason::Unsupported => "This version of Cobalt cannot link a browser on this reader.",
         DenyReason::WithheldForBattery => "Charge the reader, then try again.",
@@ -1892,7 +1920,7 @@ fn shows_whole(screen: &Screen, metrics: &kobo_ui::DisplayMetrics) -> bool {
 fn catalog_bar(metrics: &kobo_ui::DisplayMetrics) -> ScreenBuilder {
     let bar = || {
         ScreenBuilder::new("store-catalog")
-            .top_bar("App Store")
+            .top_bar("Store")
             .top_bar_glyph(REFRESH, "Refresh", Glyph::Refresh)
     };
     let worded = bar().top_bar_action(APP_LINK, LINK_LABEL);
@@ -1920,7 +1948,7 @@ fn bar_title_reads_whole(screen: &Screen, metrics: &kobo_ui::DisplayMetrics) -> 
 /// measured by laying the strip out as the runtime will.
 fn tabs_read_whole(metrics: &kobo_ui::DisplayMetrics, labels: &[String]) -> bool {
     let screen = ScreenBuilder::new("store-tabs")
-        .top_bar("App Store")
+        .top_bar("Store")
         .tabs(
             0,
             Filter::ALL
@@ -2914,6 +2942,31 @@ mod tests {
             command,
             Command::Device(DeviceRequest::UninstallApp { id }) if id == "birds"
         )));
+    }
+
+    #[test]
+    fn home_can_name_an_app_before_the_list_has_arrived() {
+        let mut runner = AppRunner::new(Store::default());
+        runner.start();
+        runner.open_document("place:app/birds".to_owned());
+        assert_eq!(runner.app().view, View::Catalog);
+        runner.device_result(DeviceResult::Apps {
+            entries: vec![app("birds", None)],
+        });
+        assert_eq!(runner.app().view, View::Detail("birds".to_owned()));
+        // Once is once: a later list does not bring it back.
+        runner.action(ActionId::BACK);
+        runner.device_result(DeviceResult::AppLink(AppLinkState::Unpaired));
+        assert_eq!(runner.app().view, View::Catalog);
+    }
+
+    #[test]
+    fn a_place_that_is_no_app_leaves_the_list_as_it_was() {
+        let mut runner = opened(&[app("birds", None)]);
+        for place in ["birds", "app/", "app/nobody"] {
+            runner.open_document(format!("place:{place}"));
+            assert_eq!(runner.app().view, View::Catalog, "{place}");
+        }
     }
 
     #[test]

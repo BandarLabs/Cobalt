@@ -12,7 +12,7 @@
 #   kobo drive --address 127.0.0.1:8787 --script examples/launcher/drive-switcher.kobo
 #
 # on a launcher whose What's new notes have been read.
-wait-for Cobalt
+wait-for-id open-store
 # With only the launcher running there is nothing to move to, and the keys do
 # nothing at all.
 key alt+tab
@@ -22,12 +22,12 @@ tap-id open-todo
 wait-for Add a task
 expect-state /simulation#/navigation/app "todo"
 tap Back
-wait-for Cobalt
+wait-for-id open-tictactoe
 tap-id open-tictactoe
 wait-for Rules
 expect-state /simulation#/navigation/app "tictactoe"
 tap Back
-wait-for Cobalt
+wait-for-id open-store
 # Held, the modifier keeps the list waiting, and nothing is drawn until the
 # short wait for a quick press has run out.
 key alt+tab
@@ -40,7 +40,7 @@ expect-state /simulation#/navigation/switcher "drawn"
 expect Home
 expect Tic-tac-toe
 expect Todo
-expect-missing Cobalt
+expect-missing Exit
 shot switcher
 # Tab moves the mark on. The front application stays where it is until the
 # modifier is let go.
@@ -73,5 +73,5 @@ expect Home
 tap Home
 expect-state /simulation#/navigation/switcher null
 expect-state /simulation#/navigation/app "launcher"
-wait-for Cobalt
+wait-for-id open-store
 release

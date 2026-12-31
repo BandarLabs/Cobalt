@@ -2,9 +2,9 @@
 # First run: the filters, the labelled browser link, and updates first.
 # At the largest text size the tabs give up their counts so their names
 # stay whole, and the open tab's heading carries its count.
-wait-for App Store
+wait-for Available
+expect Store
 expect Link a browser
-expect Available
 expect Updates
 shot store-catalog
 tap-id filter-available

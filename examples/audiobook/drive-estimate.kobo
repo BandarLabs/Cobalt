@@ -1,7 +1,8 @@
 # sweep: --bare --seed-root examples/audiobook/fixtures/keys
 # The three keys are seeded as fake owner-wide files, so Create reaches the
 # estimate. Nothing is spent: the route stops at the estimate and goes back.
-wait-for Audiobooks
+wait-for-id sample
+wait-idle
 tap Create
 wait-for Your topic
 tap Type any topic

@@ -162,7 +162,7 @@ form.addEventListener("submit", async event => {
     setStatus(
       claimed.deviceOnline
         ? `${claimed.deviceName} is linked.`
-        : `${claimed.deviceName} is linked. Open Cobalt App Store on your Kobo to receive installs.`,
+        : `${claimed.deviceName} is linked. Open the Store on your Kobo to receive installs.`,
       claimed.deviceOnline ? "success" : "warning"
     );
   } catch (error) {

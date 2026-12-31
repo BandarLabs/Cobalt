@@ -2,8 +2,9 @@
 # chapter skips, the thirty-second skips and the page keys, volume, the
 # sleep timer at the end of a chapter, switching Bluetooth off and back on
 # by pressing Play, and the place kept across a restart.
-wait-for Audiobooks
-tap The Quiet Shelf
+wait-for-id play-0
+wait-idle
+tap-id play-0
 wait-for Now playing
 wait-for 0:00 of 0:06
 expect Not connected
@@ -63,14 +64,22 @@ wait-for Play
 tap Next chapter
 wait-for 2 of 3
 tap-id 4294967295
-wait-for Audiobooks
-expect Paused
-expect 4 s left
+# The library's page is drawn and its words are in the picture. The book is on
+# it as the one playing, and as itself again once the app has restarted.
+# Opened from there it is still paused where it was left.
+wait-for-id now-playing
+wait-idle
+tap-id now-playing
+wait-for 0:02 of 0:06
+expect-missing Pause
+tap-id 4294967295
+wait-for-id now-playing
 restart
-wait-for Audiobooks
-expect 4 s left
-tap The Quiet Shelf
+wait-for-id play-0
+wait-idle
+tap-id play-0
 wait-for Now playing
 expect 2 of 3
+expect 0:02 of 0:06
 clean
 shot audiobook-resumed

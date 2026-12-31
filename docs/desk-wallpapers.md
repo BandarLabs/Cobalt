@@ -22,7 +22,7 @@ Through the day shows moons before 06:00, weather from 06:00, art from
 10:00, daylight from 16:00 and the sky from 19:00.
 
 Apps can add wallpapers of their own to **Dynamic**. Install Verses from the
-App Store and open it once, and **Poem of the day** appears there with a new
+the Cobalt Store and open it once, and **Poem of the day** appears there with a new
 poem each day. It works without Wi-Fi.
 
 | Scene | Auto on external power | On battery or Battery saver |

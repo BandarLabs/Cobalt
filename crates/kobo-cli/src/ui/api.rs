@@ -369,6 +369,11 @@ pub const ROUTES: &[Route] = &[
         handle: companions::picture,
     },
     Route {
+        method: "GET",
+        path: "/api/reader/stats.png",
+        handle: companions::stats_picture,
+    },
+    Route {
         method: "POST",
         path: "/api/app/file",
         handle: companions::file,

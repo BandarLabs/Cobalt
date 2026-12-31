@@ -1,36 +1,84 @@
 # The sweep's seed puts a stock reader database on the simulated card: a
 # Kobo Store book whose file is on the card and one that is not downloaded.
 # Both sit on the Kobo reader shelf, and each says where it can be read.
+#
+# The shelf is one drawn picture. A finger held on a book brings up a sheet
+# that names it, and the picture is followed in the layout by its controls,
+# its books and then the bar, so where the bar comes counts the books.
 wait-for Kobo reader
 tap Kobo reader
-wait-for The Lighthouse Keeper
-expect A Winter Crossing
-expect-missing A Store Suggestion
-expect-missing A Store Preview
-expect Not downloaded
+wait-for-id shelf-sort
+wait-for-id book-1
+wait-for-id book-2
+expect-state /layout#/nodes/6/kind "NavBar"
 shot books-kobo-reader
+input touch 3 47 0;3 57 9;3 53 290;3 54 772;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for A Winter Crossing
+expect Not downloaded
+tap-id 4294967295
+wait-idle
+input touch 3 47 0;3 57 9;3 53 290;3 54 236;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for The Lighthouse Keeper
+expect-missing Not downloaded
+tap-id 4294967295
+wait-idle
+# The store's suggestion and its preview are not books the owner has, so
+# neither is found by the word both have in their titles.
+tap-id search
+wait-for-id kb.enter
+type store
+tap-id kb.enter
+wait-for Nothing found
+expect No title or author on this shelf has store in it.
+tap-id clear-search
+wait-for-id book-2
+# By author, the one book with an author comes before the one without.
 tap-id shelf-sort
 wait-for Largest
 tap-id order-author
-wait-for By author
+wait-idle
+input touch 3 47 0;3 57 9;3 53 290;3 54 772;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for The Lighthouse Keeper
+tap-id 4294967295
+wait-idle
 tap-id shelf-filter
 wait-for Downloaded
 tap-id filter-cloud
+wait-idle
+expect-state /layout#/nodes/5/kind "NavBar"
+input touch 3 47 0;3 57 9;3 53 290;3 54 772;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
 wait-for A Winter Crossing
-expect-missing The Lighthouse Keeper
-expect 1 book
+tap-id 4294967295
+wait-idle
 tap-id shelf-filter
+wait-for Downloaded
 tap-id filter-downloaded
+wait-idle
+expect-state /layout#/nodes/5/kind "NavBar"
+input touch 3 47 0;3 57 9;3 53 290;3 54 772;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
 wait-for The Lighthouse Keeper
-expect-missing A Winter Crossing
+tap-id 4294967295
+wait-idle
 tap-id shelf-filter
+wait-for Downloaded
 tap-id filter-all
-wait-for A Winter Crossing
-tap A Winter Crossing
+wait-for-id book-1
+wait-idle
+tap-id book-1
 wait-for not downloaded yet
 shot books-not-downloaded
 tap-id 4294967295
-wait-for The Lighthouse Keeper
-tap The Lighthouse Keeper
+wait-for-id book-2
+tap-id book-2
 wait-for Kobo Store open in the Kobo reader
 shot books-store-book

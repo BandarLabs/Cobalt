@@ -17,6 +17,7 @@ fn owner_help_names_every_shipped_companion_and_never_advertises_compiled_out_pa
         "sync",
         "sidekick",
         "export",
+        "stats",
         "feeds",
         "fieldbook",
         "needles",

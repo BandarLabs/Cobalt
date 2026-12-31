@@ -7,11 +7,11 @@
 # skips both:
 #
 #   python3 scripts/quality/check-switcher-sim.py --output target/sim-check-switcher
-wait-for Cobalt
+wait-for-id open-store
 tap-id open-todo
 wait-for Add a task
 tap Back
-wait-for Cobalt
+wait-for-id open-tictactoe
 tap-id open-tictactoe
 wait-for Rules
 expect-state /simulation#/navigation/app "tictactoe"
@@ -35,5 +35,5 @@ expect-state /simulation#/navigation/app "todo"
 # Command with H goes to the launcher from anywhere.
 key cmd+h
 expect-state /simulation#/navigation/app "launcher"
-wait-for Cobalt
+wait-for-id open-store
 release

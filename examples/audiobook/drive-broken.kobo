@@ -1,9 +1,14 @@
 # sweep: --seed-root examples/audiobook/fixtures/formats
 # A file that is not audio says it could not be played, and does not offer
 # play, skip or volume controls that can do nothing for it.
-wait-for Audiobooks
-tap Broken Download
+#
+# The library is one drawn page with no words to look for, so a book is
+# opened by its place in the listing. The page it opens says which it is.
+wait-for-id play-2
+wait-idle
+tap-id play-2
 wait-for could not be decoded
+expect Broken Download
 clean
 shot audiobook-broken
 expect-missing Forward 30 sec

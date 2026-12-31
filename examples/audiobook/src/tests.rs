@@ -1,7 +1,7 @@
 use super::{
     archive_name, parse_index, parse_places, play_action, read_checkpoint, readable_file_title,
     resume_from, size_on_disk, write_checkpoint, write_places, Audiobook, Book, Checkpoint, Place,
-    Stage, CHECK, CHECKPOINT_KEY, NOW_PLAYING, PLACES_KEY, SAMPLE_NAME, SAMPLE_TITLE, SECRETS,
+    Stage, CHECK, CHECKPOINT_KEY, FREE, NOW_PLAYING, PLACES_KEY, SECRETS,
 };
 use crate::pipeline;
 use kobo_sdk::{action_id, AudioEntry, StandardState, CLARA_BW_METRICS, MAX_ROWS};
@@ -1029,19 +1029,19 @@ fn an_empty_library_offers_the_free_sample() {
         ..Audiobook::default()
     };
     let drawn = format!("{:?}", app.screen(&kobo_sdk::Context::default()));
-    assert!(drawn.contains("Play the sample"), "{drawn}");
+    assert!(drawn.contains("Play The Gift of the Magi"), "{drawn}");
     assert!(app
         .screen(&Context::default())
         .validate(&CLARA_BW_METRICS)
         .is_empty());
     // A reader with books on it does not need the offer; the sample is
     // there once saved, listed like any other book.
-    app.titles = vec![(SAMPLE_NAME.to_owned(), SAMPLE_TITLE.to_owned())];
+    app.titles = vec![(FREE.file.to_owned(), FREE.title.to_owned())];
     app.listed(
         &kobo_sdk::AppRunner::new(Audiobook::default()).context(),
         &[entry(
-            &format!("0/Audiobooks/{SAMPLE_NAME}"),
-            "the-quiet-shelf",
+            &format!("0/Audiobooks/{}", FREE.file),
+            "the-gift-of-the-magi",
             7,
             1,
             900_000,
@@ -1049,7 +1049,7 @@ fn an_empty_library_offers_the_free_sample() {
         false,
     );
     let drawn = format!("{:?}", app.screen(&kobo_sdk::Context::default()));
-    assert!(drawn.contains(SAMPLE_TITLE), "{drawn}");
+    assert!(drawn.contains(FREE.title), "{drawn}");
 }
 
 /// The sample plays like any book once it is on the shelf, and saves
@@ -1068,8 +1068,8 @@ fn the_sample_saves_then_plays_like_any_book() {
     assert!(app.saving_sample);
     let mut saved = Audiobook {
         library: Some(vec![book(
-            &format!("0/Audiobooks/{SAMPLE_NAME}"),
-            "the-quiet-shelf",
+            &format!("0/Audiobooks/{}", FREE.file),
+            "the-gift-of-the-magi",
         )]),
         ..Audiobook::default()
     };

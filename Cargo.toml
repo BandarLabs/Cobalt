@@ -42,6 +42,7 @@ members = [
     "crates/kobo-policy",
     "crates/kobo-profile",
     "crates/kobo-read",
+    "crates/kobo-reading-stats",
     "crates/kobo-protocol",
     "crates/kobo-screen",
     "crates/kobo-sdk",

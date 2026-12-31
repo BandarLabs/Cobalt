@@ -3,8 +3,8 @@
 # of context and its page, a result goes to its page with the words marked,
 # and the way back to the page the search was made from is Back, or the
 # control that names that page.
-wait-for River
-tap River
+wait-for-id book-0
+tap-id book-0
 wait-for Marker 1
 page next
 tap-id reader-controls

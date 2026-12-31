@@ -3,10 +3,13 @@
 //! A bundle is a list of apps the Store already carries, a drawing and a
 //! sentence. It is not a package: nothing here is signed, downloaded or
 //! installed as one thing, and the catalog knows nothing of it. The welcome a
-//! new owner sees and the top of App Store both read this one list, so what
+//! new owner sees and the top of the Store both read this one list, so what
 //! somebody is offered on the first day is what they find again later.
 
 mod art;
+mod figure;
+pub mod groups;
+mod pages;
 pub mod welcome;
 
 pub use art::{Art, Picture};

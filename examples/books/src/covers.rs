@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use kobo_image::Picture;
+use kobo_sdk::Accent;
 
 /// A tile-sized cover. Only colour readers keep an RGB plane.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -60,6 +61,15 @@ pub fn paper(id: &str) -> [u8; 3] {
     ];
     let hash = kobo_sdk::action_id(id).0;
     PAPERS[hash as usize % PAPERS.len()]
+}
+
+/// The accent nearest a book's own cover, or none when it has no colour in
+/// it: an engraving, or a plain scan.
+pub fn accent(id: &str, cover: Option<&Thumb>) -> Option<Accent> {
+    match cover {
+        Some(cover) => cover.colour.as_deref().and_then(Accent::nearest),
+        None => Accent::nearest(&paper(id)),
+    }
 }
 
 /// A single swatch fills the exposed part of a book behind the front one.

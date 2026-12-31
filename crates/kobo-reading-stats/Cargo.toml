@@ -1,0 +1,22 @@
+[package]
+name = "kobo-reading-stats"
+version.workspace = true
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+license.workspace = true
+description = "What has been read, as numbers, and the picture of it that Books and the kobo command both draw"
+
+# Shared by Books on the reader and the kobo command, so the picture is drawn
+# in one place. The SDK is taken without its type, because the command that
+# draws on a computer installs the same faces itself.
+[dependencies]
+kobo-image = { path = "../kobo-image" }
+kobo-sdk = { path = "../kobo-sdk", default-features = false }
+kobo-ui = { path = "../kobo-ui" }
+
+[dev-dependencies]
+kobo-text = { path = "../kobo-text" }
+
+[lints]
+workspace = true

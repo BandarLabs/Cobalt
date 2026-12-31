@@ -165,7 +165,7 @@ EOF
   pause 2
 }
 
-# Where an app's tile is: App Store and Terminal first, then every installed
+# Where an app's tile is: Store and Terminal first, then every installed
 # app by display name, as the launcher sorts them.
 tile_of() {
   want=$1
@@ -178,7 +178,7 @@ for d in $C/*; do
 done
 EOF
   index=$(
-    { printf 'App Store\tstore\nTerminal\tterminal\n'
+    { printf 'Store\tstore\nTerminal\tterminal\n'
       LC_ALL=C sort -f -t "$(printf '\t')" -k1,1 -k2,2 "$work/titles"; } |
       awk -F'\t' -v want="$want" '{ n++ } $2 == want { print n - 1; exit }'
   )

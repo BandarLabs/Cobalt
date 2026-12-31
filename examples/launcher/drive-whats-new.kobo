@@ -27,15 +27,13 @@ expect-missing Books:
 expect-missing Opening apps:
 expect-missing USB MIDI:
 expect-missing Done
-expect Cobalt
-expect App Store
+wait-for-id open-store
 shot whats-new-put-away
 # Putting it away was written down, so a new start does not show it again.
 restart
-wait-for Cobalt
+wait-for-id open-store
 wait-idle
 expect-missing What's new in Cobalt
 expect-missing Done
-expect App Store
 tap-id next
-wait-for 2 of
+wait-for-id previous

@@ -1598,7 +1598,7 @@ impl Gallery {
                 ),
                 (
                     "folio-store",
-                    "App Store",
+                    "Store",
                     Glyph::Download,
                     (|tile: Tile| tile.with_caption("Updates").with_value("3")) as fn(Tile) -> Tile,
                 ),

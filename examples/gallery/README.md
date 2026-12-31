@@ -15,7 +15,7 @@ Every Cobalt interface component on one device, for checking by eye.
   gallery when it is added to the SDK.
 - The **Panel** tab shows the Folio components: masthead, card tiles, section
   links, page rail and navigation.
-- The App Store card on the Panel tab walks through one task end to end:
+- The Store card on the Panel tab walks through one task end to end:
   choosing a book, confirming it, downloading it and opening it.
 - Pages are split by measurement, so every page fits every supported screen at
   every text size. A test lays out every page on every supported screen

@@ -107,21 +107,21 @@ edit Deck pages and import Anki decks.
 
 ## Installing apps
 
-Open **App Store** in the launcher. It shows the last catalog it downloaded, then
+Open **Store** in the launcher. It shows the last catalog it downloaded, then
 checks for updates over Wi-Fi. Apps install, update and uninstall one at a
 time, and appear in the launcher straight away.
 
 <p>
-  <img src="media/site/apps/store/catalog.png" width="36%" alt="App Store with the Puzzles bundle and available updates">
+  <img src="media/site/apps/store/catalog.png" width="36%" alt="Cobalt Store with the Puzzles bundle and available updates">
   <img src="media/site/apps/store/installed.png" width="36%" alt="Sudoku after installation, with Open and Uninstall actions"><br>
-  <sub>App Store in the Clara BW simulator, showing the catalog and an installed app.</sub>
+  <sub>The Cobalt Store in the Clara BW simulator, showing the catalog and an installed app.</sub>
 </p>
 
-To install from the website, tap **Link a browser** in App Store and scan the
+To install from the website, tap **Link a browser** in the Store and scan the
 QR code, or enter the pairing code and verification key in your browser. After
 that, the **Install** button on any
 [app page](https://bandarlabs.github.io/Cobalt/#apps) sends the app to your
-Kobo over Wi-Fi. If the Kobo is offline, connect it and open App Store within
+Kobo over Wi-Fi. If the Kobo is offline, connect it and open the Store within
 72 hours.
 
 If a catalog refresh fails, the last catalog stays usable. If an install
@@ -158,7 +158,7 @@ Keep separate copies of books and articles on the reader’s drive.
 
 - **Cobalt**: use **Settings → Software update** on the Kobo. Settings also
   switches between Stable and Beta, keeping your apps and data.
-- **Apps**: use **App Store**.
+- **Apps**: use **Store**.
 - **The `kobo` command**: run `kobo update`, or `kobo update --channel beta`
   for the beta command. This never changes the Kobo.
 

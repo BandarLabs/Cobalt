@@ -2,12 +2,31 @@
 # Three web articles clipped from saved pages sit in the card's Articles
 # folder beside one book. They get a shelf of their own, a list with each
 # one's site and when it arrived, and the Library shelf keeps to the books.
-wait-for 3 unread
+# The first page is a drawn picture. It lists unread articles only, so all
+# three being on it, after the book, says that three are unread.
+wait-for-id book-2
+wait-for-id book-0
+wait-for-id book-1
+wait-for-id book-3
 expect Library
-expect 1 book
 clean
 shot books-articles-home
+# The Library is a picture too: search, sort, filter and then its one book,
+# with the bar at its foot straight after.
+tap Library
+wait-for-id shelf-sort
+wait-idle
+wait-for-id book-2
+expect-state /layout#/nodes/5/kind "NavBar"
 tap Articles
+# The shelf opens as the magazine, whose bar waits for a tap at the top. The
+# rest of this route is about the list.
+wait-idle
+clean
+shot books-articles-magazine
+tap-at 536,20
+wait-for-id articles-list
+tap-id articles-list
 wait-for The Harbour Gazette
 expect Longform Monthly
 expect Notes from the Slipway
