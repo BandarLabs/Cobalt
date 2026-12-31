@@ -1132,6 +1132,37 @@ fn a_column_does_not_end_between_a_block_and_the_first_or_last_thing_in_it() {
 }
 
 #[test]
+fn a_nested_column_border_stays_with_its_only_indivisible_child() {
+    let (mut f, root) = columns(2, Len::Auto, false);
+    let inner = add(
+        &mut f,
+        root,
+        Style {
+            columns: Some((Some(2), None)),
+            gap: [Len::ZERO; 2],
+            fills: false,
+            border: [3.0, 0.0, 0.0, 0.0],
+            display: Display::Block,
+            ..Style::default()
+        },
+    );
+    let child = add(
+        &mut f,
+        inner,
+        Style {
+            ignores_contents: [true; 2],
+            ..block(97.0)
+        },
+    );
+    let before = f.add(Kind::Text("\n   ".into()), Look::new(Style::default()));
+    let after = f.add(Kind::Text("\n ".into()), Look::new(Style::default()));
+    f.set_kids(inner, vec![before, child, after]);
+    f.lay_out();
+    assert_eq!(f.place(root).size[1], 100.0);
+    assert_eq!(f.place(inner).size[1], 100.0);
+}
+
+#[test]
 fn gaps_between_columns_stop_at_the_gap_between_two_rows() {
     let (mut f, root) = columns(2, Len::Auto, true);
     let look = Style {
