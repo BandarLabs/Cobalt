@@ -371,3 +371,36 @@ fn a_grey_panel_goes_from_the_splash_to_the_home_screen_without_a_flash() {
         "{shown:?}"
     );
 }
+
+#[test]
+fn a_home_tap_reaps_the_previous_page_before_lift_without_marking_a_flick() {
+    let (glass, mut painter, mut surface, events) = page();
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let mark = tap_feedback(at(48, 24, 226, 183), &metrics, true);
+    glass.busy.borrow_mut().push(WHOLE);
+
+    // Until lift this could be a swipe. Only the completion watch may start.
+    painter.prepare_tap(&glass, mark).unwrap();
+    assert!(glass.shown().is_empty());
+    assert!(painter.held.is_empty());
+    glass.done();
+    assert!(matches!(events.try_recv(), Ok(Event::PanelFree)));
+    painter.catch_up(&glass, WHOLE, &surface).unwrap();
+    assert!(glass.shown().is_empty());
+
+    // A tap submits the line immediately, before the app answers. The
+    // session restores its own copy at once and clears the panel later.
+    surface.invert_press(mark, &metrics);
+    painter
+        .paint_feedback(&glass, WHOLE, &surface, mark)
+        .unwrap();
+    assert_eq!(*glass.pixels.borrow(), surface.pixels);
+    surface.invert_press(mark, &metrics);
+    assert_ne!(*glass.pixels.borrow(), surface.pixels);
+    glass.done();
+    painter
+        .paint_feedback(&glass, WHOLE, &surface, mark)
+        .unwrap();
+    assert_eq!(*glass.pixels.borrow(), surface.pixels);
+    assert_eq!(*glass.stops.borrow(), 0);
+}

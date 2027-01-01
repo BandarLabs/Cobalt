@@ -6457,6 +6457,9 @@ fn host_applications(
                                         .map(|rect| {
                                             marked(tap_feedback(rect, &logical_metrics, at_home))
                                         });
+                                    if let Some((rect, _)) = tap_mark {
+                                        panel.prepare_tap(display, rect)?;
+                                    }
                                     if let Some(rail) = layout.nodes.iter().find(|n| {
                                         matches!(n.kind, kobo_ui::LayoutKind::BrowserScroll { .. })
                                             && n.rect.contains(logical_x, logical_y)
@@ -13178,6 +13181,17 @@ impl Painter {
             transition.regions.sort_by_key(|update| !cleans(*update));
         }
         self.apply(panel, whole_screen, surface, &transition)
+    }
+
+    /// Ask about the previous refresh while the finger is still down.
+    /// The driver can still have a completed marker on record. Asking only
+    /// on lift would defer the mark until after its pixels were restored.
+    /// This starts the usual background wait without drawing on a swipe.
+    fn prepare_tap(&self, panel: &impl Panel, mark: kobo_ui::Rect) -> Result<(), String> {
+        if let Some(wake) = &self.wake {
+            panel.free_for(panel_rect(mark), false, wake)?;
+        }
+        Ok(())
     }
 
     fn paint_feedback(
