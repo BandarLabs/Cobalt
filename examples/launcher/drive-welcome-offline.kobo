@@ -1,0 +1,24 @@
+# sweep: --bare new-reader offline
+# Reconnecting returns to review. Only another Install should fetch the apps.
+wait-for-id welcome-next
+tap-id welcome-next
+wait-for-id welcome-apps
+tap-id welcome-apps
+wait-for-id welcome-bundle-books
+tap-id welcome-bundle-books
+wait-for-id welcome-next
+tap-id welcome-next
+wait-for-id welcome-install
+tap-id welcome-install
+wait-for-id welcome-wifi
+shot offline
+tap-id welcome-again
+wait-idle
+wait-for-id welcome-again
+scenario normal
+tap-id welcome-again
+wait-for-id welcome-app-gutenbird
+wait-for-id welcome-install
+shot reconnected
+tap-id welcome-install
+wait-for-id open-gutenbird
