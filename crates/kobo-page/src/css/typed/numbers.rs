@@ -110,6 +110,7 @@ static NUMERIC: Interface = Interface {
         }),
     ],
     statics: &[op("parse", 1, |vm, c| {
+        crate::idl::need(vm, c, 1)?;
         let v = c.arg(vm, 0);
         let text = conv::usv(vm, v)?.to_str();
         match Num::read(&kobo_dom::token::preprocess(&text)) {

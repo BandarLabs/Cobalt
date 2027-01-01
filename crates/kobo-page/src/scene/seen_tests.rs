@@ -952,6 +952,28 @@ fn lines_that_run_downwards_stand_beside_each_other_with_letters_upright() {
     assert!(wide(&of("", "l")) > 2 * wide(&of("text-orientation:upright", "l")));
 }
 #[test]
+fn sideways_emphasis_matches_separately_centered_marks() {
+    for (side, ruby) in [("right", "over"), ("left", "under")] {
+        let draw = |style: &str, body: &str| {
+            Seen::of(&format!(
+                "<div lang=ja style='font:16px/5 serif;writing-mode:vertical-rl;\
+             text-orientation:sideways;{style}'>{body}</div>"
+            ))
+        };
+        let marked = draw(
+            &format!("text-emphasis:circle;text-emphasis-position:over {side}"),
+            "試験",
+        );
+        let annotated = draw(
+            &format!("ruby-position:{ruby}"),
+            "<ruby>試<rt>●</rt>験<rt>●</rt></ruby>",
+        );
+        assert!(marked.ink([0, 0, 80, 32]) > 30);
+        assert!(marked.0 == annotated.0, "{side}");
+    }
+}
+
+#[test]
 fn marks_stand_over_letters_and_make_room_for_themselves() {
     let of = |css: &str| {
         let s = Seen::of(&format!(

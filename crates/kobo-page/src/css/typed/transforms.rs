@@ -138,6 +138,7 @@ macro_rules! steps {
             name: $name,
             parent: Some(&STEP),
             make: Some(($needs, |vm, c| {
+                crate::idl::need(vm, c, $needs)?;
                 let step = given(vm, c, $what)?;
                 construct(vm, c, &$id, step)
             })),
