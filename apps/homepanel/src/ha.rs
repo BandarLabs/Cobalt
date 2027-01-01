@@ -150,6 +150,168 @@ const GATHER: &str = concat!(
     "{% endfor %}"
 );
 
+/// Gathers what needs attention into `ns.at`, the most urgent first: smoke
+/// and gas, then water, then whatever has stood open for ten minutes, then
+/// batteries about to go flat.
+///
+/// A door is listed by what Home Assistant calls it, so a curtain that is
+/// drawn back is not. The list is cut short rather than let a house full of
+/// flat batteries cost the panel its tiles.
+const WATCH: &str = concat!(
+    "{% set ns.at = [] %}",
+    "{% set seen = states.binary_sensor|selectattr('state','eq','on')",
+    "|selectattr('attributes.device_class','defined')|list %}",
+    "{% for kind in ['smoke','carbon_monoxide','gas','moisture'] %}",
+    "{% for e in seen|selectattr('attributes.device_class','eq',kind) %}",
+    "{% set ns.at = ns.at + [[e.entity_id, e.name, kind, none]] %}{% endfor %}{% endfor %}",
+    "{% for e in seen|selectattr('attributes.device_class','in',",
+    "['door','window','garage_door','opening'])|list + states.cover|selectattr('state','eq','open')",
+    "|selectattr('attributes.device_class','defined')",
+    "|selectattr('attributes.device_class','in',['door','garage','gate','window'])|list %}",
+    "{% set for = ((as_timestamp(now()) - as_timestamp(e.last_changed)) // 60)|int %}",
+    "{% if for >= 10 %}{% set ns.at = ns.at + [[e.entity_id, e.name, 'open', for]] %}{% endif %}",
+    "{% endfor %}",
+    "{% for e in states.sensor|selectattr('attributes.device_class','defined')",
+    "|selectattr('attributes.device_class','eq','battery') %}",
+    "{% set left = e.state|float(100) %}",
+    "{% if left < 15 %}{% set ns.at = ns.at + [[e.entity_id, e.name, 'battery', left|int]] %}",
+    "{% endif %}{% endfor %}",
+    "{% for e in seen|selectattr('attributes.device_class','eq','battery') %}",
+    "{% set ns.at = ns.at + [[e.entity_id, e.name, 'battery', none]] %}{% endfor %}"
+);
+
+/// How many things needing attention one answer lists.
+const MOST_NOTICES: usize = 60;
+
+/// Something in the house that wants looking at.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Notice {
+    pub id: String,
+    pub name: String,
+    pub trouble: Trouble,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Trouble {
+    Smoke,
+    CarbonMonoxide,
+    Gas,
+    Water,
+    /// A door, a window or a gate, and for how many minutes.
+    Open(u32),
+    /// How much is left, in hundredths, when the device says more than that
+    /// it is low.
+    Battery(Option<u32>),
+}
+
+impl Trouble {
+    /// What is wrong, as its line in the list says it.
+    pub fn said(self) -> String {
+        match self {
+            Self::Open(minutes) => format!("Open for {}", lasting(minutes)),
+            Self::Battery(Some(left)) => format!("Battery {left}%"),
+            Self::Battery(None) => "Battery low".to_owned(),
+            Self::Smoke => "Smoke".to_owned(),
+            Self::CarbonMonoxide => "Carbon monoxide".to_owned(),
+            Self::Gas => "Gas".to_owned(),
+            Self::Water => "Water leak".to_owned(),
+        }
+    }
+
+    /// The same before a name, where how long a door has stood open would
+    /// push the name off the end.
+    pub fn short(self) -> String {
+        match self {
+            Self::Open(_) => "Open".to_owned(),
+            other => other.said(),
+        }
+    }
+}
+
+/// How long something has lasted, in the unit a person would use. Minutes go
+/// by fives, so that a door left open does not redraw the panel every minute.
+fn lasting(minutes: u32) -> String {
+    let (count, unit) = match minutes {
+        0..60 => (minutes / 5 * 5, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
+}
+
+/// How far a light is up, or how loud a speaker is, and what else it can be
+/// told. Only for a light that is on and can be dimmed, and a speaker that is
+/// there and says how loud it is.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Level {
+    pub percent: u32,
+    pub muted: bool,
+    /// What is playing, and who or what it comes from.
+    pub title: String,
+    pub source: String,
+    /// What a speaker can do, as Home Assistant numbers it.
+    can: u32,
+}
+
+impl Level {
+    const fn able(&self, what: u32) -> bool {
+        self.can & what != 0
+    }
+
+    pub const fn can_be_set(&self) -> bool {
+        self.able(4)
+    }
+
+    pub const fn can_go_back(&self) -> bool {
+        self.able(16)
+    }
+
+    pub const fn can_go_on(&self) -> bool {
+        self.able(32)
+    }
+
+    pub const fn can_pause(&self) -> bool {
+        self.able(1)
+    }
+
+    pub const fn can_play(&self) -> bool {
+        self.able(16384)
+    }
+
+    pub const fn can_turn_off(&self) -> bool {
+        self.able(256)
+    }
+
+    #[cfg(test)]
+    pub fn at(percent: u32, can: u32) -> Self {
+        Self {
+            percent,
+            can,
+            ..Self::default()
+        }
+    }
+}
+
+/// What a speaker's buttons ask of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Press {
+    Previous,
+    Play,
+    Pause,
+    Next,
+}
+
+impl Press {
+    const fn service(self) -> &'static str {
+        match self {
+            Self::Previous => "media_player/media_previous_track",
+            Self::Play => "media_player/media_play",
+            Self::Pause => "media_player/media_pause",
+            Self::Next => "media_player/media_next_track",
+        }
+    }
+}
+
 /// What a climate entity reports: the room temperature and the temperature
 /// it is holding, when Home Assistant publishes them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -213,13 +375,19 @@ pub fn poll(base: &str, ids: &[String]) -> Task {
 \"a\":{{{{{{'brightness':state_attr(e,'brightness'),'unit':state_attr(e,'unit_of_measurement'),\
 'name':state_attr(e,'friendly_name'),\
 'ct':state_attr(e,'current_temperature'),'t':state_attr(e,'temperature'),\
-'dc':state_attr(e,'device_class')}}|tojson}}}}\
+'dc':state_attr(e,'device_class'),\
+'vol':state_attr(e,'volume_level'),'mute':state_attr(e,'is_volume_muted'),\
+'can':state_attr(e,'supported_features'),'title':state_attr(e,'media_title'),\
+'by':state_attr(e,'media_artist') or state_attr(e,'media_channel') or state_attr(e,'app_name') \
+or state_attr(e,'source')}}|tojson}}}}\
 }},{{% endfor %}}"
     );
     // The count closes the list as one more entry, with no entity ID, so
     // everything that reads tiles passes over it.
-    let template = format!("{GATHER}{tiles}{{\"on\":{{{{ns.on|count}}}}}}]");
-    render(base, &template, 32 * 1024)
+    let template = format!(
+        "{GATHER}{WATCH}{tiles}{{\"on\":{{{{ns.on|count}}}},\"at\":{{{{ns.at[:{MOST_NOTICES}]|tojson}}}}}}]"
+    );
+    render(base, &template, 64 * 1024)
 }
 
 /// Discovery goes through the template endpoint rather than /api/states:
@@ -294,16 +462,67 @@ pub fn put_to_rest(base: &str, rest: Rest, entities: &[&str]) -> Task {
     call(base, rest.service(), entities)
 }
 
+/// Sets how far up a light is, turning it on if it is off.
+pub fn set_brightness(base: &str, entity: &str, percent: u32) -> Task {
+    call_with(
+        base,
+        "light/turn_on",
+        &[entity],
+        Some(("brightness_pct", percent.into())),
+    )
+}
+
+/// Sets how loud a speaker is.
+pub fn set_volume(base: &str, entity: &str, percent: u32) -> Task {
+    call_with(
+        base,
+        "media_player/volume_set",
+        &[entity],
+        Some(("volume_level", (f64::from(percent) / 100.0).into())),
+    )
+}
+
+/// Lets a muted speaker be heard again.
+pub fn unmute(base: &str, entity: &str) -> Task {
+    call_with(
+        base,
+        "media_player/volume_mute",
+        &[entity],
+        Some(("is_volume_muted", false.into())),
+    )
+}
+
+/// Presses one of a speaker's buttons.
+pub fn press(base: &str, entity: &str, press: Press) -> Task {
+    call(base, press.service(), &[entity])
+}
+
+/// Turns one thing on or off, said outright for the reason a [`Move`] is.
+pub fn switch(base: &str, entity: &str, on: bool) -> Task {
+    let service = if on { "turn_on" } else { "turn_off" };
+    call(base, &format!("homeassistant/{service}"), &[entity])
+}
+
 /// The answer lists every entity the action changed. Nothing reads it, and a
 /// room of lights sends more than a tile does, so it is given the room
 /// rather than failing an action that has already happened.
 fn call(base: &str, service: &str, entities: &[&str]) -> Task {
+    call_with(base, service, entities, None)
+}
+
+fn call_with(
+    base: &str,
+    service: &str,
+    entities: &[&str],
+    value: Option<(&str, kobo_json::Value)>,
+) -> Task {
+    let mut body = ObjectBuilder::new().set("entity_id", entities.to_vec());
+    if let Some((name, value)) = value {
+        body = body.set(name, value);
+    }
     Task::Post {
         url: endpoint(base, &format!("/api/services/{service}")),
-        body: ObjectBuilder::new()
-            .set("entity_id", entities.to_vec())
-            .build()
-            .to_json(),
+        body: body.build().to_json(),
         content_type: "application/json".to_owned(),
         credential: Some(Credential::bearer(SECRET)),
         headers: Vec::new(),
@@ -350,6 +569,103 @@ pub fn kind_rows(bytes: &[u8]) -> Vec<(String, String)> {
             let id = item.get("id")?.as_str()?.to_owned();
             let kind = item.get("a")?.get("dc")?.as_str()?.to_owned();
             Some((id, kind))
+        })
+        .collect()
+}
+
+/// A share as a whole number of hundredths, for a tile to show.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "held between 0 and 100 first"
+)]
+fn hundredths(part: f64, whole: f64) -> u32 {
+    (part * 100.0 / whole).round().clamp(0.0, 100.0) as u32
+}
+
+/// How far up each light is and how loud each speaker, for the tiles that
+/// have a level to show.
+pub fn level_rows(bytes: &[u8]) -> Vec<(String, Level)> {
+    rows(bytes)
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id")?.as_str()?.to_owned();
+            let state = item.get("s")?.as_str()?;
+            let attrs = item.get("a")?;
+            let share = |key: &str, whole: f64| {
+                let part = attrs.get(key)?.as_f64()?;
+                Some(hundredths(part, whole))
+            };
+            let word = |key: &str| {
+                attrs
+                    .get(key)
+                    .and_then(kobo_json::Value::as_str)
+                    .map_or_else(String::new, |text| text.trim().to_owned())
+            };
+            let level = match id.split('.').next()? {
+                // The dimmest a lamp goes is still on, and 0% says it is not.
+                "light" if state == "on" => Level {
+                    percent: share("brightness", 255.0)?.max(1),
+                    ..Level::default()
+                },
+                "media_player"
+                    if !matches!(state, "off" | "standby" | "unavailable" | "unknown") =>
+                {
+                    Level {
+                        percent: share("vol", 1.0)?,
+                        muted: attrs.get("mute").and_then(kobo_json::Value::as_bool) == Some(true),
+                        title: word("title"),
+                        source: word("by"),
+                        can: attrs
+                            .get("can")
+                            .and_then(kobo_json::Value::as_i64)
+                            .and_then(|can| u32::try_from(can).ok())
+                            .unwrap_or(0),
+                    }
+                }
+                _ => return None,
+            };
+            Some((id, level))
+        })
+        .collect()
+}
+
+/// What needs attention, from the entry that closes a poll's answer.
+pub fn notices(bytes: &[u8]) -> Vec<Notice> {
+    let rows = rows(bytes);
+    let found = rows.last().and_then(|last| last.get("at")?.as_array());
+    found
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let value = item
+                .index(3)
+                .and_then(kobo_json::Value::as_i64)
+                .and_then(|value| u32::try_from(value).ok());
+            let trouble = match item.index(2)?.as_str()? {
+                "smoke" => Trouble::Smoke,
+                "carbon_monoxide" => Trouble::CarbonMonoxide,
+                "gas" => Trouble::Gas,
+                "moisture" => Trouble::Water,
+                "open" => Trouble::Open(value?),
+                "battery" => Trouble::Battery(value),
+                _ => return None,
+            };
+            let mut name = item.index(1)?.as_str()?.trim();
+            // Its battery is what the line says already.
+            if matches!(trouble, Trouble::Battery(_)) {
+                name = ["Battery level", "battery level", "Battery", "battery"]
+                    .iter()
+                    .find_map(|word| name.strip_suffix(word))
+                    .map(str::trim)
+                    .filter(|rest| !rest.is_empty())
+                    .unwrap_or(name);
+            }
+            Some(Notice {
+                id: item.index(0)?.as_str()?.to_owned(),
+                name: name.to_owned(),
+                trouble,
+            })
         })
         .collect()
 }
@@ -532,7 +848,10 @@ mod tests {
     fn home_assistant_can_read_both_templates_out_of_the_request() {
         let poll = template_in(poll("https://ha.example", &["light.desk".into()]));
         assert!(poll.contains("[{% for e in ['light.desk'] %}"), "{poll}");
-        assert!(poll.ends_with("{\"on\":{{ns.on|count}}}]"), "{poll}");
+        assert!(
+            poll.contains("{\"on\":{{ns.on|count}},\"at\":{{ns.at[:60]|tojson}}}]"),
+            "{poll}"
+        );
         let entities = template_in(entities("https://ha.example"));
         assert!(entities.starts_with("[{% for e in states %}"), "{entities}");
     }
@@ -612,6 +931,95 @@ mod tests {
             kind_rows(answer),
             vec![("cover.garage".to_owned(), "garage".to_owned())]
         );
+    }
+
+    #[test]
+    fn a_level_is_read_for_a_lamp_that_dims_and_a_speaker_that_is_there() {
+        let levels = level_rows(
+            br#"[{"id":"light.desk","s":"on","a":{"brightness":153}},
+                {"id":"light.night","s":"on","a":{"brightness":1}},
+                {"id":"light.plain","s":"on","a":{"brightness":null}},
+                {"id":"light.hall","s":"off","a":{"brightness":null}},
+                {"id":"media_player.kitchen","s":"paused","a":{"vol":0.35,"mute":true,
+                 "can":21,"title":"Morning news","by":"City Radio"}},
+                {"id":"media_player.attic","s":"off","a":{"vol":0.5}},
+                {"on":3}]"#,
+        );
+        let found: Vec<_> = levels
+            .iter()
+            .map(|(id, level)| (id.as_str(), level.percent))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("light.desk", 60),
+                ("light.night", 1),
+                ("media_player.kitchen", 35)
+            ]
+        );
+        let speaker = &levels[2].1;
+        assert!(speaker.muted && speaker.can_be_set() && speaker.can_go_back());
+        assert!(speaker.can_pause() && !speaker.can_go_on() && !speaker.can_turn_off());
+        assert_eq!(
+            (speaker.title.as_str(), speaker.source.as_str()),
+            ("Morning news", "City Radio")
+        );
+    }
+
+    #[test]
+    fn a_level_is_sent_in_the_unit_home_assistant_takes_it_in() {
+        for (task, service, body) in [
+            (
+                set_brightness("https://ha.example", "light.desk", 60),
+                "light/turn_on",
+                r#"{"entity_id":["light.desk"],"brightness_pct":60}"#,
+            ),
+            (
+                set_volume("https://ha.example", "media_player.hall", 35),
+                "media_player/volume_set",
+                r#"{"entity_id":["media_player.hall"],"volume_level":0.35}"#,
+            ),
+        ] {
+            let Task::Post {
+                url, body: sent, ..
+            } = task
+            else {
+                panic!("a post")
+            };
+            assert_eq!(url, format!("https://ha.example/api/services/{service}"));
+            assert_eq!(sent, body);
+        }
+    }
+
+    #[test]
+    fn what_needs_attention_is_said_the_way_a_person_would() {
+        let found = notices(
+            br#"[{"on":1,"at":[["binary_sensor.washer","Washing machine","moisture",null],
+                ["binary_sensor.back","Back door","open",23],
+                ["cover.garage","Garage","open",61],
+                ["binary_sensor.shed","Shed","open",2881],
+                ["sensor.hall","Hall motion sensor Battery","battery",8],
+                ["binary_sensor.attic","Battery","battery",null],
+                ["binary_sensor.new","Something","unheard_of",null]]}]"#,
+        );
+        let said: Vec<_> = found
+            .iter()
+            .map(|notice| (notice.name.as_str(), notice.trouble.said()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Washing machine", "Water leak".to_owned()),
+                ("Back door", "Open for 20 minutes".to_owned()),
+                ("Garage", "Open for 1 hour".to_owned()),
+                ("Shed", "Open for 2 days".to_owned()),
+                ("Hall motion sensor", "Battery 8%".to_owned()),
+                ("Battery", "Battery low".to_owned()),
+            ]
+        );
+        assert_eq!(found[1].trouble.short(), "Open");
+        // An answer from before the list was asked for has none.
+        assert!(notices(br#"[{"on":1}]"#).is_empty());
     }
 
     #[test]

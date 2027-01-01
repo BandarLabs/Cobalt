@@ -1,8 +1,10 @@
 //! Home Panel keeps a handful of Home Assistant controls on the reader:
 //! tiles that toggle, climate tiles that set a temperature, and honest
 //! connection state for everything else.
+mod attention;
 mod face;
 mod ha;
+mod levels;
 
 use kobo_sdk::clock::{Clock, ManualClock, Snapshot, SystemClock};
 use kobo_sdk::keyboard::{TextEntry, Typing};
@@ -72,6 +74,10 @@ enum View {
     Detail(String),
     /// The lights, fans and speakers that are on.
     OnNow,
+    /// How far up a light or a speaker is.
+    Level(String),
+    /// Leaks, open doors and flat batteries.
+    Attention,
 }
 
 /// A tap that has been sent and not yet seen in a reading.
@@ -161,6 +167,16 @@ struct HomePanel {
     awake: bool,
     /// Why the reader would not stay awake, until it does.
     awake_refused: Option<DenyReason>,
+    /// How far up each light and speaker is, for the tiles that have a level.
+    levels: Vec<(String, ha::Level)>,
+    wanted: Option<levels::Wanted>,
+    /// The request setting a level, and what it asked for. Kept apart from
+    /// `task`, so that a reading coming due does not lose its answer.
+    sending: Option<(TaskId, levels::Wanted)>,
+    /// What needs attention, and what of it the owner has hidden.
+    notices: Vec<ha::Notice>,
+    hidden: Vec<String>,
+    attention_page: usize,
     faces: face::Faces,
 }
 
@@ -203,6 +219,12 @@ impl Default for HomePanel {
             rest_task: None,
             awake: false,
             awake_refused: None,
+            levels: Vec::new(),
+            wanted: None,
+            sending: None,
+            notices: Vec::new(),
+            hidden: Vec::new(),
+            attention_page: 0,
             faces: face::Faces::default(),
         }
     }
@@ -610,6 +632,8 @@ impl HomePanel {
             View::Climate(id) => self.climate_screen(id),
             View::Detail(id) => self.detail_screen(id),
             View::OnNow => self.on_now(context),
+            View::Level(id) => self.level_screen(id),
+            View::Attention => self.attention(context),
         };
         context.set_screen(screen.with_own_back(
             (self.phone && self.view == View::Setup)
@@ -623,6 +647,8 @@ impl HomePanel {
                         | View::Climate(_)
                         | View::Detail(_)
                         | View::OnNow
+                        | View::Level(_)
+                        | View::Attention
                 ),
         ));
     }
@@ -736,7 +762,7 @@ impl HomePanel {
             screen = screen.secondary(line);
         }
         if !self.tiles.is_empty() {
-            screen = screen.bottom_action(
+            screen = self.with_alert(screen).bottom_action(
                 WHATS_ON,
                 match self.on_count {
                     None => "What's on".to_owned(),
@@ -788,7 +814,9 @@ impl HomePanel {
                 .layout_with(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
                 .nodes
                 .iter()
-                .find(|node| matches!(node.kind, kobo_ui::LayoutKind::Picture(_)))
+                // The box about what needs attention is a picture too, and
+                // stands before this one.
+                .rfind(|node| matches!(node.kind, kobo_ui::LayoutKind::Picture(_)))
                 .map_or((1, 1), |node| (node.rect.width, node.rect.height))
         };
         (drawn(8192, 1).0, drawn(1, 8192).1)
@@ -804,6 +832,9 @@ impl HomePanel {
     }
 
     fn draw_tiles(&mut self, context: &mut Context) {
+        let (width, _) = self.tile_space(context, false);
+        let says = self.alert_says();
+        self.faces.alert(context, width, self.wall, says);
         let plan = self.tile_plan(context);
         let cells = self.cells(&plan);
         self.faces.send(context, plan, cells);
@@ -821,6 +852,7 @@ impl HomePanel {
                 glyph: entity_glyph(id),
                 name: self.name_of(id),
                 state: self.tile_state(id),
+                level: self.percent_of(id).map(|percent| format!("{percent}%")),
                 on: self.is_on(id),
             })
             .collect()
@@ -988,15 +1020,23 @@ impl HomePanel {
             .flatten()
             .map(|item| (item.name.as_str(), "", "Turn off"))
             .collect::<Vec<_>>();
+        Self::pages_of(context, &rows, |page| self.on_now_rows(page, 0, 2).build())
+    }
+
+    /// Which of `rows` go on each page, by how many fit on their own and then
+    /// by whether the page that `build` makes of them does.
+    fn pages_of(
+        context: &Context,
+        rows: &[(&str, &str, &str)],
+        build: impl Fn(&[usize]) -> Screen,
+    ) -> Vec<Vec<usize>> {
         let mut pages = Vec::new();
         let mut from = 0;
         while from < rows.len() {
             let fits = context.paginate_rows_with_trailing(&rows[from..], rows.len() > 1);
             let mut page: Vec<usize> = (from..from + fits.first().map_or(1, Vec::len)).collect();
             while page.len() > 1
-                && self
-                    .on_now_rows(&page, 0, 2)
-                    .build()
+                && build(&page)
                     .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
                     .has_errors()
             {
@@ -1481,6 +1521,7 @@ impl HomePanel {
                 View::Grid => (self.grid_page, self.grid_page_count(context)),
                 View::Add => (self.picker_page, self.picker_pages(context).len()),
                 View::OnNow => (self.running_page, self.on_now_pages(context).len()),
+                View::Attention => (self.attention_page, self.attention_pages(context).len()),
                 _ => return true,
             };
             let last = count.saturating_sub(1);
@@ -1493,6 +1534,7 @@ impl HomePanel {
             match self.view {
                 View::Grid => self.grid_page = next,
                 View::OnNow => self.running_page = next,
+                View::Attention => self.attention_page = next,
                 _ => self.picker_page = next,
             }
             self.show(context);
@@ -1545,6 +1587,8 @@ impl HomePanel {
         self.states = ha::state_rows(bytes);
         self.kinds = ha::kind_rows(bytes);
         self.on_count = ha::running_count(bytes);
+        self.read_levels(ha::level_rows(bytes));
+        self.read_notices(context, ha::notices(bytes));
         // Somebody else moved the door while the question was up.
         if self.asking.as_ref().is_some_and(|(id, towards)| {
             ha::next_move(id, self.state_of(id).unwrap_or_default()) != Some(*towards)
@@ -1639,6 +1683,10 @@ impl HomePanel {
             self.show(context);
         } else if action == action_id(WHATS_ON) {
             self.open_on_now(context);
+        } else if action == action_id(attention::ATTENTION) {
+            self.attention_page = 0;
+            self.view = View::Attention;
+            self.show(context);
         } else if action == action_id("edit") {
             self.edit_page = 0;
             self.view = View::Edit;
@@ -1703,6 +1751,15 @@ impl HomePanel {
             } else {
                 self.toggle_tile(context, &id);
             }
+        } else if let Some(id) = self
+            .tiles
+            .iter()
+            .find(|id| action == action_id(&format!("level.{id}")))
+            .cloned()
+        {
+            self.note = None;
+            self.view = View::Level(id);
+            self.show(context);
         }
     }
 
@@ -1793,6 +1850,7 @@ impl KoboApp for HomePanel {
         context.store().load(LABELS);
         context.store().load(SETTINGS);
         context.store().load(LASTOK);
+        context.store().load(attention::HIDDEN);
         self.show(context);
     }
 
@@ -1841,6 +1899,8 @@ impl KoboApp for HomePanel {
             self.wall = text.lines().any(|line| line == "wall=1");
             self.awake = text.lines().any(|line| line == "awake=1");
             self.hold_awake(context);
+        } else if key == attention::HIDDEN {
+            self.hidden = text.lines().map(str::to_owned).collect();
         } else if key == LASTOK {
             self.last_ok = text
                 .split_once('|')
@@ -1968,6 +2028,8 @@ impl KoboApp for HomePanel {
             View::Edit => self.act_edit(context, action),
             View::Add => self.act_add(context, action),
             View::OnNow => self.act_on_now(context, action),
+            View::Level(id) => self.act_level(context, &id, action),
+            View::Attention => self.act_attention(context, action),
             _ => {}
         }
     }
@@ -1975,15 +2037,15 @@ impl KoboApp for HomePanel {
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
         if self.poll_clock.on_task(context, task, &outcome) {
             self.hold_awake(context);
-            match self.view {
-                View::Grid => self.fetch(context),
-                View::OnNow => self.look_around(context),
-                _ => {}
-            }
+            self.look_again(context);
             return;
         }
         if self.rest_task == Some(task) {
             self.rested(context, &outcome);
+            return;
+        }
+        if let Some((_, sent)) = self.sending.take_if(|(known, _)| *known == task) {
+            self.level_sent(context, &sent, &outcome);
             return;
         }
         let Some((known, kind)) = self.task else {
@@ -2066,8 +2128,12 @@ impl KoboApp for HomePanel {
                 self.action_failed(format!("Couldn't update {name}"), error);
                 self.show(context);
             }
-            ("climate", TaskOutcome::Completed(_)) => {
+            ("climate" | "press", TaskOutcome::Completed(_)) => {
                 self.fetch(context);
+            }
+            ("press", TaskOutcome::Failed(error)) => {
+                self.action_failed("The speaker did not answer".into(), error);
+                self.show(context);
             }
             ("climate", TaskOutcome::Failed(error)) => {
                 self.action_failed("Couldn't set the temperature".into(), error);
@@ -2148,8 +2214,13 @@ impl HomePanel {
                 self.hold_awake(context);
             }
         }
+        self.look_again(context);
+    }
+
+    /// Asks Home Assistant again for whatever the screen in view shows.
+    fn look_again(&mut self, context: &mut Context) {
         match self.view {
-            View::Grid => self.fetch(context),
+            View::Grid | View::Level(_) | View::Attention => self.fetch(context),
             View::OnNow => self.look_around(context),
             _ => {}
         }

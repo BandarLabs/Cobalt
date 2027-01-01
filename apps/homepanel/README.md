@@ -16,6 +16,11 @@ Home Assistant controls on a Kobo, for a desk or a wall.
 <td width="50%" valign="top"><img width="300" src="screenshots/ask.png" alt="The question before a garage door opens"><br>Asking before a garage door opens</td>
 </tr>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/light.png" alt="A light's brightness"><br>Dimming a light</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/speaker.png" alt="What a speaker is playing, its buttons and its volume"><br>Controlling a speaker</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/needs-attention.png" alt="A leak, an open door and a low battery"><br>What needs attention</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/setup.png" alt="Connecting to Home Assistant"><br>Connecting to Home Assistant</td>
 </tr>
 </table>
@@ -31,6 +36,13 @@ Home Assistant controls on a Kobo, for a desk or a wall.
   tap. Sensors and other entities open a detail screen.
 - Locks, garage doors, gates and blinds open and close on a tap. Unlocking, or
   opening a door or a gate, asks first.
+- A light that is on shows its brightness at the end of its tile, and a speaker
+  its volume. Tap the number to dim the light, or to change the volume, pause or
+  skip.
+- Water leaks, smoke, gas, doors and windows open for ten minutes, and batteries
+  under 15% are listed in a box over the tiles. **Hide** leaves one out until it
+  clears and happens again. The list is only as new as the last refresh, so it
+  does not replace an alarm or an alert on your phone.
 - **On now** lists every light, fan and speaker that is on in the house. Turn
   them off one at a time or all at once. Switches are left out, because one
   may be running a freezer.

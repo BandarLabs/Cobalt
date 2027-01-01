@@ -27,7 +27,8 @@ class Home:
         self.drop = False
         self.token = TOKEN
         self.entities = {
-            'light.desk': {'state': 'on', 'attributes': {'friendly_name': 'Desk lamp'}},
+            'light.desk': {'state': 'on', 'attributes': {
+                'friendly_name': 'Desk lamp', 'brightness': 153}},
             'switch.fan': {'state': 'off', 'attributes': {'friendly_name': 'Fan'}},
             'climate.bedroom': {'state': 'heat', 'attributes': {
                 'friendly_name': 'Bedroom', 'current_temperature': 19.5, 'temperature': 21}},
@@ -37,10 +38,16 @@ class Home:
             'cover.garage': {'state': 'closed', 'attributes': {
                 'friendly_name': 'Garage', 'device_class': 'garage'}},
             'media_player.kitchen': {'state': 'playing', 'attributes': {
-                'friendly_name': 'Kitchen speaker', 'supported_features': 1}},
+                'friendly_name': 'Kitchen speaker', 'volume_level': 0.35,
+                # Pause, volume, previous, next and play, and not off.
+                'supported_features': 1 | 4 | 16 | 32 | 16384,
+                'media_title': 'Morning news', 'media_channel': 'City Radio'}},
             'group.downstairs': {'state': 'on', 'attributes': {
                 'friendly_name': 'Downstairs', 'entity_id': ['light.desk']}},
         }
+
+    # What needs attention, as the panel's template lists it.
+    attention = ()
 
     def running(self):
         """What is on and can be turned off, as the panel's template lists it."""
@@ -72,13 +79,18 @@ class Home:
                 continue
             attrs = entity['attributes']
             answer.append({'id': eid, 's': entity['state'], 'a': {
-                'brightness': attrs.get('brightness'),
+                # A light that is off has no brightness to give.
+                'brightness': attrs.get('brightness') if entity['state'] == 'on' else None,
+                'vol': attrs.get('volume_level'),
+                'can': attrs.get('supported_features'),
+                'title': attrs.get('media_title'),
+                'by': attrs.get('media_channel'),
                 'unit': attrs.get('unit_of_measurement'),
                 'name': attrs.get('friendly_name'),
                 'ct': attrs.get('current_temperature'),
                 't': attrs.get('temperature'),
                 'dc': attrs.get('device_class')}})
-        return answer + [{'on': len(self.running())}]
+        return answer + [{'on': len(self.running()), 'at': list(self.attention)}]
 
     def service(self, domain, action, body):
         named = body.get('entity_id')
@@ -104,7 +116,11 @@ class Home:
             assert domain not in ('lock', 'group'), f'{domain}.toggle does not exist'
             entity['state'] = 'off' if entity['state'] != 'off' else 'on'
             return
-        after = {'turn_on': 'on', 'turn_off': 'off', 'lock': 'locked', 'unlock': 'unlocked',
+        if 'brightness_pct' in body:
+            entity['attributes']['brightness'] = round(body['brightness_pct'] * 255 / 100)
+        if action == 'volume_set':
+            entity['attributes']['volume_level'] = body['volume_level']
+        after = {'media_play': 'playing', 'turn_on': 'on', 'turn_off': 'off', 'lock': 'locked', 'unlock': 'unlocked',
                  'open_cover': 'open', 'close_cover': 'closed', 'media_pause': 'paused'}
         entity['state'] = after.get(action, entity['state'])
 
@@ -354,6 +370,55 @@ def main():
                     lamp = home.entities['light.desk']['state']
                     assert lamp == after, f'the group left its lamp {lamp}'
 
+                # A lamp's level opens its own controls and leaves it on. Taps in
+                # a row end where they stopped.
+                drive('tap-id level.light.desk', 'wait-for Brightness 60%')
+                capture('homepanel-light')
+                drive('tap-id level-less', 'tap-id level-less', 'wait-for Brightness 40%',
+                      'wait 1500', 'expect Brightness 40%')
+                lamp = home.entities['light.desk']
+                assert (lamp['state'], lamp['attributes']['brightness']) == ('on', 102), lamp
+                drive('tap Turn off', 'wait-for Desk lamp is now off.')
+                drive('tap 50%', 'wait-for Turn off', 'expect Brightness 50%')
+                drive('tap back', 'wait-for Home Panel')
+
+                # A speaker says what is playing and answers to its buttons.
+                drive('tap-id level.media_player.kitchen', 'wait-for Morning news',
+                      'expect City Radio', 'tap-id press-play', 'wait-for-id press-pause',
+                      'expect-missing Turn off')
+                capture('homepanel-speaker')
+                drive('tap-id level-more', 'wait-for Volume 40%', 'tap-id press-next',
+                      'wait 1500')
+                speaker = home.entities['media_player.kitchen']
+                assert speaker['attributes']['volume_level'] == 0.4, speaker
+                assert any(r['body'].get('action') == 'media_next_track' for r in home.requests
+                           if isinstance(r['body'], dict)), 'Next was not sent'
+                drive('tap-id press-pause', 'wait-for-id press-play', 'tap back',
+                      'wait-for Home Panel')
+
+                # What needs attention is over the tiles, and a door that was
+                # hidden is said again after it has been closed.
+                leak = ['binary_sensor.washer', 'Washing machine', 'moisture', None]
+                door = ['binary_sensor.back', 'Back door', 'open', 21]
+                flat = ['sensor.hall_battery', 'Hall motion sensor Battery', 'battery', 8]
+                home.attention = [leak, door, flat]
+                drive('wait 11000', 'wait-for-id attention')
+                capture('homepanel-alert')
+                drive('tap-id attention', 'wait-for Water leak', 'expect Open for 20 minutes',
+                      'expect Battery 8%')
+                capture('homepanel-needs-attention')
+                drive('tap-id hide.binary_sensor.back', 'wait-for Show 1 hidden',
+                      'expect-missing Back door')
+                saved = private / 'cobalt-sim-state/homepanel/hidden'
+                assert saved.read_text() == 'binary_sensor.back', saved.read_text()
+                home.attention = [leak]
+                drive('wait 11000', 'wait-idle', 'expect-missing Show 1 hidden')
+                home.attention = [leak, door]
+                drive('wait 11000', 'wait-for Back door')
+                home.attention = []
+                drive('wait 11000', 'wait-for Nothing needs attention', 'tap back',
+                      'wait-for Home Panel')
+
                 # Stay awake is granted, and is kept with the other switch.
                 drive('tap Settings', 'wait-for Stay awake', 'tap Stay awake', 'wait-idle',
                       'expect While the panel is open. Keep it on a charger.')
@@ -422,7 +487,9 @@ def main():
                            'from discovery, toggle acknowledged by name after repoll, '
                            'climate target set to 21.5, a garage and a lock that ask before '
                            'opening and not before closing, everything on in the house listed '
-                           'and turned off, staying awake, tiles reordered and removed, '
+                           'and turned off, a lamp dimmed, a speaker played and turned up, '
+                           'a leak and an open door listed, hidden and said again, '
+                           'staying awake, tiles reordered and removed, '
                            'wall-panel layout, server outage reported with the last '
                            'good reading time, a rotated token blamed on the token, recovery, '
                            'and a restart with state kept. '
