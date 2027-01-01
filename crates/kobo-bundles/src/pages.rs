@@ -249,10 +249,11 @@ pub fn figure_of(bundle: &str) -> Figure {
 
 impl Page {
     /// Draws the page and gives back what can be tapped on it.
-    pub fn draw(&self, on: &mut Drawing, cuts: &mut Cuts) -> Vec<Place> {
+    pub fn draw(&self, on: &mut Drawing, cuts: &mut Cuts, native_back: bool) -> Vec<Place> {
         let mut held = std::mem::take(&mut cuts.0);
         let mut pen = Pen {
             on,
+            native_back,
             held: &mut held,
             used: Vec::new(),
             places: Vec::new(),
@@ -340,6 +341,7 @@ fn said(on: &Drawing, notes: &[String]) -> i32 {
 }
 
 struct Pen<'a> {
+    native_back: bool,
     on: &'a mut Drawing,
     held: &'a mut Vec<Kept>,
     used: Vec<Kept>,
@@ -377,6 +379,9 @@ impl Pen<'_> {
     }
 
     fn back(&mut self, ink: [u8; 3]) {
+        if self.native_back {
+            return;
+        }
         self.on.glyph((30, 19), Glyph::Previous, 60, ink);
         self.touch(Part::new(0, 0, 200, 110), crate::welcome::BACK);
     }

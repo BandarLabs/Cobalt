@@ -670,12 +670,17 @@ impl Welcome {
         if self.laid_out || !context.draws_pages() {
             return None;
         }
-        // Use the same status band and in-page navigation for the preview.
-        // A hidden reader bar would take the first tap on the back arrow.
-        let taken = context.metrics().status_band_height();
-        let room = context
-            .page_room(false, false)
-            .less(u32::try_from(taken).unwrap_or(0));
+        // Settings is a child app. Reserve its native Back bar here so the
+        // shell never scales down the picture and drops its touch links.
+        let preview = self.catalog == Catalog::Preview;
+        let room = if preview {
+            context.page_room(true, false)
+        } else {
+            let taken = context.metrics().status_band_height();
+            context
+                .page_room(false, false)
+                .less(u32::try_from(taken).unwrap_or(0))
+        };
         let mut on = Drawing::new(room, context.panel_shows_colour())?;
         let page = self.page(&on);
         let held = self
@@ -685,7 +690,7 @@ impl Welcome {
         let drawn = if let Some(held) = held {
             held
         } else {
-            let places = page.draw(&mut on, &mut self.cuts);
+            let places = page.draw(&mut on, &mut self.cuts, preview);
             let turning = on.turning();
             let made = on.finish()?;
             let (width, height) = (made.width(), made.height());
@@ -702,9 +707,11 @@ impl Welcome {
             }
         };
         let mut screen = ScreenBuilder::new(self.name())
-            .owns_back(self.catalog == Catalog::Preview)
             .full_bleed_picture(drawn.picture, 500)
             .picture_links(drawn.links.clone());
+        if preview {
+            screen = screen.top_bar("Setup preview").owns_back(true);
+        }
         self.drawn = Some(drawn);
         if self.pages > 1 && matches!(self.step, Step::Review(_)) {
             screen = screen.page_turns(LESS, MORE);

@@ -372,6 +372,30 @@ fn reachable(screen: &Screen, metrics: &DisplayMetrics) -> BTreeSet<ActionId> {
 }
 
 #[test]
+fn setup_preview_keeps_its_links_when_settings_has_a_native_back_bar() {
+    let metrics = panel("clara-bw-391", TextScale::Default, false);
+    let mut cx = AppRunner::with_metrics(launcher(), metrics).context();
+    let mut preview = Welcome::preview();
+    for next in [
+        NEXT,
+        super::welcome::APPS,
+        "welcome-bundle-books",
+        NEXT,
+        DONE,
+    ] {
+        let screen = preview.screen(&mut cx);
+        assert!(screen.owns_back);
+        assert!(screen.top_bar.is_some());
+        let shown = kobo_ui::ensure_way_back(screen, &Chrome::measuring(true), "settings");
+        let found = reachable(&shown, &metrics);
+        assert!(found.contains(&tap(next)), "{next}");
+        assert!(!found.contains(&tap(super::welcome::BACK)));
+        preview.act(&mut cx, tap(next));
+        let _ = cx.take_commands();
+    }
+}
+
+#[test]
 fn every_answer_is_whole_and_reachable_on_every_panel_at_every_text_size() {
     let tests = std::env::current_exe().expect("the test binary has a path");
     let running: Vec<_> = PANELS
