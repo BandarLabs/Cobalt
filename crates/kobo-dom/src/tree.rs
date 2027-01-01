@@ -440,9 +440,9 @@ pub struct Dom {
     /// page, and the version of the tree it is for.
     near: RefCell<Found<(Near, NodeId)>>,
     pub(crate) places: RefCell<Counted>,
-    /// An element up to and including which a document has no attribute
-    /// of this name. Only one position, even in a very large document.
-    pub(crate) before_attr: RefCell<Option<(LocalName, NodeId)>>,
+    /// A prefix with no attribute of this name, its last element and query
+    /// root. Only one position, even in a very large document.
+    pub(crate) before_attr: RefCell<Option<(LocalName, NodeId, NodeId)>>,
     /// The `base` elements in documents.
     bases: Vec<NodeId>,
     /// The same as `ids` for the elements a window knows by their `name`.
@@ -728,7 +728,7 @@ impl Dom {
             .before_attr
             .get_mut()
             .as_ref()
-            .is_some_and(|p| p.1 == id)
+            .is_some_and(|p| p.1 == id || p.2 == id)
         {
             *self.before_attr.get_mut() = None;
         }
