@@ -396,6 +396,7 @@ fn xml_feed(input: &str) -> Feed {
     let mut in_item = false;
     let mut body_rank = 0u8;
     let mut body_capture: Option<(usize, u8, String, bool)> = None;
+    let mut title_is_html = true;
 
     for event in steps {
         match event {
@@ -412,6 +413,18 @@ fn xml_feed(input: &str) -> Feed {
                     continue;
                 }
                 let field = field(name);
+                if matches!(field, Field::Title) {
+                    // Atom says what its titles are and means text when it
+                    // does not. RSS never says, and its publishers send HTML.
+                    title_is_html = attribute(attributes, "type").map_or_else(
+                        || {
+                            !stack
+                                .first()
+                                .is_some_and(|root| root.eq_ignore_ascii_case("feed"))
+                        },
+                        |kind| !kind.eq_ignore_ascii_case("text"),
+                    );
+                }
                 if let Field::Body(rank) = field {
                     if in_item {
                         let plain = name.eq_ignore_ascii_case("content")
@@ -515,6 +528,11 @@ fn xml_feed(input: &str) -> Feed {
                         buffer.clear();
                     }
                     Field::Title => {
+                        let value = if title_is_html {
+                            kobo_html::decode_entities(&value)
+                        } else {
+                            value
+                        };
                         if !value.is_empty() {
                             if in_item {
                                 item.title = clamp(&value, MAX_TITLE);
@@ -955,6 +973,35 @@ mod tests {
         assert_eq!(attribute(" href='x' rel=\"y\"", "rel"), Some("y"));
         assert_eq!(attribute(" href='x'", "missing"), None);
         assert_eq!(attribute("", "href"), None);
+    }
+
+    #[test]
+    fn a_title_that_arrives_as_html_shows_its_characters_and_not_their_codes() {
+        let feed = read(
+            "<rss><channel><title>T</title>\
+             <item><title><![CDATA[Licence to Share: A Q&amp;A]]></title></item>\
+             <item><title>It&amp;rsquo;s 5 &amp;#8211; 7</title></item>\
+             <item><title>Using Vec&lt;T&gt; &amp; friends</title></item></channel></rss>",
+        );
+        let titles: Vec<_> = feed.items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Licence to Share: A Q&A",
+                "It\u{2019}s 5 \u{2013} 7",
+                "Using Vec<T> & friends"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_atom_title_is_text_unless_it_says_otherwise() {
+        let feed = read(
+            r#"<feed><title>T</title><entry><title>Writing &amp;amp; in HTML</title></entry>
+               <entry><title type="html">Salt &amp;amp; pepper</title></entry></feed>"#,
+        );
+        assert_eq!(feed.items[0].title, "Writing &amp; in HTML");
+        assert_eq!(feed.items[1].title, "Salt & pepper");
     }
 
     #[test]

@@ -28,5 +28,5 @@
       }
     ]
   },
-  "release_notes": "A character the reader has no shape for, such as some emoji in headlines, now shows as the same plain box everywhere in the app."
+  "release_notes": "Headlines show “Q&A” and curly quotes instead of their codes. A character the reader has no shape for, such as some emoji, now shows as the same plain box everywhere in the app."
 }
