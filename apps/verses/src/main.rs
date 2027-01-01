@@ -407,6 +407,10 @@ enum Pending {
     Open(usize),
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the shelf and the search, not one state"
+)]
 struct Verses {
     view: View,
     poem: usize,
@@ -440,6 +444,8 @@ struct Verses {
     /// The words of a search, typed on the reader's own keyboard.
     entry: TextEntry,
     results: Vec<OnlinePoem>,
+    /// The service held too many matches to send any of them.
+    too_many: bool,
     /// Where the next search looks, and what the last one asked for.
     scope: Scope,
     query: String,
@@ -503,6 +509,7 @@ impl Default for Verses {
             saved: Saved::default(),
             entry: TextEntry::new().opened_by(SEARCH_FIELD),
             results: Vec::new(),
+            too_many: false,
             scope: Scope::Anything,
             query: String::new(),
             task: None,
@@ -646,13 +653,23 @@ fn escape(text: &str) -> String {
     out
 }
 
+/// The most poems the service hands back at once. It answers a search that
+/// matches more with an error instead of the first of them.
+const MAX_MATCHES: u32 = 500;
+
 fn search_task(query: &str, scope: Scope) -> Task {
     let fields = scope.fields();
+    let words = escape(query);
+    // `poemcount` has to be paired with one term per field, which turns
+    // "any of these fields" into "all of them", so only a search of a single
+    // field can be capped.
+    let search = if scope == Scope::Anything {
+        format!("{fields}/{words}")
+    } else {
+        format!("{fields},poemcount/{words};{MAX_MATCHES}")
+    };
     Task::Fetch {
-        url: format!(
-            "https://poetrydb.org/{fields}/{}/author,title,linecount",
-            escape(query)
-        ),
+        url: format!("https://poetrydb.org/{search}/author,title,linecount"),
         offset: 0,
         max_bytes: SEARCH_LIMIT,
         credential: None,
@@ -674,6 +691,21 @@ fn poem_task(title: &str) -> Task {
 }
 
 impl Verses {
+    /// Shows what a search came back with.
+    fn searched(&mut self, bytes: &[u8]) {
+        self.view = View::Results;
+        self.notice = None;
+        if too_many_matches(bytes) {
+            self.results.clear();
+            self.too_many = true;
+        } else if let Some(results) = search_results(bytes) {
+            self.results = results;
+            self.online = None;
+        } else {
+            self.notice = Some("Poetry search couldn't open these results.".into());
+        }
+    }
+
     /// One page of a poem, set the way a poem is set.
     ///
     /// The title and the poet head the first page in the display serif, and
@@ -1465,16 +1497,15 @@ impl Verses {
             screen = screen.banner(BannerLevel::Attention, notice);
         }
         if self.results.is_empty() {
-            return (
-                screen
-                    .splash(
-                        Some(Glyph::Search),
-                        "No poems found",
-                        "Try a poet, title, or memorable line.",
-                    )
-                    .build(),
-                1,
-            );
+            let (title, advice) = if self.too_many {
+                (
+                    "More than 500 poems match",
+                    "Add another word, or choose Title, Poet or Line.",
+                )
+            } else {
+                ("No poems found", "Try a poet, title, or memorable line.")
+            };
+            return (screen.splash(Some(Glyph::Search), title, advice).build(), 1);
         }
         // Grouped by poet, the way an anthology's contents are, so a search
         // for a word that several poets used reads as who used it rather than
@@ -1629,6 +1660,7 @@ impl Verses {
         self.results_page = 0;
         self.view = View::Results;
         query.trim().clone_into(&mut self.query);
+        self.too_many = false;
         self.task = context.spawn(search_task(query.trim(), scope));
         self.pending = self.task.map(|_| Pending::Search);
         if self.task.is_none() {
@@ -1938,6 +1970,17 @@ impl Verses {
             }
         }
     }
+}
+
+/// Whether the service refused the search for matching too much.
+///
+/// It writes this status as a string and the "not found" one as a number.
+fn too_many_matches(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|answer| {
+        answer
+            .get("status")
+            .is_some_and(|status| status == "413" || status == 413)
+    })
 }
 
 /// The poems a search found, or `None` for an answer that is not a search
@@ -2302,17 +2345,7 @@ impl KoboApp for Verses {
         let pending = self.pending.take();
         match outcome {
             TaskOutcome::Completed(bytes) => match pending {
-                Some(Pending::Search) => {
-                    if let Some(results) = search_results(&bytes) {
-                        self.results = results;
-                        self.notice = None;
-                        self.online = None;
-                        self.view = View::Results;
-                    } else {
-                        self.notice = Some("Poetry search couldn't open these results.".into());
-                        self.view = View::Results;
-                    }
-                }
+                Some(Pending::Search) => self.searched(&bytes),
                 Some(Pending::Open(index)) => {
                     if let Ok(mut poems) = serde_json::from_slice::<Vec<OnlinePoem>>(&bytes) {
                         if let Some(poem) = poems
@@ -3129,6 +3162,25 @@ mod tests {
     }
 
     #[test]
+    fn a_search_that_matches_too_much_says_so_and_how_to_narrow_it() {
+        let refused = br#"{"status":"413","reason":"Your search matched more than 500 poems."}"#;
+        assert!(too_many_matches(refused));
+        assert!(!too_many_matches(br#"{"status":404,"reason":"Not found"}"#));
+        assert!(!too_many_matches(br#"[{"title":"A","author":"B"}]"#));
+    }
+
+    #[test]
+    fn a_search_of_one_field_asks_for_no_more_than_poetrydb_will_send() {
+        let Task::Fetch { url, .. } = search_task("sea", Scope::Line) else {
+            panic!("search must use the network");
+        };
+        assert_eq!(
+            url,
+            "https://poetrydb.org/lines,poemcount/sea;500/author,title,linecount"
+        );
+    }
+
+    #[test]
     fn poetrydb_searches_titles_authors_and_lines() {
         let Task::Fetch { url, .. } = search_task("hope & spring", Scope::Anything) else {
             panic!("search must use the network");
@@ -3593,9 +3645,9 @@ mod tests {
     fn search_looks_where_the_reader_asked_and_groups_by_poet() {
         for (scope, fields) in [
             (Scope::Anything, "/author,title,lines/"),
-            (Scope::Title, "/title/"),
-            (Scope::Poet, "/author/"),
-            (Scope::Line, "/lines/"),
+            (Scope::Title, "/title,poemcount/sea;500/"),
+            (Scope::Poet, "/author,poemcount/sea;500/"),
+            (Scope::Line, "/lines,poemcount/sea;500/"),
         ] {
             let Task::Fetch { url, .. } = search_task("sea", scope) else {
                 panic!("a fetch");
