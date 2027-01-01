@@ -58,6 +58,15 @@ The two newest successful runs retain full raw data when the next batch starts.
 Summaries, per-URL verdicts, changes, feature totals and a bounded sample of
 visual comparisons remain available separately.
 
+## Comparing runs
+
+The report compares against the last published run only when the runner
+fingerprint (including the worker count), URL inventory and recorded conditions
+match. Otherwise it starts a new baseline and samples existing rendering
+failures. For example, adding keyboard support can turn a blocked test into a
+pass on the same engine binary. To measure an engine change across that
+boundary, replay both binaries with the same runner and inputs.
+
 ## Denominators
 
 The snapshot has 129,898 automated URLs. The first stage schedules 41,760
