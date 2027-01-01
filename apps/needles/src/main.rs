@@ -1791,9 +1791,10 @@ fn pattern_from(value: &Value) -> Option<Pattern> {
                 .iter()
                 .filter_map(|name| place.get(name))
                 // A designer comes as a name, or as somebody who has one.
-                .find_map(|found| found.as_str().or_else(|| found.get("name")?.as_str()))
+                .filter_map(|found| found.as_str().or_else(|| found.get("name")?.as_str()))
                 .map(str::trim)
-                .filter(|words| !words.is_empty())
+                // A blank field is no answer, and a later one may have it.
+                .find(|words| !words.is_empty())
         })
     };
     let title = words(&["title", "pattern_name", "name", "short_pattern_name"])?;
@@ -2715,6 +2716,14 @@ mod tests {
                 "pattern_author_name":"Ben Dale","short_pattern_name":"Socks"}]}"#
             ),
             [pair("Plain Socks", "Ben Dale")]
+        );
+        assert_eq!(
+            read(
+                Collection::Queue,
+                r#"{"queued_projects":[{"pattern_name":" ","name":"My sweater",
+                "author_name":"","designer":{"name":"Ada Reed"}}]}"#
+            ),
+            [pair("My sweater", "Ada Reed")]
         );
         assert_eq!(
             read(
