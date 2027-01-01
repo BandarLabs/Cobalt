@@ -26,6 +26,7 @@ use crate::{
 use kobo_json::{ObjectBuilder, Value};
 use kobo_protocol::SecretValue;
 use std::fmt;
+use std::time::Instant;
 
 const AGAIN: &str = "approval.again";
 const OTHER: &str = "approval.other";
@@ -36,6 +37,10 @@ const ANSWER_BYTES: u32 = 16 * 1024;
 const INTERVAL: u32 = 5;
 /// The longest a code is waited on, whatever the service says it is good for.
 const LONGEST: u32 = 30 * 60;
+/// The longest the runtime sleeps in one go. A longer wait is taken in parts.
+const ONE_SLEEP: u32 = 300;
+/// What a service that says "slow down" wants added to every wait from then on.
+const SLOWER: u32 = 5;
 
 /// Where a service answers each part of the exchange, as paths on its server.
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +78,9 @@ struct Code {
     link: Option<String>,
     interval: u32,
     good_for: u32,
+    /// When the code arrived. The time a slow question takes counts against
+    /// the code as much as the pauses between them do.
+    since: Instant,
 }
 
 enum State {
@@ -87,11 +95,15 @@ enum State {
         code: Code,
         /// Seconds waited so far, counted in the pauses between asking.
         waited: u32,
+        /// What is left of this wait once the sleep that is out has ended.
+        rest: u32,
         /// The pause or the question that is out.
         task: TaskId,
         asking: bool,
     },
     Expired,
+    /// The owner said no on the phone.
+    Refused,
     Failed(TaskError),
 }
 
@@ -170,6 +182,9 @@ impl PhoneSignIn {
             .set("software_id", "cobalt")
             .set("software_version", "1")
             .set("grant_types", Value::Array(vec![GRANT.into()]))
+            // Nothing here can keep a secret, so none is asked for. Left out,
+            // a server is to assume one will be sent with every question.
+            .set("token_endpoint_auth_method", "none")
             .build()
             .to_json();
         self.state = self
@@ -190,7 +205,7 @@ impl PhoneSignIn {
             State::Introducing(task)
             | State::Beginning { task, .. }
             | State::Waiting { task, .. } => Some(task),
-            State::Closed | State::Expired | State::Failed(_) => None,
+            State::Closed | State::Expired | State::Refused | State::Failed(_) => None,
         }
     }
 
@@ -269,6 +284,14 @@ impl PhoneSignIn {
                 client,
                 code,
                 waited,
+                rest,
+                asking: false,
+                ..
+            } if rest > 0 => self.sleep(context, client, code, waited, rest),
+            State::Waiting {
+                client,
+                code,
+                waited,
                 asking: false,
                 ..
             } => {
@@ -283,6 +306,7 @@ impl PhoneSignIn {
                             client,
                             code,
                             waited,
+                            rest: 0,
                             task,
                             asking: true,
                         }
@@ -295,31 +319,61 @@ impl PhoneSignIn {
                 code,
                 waited,
                 ..
-            } => match answer {
-                Ok(answer) => {
-                    if let Some(key) = text(answer.as_ref(), "access_token", 4096) {
-                        return Some(PhoneEvent::Approved(SecretValue::new(key)));
-                    }
-                    self.pause(context, client, code, waited, None);
+            } => {
+                if let Some(key) = self.answered(context, client, code, waited, answer) {
+                    return Some(PhoneEvent::Approved(key));
                 }
-                // "Not yet" is a refusal too, and so is a phone that said no.
-                // Nothing tells an application which, so both are waited out.
-                // A reader that dropped off the Wi-Fi for a moment goes on.
-                Err(TaskError::RateLimited(seconds)) => {
-                    self.pause(context, client, code, waited, Some(seconds));
-                }
-                Err(
-                    TaskError::NotFound
-                    | TaskError::Unauthorized
-                    | TaskError::Offline
-                    | TaskError::Unreachable
-                    | TaskError::TimedOut,
-                ) => self.pause(context, client, code, waited, None),
-                Err(error) => self.state = State::Failed(error),
-            },
+            }
             state => self.state = state,
         }
         Some(PhoneEvent::Changed)
+    }
+
+    /// Acts on what the service said about the code: the key, or a reason to
+    /// wait, or a reason to stop.
+    fn answered(
+        &mut self,
+        context: &mut Context,
+        client: String,
+        mut code: Code,
+        waited: u32,
+        answer: Result<Option<Value>, TaskError>,
+    ) -> Option<SecretValue> {
+        match answer {
+            Ok(answer) => {
+                if let Some(key) = text(answer.as_ref(), "access_token", 4096) {
+                    return Some(SecretValue::new(key));
+                }
+                match text(answer.as_ref(), "error", 64).as_deref() {
+                    Some("access_denied") => self.state = State::Refused,
+                    Some("expired_token" | "invalid_grant") => self.state = State::Expired,
+                    None | Some("authorization_pending") => {
+                        self.pause(context, client, code, waited, None);
+                    }
+                    Some("slow_down") => {
+                        code.interval = code.interval.saturating_add(SLOWER);
+                        self.pause(context, client, code, waited, None);
+                    }
+                    // Nothing asking again would change.
+                    Some(_) => self.state = State::Failed(TaskError::Unauthorized),
+                }
+            }
+            Err(TaskError::RateLimited(seconds)) => {
+                self.pause(context, client, code, waited, Some(seconds));
+            }
+            // A runtime older than this flow turns "not yet" and "no" into one
+            // refusal, so there both are waited out. A reader that dropped off
+            // the Wi-Fi for a moment goes on.
+            Err(
+                TaskError::NotFound
+                | TaskError::Unauthorized
+                | TaskError::Offline
+                | TaskError::Unreachable
+                | TaskError::TimedOut,
+            ) => self.pause(context, client, code, waited, None),
+            Err(error) => self.state = State::Failed(error),
+        }
+        None
     }
 
     /// Waits before asking again, until the code is no longer good.
@@ -331,22 +385,37 @@ impl PhoneSignIn {
         waited: u32,
         longer: Option<u32>,
     ) {
-        let seconds = longer.map_or(code.interval, |longer| longer.clamp(code.interval, LONGEST));
-        let waited = waited.saturating_add(seconds);
-        self.state = if waited > code.good_for {
-            State::Expired
+        let seconds = longer.map_or(code.interval, |longer| longer.max(code.interval));
+        let spent = u32::try_from(code.since.elapsed().as_secs()).unwrap_or(u32::MAX);
+        let waited = waited.max(spent).saturating_add(seconds);
+        if waited > code.good_for {
+            self.state = State::Expired;
         } else {
-            context.spawn(Task::Sleep { seconds }).map_or(
-                State::Failed(TaskError::TimedOut),
-                |task| State::Waiting {
-                    client,
-                    code,
-                    waited,
-                    task,
-                    asking: false,
-                },
-            )
-        };
+            self.sleep(context, client, code, waited, seconds);
+        }
+    }
+
+    /// Sleeps as much of `seconds` as the runtime takes in one go.
+    fn sleep(
+        &mut self,
+        context: &mut Context,
+        client: String,
+        code: Code,
+        waited: u32,
+        seconds: u32,
+    ) {
+        let now = seconds.min(ONE_SLEEP);
+        self.state = context.spawn(Task::Sleep { seconds: now }).map_or(
+            State::Failed(TaskError::TimedOut),
+            |task| State::Waiting {
+                client,
+                code,
+                waited,
+                rest: seconds - now,
+                task,
+                asking: false,
+            },
+        );
     }
 
     /// Takes a tap on this flow's screen.
@@ -417,6 +486,9 @@ impl PhoneSignIn {
             State::Expired => screen
                 .text("The code ran out before it was approved.")
                 .button(AGAIN, "Get a new code"),
+            State::Refused => screen
+                .text("The phone turned this reader down.")
+                .button(AGAIN, "Get a new code"),
             State::Failed(error) => {
                 let problem = Service::new(&self.service).at(&self.server).explain(*error);
                 screen.text(problem.message).button(AGAIN, "Try again")
@@ -456,8 +528,9 @@ fn code(answer: Option<&Value>) -> Option<Code> {
         user: text(answer, "user_code", 32)?,
         page: address("verification_uri")?,
         link: address("verification_uri_complete"),
-        interval: seconds("interval").unwrap_or(INTERVAL).clamp(INTERVAL, 60),
+        interval: seconds("interval").unwrap_or(INTERVAL).max(INTERVAL),
         good_for: seconds("expires_in")?.min(LONGEST),
+        since: Instant::now(),
     })
 }
 
@@ -545,6 +618,7 @@ mod tests {
         };
         assert_eq!(url, format!("{SERVER}/api/oauth/client"));
         assert!(body.contains("Cobalt Readeck") && body.contains(GRANT));
+        assert!(body.contains(r#""token_endpoint_auth_method":"none""#));
         assert!(credential.is_none());
         answer(
             &mut flow,
@@ -655,6 +729,105 @@ mod tests {
         flow.on_action(&mut context, action_id(AGAIN));
         let (_, work) = sent(&mut context);
         assert!(matches!(work, Task::Post { url, .. } if url.ends_with("/client")));
+    }
+
+    /// Ends the pause that is out and answers the question after it.
+    fn asked(flow: &mut PhoneSignIn, context: &mut Context, pause: TaskId, outcome: &TaskOutcome) {
+        deliver(flow, context, pause, &TaskOutcome::Completed(vec![]));
+        let (question, work) = sent(context);
+        assert!(matches!(work, Task::Post { .. }), "{work:?}");
+        deliver(flow, context, question, outcome);
+    }
+
+    fn said(error: &str) -> TaskOutcome {
+        TaskOutcome::Completed(format!(r#"{{"error":"{error}"}}"#).into_bytes())
+    }
+
+    #[test]
+    fn what_the_service_says_about_the_code_is_acted_on() {
+        for (error, words) in [
+            ("access_denied", "turned this reader down"),
+            ("expired_token", "ran out"),
+            ("invalid_client", "Try again"),
+        ] {
+            let (mut flow, mut context, pause) = shown(300);
+            asked(&mut flow, &mut context, pause, &said(error));
+            assert!(
+                context.take_commands().is_empty(),
+                "{error} was asked again"
+            );
+            let drawn = format!("{:?}", flow.screen(&context, "Readeck"));
+            assert!(drawn.contains(words), "{error}: {drawn}");
+        }
+        let (mut flow, mut context, pause) = shown(300);
+        asked(
+            &mut flow,
+            &mut context,
+            pause,
+            &said("authorization_pending"),
+        );
+        let (pause, work) = sent(&mut context);
+        assert!(matches!(work, Task::Sleep { seconds: 5 }), "{work:?}");
+        // Once told to slow down, every wait after it is longer too.
+        asked(&mut flow, &mut context, pause, &said("slow_down"));
+        let (pause, work) = sent(&mut context);
+        assert!(matches!(work, Task::Sleep { seconds: 10 }), "{work:?}");
+        asked(
+            &mut flow,
+            &mut context,
+            pause,
+            &said("authorization_pending"),
+        );
+        let (_, work) = sent(&mut context);
+        assert!(matches!(work, Task::Sleep { seconds: 10 }), "{work:?}");
+    }
+
+    #[test]
+    fn a_wait_longer_than_one_sleep_is_waited_out_in_full() {
+        let (mut flow, mut context, pause) = shown(1800);
+        let limited = TaskOutcome::Failed(TaskError::RateLimited(700));
+        asked(&mut flow, &mut context, pause, &limited);
+        for expected in [300, 300, 100] {
+            let (pause, work) = sent(&mut context);
+            assert!(
+                matches!(work, Task::Sleep { seconds } if seconds == expected),
+                "{work:?}"
+            );
+            deliver(
+                &mut flow,
+                &mut context,
+                pause,
+                &TaskOutcome::Completed(vec![]),
+            );
+        }
+        let (_, work) = sent(&mut context);
+        assert!(matches!(work, Task::Post { .. }), "{work:?}");
+    }
+
+    #[test]
+    fn the_time_a_question_takes_counts_against_the_code() {
+        let (mut flow, mut context, pause) = shown(20);
+        deliver(
+            &mut flow,
+            &mut context,
+            pause,
+            &TaskOutcome::Completed(vec![]),
+        );
+        let (question, _) = sent(&mut context);
+        let State::Waiting { code, .. } = &mut flow.state else {
+            panic!("{flow:?}")
+        };
+        code.since = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(30))
+            .expect("the clock has run for longer");
+        deliver(
+            &mut flow,
+            &mut context,
+            question,
+            &TaskOutcome::Failed(TaskError::TimedOut),
+        );
+        assert!(context.take_commands().is_empty());
+        assert!(format!("{:?}", flow.screen(&context, "Readeck")).contains("Get a new code"));
     }
 
     #[test]

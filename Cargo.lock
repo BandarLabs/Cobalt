@@ -2181,6 +2181,7 @@ dependencies = [
  "httpdate",
  "idna_adapter",
  "kobo-abi",
+ "kobo-json",
  "kobo-protocol",
  "miniz_oxide 0.9.1",
  "ring",
