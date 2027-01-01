@@ -1507,6 +1507,15 @@ impl LivePage {
     /// is painted.
     pub fn develop(&mut self, scene: &mut std::rc::Rc<kobo_paint::Scene>, top: f32, bottom: f32) {
         let density = self.page().options.scale as f32;
+        self.develop_at(scene, top, bottom, density);
+    }
+    pub(crate) fn develop_at(
+        &mut self,
+        scene: &mut std::rc::Rc<kobo_paint::Scene>,
+        top: f32,
+        bottom: f32,
+        density: f32,
+    ) {
         let scene = std::rc::Rc::make_mut(scene);
         crate::scene::pictures::develop(&mut self.vm, scene, top, bottom, density);
     }

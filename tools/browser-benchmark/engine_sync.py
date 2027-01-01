@@ -8,19 +8,16 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = ('kobo-dom', 'kobo-flow', 'kobo-js', 'kobo-page', 'kobo-paint')
-# The last pair reviewed together. Desktop carries additional capabilities
-# (e.g. WebGL and video), so comparing just the two tips would hide drift.
-BROWSE = '1356a156dfb41f857e1fe63de0b9900a29dfd82a'
-SMALT = '287bd942199afcccd149610a831e18303be043d5'
 
 
 def git(repo, *args, **kwargs):
     return subprocess.check_output(['git', *args], cwd=repo, **kwargs)
 
 
-def linked(repo, mac):
+def linked(repo, mac, *, target=None):
     manifest = 'desktop/browse-macos/engine' if mac else 'apps/browser'
-    target = 'aarch64-apple-darwin' if mac else 'armv7-unknown-linux-musleabihf'
+    if target is None:
+        target = 'aarch64-apple-darwin' if mac else 'armv7-unknown-linux-musleabihf'
     tree = subprocess.check_output([
         'cargo', 'tree', '--manifest-path', manifest + '/Cargo.toml', '--locked',
         '--target', target, '--edges', 'normal', '--prefix', 'none',
@@ -39,14 +36,40 @@ def linked(repo, mac):
     return result
 
 
-def compare(browse, smalt, base, desktop_base, names=CORE):
+def snapshot(repo, paths):
+    """Compare Git object IDs and file modes, including files absent in a sparse checkout."""
+    tree = git(repo, 'ls-tree', '-r', '-z', 'HEAD', '--', *paths)
+    files = {}
+    for entry in tree.split(b'\0'):
+        if entry:
+            mode_and_hash, name = entry.split(b'\t', 1)
+            files[os.fsdecode(name)] = mode_and_hash
+    return files
+
+
+def compare(browse, smalt, base=None, desktop_base=None, names=CORE):
+    if (base is None) != (desktop_base is None):
+        raise ValueError('Supply both historical revisions or neither')
     paths = ['crates/' + name for name in names]
     # Some shared sources are included by path, outside the five linked crates.
     paths.extend(('vendor/html5ever', 'crates/kobo-web-document',
                   'crates/kobo-net/src/zstd.rs', 'apps/browser/src/fresh.rs'))
+    if base is None:
+        paths.extend(('crates/kobo-faces', 'crates/kobo-text/fonts',
+                      'crates/kobo-avif', 'crates/kobo-web-layout',
+                      'crates/kobo-wasm/src', 'crates/kobo-wasm/Cargo.toml',
+                      'vendor/tiny-skia-path', 'vendor/heifer-av1-dec', 'vendor/zune-jpeg'))
     for repo in (browse, smalt):
         if git(repo, 'status', '--porcelain', '--', *paths):
             raise ValueError(f'Uncommitted engine edits in {repo}')
+    if base is None:
+        left, right = snapshot(browse, paths), snapshot(smalt, paths)
+        changed = sorted(p for p in left.keys() | right.keys() if left.get(p) != right.get(p))
+        if changed:
+            raise ValueError('Unmatched engine paths:\n' + '\n'.join(changed))
+        if not left:
+            raise ValueError('No shared engine files found')
+        return sorted(left)
     # Replay the entire shared delta in an isolated index in the desktop
     # repository. This also works when the checkouts are separate clones.
     patch = git(browse, 'diff', '--no-ext-diff', '--no-textconv', '--binary',
@@ -66,16 +89,23 @@ def compare(browse, smalt, base, desktop_base, names=CORE):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('smalt', type=Path, help='Smalt checkout')
-    parser.add_argument('--base', default=BROWSE)
-    parser.add_argument('--desktop-base', default=SMALT)
+    parser.add_argument('--base', help='Historical Browse revision for delta comparison')
+    parser.add_argument('--desktop-base', help='Paired historical Smalt revision')
+    parser.add_argument('--source-only', action='store_true', help='Skip Cargo dependency checks')
     args = parser.parse_args()
     desktop = args.smalt.resolve()
     files = compare(ROOT, desktop, args.base, args.desktop_base)
-    print(json.dumps({
-        'shared_updates_verified': files,
+    result = {
         'browse': git(ROOT, 'rev-parse', 'HEAD').decode().strip(),
         'smalt': git(desktop, 'rev-parse', 'HEAD').decode().strip(),
-        'browse_features': linked(ROOT, False),
-        'smalt_features': linked(desktop, True),
-        'baseline': [args.base, args.desktop_base],
-    }, indent=2))
+    }
+    if args.base is None:
+        result['shared_files_verified'] = len(files)
+    else:
+        result['shared_updates_verified'] = files
+        result['baseline'] = [args.base, args.desktop_base]
+    if not args.source_only:
+        result['browse_features'] = linked(ROOT, False)
+        result['smalt_features'] = linked(desktop, True)
+        result['ubuntu_features'] = linked(desktop, True, target='x86_64-unknown-linux-gnu')
+    print(json.dumps(result, indent=2))
