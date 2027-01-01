@@ -141,7 +141,7 @@ fn a_fresh_reader_can_send_find_apps_and_get_books() {
 }
 
 #[test]
-fn home_opens_the_updates_tab_and_pads_both_sides_of_add_display() {
+fn home_opens_updates_and_keeps_the_menu_separate_from_search() {
     kobo_text::install(panel("clara-bw-391", TextScale::Default, false)).unwrap();
     let mut home = Launcher {
         updates: 1,
@@ -152,20 +152,124 @@ fn home_opens_the_updates_tab_and_pads_both_sides_of_add_display() {
     let mut drawing = kobo_sdk::Drawing::new(room, false).unwrap();
     let places = landing::draw(&mut drawing, &pages[0], &landing::Covers::new());
     let target = |name: &str| places.iter().find(|(_, id)| id == name).unwrap().0;
-    let add = target("choose-display");
-    let edit = target("edit-home");
-    let width = |text: &str| drawing.width(text, kobo_sdk::Letters::Plain, 30);
-    assert_eq!(
-        add.width - width("+ Add display"),
-        edit.width - width("Edit")
-    );
-    assert!(add.x + add.width < edit.x);
+    let search = target("search-apps");
+    let menu = target(crate::arrange::MENU);
+    assert!(search.x + search.width <= menu.x);
+    assert!(menu.x + menu.width <= room.across);
+    assert!(!places
+        .iter()
+        .any(|(_, id)| matches!(id.as_str(), "choose-display" | "edit-home")));
     assert!(target(landing::APP_UPDATES).width > 0);
     home.on_action(&mut cx, action_id(landing::APP_UPDATES));
     assert!(cx
         .take_commands()
         .iter()
         .any(|command| matches!(command, Command::Launch(app) if app == "store#updates")));
+}
+
+#[test]
+fn the_home_menu_dismisses_without_launching_and_both_choices_return_home() {
+    let mut reader = settled(&[(crate::arrange::PINS, "rss\nsudoku")]);
+    reader.tap(crate::arrange::MENU);
+    assert!(reader.words().contains("Add display"));
+    assert!(reader.words().contains("Arrange apps"));
+    reader.tap("open-rss");
+    assert!(!reader.launcher().layout.menu);
+    assert!(!reader
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd, Command::Launch(_))));
+    for (action, title) in [
+        ("edit-home", "Edit Home"),
+        ("choose-display", "Home display"),
+    ] {
+        reader.tap(crate::arrange::MENU);
+        reader.tap(action);
+        assert!(reader.words().contains(title), "{}", reader.words());
+        reader.press(kobo_sdk::ActionId::BACK);
+        assert!(!reader.launcher().layout.menu);
+        assert!(!reader.words().contains(title));
+    }
+}
+
+#[test]
+fn browse_leads_default_pins_and_saved_order_wins_even_when_empty() {
+    let mut reader = Reader::on(panel("clara-bw-391", TextScale::Default, false));
+    reader.start();
+    let pins = |reader: &Reader| {
+        let (_, Page::Home(h)) = reader.launcher().landing_page(&Context::default(), 0) else {
+            panic!()
+        };
+        h.pins.into_iter().map(|t| t.name).collect::<Vec<_>>()
+    };
+    reader.lists(&[
+        "frame",
+        "deck",
+        "rss",
+        "homepanel",
+        "sudoku",
+        "todo",
+        "browser",
+    ]);
+    reader.identity();
+    reader.remembers(&[(SEEN, env!("CARGO_PKG_VERSION"))]);
+    assert_eq!(
+        pins(&reader),
+        [
+            "browser",
+            "articles",
+            "rss",
+            "frame",
+            "homepanel",
+            "deck",
+            "sudoku",
+            "todo"
+        ]
+    );
+    for (kept, expected) in [
+        ("rss\nbrowser", vec!["rss", "browser"]),
+        ("sudoku", vec!["sudoku"]),
+        ("", vec![]),
+    ] {
+        let reader = settled(&[(crate::arrange::PINS, kept)]);
+        assert_eq!(pins(&reader), expected);
+    }
+}
+
+#[test]
+fn home_only_lists_unread_deliveries_that_can_still_open() {
+    use kobo_sdk::{Notice, NoticeList, NoticeTarget};
+    let entries = [
+        (false, NoticeTarget::Ready),
+        (true, NoticeTarget::Gone),
+        (true, NoticeTarget::Nothing),
+        (true, NoticeTarget::Ready),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (unread, target))| Notice {
+        unread,
+        target,
+        id: i as u64,
+        heading: "Article arrived".into(),
+        detail: "example.org".into(),
+        ..Notice::default()
+    })
+    .collect();
+    let home = Launcher {
+        notices: Some(NoticeList {
+            entries,
+            open: false,
+        }),
+        ..Launcher::default()
+    };
+    let (_, Page::Home(page)) = home.landing_page(&Context::default(), 0) else {
+        panic!()
+    };
+    assert_eq!(page.sent.len(), 1);
+    assert_eq!(page.sent[0].action, "notice-3");
+    assert_eq!(page.sent[0].state, "example.org");
+    assert!(page.sent[0].author.is_empty());
 }
 
 #[test]
@@ -292,7 +396,12 @@ fn a_display_can_be_previewed_pinned_opened_and_removed() {
             ),
         },
     );
-    for a in ["choose-display", "display-novel", "pin-display"] {
+    for a in [
+        crate::arrange::MENU,
+        "choose-display",
+        "display-novel",
+        "pin-display",
+    ] {
         home.on_action(&mut cx, action_id(a));
     }
     let visible = |home: &Launcher, cx: &Context| matches!(&home.landing_pages(cx).1[0],Page::Home(h) if h.display.is_some());
@@ -306,7 +415,7 @@ fn a_display_can_be_previewed_pinned_opened_and_removed() {
     let installed = std::mem::take(&mut home.installed);
     assert!(!visible(&home, &cx));
     home.installed = installed;
-    for a in ["choose-display", "remove-display"] {
+    for a in [crate::arrange::MENU, "choose-display", "remove-display"] {
         home.on_action(&mut cx, action_id(a));
     }
     assert!(!visible(&home, &cx));
@@ -331,10 +440,12 @@ fn larger_text_keeps_the_drawer_and_saved_pins_reachable() {
     reader.tap("browse-later");
     assert!(reader.words().contains("Browse"));
     reader.tap("place-home");
+    reader.tap(crate::arrange::MENU);
     reader.tap("edit-home");
     reader.tap("pin-browser");
     reader.tap("done-edit");
     assert!(reader.words().contains("Browse"));
+    reader.tap(crate::arrange::MENU);
     reader.tap("edit-home");
     reader.tap("pin-sudoku");
     reader.tap("done-edit");
@@ -452,4 +563,50 @@ fn moving_or_replacing_a_pin_changes_only_the_chosen_slot_and_keeps_the_others_i
         edit(&["edit-home", "pin-nonograms", "position-sudoku", "done-edit"]),
         "rss nonograms lichess todo draft habits deck frame"
     );
+}
+
+#[test]
+fn a_first_display_can_arrive_after_home_returns_and_only_retries_once() {
+    use kobo_sdk::{HomeDisplay, StoreRequest, StoreResult};
+    let key = kobo_sdk::on_home::display_key("todo").unwrap();
+    let answer = |value| StoreResult::Loaded {
+        key: key.clone(),
+        value,
+    };
+    for ready in [true, false] {
+        let mut home = Launcher {
+            installed: vec![info("todo", "Todo", true)],
+            ..Launcher::default()
+        };
+        let mut cx = Context::default();
+        let reads = |cx: &mut Context| {
+            cx.take_commands()
+                .iter()
+                .filter(|command| matches!(command, Command::Store(StoreRequest::Load { key: k }) if *k == key))
+                .count()
+        };
+        home.on_action(&mut cx, action_id(crate::arrange::MENU));
+        home.on_action(&mut cx, action_id("choose-display"));
+        assert_eq!(reads(&mut cx), 1);
+        home.on_load(&mut cx, &key, answer(None));
+        home.on_action(&mut cx, action_id("display-todo"));
+        home.on_background(&mut cx);
+        home.on_foreground(&mut cx);
+        assert_eq!(reads(&mut cx), 1);
+        home.on_load(&mut cx, &key, answer(None));
+        assert_eq!(reads(&mut cx), 1);
+        let saved = ready.then(|| HomeDisplay::new("Tasks", "2 open", "").encode());
+        home.on_load(&mut cx, &key, answer(saved));
+        assert_eq!(reads(&mut cx), 0);
+        if ready {
+            home.on_action(&mut cx, action_id("pin-display"));
+            assert!(matches!(&home.landing_pages(&cx).1[0], Page::Home(h) if h.display.is_some()));
+        } else {
+            home.on_action(&mut cx, action_id("display-todo"));
+            assert!(cx
+                .take_commands()
+                .iter()
+                .any(|c| matches!(c, Command::Launch(id) if id == "todo#home-display")));
+        }
+    }
 }

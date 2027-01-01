@@ -26,7 +26,7 @@ Turn a Kobo into a low-power photo frame.
   position are remembered.
 - Tap either side to move between photos. Tap the centre for the photo's file,
   album, date and transfer state. Choose **Use on Home** here, then select
-  **Home → Add display → Frame** to pin this photo. The preview stays on
+  **Home → ••• → Add display → Frame** to pin this photo. The preview stays on
   that photo as the slideshow advances. Choose **Clear preview** on the
   same photo to stop sharing it.
 - New photos appear on their own: Frame looks at its shelf again whenever it

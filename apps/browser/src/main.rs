@@ -5057,7 +5057,7 @@ impl Browser {
         let screen = ScreenBuilder::new("browser-start").top_bar("Browse");
         // The bar is the way out, as it is of the other places on it.
         let screen = if self.on_bar {
-            screen.places(kobo_sdk::Place::Browse)
+            screen.places(kobo_sdk::Place::Apps)
         } else {
             screen.top_bar_glyph("browser-close", "Close browser", Glyph::Close)
         };
@@ -5175,6 +5175,10 @@ impl Browser {
         let Some(loaded) = &self.loaded else {
             return builder;
         };
+        builder.browser_scrollbar(self.page_fraction(loaded))
+    }
+
+    fn page_fraction(&self, loaded: &Loaded) -> u16 {
         // The text underneath has pages of its own, which say nothing about
         // how far down the painted page is.
         if let Some(glass) = self.glass.as_ref().filter(|_| self.on_glass()) {
@@ -5184,7 +5188,7 @@ impl Browser {
                 reason = "a part of the most there can be"
             )]
             let fraction = (glass.fraction() * f32::from(u16::MAX)) as u16;
-            return builder.browser_scrollbar(fraction);
+            return fraction;
         }
         let (position, last) = if let Some(painted) = &loaded.painted {
             let max = painted.view.max_scroll();
@@ -5204,7 +5208,7 @@ impl Browser {
             )
         };
         let fraction = position * u64::from(u16::MAX) / last.max(1);
-        builder.browser_scrollbar(u16::try_from(fraction).unwrap_or(u16::MAX))
+        u16::try_from(fraction).unwrap_or(u16::MAX)
     }
 
     fn seek_document(&mut self, context: &mut Context, fraction: u16) {
@@ -6614,6 +6618,23 @@ impl KoboApp for Browser {
         if let Some(news) = page.and_then(|page| page.on_socket(context, socket, news)) {
             self.page_news(context, news);
         }
+    }
+
+    // The current page belongs to Browse. Only its position leaves the app.
+    // The usual start action keeps a live page and also works after a restart.
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        let display = if let Some(page) = self.loaded.as_ref().filter(|_| self.view == View::Page) {
+            let percent = u32::from(self.page_fraction(page)) * 100 / u32::from(u16::MAX);
+            let progress = match percent {
+                0 => "Top of page".to_owned(),
+                100 => "End of page".to_owned(),
+                _ => format!("{percent}% through the page"),
+            };
+            kobo_sdk::HomeDisplay::new("Continue browsing", progress, "")
+        } else {
+            kobo_sdk::HomeDisplay::new("Search the web", self.searches.name, "")
+        };
+        Some(display.at(kobo_sdk::places::BROWSER_START))
     }
 
     fn on_background(&mut self, context: &mut Context) {

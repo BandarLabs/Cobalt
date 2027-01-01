@@ -246,6 +246,32 @@ fn samples_action_opens_the_sample_index() {
 }
 
 #[test]
+fn the_home_display_resumes_the_open_page_without_publishing_its_identity() {
+    let mut runner = runner(TextScale::Default);
+    let article = link_to(&runner, "Notes on reading");
+    follow(&mut runner, article);
+    let first = runner.app().home_display().unwrap();
+    runner.page_turn(true);
+    let display = runner.app().home_display().unwrap();
+    assert_eq!(display.title, "Continue browsing");
+    assert_ne!(display.value, first.value);
+    assert!(display.value.ends_with("% through the page") || display.value == "End of page");
+    assert!(display.detail.is_empty());
+    assert_eq!(display.place(), "start");
+    runner.lifecycle(kobo_sdk::Lifecycle::Background);
+    runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
+    runner.open_document(format!("place:{}", display.place()));
+    assert_eq!(title(&runner), "Notes on reading from paper screens");
+    assert_eq!(runner.app().loaded.as_ref().unwrap().page, 1);
+
+    let mut fresh = AppRunner::new(Browser::default());
+    fresh.start();
+    fresh.open_document(format!("place:{}", display.place()));
+    assert_eq!(fresh.app().view, View::Start);
+    assert_eq!(fresh.app().home_display().unwrap().title, "Search the web");
+}
+
+#[test]
 fn follow_a_link_turn_pages_and_come_back() {
     let mut runner = runner(TextScale::Default);
     let article = link_to(&runner, "Notes on reading");

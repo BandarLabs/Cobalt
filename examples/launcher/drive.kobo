@@ -9,7 +9,22 @@ expect Store
 expect Settings
 expect-missing Exit
 wait-for-id place-apps
+wait-for-id open-browser
 shot launcher-home
+tap-id home-menu
+wait-for Add display
+expect Arrange apps
+shot launcher-menu
+# Tapping outside must dismiss the menu without opening Browse.
+tap-at 167,290
+wait-for-id home-menu
+expect-missing Arrange apps
+tap-id home-menu
+wait-for-id edit-home
+tap-id edit-home
+wait-for Edit Home
+tap Done
+wait-for-id home-menu
 tap-id place-apps
 wait-for-id apps-pinned
 wait-for-id open-crossword
@@ -53,7 +68,7 @@ tap-id open-crossword
 wait-for Starting
 lifecycle background
 lifecycle foreground
-wait-for-id edit-home
+wait-for-id home-menu
 expect-missing Starting
 shot launcher-back
 # Home shows recent apps without moving pinned apps.
@@ -61,15 +76,17 @@ tap-id place-home
 wait-for-id open-crossword
 wait-for-id place-store
 shot launcher-lead
+tap-id home-menu
+wait-for-id choose-display
 tap-id choose-display
 wait-for Home display
 shot launcher-displays
 tap Done
-wait-for-id edit-home
+wait-for-id home-menu
 tap-id place-apps
 tap-id apps-pinned
 wait-for-id apps-all
 tap-id apps-recent
 wait-for-id open-crossword
 tap-id place-home
-wait-for-id choose-display
+wait-for-id home-menu

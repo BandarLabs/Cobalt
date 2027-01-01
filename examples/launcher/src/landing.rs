@@ -105,19 +105,27 @@ fn head(on: &mut Drawing, bell: bool, new: Option<&str>, places: &mut Vec<Place>
         );
         on.fill(square, if nth == 0 || *light { ground } else { PAPER });
     }
-    let x = on.across() - MARGIN - if bell { 162 } else { 54 };
-    on.glyph((x, HEAD / 2 - 35), Glyph::Search, 50, INK);
-    places.push((Part::new(x - 31, 0, 101, HEAD), "search-apps".into()));
+    let right = on.across() - MARGIN;
+    let y = HEAD / 2 - 35;
+    let mut control = |on: &mut Drawing, slot: i32, glyph, size, action: &str| {
+        let x = right - 54 - slot * HEAD;
+        on.glyph((x, y), glyph, size, INK);
+        places.push((Part::new(x - 29, 0, HEAD, HEAD), action.into()));
+    };
+    control(
+        on,
+        if bell { 2 } else { 1 },
+        Glyph::Search,
+        50,
+        "search-apps",
+    );
     if bell {
-        let x = on.across() - MARGIN - 54;
-        let y = HEAD / 2 - 35;
-        on.glyph((x, y), Glyph::Bell, 54, INK);
+        control(on, 1, Glyph::Bell, 54, crate::notices::OPEN_LIST);
         if let Some(new) = new {
-            on.badge((x + 46, y + 6), 18, new, INK, PAPER);
+            on.badge((right - HEAD - 8, y + 6), 18, new, INK, PAPER);
         }
-        let part = Part::new(x - 40, 0, on.across() - x + 40, HEAD);
-        places.push((part, crate::notices::OPEN_LIST.to_owned()));
     }
+    control(on, 0, Glyph::More, 54, crate::arrange::MENU);
 }
 
 /// Sets what stands for `thing` against the left of `part`, no larger than
@@ -248,7 +256,7 @@ fn right(on: &mut Drawing, y: i32, label: &str, action: &str, places: &mut Vec<P
     let x = on.across() - MARGIN - width;
     on.words((x, y + 22), label, Letters::Plain, 30, INK);
     places.push((
-        Part::new(x - LINK_PAD, y, width + 2 * LINK_PAD, 82),
+        Part::new(x - LINK_PAD, y, width + 2 * LINK_PAD, 74),
         action.to_owned(),
     ));
 }
@@ -262,7 +270,7 @@ fn section(
     places: &mut Vec<Place>,
 ) {
     on.rule((MARGIN, y), on.across() - 2 * MARGIN);
-    on.words((MARGIN, y + 12), title, Letters::Reading, 41, INK);
+    on.words((MARGIN, y + 20), title, Letters::Reading, 35, INK);
     right(on, y, label, action, places);
 }
 
@@ -301,12 +309,12 @@ fn row(on: &mut Drawing, part: Part, item: &Thing, covers: &Covers, places: &mut
 pub(super) fn display_height(item: &HomeDisplay) -> i32 {
     if item.grey.is_empty() {
         if item.detail.is_empty() {
-            194
+            224
         } else {
-            232
+            268
         }
     } else {
-        376
+        418
     }
 }
 
@@ -315,7 +323,7 @@ pub(super) fn display_height(item: &HomeDisplay) -> i32 {
 pub(super) fn display(on: &mut Drawing, part: Part, name: &str, item: &HomeDisplay) {
     let mut x = part.x;
     if !item.grey.is_empty() {
-        let side = (part.height - 48).min(part.width / 2);
+        let side = (part.height - 58).min(part.width * 2 / 5);
         let diagram = Part::new(x, part.y + (part.height - side) / 2, side, side);
         on.art(
             diagram,
@@ -327,16 +335,17 @@ pub(super) fn display(on: &mut Drawing, part: Part, name: &str, item: &HomeDispl
             },
         );
         on.frame(diagram, 2, INK);
-        x += side + 50;
+        x += side + 54;
     }
     let right = part.x + part.width;
-    let height = if item.detail.is_empty() { 155 } else { 200 };
-    let top = part.y + (part.height - height) / 2;
+    let title_size = if right - x < 500 { 44 } else { 54 };
+    let height = if item.detail.is_empty() { 228 } else { 244 };
+    let top = part.y + ((part.height - height) / 2).max(18);
     for (offset, label, font, size, ink) in [
-        (0, name, Letters::Plain, 30, QUIET),
-        (43, item.title.as_str(), Letters::Reading, 43, INK),
-        (108, item.value.as_str(), Letters::Plain, 36, INK),
-        (157, item.detail.as_str(), Letters::Plain, 30, QUIET),
+        (0, name, Letters::Plain, 31, QUIET),
+        (54, item.title.as_str(), Letters::Reading, title_size, INK),
+        (141, item.value.as_str(), Letters::Plain, 37, QUIET),
+        (192, item.detail.as_str(), Letters::Plain, 30, QUIET),
     ] {
         if !label.is_empty() {
             let line = on.shortened(label, font, size, right - x - 46);
@@ -344,10 +353,10 @@ pub(super) fn display(on: &mut Drawing, part: Part, name: &str, item: &HomeDispl
         }
     }
     on.words(
-        (right - 24, part.y + part.height / 2 - 31),
+        (right - 31, part.y + part.height / 2 - 36),
         "›",
         Letters::Plain,
-        45,
+        50,
         INK,
     );
 }
@@ -539,30 +548,15 @@ fn draw_home(on: &mut Drawing, home: &Home, covers: &Covers, places: &mut Vec<Pl
         places.push((part, "open-display".into()));
         y += h;
     }
-    section(on, y, "Pinned apps", "Edit", "edit-home", places);
-    let label = if home.display.is_some() {
-        "Change display"
-    } else {
-        "+ Add display"
-    };
-    // Leave a gap between the two pressed states, with equal padding
-    // on either side of each label even when the font size changes.
-    let width = on.width(label, Letters::Plain, 30);
-    let edit = on.width("Edit", Letters::Plain, 30);
-    let x = on.across() - MARGIN - edit - 2 * LINK_PAD - 8 - width;
-    on.words((x, y + 22), label, Letters::Plain, 30, INK);
-    places.push((
-        Part::new(x - LINK_PAD, y, width + 2 * LINK_PAD, 82),
-        "choose-display".into(),
-    ));
-    y += 85;
+    on.rule((MARGIN, y), w);
+    y += 16;
     let columns = pin_columns(on.across());
     let rows = if home.pins.len() > columns && bottom - y >= 2 * 142 + 12 {
         2
     } else {
         1
     };
-    let tall = ((bottom - y - 196) / rows).clamp(142, 192);
+    let tall = ((bottom - y - 196) / rows).clamp(142, 183);
     for (i, tile) in home
         .pins
         .iter()
@@ -591,7 +585,7 @@ fn draw_home(on: &mut Drawing, home: &Home, covers: &Covers, places: &mut Vec<Pl
         right(on, y + 16, "Choose apps  ›", "edit-home", places);
         y += 105;
     } else {
-        y += rows * tall + 12;
+        y += rows * tall + 18;
     }
     draw_activity(on, home, covers, places, y, bottom);
     if let Some((label, action)) = &home.status {
@@ -617,20 +611,24 @@ fn draw_activity(
         if items.is_empty() || bottom - y < 185 {
             continue;
         }
-        section(on, y, title, "View all  ›", action, places);
-        y += 82;
-        let reserve = if i == 0 && !home.recent.is_empty() && bottom - y >= 307 {
-            193
+        let room = bottom - y - 74;
+        let reserve = if i == 0 && !home.recent.is_empty() && room >= 300 {
+            185
         } else {
             0
         };
-        let count = items
-            .len()
-            .min(if bottom - y - reserve >= 218 { 2 } else { 1 });
-        let h = ((bottom - y - reserve) / units(count)).min(142);
+        let count = items.len().min(if room - reserve >= 218 { 2 } else { 1 });
+        let more = if items.len() > count {
+            "View all  ›"
+        } else {
+            ""
+        };
+        section(on, y, title, more, action, places);
+        y += 74;
+        let h = ((room - reserve) / units(count)).min(142);
         for (n, item) in items.iter().take(count).enumerate() {
             if n > 0 {
-                on.rule((MARGIN, y), w);
+                on.rule((MARGIN + 100, y), w - 100);
             }
             row(on, Part::new(MARGIN, y, w, h), item, covers, places);
             y += h;

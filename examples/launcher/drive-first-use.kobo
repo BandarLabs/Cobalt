@@ -24,6 +24,12 @@ tap-id setup-save
 wait-for-id send-guide
 wait-idle
 shot blank
+tap-id open-browser
+wait-for Get Browse?
+shot browse-question
+tap Not now
+wait-for-id home-menu
+expect-state /simulation#/navigation/app "launcher"
 tap-id place-apps
 wait-for-id open-store
 wait-idle
@@ -120,10 +126,12 @@ tap-id place-apps
 wait-for-id apps-recent
 expect-state /simulation#/navigation/app "launcher"
 tap-id place-home
+wait-for-id home-menu
+tap-id home-menu
 wait-for-id choose-display
 tap-id choose-display
 wait-for Home display
 shot displays
 tap Done
-wait-for-id edit-home
+wait-for-id home-menu
 shot back-home

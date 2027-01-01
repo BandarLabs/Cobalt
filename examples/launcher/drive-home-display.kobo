@@ -8,6 +8,8 @@
 # In a second terminal run
 #   kobo drive --address 127.0.0.1:8989 --ideal --shots target/home-display --script examples/launcher/drive-home-display.kobo
 
+wait-for-id home-menu
+tap-id home-menu
 wait-for-id choose-display
 tap-id choose-display
 wait-for-id display-lichess
@@ -56,6 +58,8 @@ wait-for Solved
 tap Back
 tap Back
 tap Back
+wait-for-id home-menu
+tap-id home-menu
 wait-for-id choose-display
 tap-id choose-display
 wait-for-id display-todo
@@ -68,11 +72,16 @@ expect Replace display
 tap-id pin-display
 wait-for-id open-display
 shot home-tasks
+tap-id home-menu
+wait-for Change display
+wait-for-id choose-display
 tap-id choose-display
 wait-for-id remove-display
 tap-id remove-display
-wait-for-id choose-display
+wait-for-id home-menu
 shot launcher-restored
+tap-id home-menu
+wait-for-id choose-display
 tap-id choose-display
 wait-for-id display-lichess
 expect-missing Remove display

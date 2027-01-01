@@ -213,8 +213,9 @@ impl HomeDisplay {
 }
 
 /// Suggestions for first use. Independent apps appear automatically after publishing.
-pub const SUGGESTIONS: [(&str, &str); 10] = [
+pub const SUGGESTIONS: [(&str, &str); 11] = [
     ("lichess", "Chess puzzle"),
+    ("browser", "Continue browsing"),
     ("homepanel", "Sensor reading"),
     ("todo", "Open tasks"),
     ("habits", "Daily progress"),

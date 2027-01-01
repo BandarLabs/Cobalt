@@ -10,10 +10,14 @@ back to the Kobo reader.
 </tr>
 </table>
 
+On a [Libra Colour](screenshots/home-libra-colour.png) or an
+[Elipsa 2E](screenshots/home-elipsa.png), wider rows fit more pins. These
+previews use the simulator. The colour preview shows ideal ink colours.
+
 ## First start
 
 Cobalt opens at **Home** by default. You can choose **Library** or **Last app**
-instead and change your choice under **Home → Edit**. The next step lets you
+instead and change your choice under **Home → ••• → Arrange apps**. The next step lets you
 pick [interests](screenshots/interests-selected.png), review individual apps and leave any of them out.
 
 <table>
@@ -35,7 +39,8 @@ Untick it to leave it out. Nothing installs until you confirm.
 
 On a new reader, tap **Send to Kobo** on Home. In the Cobalt app on your
 computer, choose **Send to Kobo** and drop a file or paste an article link.
-When something arrives, open it from Home. Books and articles stay in Library.
+Open unread deliveries under **Sent to Kobo**. The bell opens the full list.
+Books and articles stay in Library.
 
 To read a printed document, open **Settings → Wi-Fi → Print to Kobo** on a
 trusted network. Printing is off until you enable it. Open **Send & print**
@@ -48,15 +53,16 @@ on the Wi-Fi screen to see how to add the printer and approve a sender.
 ## Features
 
 - **Home**, **Apps**, **Library**, **Store** and **Settings** share the bottom bar.
-- Tap **Edit** to pin up to eight apps. Tap a pinned app’s name, then its new
+- Tap **••• → Arrange apps** to pin up to eight apps. Tap a pinned app’s name, then its new
   position. You can also hold its icon and choose **Move on Home**. When all
   eight positions are taken, **Replace** lets you choose which pin to change.
   **Apps → Pinned** always shows the full set.
-- Tap **Add display** to see what apps can show on Home. Open an app once to
+- Tap **••• → Add display** to see what apps can show on Home. Open an app once to
   get its first snapshot, then preview it and choose **Add to Home**. Tap a
-  display to open the app. **Change display** lets you replace it or remove it.
-- Find saved articles in **Library**. Open **Browse** from Home or Apps. If it
-  is missing, choose **Get Browse** or **Not now**.
+  display to open the app. **••• → Change display** lets you replace it or remove it.
+- **Browse** is the first default pin. You can move or unpin it. Saved pin
+  orders stay as you left them. If Browse is missing, tap its icon and choose
+  **Get Browse** or **Not now**.
 - Hold an app tile to open it or see it in the Store. For downloaded apps,
   **Remove** opens the Store for confirmation.
 - Tap **Get all** on a group to review its apps before installing them.
@@ -64,6 +70,7 @@ on the Wi-Fi screen to see how to add the printer and approve a sender.
   to review apps that ask for new permissions.
 - **Return to the Kobo reader**, in Settings, ends the Cobalt session.
 
+<img width="260" src="screenshots/home-menu.png" alt="Home options for displays and pins">
 <img width="260" src="screenshots/more-apps.png" alt="Apps">
 <img width="260" src="screenshots/edit.png" alt="Edit Home and change the starting screen">
 
@@ -72,6 +79,12 @@ on the Wi-Fi screen to see how to add the printer and approve a sender.
 ## Home displays
 
 Tap a preview to try the app before pinning. Back returns to the preview.
+Browse shows your position on the open page without its title or address.
+Tap to return to that page while it is open. After a restart, Browse opens
+at its start page. See the [Browse walkthrough](drive-browse-display.kobo).
+
+<img width="240" src="screenshots/continue-browsing.png" alt="Browse showing only page progress on Home">
+
 Lichess shows the next saved puzzle. Tap the board to play from that position.
 Sudoku shows the current grid. Draft shows word counts and resumes your draft
 without showing its title. In Frame, tap the centre of a photo and choose

@@ -1594,8 +1594,8 @@ launch, check that it still matches. Lichess uses the puzzle ID and move
 number to resume the same position, opens the puzzle list for a stale link
 and leaves an active game alone.
 
-Run the app, return to **Home → Add display**, choose the app and preview
-the snapshot. Only **Add to Home** pins it. **Change display → Remove display**
+Run the app, return to **Home → ••• → Add display**, choose the app and preview
+the snapshot. Only **Add to Home** pins it. **••• → Change display → Remove display**
 restores the full launcher. The app keeps its own data.
 
 ### A wallpaper of your own

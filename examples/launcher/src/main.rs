@@ -378,6 +378,7 @@ impl Launcher {
         self.sheet_up = matches!(self.view, View::Home)
             && screen.overlay.is_some()
             && !self.held.is_up()
+            && !self.layout.menu
             && !self.asks_for_browse;
         context.set_screen(screen);
         if self.check_updates && matches!(self.view, View::Home) {
@@ -564,6 +565,9 @@ impl Launcher {
     }
 
     fn with_notes(&self, context: &Context, screen: ScreenBuilder) -> kobo_sdk::Screen {
+        if self.layout.menu {
+            return self.home_menu(screen);
+        }
         let screen = self.under_browse(self.under_held(screen));
         if self.asks_for_browse {
             // One question at a time. The notes are still owed after it.
@@ -1009,7 +1013,6 @@ impl KoboApp for Launcher {
     /// is one of the applications the owner can leave for, and it installs.
     fn on_foreground(&mut self, context: &mut Context) {
         self.check_updates = true;
-        self.layout.refresh(context);
         context.store().load(on_home::UPDATE);
         if !matches!(self.view, View::Home | View::Notices { .. } | View::Welcome) {
             self.view = View::Home;
@@ -1020,6 +1023,7 @@ impl KoboApp for Launcher {
         context.applications().installed();
         context.device().read_identity();
         self.left.ask(context);
+        self.layout.refresh(context);
         self.show(context);
     }
 
@@ -1051,6 +1055,14 @@ impl KoboApp for Launcher {
             return;
         }
         if self.browse_action(context, action) || self.sheet_action(context, action) {
+            return;
+        }
+        if std::mem::take(&mut self.layout.menu)
+            && action != action_id("choose-display")
+            && action != action_id("edit-home")
+        {
+            // An outside tap dismisses the menu without opening the app beneath it.
+            self.show(context);
             return;
         }
         if action == action_id(kobo_sdk::places::SEND_GUIDE) {
@@ -1691,6 +1703,16 @@ mod tests {
         // started at all, and one on two pages is a list that never ends.
         for (name, metrics) in panels() {
             let mut runner = AppRunner::with_metrics(Launcher::default(), metrics);
+            let mut expected = if metrics.width > metrics.height {
+                ["browser", "articles", "terminal"]
+                    .map(|name| action_id(&opening(name)))
+                    .to_vec()
+            } else {
+                tiled()
+                    .iter()
+                    .map(|app| action_id(&opening(app.name)))
+                    .collect()
+            };
             let mut runs = 0;
             let mut found = Vec::new();
             let mut screen = painted(runner.start());
@@ -1708,23 +1730,13 @@ mod tests {
                 if let Some(next) = repainted(runner.action(action_id("next"))) {
                     screen = next;
                 }
-                let first = tiled()
-                    .first()
-                    .map(|entry| action_id(&opening(entry.name)))
-                    .expect("the catalogue is not empty");
-                if found.contains(&first) && found.len() >= tiled().len() {
+                if found.len() >= expected.len() {
                     break;
                 }
             }
+            expected.sort_unstable();
             found.sort_unstable();
-            found.dedup();
-            assert_eq!(
-                found.len(),
-                tiled().len(),
-                "{name}: {} of {} entries were reachable",
-                found.len(),
-                tiled().len()
-            );
+            assert_eq!(found, expected, "{name}");
         }
     }
 
@@ -1786,7 +1798,12 @@ mod tests {
                 })
                 .count();
             assert_eq!(sections, 0, "{name}: the compact home grid grew a section");
-            assert_eq!(tiles, tiled().len(), "{name}: a home tile was dropped");
+            let count = if metrics.width > metrics.height {
+                3
+            } else {
+                tiled().len()
+            };
+            assert_eq!(tiles, count, "{name}: a home tile was dropped");
             assert_eq!(
                 destinations,
                 Place::ALL.len(),
@@ -2361,6 +2378,7 @@ mod tests {
         let labels: Vec<&str> = tiled()
             .iter()
             .map(|entry| entry.label)
+            .chain(["Browse", "Articles"])
             .chain(LONG_NAMES)
             .collect();
         for scale in TextScale::STEPS {

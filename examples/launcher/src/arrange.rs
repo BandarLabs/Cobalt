@@ -12,15 +12,18 @@ use kobo_sdk::{
 };
 use std::collections::BTreeMap;
 
+pub const MENU: &str = "home-menu";
 pub const PINS: &str = "pinned-apps";
 pub const SELECTED: &str = "selected-display";
 
 #[derive(Default)]
 pub(super) struct Layout {
+    pub(super) menu: bool,
     pins: Option<Vec<String>>,
     moving: Option<String>,
     selected: String,
     pending_preview: Option<String>,
+    retried_preview: bool,
     snapshots: BTreeMap<String, HomeDisplay>,
     editor: Option<Editor>,
     sheet: usize,
@@ -64,6 +67,7 @@ enum Editor {
 
 impl Layout {
     pub fn reset(&mut self) {
+        self.menu = false;
         self.editor = None;
         self.moving = None;
         self.sheet = 0;
@@ -107,6 +111,16 @@ impl Layout {
                 self.snapshots.remove(id);
             }
             if self.pending_preview.as_deref() == Some(id) {
+                // The app leaving the foreground may still be saving its first
+                // display. Queue one more read behind the other startup replies.
+                if !self.retried_preview
+                    && matches!(result, StoreResult::Loaded { value: None, .. })
+                {
+                    self.retried_preview = true;
+                    context.store().load(key);
+                    return true;
+                }
+                self.retried_preview = false;
                 self.pending_preview = None;
                 self.editor = Some(if self.snapshots.contains_key(id) {
                     Editor::Preview(id.into())
@@ -175,12 +189,12 @@ impl Launcher {
         }
         let mut apps: Vec<_> = all.iter().collect();
         let preferred = [
-            "homepanel",
-            "deck",
             BROWSER,
+            "articles",
             "rss",
             "frame",
-            "articles",
+            "homepanel",
+            "deck",
             "sudoku",
             "todo",
         ];
@@ -250,14 +264,20 @@ impl Launcher {
             .notices
             .iter()
             .flat_map(|list| &list.entries)
-            .filter(|n| n.target == NoticeTarget::Ready)
-            .take(2)
+            .filter(|n| n.unread && n.target == NoticeTarget::Ready)
+            // A third entry means the two visible rows need a link to the list.
+            .take(3)
             .map(|n| Thing {
                 cover: None,
                 stands: Stands::Glyph(n.glyph),
                 title: n.title.clone(),
-                author: n.heading.clone(),
-                state: n.detail.clone(),
+                author: String::new(),
+                state: if n.detail.is_empty() {
+                    &n.heading
+                } else {
+                    &n.detail
+                }
+                .clone(),
                 read: None,
                 action: notices::opening(n.id),
             })
@@ -325,6 +345,7 @@ impl Launcher {
                 }
                 let label = app.map_or_else(
                     || match id {
+                        BROWSER => "Browse".into(),
                         "homepanel" => "Home Panel".into(),
                         "rss" => "Feeds".into(),
                         _ => id[..1].to_uppercase() + &id[1..],
@@ -343,6 +364,7 @@ impl Launcher {
                     app.map_or_else(
                         || match id {
                             "lichess" => Glyph::ChessWhiteKnight,
+                            BROWSER => Glyph::Globe,
                             "homepanel" => Glyph::House,
                             "todo" => Glyph::Checklist,
                             "habits" => Glyph::CalendarCheck,
@@ -377,14 +399,38 @@ impl Launcher {
 
     // At larger text sizes and in landscape the runtime measures the rows.
     pub(super) fn compact_pins(&mut self, context: &Context) -> Option<Screen> {
-        if self.layout.pins.is_none() && self.layout.selected.is_empty() {
+        let defaults = self.layout.pins.is_none() && self.layout.selected.is_empty();
+        if context.draws_pages() && defaults {
             return None;
         }
         let mut screen = ScreenBuilder::new("launcher")
             .top_bar("Cobalt")
-            .top_bar_action("edit-home", "Edit");
+            .top_bar_glyph(MENU, "Home options", Glyph::More);
         if self.notices.is_some() {
             screen = screen.top_bar_glyph(notices::OPEN_LIST, "Notifications", Glyph::Bell);
+        }
+        let pins = self.pins(&self.available());
+        if defaults {
+            // Landscape and large type use the same defaults, in a grid measured
+            // by the runtime so that captions and page turns keep their space.
+            let shape = kobo_sdk::TileShape::Square;
+            let pages = context.paginate_tiles(pins.len(), shape, true);
+            self.layout.pages = pages.len();
+            self.layout.sheet = self.layout.sheet.min(pages.len().saturating_sub(1));
+            let tiles = pages.get(self.layout.sheet)?.iter().map(|&i| {
+                let pin = &pins[i];
+                let holding = action_id(&crate::held::holding(&pin.name));
+                (
+                    opening(&pin.name),
+                    &pin.label,
+                    pin.glyph,
+                    move |tile: kobo_sdk::Tile| tile.with_menu(holding),
+                )
+            });
+            let screen = self
+                .turns(screen.tile_grid(shape, tiles))?
+                .places(Place::Home);
+            return Some(self.with_notes(context, screen));
         }
         let mut rows = Vec::new();
         if let Some(app) = self
@@ -402,8 +448,7 @@ impl Launcher {
             }
         }
         rows.extend(
-            self.pins(&self.available())
-                .into_iter()
+            pins.into_iter()
                 .map(|app| (opening(&app.name), app.label, String::new(), app.glyph)),
         );
         if rows.is_empty() {
@@ -809,6 +854,20 @@ impl Launcher {
         Some(screen.build())
     }
 
+    pub(super) fn home_menu(&self, screen: ScreenBuilder) -> Screen {
+        let display = if self.layout.selected.is_empty() {
+            "Add display"
+        } else {
+            "Change display"
+        };
+        screen
+            .popover(MENU, |menu| {
+                menu.button("choose-display", display)
+                    .button("edit-home", "Arrange apps")
+            })
+            .build()
+    }
+
     pub(super) fn landing_action(&mut self, cx: &mut Context, a: ActionId) -> bool {
         if !matches!(self.view, View::Home) {
             return false;
@@ -824,6 +883,8 @@ impl Launcher {
                 l.tab = 0;
                 self.page = usize::from(!matches!(l.editor, Some(Editor::Apps)));
             }
+        } else if tap(MENU) && self.page == 0 && l.editor.is_none() {
+            l.menu = true;
         } else if tap("search-apps") {
             l.search.open_with(l.query.clone());
         } else if tap("edit-home") {
@@ -856,11 +917,7 @@ impl Launcher {
                 return true;
             }
             return false;
-        } else if l.editor.is_some()
-            || (!cx.draws_pages()
-                && (l.pins.is_some() || !l.selected.is_empty())
-                && (tap("next") || tap("previous")))
-        {
+        } else if l.editor.is_some() || (!cx.draws_pages() && (tap("next") || tap("previous"))) {
             self.edit_action(cx, a);
         } else if let Some(tab) = ["apps-all", "apps-pinned", "apps-recent"]
             .iter()
