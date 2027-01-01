@@ -70,10 +70,14 @@ async def run(root, binary, files, dest, limit):
                     asyncio.TimeoutError,
                     asyncio.IncompleteReadError,
                     ConnectionError,
+                    ValueError,
                 ) as exc:
-                    results[test] = (
-                        'TIMEOUT' if isinstance(exc, asyncio.TimeoutError) else 'CRASH'
-                    )
+                    if isinstance(exc, asyncio.TimeoutError):
+                        results[test] = 'TIMEOUT'
+                    elif isinstance(exc, ValueError):
+                        results[test] = 'FAIL'
+                    else:
+                        results[test] = 'CRASH'
                     if proc.returncode is None:
                         proc.kill()
                     await proc.wait()

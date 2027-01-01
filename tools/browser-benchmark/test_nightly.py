@@ -75,6 +75,30 @@ class Nightly(unittest.TestCase):
         with self.assertRaises(ValueError):
             score(other, b'', 'mismatch')
 
+    def test_invalid_frame_does_not_end_the_panel(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock, patch
+        import nightly_visual as visual
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            panel, dest = root / 'panel', root / 'out'
+            panel.write_text(''.join(f'{i}\tref\tmatch\tx\ty\n' for i in range(13550)))
+            workers = [
+                Mock(returncode=None, wait=AsyncMock()) for _ in range(3)
+            ]
+            good = b'x' + bytes(visual.FRAME - 1)
+            with (
+                patch.object(visual, 'document', return_value=b'input'),
+                patch.object(visual, 'frame', side_effect=[ValueError(), good, good, good, good]),
+                patch.object(asyncio, 'create_subprocess_exec', side_effect=workers),
+            ):
+                asyncio.run(visual.run(root, 'renderer', panel, dest, 3))
+            workers[0].kill.assert_called_once()
+            self.assertEqual(dest.read_text().splitlines()[1:], [
+                '0\tFAIL', '1\tPASS', '2\tPASS',
+            ])
+
     def test_retention(self):
         with tempfile.TemporaryDirectory() as tmp:
             history = Path(tmp).resolve()
