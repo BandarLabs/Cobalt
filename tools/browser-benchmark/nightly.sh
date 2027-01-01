@@ -65,7 +65,7 @@ fetch_branch() {
     local delay
     for delay in 0 30 120 300; do
         sleep "$delay"
-        if timeout 180 git -C checkout fetch --depth=1 --no-tags origin refs/heads/desktop/browse-macos; then
+        if timeout 180 git -C checkout fetch --depth=1 --no-tags origin refs/heads/beta; then
             return 0
         fi
     done
@@ -74,6 +74,8 @@ fetch_branch() {
 fetch_branch
 git -C checkout checkout --detach FETCH_HEAD
 git -C checkout rev-parse HEAD >"$out/commit"
+# Resolve all consumers from the same revision before measuring anything.
+python3 -B checkout/tools/browser-benchmark/engine_sync.py >"$out/engine.json"
 python3 -m unittest discover -s tools -p test_nightly.py
 quick=(--profile quick --config 'profile.quick.inherits="release"' --config 'profile.quick.lto=false'
        --config 'profile.quick.codegen-units=16' --config 'profile.quick.panic="unwind"'

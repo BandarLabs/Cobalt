@@ -1,4 +1,4 @@
-"""Check shared engine updates against two committed browser checkouts."""
+"""Verify that Browse, Smalt and Rust hosts use the same local engine crates."""
 import argparse
 import json
 import os
@@ -14,10 +14,17 @@ def git(repo, *args, **kwargs):
     return subprocess.check_output(['git', *args], cwd=repo, **kwargs)
 
 
-def linked(repo, mac, *, target=None):
-    manifest = 'desktop/browse-macos/engine' if mac else 'apps/browser'
-    if target is None:
-        target = 'aarch64-apple-darwin' if mac else 'armv7-unknown-linux-musleabihf'
+DESKTOP = 'desktop/browse-macos/engine'
+CONSUMERS = {
+    'browse': ('apps/browser', 'armv7-unknown-linux-musleabihf'),
+    'macos': (DESKTOP, 'aarch64-apple-darwin'),
+    'ubuntu': (DESKTOP, 'x86_64-unknown-linux-gnu'),
+    'embed': ('crates/kobo-page', 'x86_64-unknown-linux-gnu'),
+}
+
+
+def linked(repo, consumer):
+    manifest, target = CONSUMERS[consumer]
     tree = subprocess.check_output([
         'cargo', 'tree', '--manifest-path', manifest + '/Cargo.toml', '--locked',
         '--target', target, '--edges', 'normal', '--prefix', 'none',
@@ -87,24 +94,28 @@ def compare(browse, smalt, base=None, desktop_base=None, names=CORE):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('smalt', type=Path, help='Smalt checkout')
+    parser.add_argument('smalt', nargs='?', type=Path, help='Optional historical Smalt checkout')
     parser.add_argument('--base', help='Historical Browse revision for delta comparison')
     parser.add_argument('--desktop-base', help='Paired historical Smalt revision')
     parser.add_argument('--source-only', action='store_true', help='Skip Cargo dependency checks')
     args = parser.parse_args()
-    desktop = args.smalt.resolve()
-    files = compare(ROOT, desktop, args.base, args.desktop_base)
-    result = {
-        'browse': git(ROOT, 'rev-parse', 'HEAD').decode().strip(),
-        'smalt': git(desktop, 'rev-parse', 'HEAD').decode().strip(),
-    }
-    if args.base is None:
-        result['shared_files_verified'] = len(files)
+    desktop = ROOT if args.smalt is None else args.smalt.resolve()
+    result = {'browse': git(ROOT, 'rev-parse', 'HEAD').decode().strip()}
+    if args.smalt is None:
+        if args.source_only or args.base or args.desktop_base:
+            parser.error('Source comparison requires a second checkout')
+        result['smalt'] = result['browse']
+        result['embed_features'] = linked(ROOT, 'embed')
     else:
-        result['shared_updates_verified'] = files
-        result['baseline'] = [args.base, args.desktop_base]
+        files = compare(ROOT, desktop, args.base, args.desktop_base)
+        result['smalt'] = git(desktop, 'rev-parse', 'HEAD').decode().strip()
+        if args.base is None:
+            result['shared_files_verified'] = len(files)
+        else:
+            result['shared_updates_verified'] = files
+            result['baseline'] = [args.base, args.desktop_base]
     if not args.source_only:
-        result['browse_features'] = linked(ROOT, False)
-        result['smalt_features'] = linked(desktop, True)
-        result['ubuntu_features'] = linked(desktop, True, target='x86_64-unknown-linux-gnu')
+        result['browse_features'] = linked(ROOT, 'browse')
+        result['smalt_features'] = linked(desktop, 'macos')
+        result['ubuntu_features'] = linked(desktop, 'ubuntu')
     print(json.dumps(result, indent=2))

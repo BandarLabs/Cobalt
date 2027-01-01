@@ -56,7 +56,26 @@ class EngineSync(unittest.TestCase):
         repo = Path('/test')
         tree = ''.join(f'{name} v1 (/test/crates/{name})|one,two\n' for name in CORE)
         with patch.object(subprocess, 'check_output', return_value=tree) as call:
-            self.assertEqual(linked(repo, True)['kobo-page'], ['one', 'two'])
+            self.assertEqual(linked(repo, 'macos')['kobo-page'], ['one', 'two'])
             call.return_value += 'kobo-js v2 (/another/copy)|\n'
             with self.assertRaisesRegex(ValueError, 'outside'):
-                linked(repo, True)
+                linked(repo, 'macos')
+
+    def test_every_consumer_resolves_the_local_crates(self):
+        root = Path('/work')
+        tree = ''.join(f'{name} v1 (/work/crates/{name})|\n' for name in CORE)
+        with patch.object(subprocess, 'check_output', return_value=tree) as call:
+            for host, target, manifest in [
+                ('browse', 'armv7-unknown-linux-musleabihf', 'apps/browser'),
+                ('macos', 'aarch64-apple-darwin', 'desktop/browse-macos/engine'),
+                ('ubuntu', 'x86_64-unknown-linux-gnu', 'desktop/browse-macos/engine'),
+                ('embed', 'x86_64-unknown-linux-gnu', 'crates/kobo-page'),
+            ]:
+                linked(root, host)
+                cmd = call.call_args.args[0]
+                self.assertIn('--locked', cmd)
+                self.assertIn(manifest + '/Cargo.toml', cmd)
+                self.assertIn(target, cmd)
+            call.return_value = tree.replace('kobo-page v1 (/work/crates/kobo-page)|\n', '')
+            with self.assertRaisesRegex(ValueError, 'Missing engine dependencies'):
+                linked(root, 'embed')

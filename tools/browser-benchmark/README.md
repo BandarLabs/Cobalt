@@ -2,7 +2,7 @@
 
 See the [measured baseline and known gaps](BASELINE.md).
 
-Run from the repository root with Python 3.9+, the workspace Rust toolchain
+Run from the repository root with Python 3.10+, the workspace Rust toolchain
 and stable Google Chrome. Install the Python dependencies in an isolated
 environment. Use a fresh output directory per build. The HTML report opens
 locally and needs no server. Read the per-suite status before comparing scores.
@@ -25,7 +25,7 @@ python "$bench" sites
 python "$bench" js --test262 /path/to/test262
 # On a Mac with Smalt installed
 python "$bench" fixture --repeat 3 --smalt --out target/browser-mac
-python "$bench" native --mac-source ../cobalt-smalt/desktop/browse-macos --out target/browser-mac
+python "$bench" native --mac-source desktop/browse-macos --out target/browser-mac
 ```
 
 The default output is `target/browser-report/index.html`. `report` rebuilds
@@ -196,7 +196,7 @@ Run `wpt` in both directories to include the aligned WPT comparison.
   or whole app. The binary hash identifies the tested installation.
 - **Native Mac window**. On macOS 14.4+ with Swift command-line tools,
   point `--mac-source` at the Smalt checkout containing `Checks.swift`
-  (desktop/browse-macos branch). The runner builds its Swift window with
+  (`desktop/browse-macos` in this checkout). The runner builds its Swift window with
   `CHECKS`, uses a fresh temporary data directory and starts the installed
   engine as broker. It opens journey 001 over HTTPS, sends wheel events, clicks
   the IANA link and uses Back. It requires a network connection. No screen recording or input to other apps
@@ -425,20 +425,28 @@ Compare the recorded and replayed control counts in the last three columns.
 
 ### Verify the shared engine in Browse and Smalt
 
-Run this from the Browse checkout with committed engine changes. Point it
-to the Smalt checkout that will be built.
+Develop all engine changes on branches based on `beta` and send a single
+pull request there. Build each consumer from the same checkout. The macOS
+and Ubuntu shells use the same Rust worker. Kobo and embedded hosts use
+the page crate directly. Keep browser behavior and optimizations in the
+shared crates. Put host facilities such as windowing and permissions in
+the shells. Use features and runtime budgets for optional resource costs.
 
 ```sh
-python tools/browser-benchmark/engine_sync.py ../smalt > target/engine-sync.json
+python3 tools/browser-benchmark/engine_sync.py
 ```
 
-The check compares every tracked file and its mode across the two tips.
-It includes the five core crates, fonts, AVIF, WebAssembly sources, shared
-layout and document code, patched render dependencies and shared cache
-and Zstandard code. Dirty shared paths fail. No history is required.
-Cargo also checks that Kobo, macOS and Ubuntu resolve the five core crates
-locally and reports each target’s enabled features. Use
-`--source-only` to skip Cargo.
+CI and the Ubuntu nightly use this command. It checks locked Cargo
+resolution for Kobo, macOS, Ubuntu and a shell-free Rust host. Each must
+resolve the DOM, CSS and layout, JavaScript, page and paint crates from
+this checkout. The report shows each target’s features. When bumping the
+workspace version, refresh the worker lockfile with
+`cargo tree --manifest-path desktop/browse-macos/engine/Cargo.toml` and
+check that only the expected local versions changed.
+
+For a historical comparison, pass another checkout as the first argument.
+The check then compares committed shared files and modes between checkouts.
+Use `--source-only` with that argument to skip Cargo.
 
 For historical branches with known differences only, pass both `--base`
 and `--desktop-base` to replay the older five-crate change comparison.
@@ -447,13 +455,13 @@ Run shell and device tests separately. See the [offscreen example](../../crates/
 for embedding the engine without either shell.
 
 To compare identical website captures, first build the Browse and control
-drivers as in the paired run. Fetch the Smalt dependencies in its checkout
+drivers as in the paired run. Fetch the Smalt dependencies in this checkout
 with Cargo. Use a separate target so the desktop binary cannot overwrite
 the Browse build.
 
 ```sh
 tools=tools/browser-benchmark
-CARGO_TARGET_DIR="$PWD/target/smalt-check" python "$tools/desktop_check.py" ../smalt target/smalt-driver
+CARGO_TARGET_DIR="$PWD/target/smalt-check" python "$tools/desktop_check.py" . target/smalt-driver
 python "$tools/journeys.py" --before target/paired-browser/before/checked/page-check \
     --after target/paired-browser/after/checked/page-check \
     --desktop target/smalt-check/checked/page-check --out target/three-way-journeys
@@ -552,7 +560,8 @@ separately before making comparisons.
 ### Nightly Ubuntu run
 
 The Ubuntu host runs `smalt-nightly.timer` at 02:30 Asia/Kolkata. It fetches
-`desktop/browse-macos` into a dedicated checkout. A Mac session is unnecessary.
+`beta` into a dedicated checkout and records the resolved engine features in
+`engine.json`. A Mac session is unnecessary.
 The timer runs in the Ubuntu user's systemd manager. It starts without an
 interactive login when lingering is enabled. A missed night runs at the next
 activation. Fetch failures get three retries. The job stops instead of
@@ -613,12 +622,12 @@ host. The timer is persistent, so a missed run may start after boot.
 ```sh
 mkdir -p ~/.local/share/smalt-nightly/{inputs,history,tools/speedometer}
 cd ~/.local/share/smalt-nightly
-git clone --depth 1 --filter=blob:none --single-branch --branch desktop/browse-macos \
+git clone --depth 1 --filter=blob:none --single-branch --branch beta \
     --no-checkout https://github.com/BandarLabs/Cobalt.git checkout
 git -C checkout sparse-checkout init --cone
 git -C checkout sparse-checkout set --cone crates vendor apps examples tools/icon-import \
     third_party/fsrs desktop/browse-macos/engine tools/page-check tools/browser-benchmark
-git -C checkout checkout --detach origin/desktop/browse-macos
+git -C checkout checkout --detach origin/beta
 ```
 
 Place the reference executable in `inputs/control` and its training profile
