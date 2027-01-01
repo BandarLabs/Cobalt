@@ -102,6 +102,14 @@ pub fn zotero_collections(bytes: &[u8]) -> Option<Vec<Collection>> {
     Some(parsed)
 }
 
+/// How many rows one page of items held, readable as papers or not.
+///
+/// Notes and untitled items are left out of [`zotero_items`], so the count of
+/// papers says nothing about whether Zotero has another page.
+pub fn zotero_rows(bytes: &[u8]) -> Option<usize> {
+    Some(parse(bytes)?.as_array()?.len())
+}
+
 /// Parses one page of top-level Zotero API v3 item objects.
 pub fn zotero_items(bytes: &[u8]) -> Option<Vec<Paper>> {
     let root = parse(bytes)?;

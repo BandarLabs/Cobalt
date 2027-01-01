@@ -793,10 +793,10 @@ impl ReadingList {
             return;
         };
         if start >= model::MAX_ITEMS {
-            self.finish_snapshot(context, !page.is_empty());
+            self.finish_snapshot(context, model::zotero_rows(bytes) != Some(0));
             return;
         }
-        let page_was_full = page.len() == ITEMS_PER_PAGE;
+        let page_was_full = model::zotero_rows(bytes) == Some(ITEMS_PER_PAGE);
         let remaining = model::MAX_ITEMS.saturating_sub(self.pending_snapshot.len());
         page.truncate(remaining);
         self.pending_snapshot.extend(page);
@@ -2289,6 +2289,10 @@ fn explain_failure(awaiting: Awaiting, error: TaskError, cached: bool) -> String
     }
 
     match error {
+        TaskError::NotFound if awaiting == Awaiting::ZoteroFullText => {
+            "Zotero has no text for this PDF yet. Open it once in Zotero on your computer and sync."
+                .to_owned()
+        }
         TaskError::NotFound => "The requested Zotero item is no longer available.".to_owned(),
         TaskError::TooLarge => "The Zotero response exceeded the app's safety limit.".to_owned(),
         TaskError::Offline => offline.to_owned(),
@@ -3067,6 +3071,54 @@ mod tests {
         assert!(paragraphs[1].starts_with("Notes"), "{text}");
         assert_eq!(paragraphs[2], "Source https://example.org/paper");
         assert_eq!(paragraphs[3], "An abstract.");
+    }
+
+    /// A collection holding a note among its papers used to stop at the page
+    /// the note was on, because the page came up one paper short.
+    #[test]
+    fn a_page_with_an_unreadable_row_still_asks_for_the_next_one() {
+        let rows = |papers: usize| {
+            let mut rows: Vec<String> = (0..papers)
+                .map(|at| {
+                    format!(
+                        r#"{{"key":"PAPER{at:03}","version":1,"data":{{"key":"PAPER{at:03}","itemType":"book","title":"Paper {at}"}}}}"#
+                    )
+                })
+                .collect();
+            rows.push(
+                r#"{"key":"NOTE0001","version":1,"data":{"key":"NOTE0001","itemType":"note","note":"x"}}"#
+                    .to_owned(),
+            );
+            format!("[{}]", rows.join(","))
+        };
+        let asked = |page: &str| {
+            let mut context = super::Context::default();
+            let mut app = super::ReadingList {
+                user_id: Some("12345".into()),
+                selected: Some(super::Collection {
+                    key: "ABCD1234".into(),
+                    name: "Reading".into(),
+                }),
+                ..super::ReadingList::default()
+            };
+            app.took_snapshot_page(&mut context, 0, page.as_bytes());
+            app.task.map(|(_, awaiting)| awaiting)
+        };
+        assert_eq!(
+            asked(&rows(super::ITEMS_PER_PAGE - 1)),
+            Some(super::Awaiting::SnapshotPage(super::ITEMS_PER_PAGE))
+        );
+        assert_eq!(asked(&rows(3)), None);
+    }
+
+    #[test]
+    fn a_pdf_zotero_has_not_read_yet_is_not_called_gone() {
+        let said = super::explain_failure(
+            super::Awaiting::ZoteroFullText,
+            super::TaskError::NotFound,
+            true,
+        );
+        assert!(said.contains("no text for this PDF yet"), "{said}");
     }
 
     #[test]
