@@ -574,6 +574,8 @@ impl Store {
                 Filter::Installed => {
                     "No apps are installed yet. Choose All to see what you can install."
                 }
+                Filter::Updates if self.refreshing => "Checking for updates",
+                Filter::Updates if self.shop.unchecked => "Updates not checked",
                 Filter::Updates => "Every installed app is up to date.",
                 Filter::Available => "Every app in the catalog is installed.",
             });
@@ -1446,6 +1448,13 @@ impl KoboApp for Store {
             self.page = 0;
             self.anchor = None;
             self.notice = None;
+            self.sent = false;
+            if !self.refreshing {
+                self.refreshing = true;
+                self.refresh_after_cache = true;
+                context.applications().cached_catalog();
+                context.applications().installed();
+            }
             self.show(context);
             return;
         }
@@ -3139,11 +3148,28 @@ mod tests {
         let mut runner = opened(&[app("birds", None)]);
         runner.open_document("place:app-birds".to_owned());
         assert_eq!(runner.app().view, View::Detail("birds".to_owned()));
-        runner.open_document("place:updates".to_owned());
+        let requests = runner.open_document("place:updates".to_owned());
+        assert!(requests.contains(&Command::Device(DeviceRequest::ReadAppCatalog)));
+        assert!(requests.contains(&Command::Device(DeviceRequest::ListInstalledApps)));
+        assert!(runner.app().refreshing);
         assert_eq!(runner.app().view, View::Catalog);
         assert_eq!(runner.app().filter, Filter::Updates);
         assert_eq!(runner.app().page, 0);
         assert!(runner.app().asked_for.is_none());
+    }
+
+    #[test]
+    fn a_failed_update_check_never_claims_success_in_the_measured_layout() {
+        let mut runner = opened(&[app("birds", None)]);
+        runner.open_document("place:updates".into());
+        runner.device_result(DeviceResult::Apps {
+            entries: vec![app("birds", None)],
+        });
+        runner.device_result(DeviceResult::Apps { entries: vec![] });
+        runner.device_result(DeviceResult::Failed(DeviceError::Unreachable));
+        let page = runner.app_mut().catalog_shaped(&Context::default(), true);
+        assert!(format!("{page:?}").contains("Updates not checked"));
+        assert!(!format!("{page:?}").contains("up to date"));
     }
 
     #[test]

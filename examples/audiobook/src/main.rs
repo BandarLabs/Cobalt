@@ -324,6 +324,7 @@ struct Audiobook {
     shelf: shelf::Shelf,
     /// The classic being downloaded, or stopped part way. See [`classics`].
     getting: Option<classics::Getting>,
+    removal: Option<classics::Removal>,
     /// What is being searched for, and the book of it that is open.
     adding: adding::Adding,
     /// What Home was last left to show. See [`home`].
@@ -331,6 +332,69 @@ struct Audiobook {
 }
 
 impl Audiobook {
+    fn removal_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
+        if let Some(removal) = self.removal.take() {
+            if action == action_id("discard-download") {
+                self.give_up(context);
+                if let classics::Removal::Replace(wanted) = removal {
+                    self.get(context, wanted);
+                }
+            }
+            self.show(context);
+            return true;
+        }
+        if action == action_id("remove-download")
+            && self.getting.as_ref().is_some_and(|g| !g.is_running())
+        {
+            self.removal = Some(classics::Removal::Discard);
+            self.show(context);
+            return true;
+        }
+        false
+    }
+    fn download_page(&self, mut screen: Screen) -> Screen {
+        if let Some(removal) = &self.removal {
+            let (title, text) = match removal {
+                classics::Removal::Discard => (
+                    "Remove download?",
+                    "This deletes the downloaded part of this audiobook.",
+                ),
+                classics::Removal::Replace(_) => (
+                    "Replace download?",
+                    "This deletes your unfinished download and starts the new audiobook.",
+                ),
+            };
+            screen.overlay = ScreenBuilder::new("remove-download")
+                .confirm(
+                    title,
+                    text,
+                    (
+                        "discard-download",
+                        if matches!(removal, classics::Removal::Discard) {
+                            "Remove"
+                        } else {
+                            "Replace"
+                        },
+                    ),
+                    ("keep-download", "Cancel"),
+                )
+                .build()
+                .overlay;
+        } else if let Some(getting) = self.getting.as_ref().filter(|g| !g.is_running()) {
+            let here = match self.stage {
+                Stage::Classic(n) => getting.is_for(classics::CLASSICS[n].file),
+                Stage::Found => self.found_download(),
+                _ => false,
+            };
+            if here {
+                screen.top_bar = screen
+                    .top_bar
+                    .map(|bar| bar.action(action_id("remove-download"), "Remove"));
+            }
+        }
+        self.browse_prompt.over(screen)
+    }
+
     fn show(&mut self, context: &mut Context) {
         if let Some(drawn) = self
             .drawn_library(context)
@@ -338,7 +402,7 @@ impl Audiobook {
             .or_else(|| self.drawn_adding(context))
             .or_else(|| self.drawn_player(context))
         {
-            context.set_screen(self.browse_prompt.over(drawn));
+            context.set_screen(self.download_page(drawn));
             return;
         }
         self.put_away_library(context);
@@ -347,7 +411,7 @@ impl Audiobook {
         } else {
             self.screen(context)
         };
-        context.set_screen(self.browse_prompt.over(if self.stage == Stage::Player {
+        context.set_screen(self.download_page(if self.stage == Stage::Player {
             screen.with_own_back(!self.sent)
         } else {
             screen
@@ -1875,6 +1939,9 @@ impl KoboApp for Audiobook {
     }
 
     fn on_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) {
+        if self.removal_action(context, action) {
+            return;
+        }
         if let Some(get) = self.browse_prompt.answer(action) {
             self.show(context);
             if get {
@@ -2074,6 +2141,16 @@ impl KoboApp for Audiobook {
             self.clock.stop(context);
         }
         self.show(context);
+    }
+
+    fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == classics::GETTING_KEY {
+            if let StoreResult::Denied(error) = result {
+                self.checkpoint_failed(context, error);
+            }
+        } else {
+            self.on_store(context, result);
+        }
     }
 
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {

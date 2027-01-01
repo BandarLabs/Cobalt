@@ -769,8 +769,8 @@ impl Audiobook {
         if let Some(says) = says.filter(|_| getting.is_none_or(|getting| !getting.is_running())) {
             screen = screen.primary_button(GET, says);
         }
-        if getting.is_some() {
-            screen = screen.button(STOP, "Stop and remove");
+        if getting.is_some_and(Getting::is_running) {
+            screen = screen.button(STOP, STOPS);
         }
         screen
     }
@@ -1078,7 +1078,7 @@ impl Audiobook {
 
 /// What the one button of a book's page says while the book is coming. It is
 /// an outline and not the main button: stopping is not what to do next.
-pub const STOPS: &str = "Stop";
+pub const STOPS: &str = "Pause";
 
 /// Where everything on the page of a book to download is.
 pub struct BookPlan {

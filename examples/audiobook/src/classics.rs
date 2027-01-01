@@ -213,8 +213,12 @@ pub fn same_found(left: &str, right: &str) -> bool {
 
 /// Downloads or carries on with the book whose page is open.
 pub const GET: &str = "classic-get";
-/// Gives up a download and what has arrived of it.
+/// Pauses a download without dropping the part already on the card.
 pub const STOP: &str = "classic-stop";
+pub(super) enum Removal {
+    Discard,
+    Replace(Wanted),
+}
 /// Where what has arrived of a download is written down.
 pub const GETTING_KEY: &str = "getting";
 /// How much is asked for at once. Less, and a connection is made for every
@@ -222,6 +226,12 @@ pub const GETTING_KEY: &str = "getting";
 const PIECE: u32 = 2 * 1024 * 1024;
 /// The reader stays awake this long after each piece, and no longer.
 const AWAKE: Duration = Duration::from_secs(120);
+
+#[derive(Debug, PartialEq, Eq)]
+enum AfterWrite {
+    Continue,
+    Pause,
+}
 
 /// A download, going on or stopped part way.
 #[derive(Debug)]
@@ -235,7 +245,7 @@ pub struct Getting {
     /// Whether the piece in hand is the end of the book.
     last: bool,
     task: Option<TaskId>,
-    writing: bool,
+    writing: Option<AfterWrite>,
     /// Whether the next piece waits for a place among the few requests an
     /// application may have out at once.
     waits: bool,
@@ -257,7 +267,7 @@ impl Getting {
             written: 0,
             last: false,
             task: None,
-            writing: false,
+            writing: None,
             waits: false,
             trouble: None,
         }
@@ -268,7 +278,7 @@ impl Getting {
     }
 
     pub const fn is_running(&self) -> bool {
-        self.task.is_some() || self.writing || self.waits
+        self.task.is_some() || self.writing.is_some() || self.waits
     }
 
     /// Of a thousand.
@@ -384,7 +394,7 @@ impl Audiobook {
         {
             self.open_classic(context, other);
         } else if action == action_id(STOP) {
-            self.give_up(context);
+            self.pause_download(context);
             self.show(context);
         } else if action == action_id(GET) {
             if let Some(index) = self.index_of_file(CLASSICS[nth].file) {
@@ -410,11 +420,43 @@ impl Audiobook {
                 return;
             }
         } else {
-            // One at a time: two would share the same Wi-Fi and both be slow.
-            self.give_up(context);
+            if self.getting.is_some() {
+                self.removal = Some(Removal::Replace(wanted));
+                return;
+            }
             self.getting = Some(Getting::stopped_at(wanted, 0));
         }
         self.ask(context);
+    }
+
+    pub(super) fn checkpoint_failed(&mut self, context: &mut Context, error: StoreError) {
+        if let Some(g) = self.getting.as_mut() {
+            // The next chunk may already be in flight. Its acknowledgement
+            // still belongs to the shelf, even if saving the offset failed.
+            if let Some(task) = g.task.take() {
+                context.cancel(task);
+            }
+            g.waits = false;
+            g.writing = g.writing.as_ref().map(|_| AfterWrite::Pause);
+            g.trouble = Some(Failure::storing(error));
+            context.device().allow_sleep();
+            self.show_getting(context);
+        }
+    }
+
+    pub(super) fn pause_download(&mut self, context: &mut Context) {
+        let Some(g) = self.getting.as_mut() else {
+            return;
+        };
+        if let Some(task) = g.task.take() {
+            context.cancel(task);
+        }
+        g.waits = false;
+        g.writing = g.writing.as_ref().map(|_| AfterWrite::Pause);
+        if g.writing.is_none() {
+            context.store().save(GETTING_KEY, g.wanted.written(g.at));
+        }
+        context.device().allow_sleep();
     }
 
     fn ask(&mut self, context: &mut Context) {
@@ -451,11 +493,12 @@ impl Audiobook {
         if let Some(task) = getting.task {
             context.cancel(task);
         }
+        context.device().allow_sleep();
         context.store().forget(GETTING_KEY);
         if nth_of(&getting.wanted.file).is_none() {
             self.forget_art(context, &shelf_id(&getting.wanted.file));
         }
-        if getting.at > 0 || getting.writing {
+        if getting.at > 0 || getting.writing.is_some() {
             // Beginning again with nothing is how a shelf drops what has
             // arrived of a file it does not list yet.
             context
@@ -510,7 +553,7 @@ impl Audiobook {
         let bytes = getting.piece[getting.written..to].to_vec();
         let last = getting.last && to == getting.piece.len();
         getting.written = to;
-        getting.writing = true;
+        getting.writing = Some(AfterWrite::Continue);
         let file = getting.wanted.file.clone();
         context.shelf().write(file, getting.at, bytes, last);
     }
@@ -539,27 +582,38 @@ impl Audiobook {
         match result {
             // The answer to letting go of another, or of this one before it
             // was asked for again.
-            StoreResult::ShelfWritten { name, .. } if !getting.writing && is_fetched(name) => true,
+            StoreResult::ShelfWritten { name, .. }
+                if getting.writing.is_none() && is_fetched(name) =>
+            {
+                true
+            }
             StoreResult::ShelfWritten { name, size } if *name == getting.wanted.file => {
-                getting.writing = false;
+                let pause = getting.writing.take() == Some(AfterWrite::Pause);
                 getting.at = *size;
+                if getting.last && getting.written == getting.piece.len() {
+                    self.arrived(context);
+                    return true;
+                }
+                // The shelf acknowledges a chunk, not a whole network response.
+                context
+                    .store()
+                    .save(GETTING_KEY, getting.wanted.written(getting.at));
+                if pause {
+                    getting.piece = Vec::new();
+                    self.show_getting(context);
+                    return true;
+                }
                 if getting.written < getting.piece.len() {
                     self.write_piece(context);
                     return true;
                 }
                 getting.piece = Vec::new();
-                if getting.last {
-                    self.arrived(context);
-                    return true;
-                }
-                let kept = getting.wanted.written(getting.at);
-                context.store().save(GETTING_KEY, kept);
                 self.ask(context);
                 self.show_getting(context);
                 true
             }
-            StoreResult::Denied(error) if getting.writing => {
-                getting.writing = false;
+            StoreResult::Denied(error) if getting.writing.is_some() => {
+                getting.writing = None;
                 getting.piece = Vec::new();
                 if *error == StoreError::Missing && getting.at > 0 {
                     // The card has less of it than was written down.
@@ -580,6 +634,7 @@ impl Audiobook {
         let Some(getting) = self.getting.take() else {
             return;
         };
+        self.removal = None;
         let wanted = getting.wanted;
         context.store().forget(GETTING_KEY);
         context.device().allow_sleep();
@@ -624,11 +679,12 @@ impl Audiobook {
         let getting = self.getting.as_ref().filter(|it| it.is_for(file))?;
         // To the nearest twentieth: a page of the panel is not redrawn for
         // every piece of a hundred megabytes.
-        let done = getting.done() / 50 * 50;
+        let step = if getting.is_running() { 50 } else { 10 };
+        let done = getting.done() / step * step;
         let said = if getting.is_running() {
             "Downloading"
         } else {
-            "Resume"
+            "Paused"
         };
         Some((format!("{said}, {}%", done / 10), done))
     }

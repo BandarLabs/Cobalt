@@ -583,6 +583,9 @@ fn a_cover_and_a_reader_that_come_apart_cost_one_drawing_and_not_two() {
     let id = shelf_id(&app.parts()[0].file);
     assert!(app.shelf.art.contains_key(&id));
     tap(&mut app, &mut context, STOP);
+    assert!(app.shelf.art.contains_key(&id));
+    tap(&mut app, &mut context, "remove-download");
+    tap(&mut app, &mut context, "discard-download");
     assert!(!app.shelf.art.contains_key(&id));
 }
 

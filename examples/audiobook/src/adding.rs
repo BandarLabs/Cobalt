@@ -682,11 +682,17 @@ impl Audiobook {
         })
     }
 
+    pub(super) fn found_download(&self) -> bool {
+        self.getting
+            .as_ref()
+            .is_some_and(|g| self.parts().iter().any(|p| g.is_for(&p.file)))
+    }
+
     /// A tap on the page of a found book. Says whether it was one.
     fn on_found(&mut self, context: &mut Context, action: ActionId) -> bool {
         let parts = self.parts();
         if action == action_id(STOP) {
-            self.give_up(context);
+            self.pause_download(context);
             self.show(context);
             return true;
         }

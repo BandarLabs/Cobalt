@@ -30,9 +30,8 @@
 //! Nothing about that failure points back at us, and the person holding the
 //! device has no way to know that the thing which broke their library was an
 //! application they installed. So a write that would take the card below
-//! [`SHELF_RESERVE`] is refused, and a write that runs out of room part way
-//! through takes the whole partial blob with it rather than leaving megabytes
-//! of a book nobody can read.
+//! [`SHELF_RESERVE`] is refused. Failed appends roll back only the
+//! current chunk, preserving the acknowledged prefix for a later retry.
 
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
@@ -253,22 +252,15 @@ impl Shelf {
             }
         }
 
-        match append(&partial, offset, bytes) {
-            Ok(()) => {}
-            Err(error) => {
-                // The blob goes, not just the piece. A book that stopped
-                // half way through is bytes on a card nobody can spend and
-                // nobody can read, and this is the exact moment we know it is
-                // never going to be finished.
-                let _ignored = fs::remove_file(&partial);
-                return StoreResult::Denied(crate::persistence::store_error(&error));
-            }
+        if let Err(error) = append(&partial, offset, bytes) {
+            undo_chunk(&partial, so_far);
+            return StoreResult::Denied(crate::persistence::store_error(&error));
         }
 
         let size = so_far.saturating_add(chunk);
         if last {
             if let Err(error) = crate::persistence::publish(&partial, &path_for(root, name)) {
-                let _ignored = fs::remove_file(&partial);
+                undo_chunk(&partial, so_far);
                 return StoreResult::Denied(crate::persistence::store_error(&error));
             }
         }
@@ -462,6 +454,16 @@ fn partial_path(root: &Path, name: &str) -> PathBuf {
 fn size_of(path: &Path) -> Option<u64> {
     let metadata = fs::metadata(path).ok()?;
     metadata.is_file().then_some(metadata.len())
+}
+
+fn undo_chunk(path: &Path, previous: u64) {
+    if previous == 0 {
+        let _ignored = fs::remove_file(path);
+    } else if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        if file.metadata().is_ok_and(|info| info.len() > previous) {
+            let _ignored = file.set_len(previous);
+        }
+    }
 }
 
 fn append(partial: &Path, offset: u32, bytes: &[u8]) -> std::io::Result<()> {
@@ -693,6 +695,23 @@ mod tests {
             StoreResult::ShelfWritten { .. }
         ));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn short_write_keeps_acknowledged_chunks_for_resume() {
+        let root = temporary_root();
+        let shelf = Shelf::new(&root);
+        let _ = write(&shelf, "book", 0, b"abc", false);
+        let path = partial_path(&root, "book");
+        append(&path, 3, b"half").unwrap();
+        undo_chunk(&path, 3);
+        assert_eq!(fs::read(path).unwrap(), b"abc");
+        assert!(matches!(
+            write(&shelf, "book", 3, b"def", true),
+            StoreResult::ShelfWritten { size: 6, .. }
+        ));
+        assert_eq!(fs::read(path_for(&root, "book")).unwrap(), b"abcdef");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

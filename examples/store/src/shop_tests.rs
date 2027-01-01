@@ -288,7 +288,7 @@ impl Reader {
             kobo_ui::Signal::Strong,
             false,
         );
-        let chrome = Chrome::for_screen(&screen, false, Some(status))
+        let chrome = Chrome::for_screen(&screen, screen.is_a_place(), Some(status))
             .with_appearance(if self.colour {
                 kobo_ui::Appearance::Colour
             } else {
@@ -372,6 +372,9 @@ fn walk(metrics: DisplayMetrics, colour: bool, each: &mut dyn FnMut(&Reader, &st
         if group == "puzzles" {
             reader.tap("store-choose");
             each(&reader, "choosing");
+            while reader.shows(NEXT) {
+                reader.tap(NEXT);
+            }
             reader.tap("store-get-chosen");
             each(&reader, "group-getting");
             reader.arrived(600_000, 1_000_000);
@@ -454,7 +457,7 @@ fn each_place_answers(nth: usize) {
     let mut pages = 0;
     walk(panels()[nth], false, &mut |reader, name| {
         pages += 1;
-        let chrome = Chrome::for_screen(reader.screen(), false, None);
+        let chrome = Chrome::for_screen(reader.screen(), reader.screen().is_a_place(), None);
         assert!(!chrome.back, "{name} is given a bar over its own");
         let places = reader.places();
         assert!(places.len() >= 3, "{name} has nothing to tap");
@@ -771,7 +774,7 @@ fn uninstalling_asks_first_and_the_app_can_be_got_again() {
     reader.tap(Filter::Installed.action());
     reader.press(action_id(&app_action("todo")));
     reader.tap(&remove_action("todo"));
-    let chrome = Chrome::for_screen(reader.screen(), false, None);
+    let chrome = Chrome::for_screen(reader.screen(), reader.screen().is_a_place(), None);
     assert!(!chrome.back, "the question stands on the page as it is");
     reader.paint("asking");
     reader.press(ActionId::BACK);
@@ -977,4 +980,44 @@ fn stopping_browse_prevents_a_late_success_from_opening_it() {
         .commands
         .iter()
         .any(|command| matches!(command, Command::Launch(_))));
+}
+
+#[test]
+fn every_page_of_get_all_is_reviewed_before_installing() {
+    let mut reader = Reader::with(&ships);
+    reader.runner.app_mut().lead = Some("habits");
+    reader.tap(NEXT);
+    reader.tap("store-choose-habits");
+    assert!(reader.shows(NEXT));
+    assert!(!reader.offers("tick-needles"));
+    reader.paint("review-group");
+    reader.tap("store-get-chosen");
+    assert!(reader.installs().is_empty());
+    assert!(reader.shows(PREVIOUS));
+    assert!(reader.offers("tick-needles"));
+    reader.paint("review-last");
+    reader.tap("tick-needles");
+    reader.tap("store-get-chosen");
+    assert!(!reader.installs().is_empty());
+    assert!(!reader.store().shop.waiting.contains(&"needles".to_owned()));
+}
+
+#[test]
+fn returning_from_app_info_keeps_installing_the_group() {
+    let mut r = Reader::with(&ships);
+    r.runner.app_mut().lead = Some("puzzles");
+    r.tap(NEXT);
+    r.tap("store-choose-puzzles");
+    r.tap("store-get-chosen");
+    assert!(r.busy().is_some());
+    r.runner.lifecycle(kobo_sdk::Lifecycle::Background);
+    r.runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
+    let commands = r.runner.open_document("place:app-todo".to_owned());
+    r.take(commands);
+    r.tap("store-leave");
+    assert!(!r.commands.contains(&Command::Exit));
+    assert!(r.commands.contains(&Command::Launch("launcher".into())));
+    let waiting = r.store().shop.waiting[0].clone();
+    r.answer(DeviceResult::Done);
+    assert_eq!(r.installs(), [waiting]);
 }

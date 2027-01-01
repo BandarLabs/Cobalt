@@ -114,6 +114,7 @@ pub struct Shop {
     pub waiting: Vec<String>,
     /// The apps left out, while a group is being chosen from.
     pub leaving: Option<BTreeSet<String>>,
+    review_more: bool,
     /// Where the pages opened one from another lead back to.
     trail: Vec<(View, usize)>,
     pub entry: kobo_sdk::keyboard::TextEntry,
@@ -290,10 +291,6 @@ fn paged(count: usize, room: i32, each: i32) -> (usize, usize) {
     }
     let most = rows_in(room - PAGER, each);
     (most, count.div_ceil(most))
-}
-
-fn counted(page: usize, pages: usize) -> Option<String> {
-    (pages > 1).then(|| format!("{} of {pages}", page + 1))
 }
 
 fn apps(count: usize) -> String {
@@ -1001,7 +998,7 @@ impl Store {
                 } else {
                     groups::title(group).to_owned()
                 },
-                count: choosing.then(|| counted(self.bundle_page, pages)).flatten(),
+                count: None,
                 action: if choosing {
                     Some(("Cancel", LEAVE.to_owned()))
                 } else if running {
@@ -1013,9 +1010,8 @@ impl Store {
                 quiet: false,
             },
         );
-        if !choosing {
-            look.turned(room.down(), self.bundle_page, pages);
-        }
+        look.turned(room.down() - foot, self.bundle_page, pages);
+        self.shop.review_more = choosing && self.bundle_page + 1 < pages;
         self.say_notice(&mut look);
         for (nth, entry) in listed
             .iter()
@@ -1051,7 +1047,9 @@ impl Store {
                 }
                 None => String::new(),
             };
-            let button = if chosen.is_empty() {
+            let button = if self.shop.review_more {
+                "Review next page".to_owned()
+            } else if chosen.is_empty() {
                 String::new()
             } else {
                 format!("Get {}", apps(chosen.len()))
@@ -1429,7 +1427,7 @@ impl Store {
                 // An app that another application asked for leads back to it,
                 // and the Store itself to Home. It stays open then, with what
                 // it is installing.
-                if self.sent {
+                if self.sent && self.shop.busy.is_none() && self.shop.waiting.is_empty() {
                     context.exit();
                 } else {
                     Place::Home.open(context);
@@ -1569,6 +1567,10 @@ impl Store {
             return true;
         }
         if action == action_id(GET_CHOSEN) {
+            if self.shop.review_more {
+                self.turn(context, true);
+                return true;
+            }
             let chosen: Vec<String> = ids.into_iter().filter(|id| !leaving.contains(id)).collect();
             if !chosen.is_empty() {
                 self.shop.leaving = None;
