@@ -915,7 +915,11 @@ impl Browser {
                     Some(body.as_slice())
                 };
                 if let Some(page) = page {
-                    if !pending.post && self.downloads.offer_binary(&pending.url, page) {
+                    let kind = pending.declared.unwrap_or_else(|| fetch::sniff(page));
+                    if !pending.post
+                        && matches!(kind, Kind::Unsupported(_))
+                        && self.downloads.offer_binary(&pending.url, page)
+                    {
                         if let Some(position) = pending.stepped_from {
                             self.history.return_to(position);
                         }
@@ -927,7 +931,6 @@ impl Browser {
                         self.show(context);
                         return;
                     }
-                    let kind = pending.declared.unwrap_or_else(|| fetch::sniff(page));
                     if kind == Kind::Html && self.follow_refresh(context, &pending, page) {
                         self.show(context);
                         return;
@@ -2013,6 +2016,7 @@ impl Browser {
             None => pending.rules.clone(),
         };
         let body = remade.unwrap_or(body);
+        let kind = if remade.is_some() { Kind::Html } else { kind };
         self.rules.clone_from(&rules);
         if self.display(
             context,
@@ -2020,17 +2024,18 @@ impl Browser {
             pending.stepped_from,
             body,
             None,
-            if remade.is_some() { Kind::Html } else { kind },
+            kind,
         ) && !pending.leaves_no_copy
         {
-            // Keep plain bytes as text even without the response headers.
-            let copy = if kind == Kind::Plain && remade.is_none() {
-                let mut text = Vec::with_capacity(PLAIN_COPY.len() + body.len());
-                text.extend_from_slice(PLAIN_COPY);
-                text.extend_from_slice(body);
-                Some(text)
-            } else {
-                rules::behind(body, &rules)
+            // Preserve a server's classification even when the leading bytes
+            // suggest something else. Keep the old format for untyped HTML.
+            let copy = match kind {
+                Kind::Plain => Some([PLAIN_COPY, body].concat()),
+                Kind::Html if pending.declared.is_some() || remade.is_some() => {
+                    rules::behind([HTML_COPY, body].concat(), &rules)
+                }
+                Kind::Html => rules::behind(body, &rules),
+                Kind::Unsupported(_) => None,
             };
             if let Some(copy) = copy {
                 self.saved.keep(context, &cache_key(&pending.url), &copy);
@@ -6883,16 +6888,21 @@ fn failure(error: TaskError) -> Failure {
     }
 }
 
-/// Plain text, as a page: one preformatted block, so its lines stay lines.
+/// Cache metadata only. Remove before decoding the document and its rules.
+const HTML_COPY: &[u8] = b"\0Browse html\0";
 const PLAIN_COPY: &[u8] = b"\0Browse text\0";
 
 fn saved_body(bytes: &[u8]) -> (&[u8], Kind) {
+    if let Some(html) = bytes.strip_prefix(HTML_COPY) {
+        return (html, Kind::Html);
+    }
     match bytes.strip_prefix(PLAIN_COPY) {
         Some(text) => (text, Kind::Plain),
         None => (bytes, fetch::sniff(bytes)),
     }
 }
 
+/// Plain text, as a page: one preformatted block, so its lines stay lines.
 fn plain_page(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     let mut html = String::with_capacity(text.len() + 32);

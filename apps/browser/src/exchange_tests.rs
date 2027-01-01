@@ -25,6 +25,12 @@ pub(super) fn site(asking: &Asking<'_>, url: &str) -> Option<(u16, Vec<String>, 
         Some((200, vec![kind], text.to_owned()))
     };
     match (asking.verb.as_str(), url) {
+        ("GET", "https://desk.example/text-file") => Some((
+            200,
+            vec!["Content-Type: text/plain".into()],
+            "%PDF-1.7 Literal words".into(),
+        )),
+        ("GET", "https://desk.example/fragment") => page("Hello <b>world</b>"),
         ("GET", "https://desk.example/plain") => Some((
             200,
             vec!["Content-Type: text/plain".into()],
@@ -368,4 +374,27 @@ fn a_saved_text_response_still_has_its_original_kind() {
     let saved = [PLAIN_COPY, body].concat();
     assert_eq!(saved_body(&saved), (body.as_slice(), Kind::Plain));
     assert_eq!(saved_body(body), (body.as_slice(), Kind::Html));
+}
+
+#[test]
+fn declared_text_takes_priority_over_a_file_signature() {
+    let mut r = reader();
+    visit(&mut r, "https://desk.example/text-file");
+    assert!(!r.runner.app().downloads.visible);
+    assert!(matches!(r.runner.app().view, View::Page));
+    assert!(seen(&r).contains("Literal"));
+}
+
+#[test]
+fn a_kept_html_fragment_still_has_its_declared_type() {
+    let mut r = reader();
+    let url = "https://desk.example/fragment";
+    visit(&mut r, url);
+    let index = r.runner.app().saved.index().unwrap();
+    let entry = index.find(url).unwrap();
+    let copy = &r.store.as_ref().unwrap().shelf[&entry.name];
+    let (body, kind) = saved_body(copy);
+    assert_eq!(body, b"Hello <b>world</b>");
+    assert_eq!(fetch::sniff(body), Kind::Plain);
+    assert_eq!(kind, Kind::Html);
 }

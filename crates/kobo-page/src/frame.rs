@@ -2230,6 +2230,7 @@ fn address_current(
     f.turn == turn
         && f.doc == target
         && f.scripting
+        && is_live(p, by)
         && p.doc_of(by) == Some(source)
         && p.origin_of(by)
             .is_some_and(|origin| origin.may_look(&f.origin))
@@ -3297,4 +3298,25 @@ fn a_queued_address_requires_both_original_documents_and_permission() {
     f.scripting = true;
     f.origin = Origin::known("https://other.example".into());
     assert!(!address_current(page(vm), n, turn, MAIN, parent, child));
+}
+
+#[test]
+fn a_queued_address_needs_a_live_source_window() {
+    let (mut live, _) = crate::frame_tests::shown_with(
+        crate::Options {
+            frames: crate::live::Frames::SameOrigin,
+            ..Default::default()
+        },
+        "<iframe src=/first></iframe><iframe src=/second></iframe>",
+        "<p>Child</p>",
+    );
+    let vm = &mut live.vm;
+    let mut children = frames(vm).of.iter();
+    let (&from, source) = children.next().unwrap();
+    let (&to, target) = children.next().unwrap();
+    let (by, doc, turn, dest) = (source.realm.unwrap(), source.doc, target.turn, target.doc);
+    assert!(address_current(page(vm), to, turn, by, doc, dest));
+    remove(vm, from);
+    assert!(!is_live(page(vm), by));
+    assert!(!address_current(page(vm), to, turn, by, doc, dest));
 }

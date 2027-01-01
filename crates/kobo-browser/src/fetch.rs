@@ -22,6 +22,24 @@ pub enum Kind {
     Unsupported(&'static str),
 }
 
+/// A combined field can have a second type after the first type's
+/// parameters. Commas in a quoted parameter belong to its value.
+fn single_value(value: &str) -> bool {
+    let mut quoted = false;
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b',' if !quoted => return false,
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => {
+                bytes.next();
+            }
+            _ => {}
+        }
+    }
+    !quoted
+}
+
 /// A declared response type takes precedence over its bytes. A missing
 /// type permits inspection only when the server has not opted out.
 #[must_use]
@@ -31,7 +49,7 @@ pub fn declared(headers: &[(String, String)]) -> Option<Kind> {
     for (name, value) in headers {
         let token = value.split(';').next().unwrap_or_default().trim();
         if name.eq_ignore_ascii_case("Content-Disposition") {
-            if !token.eq_ignore_ascii_case("inline") {
+            if !token.eq_ignore_ascii_case("inline") || !single_value(value) {
                 return Some(Kind::Unsupported("a download"));
             }
         } else if name.eq_ignore_ascii_case("X-Content-Type-Options") {
@@ -39,11 +57,13 @@ pub fn declared(headers: &[(String, String)]) -> Option<Kind> {
                 .split(',')
                 .any(|s| s.trim().eq_ignore_ascii_case("nosniff"));
         } else if name.eq_ignore_ascii_case("Content-Type") {
+            if !single_value(value) {
+                return Some(Kind::Unsupported("a file with conflicting types"));
+            }
             let ty = token.to_ascii_lowercase();
             let found = match ty.as_str() {
                 "text/html" | "application/xhtml+xml" => Kind::Html,
                 "application/json" | "application/xml" | "application/javascript" => Kind::Plain,
-                _ if ty.contains(',') => Kind::Unsupported("a file with conflicting types"),
                 _ if ty.starts_with("text/") || ty.ends_with("+json") || ty.ends_with("+xml") => {
                     Kind::Plain
                 }
@@ -227,6 +247,20 @@ mod tests {
             declared(&[header("Content-Type", "application/octet-stream")]),
             Some(Kind::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn type_parameters_keep_quoted_commas_but_not_a_second_type() {
+        let kind = |v: &str| declared(&[("Content-Type".into(), v.into())]);
+        for value in [
+            "text/html; charset=utf-8, text/plain",
+            r#"text/html; x="a,b", text/plain"#,
+            r#"text/html; x="unfinished"#,
+        ] {
+            assert!(matches!(kind(value), Some(Kind::Unsupported(_))), "{value}");
+        }
+        assert_eq!(kind(r#"text/html; x="a\",b""#), Some(Kind::Html));
+        assert_eq!(kind(r#"text/plain; x="a,b""#), Some(Kind::Plain));
     }
 
     #[test]
