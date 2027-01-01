@@ -312,3 +312,31 @@ fn a_table_that_may_not_grow_that_far_stays_as_it_was() {
         [tried(() => t.grow(10000000)).slice(0, 10), t.length, t.get(1), t.grow(3, 'b'), t.length, t.get(4)].join()";
     assert_eq!(said(&mut p, r), "RangeError,2,a,2,5,b");
 }
+
+#[test]
+fn table_indices_follow_the_address_type() {
+    let mut p = page();
+    let r = "var wide = new WebAssembly.Table({element:'externref', address:'i64', initial:1n, maximum:3n}, 'a');
+        var small = new WebAssembly.Table({element:'anyfunc', initial:1});
+        wide.set(0n,'b');
+        [typeof wide.length, wide.get(0n), wide.grow(2n,'c') === 1n, wide.length === 3n,
+         wide.get('2'), typeof small.length, small.grow(0) === 1,
+         wide.get({valueOf(){return 0n}})].join()";
+    assert_eq!(said(&mut p, r), "bigint,b,true,true,c,number,true,b");
+}
+
+#[test]
+fn wide_table_indices_cannot_wrap_or_bypass_the_limit() {
+    let mut p = page();
+    let r = "var wide = new WebAssembly.Table({element:'externref', address:'i64', initial:1n}, 'safe');
+        function error(f){try{f();return 'none'}catch(e){return e.name}}
+        [error(()=>wide.set(4294967296n,'bad')), wide.get(0n),
+         error(()=>wide.grow(18446744073709551615n)), wide.length === 1n,
+         error(()=>wide.get(-1n)), error(()=>wide.get(18446744073709551616n)),
+         error(()=>wide.get(0)), error(()=>wide.grow(1)),
+         error(()=>new WebAssembly.Table({element:'anyfunc',address:'i32',initial:1n})),
+         error(()=>new WebAssembly.Table({element:'anyfunc',address:'x',initial:1})),
+         error(()=>new WebAssembly.Table({element:'anyfunc',address:'i64',initial:3n,maximum:2n})),
+         error(()=>new WebAssembly.Table({element:'anyfunc',address:'i64',initial:10000001n}))].join()";
+    assert_eq!(said(&mut p,r), "RangeError,safe,RangeError,true,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,RangeError,RangeError");
+}
