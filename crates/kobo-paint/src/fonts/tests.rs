@@ -14,6 +14,26 @@ fn font(family: &str, size: f32) -> Font {
 static WIDTHS: &str = include_str!("widths.txt");
 
 #[test]
+fn spacing_can_measure_four_byte_letters_on_both_sides() {
+    let book = FontBook::new();
+    let mut shelf = book.shelf.borrow_mut();
+    let n = shelf.style(&font("serif", 16.0));
+    Rc::get_mut(&mut shelf.styles[n]).unwrap().space_kerns = true;
+    for (before, after, text) in [
+        (Some('𐐀'), Some('𐐨'), "𐐀 𐐨"),
+        (None, Some('é'), " é"),
+        (Some('A'), None, "A "),
+        (None, None, " "),
+    ] {
+        let mut expected = shelf.word(n, text).width;
+        for c in before.into_iter().chain(after) {
+            expected -= shelf.word(n, &c.to_string()).width;
+        }
+        assert_eq!(shelf.space(n, before, after), expected);
+    }
+}
+
+#[test]
 fn text_is_as_wide_and_lines_as_high_as_elsewhere_with_the_same_files() {
     let b = FontBook::new();
     let mut wrong = String::new();
