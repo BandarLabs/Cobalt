@@ -1513,6 +1513,27 @@ impl Heap {
         self.strings[s.0 as usize].text = text;
     }
 
+    /// Keys such as "item" + i often fit in one cell. Write the digits
+    /// directly into the result without allocating a separate JS string.
+    pub(crate) fn short_with_int(&mut self, prefix: Str, n: i32) -> Option<Str> {
+        if self.str_len(prefix) >= SHORT {
+            return None;
+        }
+        let View::Latin1(text) = self.peek_or_empty(prefix) else {
+            return None;
+        };
+        let mut buf = [0; 12];
+        let digits = crate::number::write_int(n, &mut buf).as_bytes();
+        let len = text.len() + digits.len();
+        if len > SHORT {
+            return None;
+        }
+        let mut out = [0; SHORT];
+        out[..text.len()].copy_from_slice(text);
+        out[text.len()..len].copy_from_slice(digits);
+        Some(self.put(len, Atom::NONE, Text::Short(out)))
+    }
+
     /// `a + b`. The caller has checked that the length is allowed.
     pub fn raw_concat(&mut self, a: Str, b: Str) -> Str {
         let (la, lb) = (self.str_len(a), self.str_len(b));

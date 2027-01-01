@@ -35,6 +35,25 @@ fn run(script: &str) -> Result<String, Option<Ended>> {
 }
 
 #[test]
+fn integer_suffixes_match_string_conversion_across_inline_boundaries() {
+    let mut vm = Vm::new(Limits::default());
+    let result = vm
+        .eval_script(
+            r#"
+            for (const prefix of ["", "k", "é", "漢", "12345678901234", "123456789012345"]) {
+                for (const n of [0, -0, 9, 10, -15, -2147483648, 2147483647, 1.25]) {
+                    if (prefix + n !== prefix.concat(String(n))) throw "wrong suffix";
+                }
+            }
+            "key" + {valueOf() {return -30}}
+            "#,
+            "keys.js",
+        )
+        .unwrap();
+    assert_eq!(vm.describe(result), "key-30");
+}
+
+#[test]
 fn discarded_wide_objects_release_their_private_tables() {
     let mut vm = Vm::new(Limits {
         heap: HEAP,
