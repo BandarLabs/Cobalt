@@ -134,13 +134,24 @@ fn search(runner: &mut AppRunner<Readeck>, query: &str) -> Vec<Command> {
     runner.action(action_id("search"));
     runner.type_text(query)
 }
-fn enter_token(runner: &mut AppRunner<Readeck>, origin: &str) -> Vec<Command> {
+/// Types the address of a server, and answers as one that has no sign-in for
+/// a phone, which leaves the token to be typed.
+fn enter_address(runner: &mut AppRunner<Readeck>, origin: &str) -> Vec<Command> {
     runner.action(action_id("settings"));
     runner.action(action_id("server-address"));
     let commands = runner.type_text(origin);
+    let (task, work) = spawned(&commands);
+    assert!(
+        matches!(work, Task::Post { url, credential: None, .. } if url.ends_with("/api/oauth/client")),
+        "{work:?}"
+    );
+    fail(runner, task, TaskError::NotFound)
+}
+fn enter_token(runner: &mut AppRunner<Readeck>, origin: &str) -> Vec<Command> {
+    let commands = enter_address(runner, origin);
     assert!(
         format!("{:?}", last_screen(&commands)).contains("Enter account key"),
-        "a typed address goes straight on to the token"
+        "a server without a sign-in for phones is asked for a token"
     );
     // The token is typed on the runtime's keyboard and kept by the runtime.
     // Readeck says only where it goes.
@@ -461,6 +472,72 @@ fn saved_position_and_reading_size_are_restored_after_restart() {
     }
 }
 
+/// Gets a code onto the screen and has it approved on the phone.
+fn approve(runner: &mut AppRunner<Readeck>, commands: &[Command]) -> Vec<Command> {
+    let mut answer = |commands: &[Command], body: &str| {
+        let task = spawned(commands).0;
+        runner.task_outcome(task, TaskOutcome::Completed(body.as_bytes().to_vec()))
+    };
+    let commands = answer(commands, r#"{"client_id":"urn:uuid:1"}"#);
+    let commands = answer(
+        &commands,
+        r#"{"device_code":"d","user_code":"QWZRRVRK","verification_uri":"https://second.example/device","verification_uri_complete":"https://second.example/device?user_code=QWZRRVRK","expires_in":300,"interval":5}"#,
+    );
+    let shown = last_screen(&commands);
+    assert!(
+        shown.nodes.iter().any(|node| matches!(
+            node,
+            Node::Code { payload, .. } if payload == "https://second.example/device?user_code=QWZRRVRK"
+        )),
+        "{shown:?}"
+    );
+    let commands = answer(&commands, "");
+    answer(&commands, r#"{"access_token":"a-key"}"#)
+}
+
+#[test]
+fn a_code_approved_on_a_phone_connects_without_typing_a_token() {
+    let mut runner = loaded();
+    runner.action(action_id("settings"));
+    runner.action(action_id("server-address"));
+    let commands = runner.type_text("https://second.example");
+    let commands = approve(&mut runner, &commands);
+    no_spawn(&commands);
+    assert!(commands.iter().any(|c| matches!(
+        c,
+        Command::Device(DeviceRequest::SetServerSecret { name, server, value })
+            if name == "readeck" && server == "https://second.example" && value.as_str() == "a-key"
+    )));
+    assert!(!commands
+        .iter()
+        .any(|c| matches!(c, Command::Store(StoreRequest::Save { .. }))));
+    let commands = runner.device_result(DeviceResult::Done);
+    assert!(commands.iter().any(|c| matches!(
+        c,
+        Command::Store(StoreRequest::Save { key, value })
+            if key == SERVER && value == b"https://second.example"
+    )));
+    let commands = runner.store_result(StoreResult::Saved { key: SERVER.into() });
+    assert!(
+        matches!(spawned(&commands).1, Task::Fetch { url, .. } if url.starts_with("https://second.example/api/"))
+    );
+}
+
+#[test]
+fn a_sign_in_the_reader_cannot_keep_says_so_and_changes_nothing() {
+    let mut runner = loaded();
+    runner.action(action_id("settings"));
+    runner.action(action_id("server-address"));
+    let commands = runner.type_text("https://second.example");
+    approve(&mut runner, &commands);
+    let commands = runner.device_result(DeviceResult::Failed(kobo_sdk::DeviceError::Backend));
+    no_spawn(&commands);
+    assert!(format!("{:?}", last_screen(&commands)).contains("could not be saved"));
+    assert_eq!(runner.app_mut().server.as_deref(), Some(ORIGIN));
+    runner.action(action_id("dismiss"));
+    assert!(runner.app_mut().pending_server.is_none());
+}
+
 #[test]
 fn rejected_token_does_not_save_address_or_fetch() {
     let mut runner = loaded();
@@ -622,10 +699,10 @@ fn a_failed_refresh_shows_its_cause_over_the_kept_inbox_and_never_an_empty_one()
     );
     let commands = runner.action(action_id("sign-in-again"));
     let prompt = format!("{:?}", last_screen(&commands));
-    assert!(prompt.contains("Enter account key"), "{prompt}");
+    assert!(prompt.contains("Asking Readeck for a code"), "{prompt}");
     assert!(
         !prompt.contains("Step 2 of 3") && !prompt.contains("Steps {"),
-        "signing in again is the token alone, not the connect flow: {prompt}"
+        "signing in again is the sign-in alone, not the connect flow: {prompt}"
     );
 
     let (mut empty, commands) = configured();
@@ -737,6 +814,20 @@ fn connecting_names_its_three_steps_and_offers_the_token_page_on_the_owners_serv
         "the address opens on the address keys with the current server in it"
     );
     let commands = runner.type_text("https://second.example/library/");
+    let asking = last_screen(&commands);
+    assert!(
+        asking.nodes.iter().any(|node| matches!(
+            node,
+            Node::Steps {
+                current: 1,
+                total: 3,
+                ..
+            }
+        )),
+        "{asking:?}"
+    );
+    let task = spawned(&commands).0;
+    let commands = fail(&mut runner, task, TaskError::NotFound);
     let prompt = last_screen(&commands);
     assert!(
         prompt.nodes.iter().any(|node| matches!(

@@ -190,6 +190,9 @@ pub struct RequestOptions {
     /// [`Exchanged`] reads it: no redirect is followed and no status becomes a
     /// failure. Refused beside a credential, a header or any other option.
     pub exchange: bool,
+    /// This POST may go to a server at home over plain `http` although it
+    /// carries no credential, because it is how the reader gets one.
+    pub signs_in: bool,
 }
 
 /// Where Linux lists the routes it holds, and so whether there is a network.
@@ -1542,7 +1545,11 @@ fn write_checked(
     if content_type.parse::<http::HeaderValue>().is_err() {
         return Err(TaskError::Denied);
     }
-    let address = parse_for(url, credential)?;
+    let address = if options.signs_in {
+        parse_server(url)?
+    } else {
+        parse_for(url, credential)?
+    };
     if options.wait_until_cancelled {
         // A stream is held open over TLS alone.
         if address.plain {
@@ -4490,6 +4497,35 @@ pub(crate) mod tests {
         let asked = served.join().unwrap();
         assert!(asked.starts_with("GET /opds HTTP/1.1\r\n"), "{asked}");
         assert!(asked.contains("Authorization: Basic"), "{asked}");
+    }
+
+    /// The sign-in that brings a credential carries none, and is the one other
+    /// thing that may go to such a server.
+    #[test]
+    fn a_sign_in_reaches_a_server_at_home_and_nothing_else_does_without_a_credential() {
+        let send = |url: &str, signs_in| {
+            super::post_controlled(
+                url,
+                b"{}",
+                "application/json",
+                None,
+                &[],
+                CEILING,
+                RequestOptions {
+                    signs_in,
+                    ..RequestOptions::default()
+                },
+                &AtomicBool::new(false),
+            )
+        };
+        let (at, served) = answer_once(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ncode");
+        assert_eq!(send(&at, false), Err(TaskError::NotFound));
+        assert_eq!(send(&at, true).as_deref(), Ok(b"code".as_slice()));
+        assert!(served.join().unwrap().starts_with("POST "));
+        assert_eq!(
+            send("http://example.com/api/oauth/token", true),
+            Err(TaskError::NotFound)
+        );
     }
 
     #[test]

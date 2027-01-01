@@ -71,7 +71,7 @@ const screenshots = {
   post: ["post.png", "Post inbox listing Hermes letters newest first, with Newer and Older paging."],
   pubquiz: ["pubquiz.png", "Pub Quiz pass-around question on Ada's turn, with four numbered answer choices."],
   readlater: ["readlater.png", "Read Later's unread queue of synced Wallabag articles with reading times."],
-  readeck: ["readeck/inbox.png", "Readeck inbox on a Kobo listing four public-domain essays with their reading times."],
+  readeck: ["readeck/inbox.png", "Readeck inbox on a Kobo listing seven public-domain essays with their reading times."],
   linkwarden: ["linkwarden/inbox.png", "Linkwarden inbox on a Kobo listing saved articles with their site, collection and tags."],
   rss: ["feeds.png", "Unread articles from one subscribed feed in the Feeds app on a Kobo"],
   "rss-miniflux": ["rss-miniflux.png", "An essay from Walden open in Digest on a Kobo, under an engraving of Thoreau's house."],

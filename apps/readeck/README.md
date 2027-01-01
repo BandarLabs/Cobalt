@@ -6,7 +6,11 @@ after the server acknowledges them; writes are not automatically retried.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/inbox.png" alt="Four saved essays and their reading times"><br>Inbox</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/inbox.png" alt="Seven saved essays and their reading times"><br>Inbox</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="The first page of a saved essay"><br>Reading</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/sign-in.png" alt="A code to scan with a phone, and the same code to type"><br>Signing in with a phone</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/controls.png" alt="Change the type size, mark an article as read or archive it"><br>Article controls</td>
 </tr>
 </table>
@@ -20,7 +24,25 @@ Laptop setup additionally requires a CLI with the `secret set --app --server`
 options introduced alongside this app; older CLIs do not support them.
 On-device token entry does not require the new CLI.
 
-## Setup
+## Setup on the Kobo
+
+1. Enter your server's address and tap **Next**.
+2. Scan the code with your phone. Readeck asks you to sign in there, if you are
+   not already, and whether this reader may read and update your bookmarks.
+3. Choose **Authorize**. The reader notices within a few seconds and opens your
+   inbox. Nothing is typed on the reader but the address.
+
+This needs Readeck 0.21 or newer. With an older one, or if you choose **Use an
+API token**, enter a token from your Readeck profile in the account form. The
+form counts the characters typed and has **Show** to read the token back once.
+The runtime stores the account; the app saves only the server. For a server at
+home over plain `http`, the code needs the latest Cobalt, and an older one asks
+for the token.
+
+Use **More, Account** to replace the account. Replacing credentials does not
+revoke the old one: revoke readers and tokens you no longer use in Readeck.
+
+## Setup from a computer
 
 1. Set up the reader once over USB, if you have not already: `kobo setup`.
 2. In Readeck, create an API token that can read and update bookmarks.
@@ -43,15 +65,6 @@ command, which also checks the token and saves the server:
 kobo secret set readeck --app readeck --server https://readeck.example --from TOKEN_FILE
 ```
 
-## Setup on the Kobo
-
-Enter the address, tap **Next**, and enter the token in the account
-form. The form counts the characters typed and has **Show** to read the token
-back once. The runtime stores the account; the app saves only the server.
-
-Use **More, Account** to replace the account. Replacing credentials does not
-revoke the old token: revoke unused tokens in Readeck settings.
-
 ## Offline and failures
 
 Articles you open are kept on the reader (the most recent ones, up to 240 KiB
@@ -71,7 +84,7 @@ reader must be on the home Wi-Fi, and no Wi-Fi offers **Join Wi-Fi**.
 - Images: ordinary same-origin reader fetches, without bearer tokens. Images
   requiring authentication will not load.
 - Only articles you have opened are kept offline; there is no download of the
-  whole library. No OAuth or synced annotations.
+  whole library. No synced annotations.
 
 Credentials live in `secrets/apps/readeck/servers/readeck`. App state contains
 only the server address, reading size, and article positions. The standard
@@ -98,5 +111,5 @@ Before Stable promotion, install that package on a Kobo and verify that an
 update preserves the account and reading position. Local contributor previews
 use a public test key and must not be trusted as official Store releases.
 
-The [listing image](screenshots/inbox.png) shows public-domain essays served to
-the app in the simulator by a local test server. It is not device-test evidence.
+The [listing images](screenshots/inbox.png) show public-domain essays served to
+the app in the simulator by a Readeck server. They are not device-test evidence.

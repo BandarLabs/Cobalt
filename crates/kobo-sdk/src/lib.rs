@@ -116,6 +116,7 @@ pub use kobo_policy as permissions;
 pub use kobo_policy::{Capability, Declared, Grant, Grants, PowerPolicy};
 
 pub use kobo_policy::clock;
+pub mod approval;
 pub mod audio;
 pub mod board;
 mod builder;

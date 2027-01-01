@@ -1027,7 +1027,19 @@
     "readeck": [
       {
         "name": "readeck/inbox.png",
-        "caption": "Readeck inbox on a Kobo listing four public-domain essays with their reading times.",
+        "caption": "Readeck inbox on a Kobo listing seven public-domain essays with their reading times.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "readeck/reading.png",
+        "caption": "Reading a saved essay",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "readeck/sign-in.png",
+        "caption": "Signing in with a phone",
         "width": 1072,
         "height": 1448
       },

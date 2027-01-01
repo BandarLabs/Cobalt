@@ -21,6 +21,7 @@ const FRAMED: RequestOptions = RequestOptions {
     report_rate_limit: false,
     wait_until_cancelled: false,
     exchange: true,
+    signs_in: false,
     whole: false,
 };
 
