@@ -7,6 +7,20 @@ use kobo_sdk::{
     action_id, AppRunner, Command, Context, DeviceRequest, KoboApp, PictureHandle, TextScale,
     TilePicture,
 };
+// Only tests that inspect the whole catalogue need to collect every page.
+impl Launcher {
+    fn landing_pages(&self, context: &Context) -> (kobo_sdk::Room, Vec<Page>) {
+        let (room, home) = self.landing_page(context, 0);
+        let (_, first) = self.landing_page(context, 1);
+        let Page::Apps { of, .. } = first else {
+            panic!()
+        };
+        let mut pages = vec![home, first];
+        pages.extend((2..=of).map(|i| self.landing_page(context, i).1));
+        (room, pages)
+    }
+}
+
 fn settled(kept: &[(&str, &str)]) -> Reader {
     let mut reader = Reader::on(panel("clara-bw-391", TextScale::Default, false));
     reader.start();
@@ -217,6 +231,24 @@ fn wider_launchers_fit_more_icons_and_keep_the_same_page_boundaries_for_taps() {
             }
         }
         assert_eq!(seen.len(), 83);
+        // A swipe beyond the last page stays there, even when the last
+        // row has a single icon.
+        assert_eq!(
+            &home.landing_page(&context, pages.len()).1,
+            pages.last().unwrap()
+        );
+        let mut fewer = home;
+        fewer.installed.clear();
+        let (_, page) = fewer.landing_page(&context, pages.len() - 1);
+        assert!(matches!(
+            page,
+            Page::Apps {
+                at: 0,
+                of: 1,
+                count: 3,
+                ..
+            }
+        ));
     }
 }
 

@@ -593,10 +593,10 @@ impl Launcher {
         if !self.draws_home(context) {
             return None;
         }
-        let (size, pages) = self.landing_pages(context);
-        self.page = self.page.min(pages.len() - 1);
-        let page_count = pages.len();
-        let page = pages.into_iter().nth(self.page)?;
+        let (size, page) = self.landing_page(context, self.page);
+        if let landing::Page::Apps { at, .. } = &page {
+            self.page = at + 1;
+        }
         let held = self
             .drawn
             .take()
@@ -628,18 +628,17 @@ impl Launcher {
                 picture,
             }
         };
-        let mut screen = ScreenBuilder::new("launcher")
+        let screen = ScreenBuilder::new("launcher")
             .full_bleed_picture(drawn.picture, 500)
             .picture_links(drawn.links.clone());
         self.drawn = Some(drawn);
-        if page_count > 1 {
-            screen = screen.page_turns("previous", "next");
-        }
-        let screen = screen.places(if self.page == 0 {
-            Place::Home
-        } else {
-            Place::Apps
-        });
+        let screen = screen
+            .page_turns("previous", "next")
+            .places(if self.page == 0 {
+                Place::Home
+            } else {
+                Place::Apps
+            });
         Some(self.with_notes(context, screen))
     }
 
@@ -1084,18 +1083,10 @@ impl KoboApp for Launcher {
             return;
         }
         if action == action_id("next") || action == action_id("previous") {
-            let pages = if self.draws_home(context) {
-                self.landing_pages(context).1.len()
-            } else {
-                self.pages(context).len()
-            };
+            // Both renderers clamp to the last page while drawing. Avoid
+            // assembling a second copy of the catalogue just to count pages.
             self.page = if action == action_id("next") {
-                // Clamped rather than wrapped, to match a bar that only offers
-                // a direction there is a page in. Nothing dispatches this at
-                // the end any more, and if something did, standing still is
-                // the honest answer: the screen is unchanged, so the runner
-                // drops the repaint and the panel does not flash.
-                (self.page + 1).min(pages - 1)
+                self.page.saturating_add(1)
             } else {
                 self.page.saturating_sub(1)
             };

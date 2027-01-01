@@ -137,23 +137,28 @@ impl Launcher {
                 badge: None,
             },
         ];
-        for i in 0..self.entry_count() {
-            let entry = self.entry(i);
-            if matches!(
-                entry.name.as_str(),
-                "books" | "settings" | "store" | "articles" | BROWSER
-            ) {
+        // Building a launch screen's summary and permissions for each
+        // icon used to allocate even for apps outside the visible page.
+        let built_in = crate::ENTRIES
+            .iter()
+            .map(|a| (a.name, a.title, a.label, a.glyph));
+        let installed = self
+            .installed
+            .iter()
+            .map(|a| (a.id.as_str(), a.title.as_str(), a.label.as_str(), a.glyph));
+        for (name, title, label, glyph) in built_in.chain(installed) {
+            if matches!(name, "books" | "settings" | "store" | "articles" | BROWSER) {
                 continue;
             }
-            let label = if matches!(entry.name.as_str(), "homepanel" | "audiobook") {
-                entry.title
+            let label = if matches!(name, "homepanel" | "audiobook") {
+                title
             } else {
-                entry.label
+                label
             };
             all.push(Tile {
-                name: entry.name,
-                label,
-                glyph: entry.glyph,
+                name: name.into(),
+                label: label.into(),
+                glyph,
                 badge: None,
             });
         }
@@ -168,7 +173,7 @@ impl Launcher {
                 .filter_map(|id| all.iter().find(|a| a.name == *id).cloned())
                 .collect();
         }
-        let mut apps = all.to_vec();
+        let mut apps: Vec<_> = all.iter().collect();
         let preferred = [
             "homepanel",
             "deck",
@@ -185,20 +190,50 @@ impl Launcher {
                 .position(|n| *n == a.name)
                 .unwrap_or(usize::MAX)
         });
-        apps.truncate(8);
-        apps
+        apps.into_iter().take(8).cloned().collect()
     }
 
-    pub(super) fn landing_pages(&self, context: &Context) -> (Room, Vec<Page>) {
-        let size = crate::landing_size(context);
-        let mut all = self.available();
-        let pins = self.pins(&all);
-        let recent: Vec<_> = self
-            .recent
+    fn recent_tiles(&self, all: &[Tile]) -> Vec<Tile> {
+        self.recent
             .iter()
             .filter(|id| self.counts.get(*id) != Some(&0))
             .filter_map(|id| all.iter().find(|a| a.name == *id).cloned())
-            .collect();
+            .collect()
+    }
+
+    /// Home is page zero. The drawer always has at least its empty page.
+    /// Only materialize the requested page, including after a list shrinks.
+    pub(super) fn landing_page(&self, context: &Context, page: usize) -> (Room, Page) {
+        let size = crate::landing_size(context);
+        let mut all = self.available();
+        if page > 0 {
+            match self.layout.tab {
+                1 => all = self.pins(&all),
+                2 => all = self.recent_tiles(&all),
+                _ => {}
+            }
+            let query = &self.layout.query;
+            if !query.is_empty() {
+                let needle = query.to_lowercase();
+                all.retain(|a| a.label.to_lowercase().contains(&needle));
+            }
+            let count = all.len();
+            let per = landing::app_columns(size.across) * landing::app_rows(size.down());
+            let of = count.div_ceil(per).max(1);
+            let at = page.min(of) - 1;
+            return (
+                size,
+                Page::Apps {
+                    tiles: all.into_iter().skip(at * per).take(per).collect(),
+                    tab: self.layout.tab,
+                    at,
+                    of,
+                    count,
+                    query: query.clone(),
+                },
+            );
+        }
+        let recent = self.recent_tiles(&all);
         let mut things = self.left.recent(context.plays_audio());
         for tile in recent.iter().filter(|t| t.name != self.layout.selected) {
             things.push(Thing {
@@ -250,37 +285,18 @@ impl Launcher {
                 None => None,
             }
         };
-        let mut pages = vec![Page::Home(Box::new(landing::Home {
-            bell: self.notices.is_some(),
-            new: self.unread(),
-            display,
-            pins: pins.clone(),
-            sent,
-            recent: things,
-            status,
-        }))];
-        match self.layout.tab {
-            1 => all = pins,
-            2 => all = recent,
-            _ => {}
-        }
-        let query = &self.layout.query;
-        if !query.is_empty() {
-            all.retain(|a| a.label.to_lowercase().contains(&query.to_lowercase()));
-        }
-        let per = landing::app_columns(size.across) * landing::app_rows(size.down());
-        let of = all.len().div_ceil(per).max(1);
-        for at in 0..of {
-            pages.push(Page::Apps {
-                tiles: all.iter().skip(at * per).take(per).cloned().collect(),
-                tab: self.layout.tab,
-                at,
-                of,
-                count: all.len(),
-                query: query.clone(),
-            });
-        }
-        (size, pages)
+        (
+            size,
+            Page::Home(Box::new(landing::Home {
+                bell: self.notices.is_some(),
+                new: self.unread(),
+                display,
+                pins: self.pins(&all),
+                sent,
+                recent: things,
+                status,
+            })),
+        )
     }
 
     fn choices(&self) -> Vec<Row> {
