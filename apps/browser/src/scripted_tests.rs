@@ -753,6 +753,42 @@ fn a_page_that_shows_something_new_by_itself_goes_on_when_nobody_touches_it() {
 }
 
 #[test]
+fn a_page_that_an_answer_wakes_to_show_something_new_has_its_clock_again() {
+    // Its minute is over and nothing moves. Then what it waited for comes, it
+    // shows that, and begins to count. Whether it is awake was asked before
+    // what it shows was looked at, so it was shown once and stood still.
+    soon_asleep();
+    // A page that follows something keeps a request open for as long as it
+    // takes. It is shown as it is when no answer has come for a while.
+    scripted::tests::PATIENT_FOR.set(Some(std::time::Duration::from_millis(50)));
+    let mut reader = Reader::new(&[
+        (
+            HOME,
+            "<p id=a>Waiting</p><script>
+               fetch('/late').then(r => r.text()).then(said => {
+                 let n = 0;
+                 a.textContent = said;
+                 setInterval(() => { n += 1; a.textContent = `Step ${n}`; }, 10);
+               });
+             </script>",
+        ),
+        ("https://example.com/late", "Here"),
+    ]);
+    reader.late = Some("https://example.com/late");
+    reader.open(HOME);
+    leave_alone(&mut reader);
+    assert!(reader.text().contains("Waiting"), "{}", reader.text());
+    assert!(
+        reader.asleep.is_empty(),
+        "nothing moves, so it is not woken"
+    );
+    reader.send_late();
+    leave_alone(&mut reader);
+    assert!(reader.text().contains("Step "), "{}", reader.text());
+    assert!(!reader.asleep.is_empty(), "it has asked to be woken again");
+}
+
+#[test]
 fn a_page_that_is_busy_with_nothing_to_be_seen_still_loses_its_clock_when_left_alone() {
     // Most of what a page does by itself is of this kind: it counts how long
     // it has been open and notes it somewhere nobody looks. That it changes

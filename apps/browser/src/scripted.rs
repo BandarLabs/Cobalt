@@ -809,7 +809,7 @@ impl Scripted {
         let due = if falls_asleep {
             true
         } else if self.settling {
-            rests || self.touched.elapsed() > PATIENCE
+            rests || self.touched.elapsed() > Self::patience()
         } else {
             let since = self.handed_over.elapsed();
             (rests && since > UNASKED)
@@ -848,6 +848,16 @@ impl Scripted {
         } else {
             News::Nothing
         };
+        // What is about to be shown is looked at now. A page that an answer
+        // has woken long after its minute, and that shows something new for
+        // it, has its clock again from here on. Its owner paints it only
+        // after this, when whether to wake it once more is long decided, and
+        // a timer it has just begun would never come round.
+        if !matches!(news, News::Nothing) {
+            if let Some(scene) = self.ready.clone() {
+                self.saw(&scene);
+            }
+        }
         // What has come too soon after the page was last shown is shown when
         // its time has come, though nothing else may happen until then. The
         // clock of a page that nobody has touched for long stays still.
@@ -1145,6 +1155,16 @@ impl Scripted {
         if self.calm.saw(scene, self.top, height) {
             self.showed_new = Instant::now();
         }
+    }
+
+    /// How long a page that waits for an answer is kept back before it is
+    /// shown as far as it has come.
+    fn patience() -> Duration {
+        #[cfg(test)]
+        if let Some(patience) = tests::PATIENT_FOR.get() {
+            return patience;
+        }
+        PATIENCE
     }
 
     /// Whether the page's clock still moves. Somebody has touched it not long
@@ -2070,6 +2090,9 @@ pub(crate) mod tests {
         pub(crate) static BREAKS_OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// The work after which a page may rest, if a test cannot wait for it.
         pub(crate) static CALM_AFTER: std::cell::Cell<Option<std::time::Duration>> =
+            const { std::cell::Cell::new(None) };
+        /// How long a page is kept back for an answer, if a test cannot wait.
+        pub(crate) static PATIENT_FOR: std::cell::Cell<Option<std::time::Duration>> =
             const { std::cell::Cell::new(None) };
         /// How long a page keeps its clock, if a test cannot wait a minute.
         pub(crate) static AWAKE_FOR: std::cell::Cell<Option<std::time::Duration>> =
