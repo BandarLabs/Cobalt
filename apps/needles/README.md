@@ -4,11 +4,12 @@ Row counters and your Ravelry library, with patterns you own readable offline.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/project.png" alt="The row count for the section being knitted"><br>The row count for the section being knitted</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/pattern.png" alt="One of the three included patterns"><br>One of the three included patterns</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/project.png" alt="Row 18 of the heel of a 1917 sock pattern"><br>Row 18 of the heel of a 1917 sock pattern</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/pattern.png" alt="A pattern from the Khaki Knitting Book, 1917, with its photograph"><br>A pattern from the Khaki Knitting Book, 1917, with its photograph</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/patterns.png" alt="Your patterns and the included ones"><br>Your patterns and the included ones</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/ravelry.png" alt="Patterns synced from a Ravelry library"><br>Patterns synced from a Ravelry library</td>
 </tr>
 </table>
 

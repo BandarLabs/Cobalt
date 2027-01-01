@@ -205,25 +205,25 @@
     "browser": [
       {
         "name": "browser.png",
-        "caption": "Browse showing the sample article Notes on reading from paper screens with navigation controls below.",
+        "caption": "Browse showing the Wikipedia article on Earthrise, with its photograph and navigation controls below.",
         "width": 1072,
         "height": 1448
       },
       {
-        "name": "browser/index.png",
-        "caption": "Try the built-in sample pages offline",
+        "name": "browser/section.png",
+        "caption": "Turn through a web page a screen at a time. Text from Wikipedia, CC BY-SA 4.0",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "browser/reader.png",
+        "caption": "The same article in Reader mode",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "browser/links.png",
         "caption": "Pick a link from the current page",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "browser/fragment.png",
-        "caption": "Jump to a section of the article",
         "width": 1072,
         "height": 1448
       }
@@ -385,7 +385,7 @@
       },
       {
         "name": "fanshelf/reading.png",
-        "caption": "Read a downloaded EPUB",
+        "caption": "Reading Old Friends and New Fancies, a 1913 sequel to Jane Austen",
         "width": 1072,
         "height": 1448
       }
@@ -547,13 +547,13 @@
       },
       {
         "name": "gutenbird/reading.png",
-        "caption": "A downloaded text with its title above the first paragraph",
+        "caption": "Reading The Adventures of Sherlock Holmes offline",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "gutenbird/bookmarks.png",
-        "caption": "Return to a bookmarked page",
+        "caption": "Bookmarks with the words on each page",
         "width": 1072,
         "height": 1448
       }
@@ -843,19 +843,25 @@
     "needles": [
       {
         "name": "needles.png",
-        "caption": "The row count for the section being knitted",
+        "caption": "Row 18 of the heel of a 1917 sock pattern",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "needles/pattern.png",
-        "caption": "One of the three included patterns",
+        "caption": "A pattern from the Khaki Knitting Book, 1917, with its photograph",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "needles/patterns.png",
         "caption": "Your patterns and the included ones",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "needles/ravelry.png",
+        "caption": "Patterns synced from a Ravelry library",
         "width": 1072,
         "height": 1448
       }
@@ -1079,7 +1085,7 @@
     "rss": [
       {
         "name": "feeds.png",
-        "caption": "Unread articles from one feed",
+        "caption": "Unread articles from The Public Domain Review",
         "width": 1072,
         "height": 1448
       },
@@ -1311,7 +1317,19 @@
     "zotero-reader": [
       {
         "name": "zotero-reader.png",
-        "caption": "The opening of Darwin's On the Origin of Species, read from a Zotero library's indexed text on a Kobo",
+        "caption": "Reading a paper: Mora et al., PLOS Biology, 2011, CC BY",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "zotero-reader/papers.png",
+        "caption": "Open access papers in a Zotero collection",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "zotero-reader/paper.png",
+        "caption": "A paper’s details and abstract: Mora et al., PLOS Biology, 2011, CC BY",
         "width": 1072,
         "height": 1448
       }

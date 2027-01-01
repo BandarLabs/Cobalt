@@ -36,7 +36,7 @@ const screenshots = {
   backgammon: ["backgammon.png", "Backgammon on a Kobo in the middle of a game against the computer, with its last move marked on the board and described below it."],
   birds: ["birds.png", "A labelled collage of public-domain bird plates filling a Kobo screen."],
   brief: ["brief.png", "A numbered daily news brief on a Kobo"],
-  browser: ["browser.png", "Browse showing the sample article Notes on reading from paper screens with navigation controls below."],
+  browser: ["browser.png", "Browse showing the Wikipedia article on Earthrise, with its photograph and navigation controls below."],
   "calibre-web": ["calibre-web.png", "The first page of Pride and Prejudice from a calibre-web library on a Kobo."],
   chat: ["chat.png", "An answer displayed for touch-friendly reading on a Kobo"],
   stash: ["stash.png", "Stash on a Kobo listing four unread Web Clipper articles by published date, with sort and filter buttons in the bar."],
@@ -73,7 +73,7 @@ const screenshots = {
   readlater: ["readlater.png", "Read Later's unread queue of synced Wallabag articles with reading times."],
   readeck: ["readeck/inbox.png", "Readeck inbox on a Kobo listing four public-domain essays with their reading times."],
   linkwarden: ["linkwarden/inbox.png", "Linkwarden inbox on a Kobo listing saved articles with their site, collection and tags."],
-  rss: ["feeds.png", "Unread articles from one subscribed feed in the Feeds app on a Kobo"],
+  rss: ["feeds.png", "Unread articles from The Public Domain Review in the Feeds app on a Kobo"],
   "rss-miniflux": ["rss-miniflux.png", "An essay from Walden open in Digest on a Kobo, under an engraving of Thoreau's house."],
   settings: ["settings.png", "Cobalt Settings with display, sleep, software update and storage controls"],
   sidekick: ["sidekick.png", "Sidekick showing several coding-agent sessions and their pending approvals."],
@@ -86,7 +86,7 @@ const screenshots = {
   todo: ["todo.png", "A to-do list with four open items and one done on a Kobo."],
   vault: ["vault.png", "Vault home on a Kobo with eight notes and Browse, Tags, Recent and Search rows."],
   verses: ["verses.png", "William Blake's The Tiger in Verses, set in a spacious Kobo reading layout."],
-  "zotero-reader": ["zotero-reader.png", "The opening of Darwin's On the Origin of Species, read from a Zotero library's indexed text on a Kobo"]
+  "zotero-reader": ["zotero-reader.png", "The opening of a PLOS Biology paper, How Many Species Are There on Earth and in the Ocean?, read from a Zotero library on a Kobo"]
 };
 // Categories are a property of the listing, not of the app, so they live here
 // rather than in cobalt-app.json. A manifest field would ship inside every
