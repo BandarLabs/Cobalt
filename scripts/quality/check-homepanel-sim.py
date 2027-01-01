@@ -82,9 +82,12 @@ class Home:
 
     def service(self, domain, action, body):
         named = body.get('entity_id')
-        for eid in named if isinstance(named, list) else [named]:
-            if eid in self.entities:
-                self.act(self.entities[eid], domain, action, body)
+        named = named if isinstance(named, list) else [named]
+        # What is asked of a group is done by everything in it.
+        targets = [member for eid in named if eid in self.entities
+                   for member in (self.entities[eid]['attributes'].get('entity_id') or [eid])]
+        for eid in targets:
+            self.act(self.entities[eid], domain, action, body)
         # A group is on while anything in it is.
         group = self.entities['group.downstairs']
         members = group['attributes']['entity_id']
@@ -344,6 +347,12 @@ def main():
                 assert home.running() == [], home.running()
                 drive('tap back', 'wait-for Nothing on')
                 drive('tap-id tile.light.desk', 'wait-for Desk lamp is now on.')
+
+                # A group turns what is in it off and on.
+                for after in ('off', 'on'):
+                    drive('tap-id tile.group.downstairs', f'wait-for Downstairs is now {after}.')
+                    lamp = home.entities['light.desk']['state']
+                    assert lamp == after, f'the group left its lamp {lamp}'
 
                 # Stay awake is granted, and is kept with the other switch.
                 drive('tap Settings', 'wait-for Stay awake', 'tap Stay awake', 'wait-idle',

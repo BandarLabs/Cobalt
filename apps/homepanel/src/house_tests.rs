@@ -179,6 +179,31 @@ fn a_tap_on_a_tile_does_not_cut_everything_off_short() {
     assert!(next[0].contains("media_stop"), "{next:?}");
 }
 
+/// Coming back to the list half way through must not call the house quiet
+/// while the speaker is still playing.
+#[test]
+fn opening_the_list_again_while_things_are_turned_off_keeps_what_is_left() {
+    for (outcome, left) in [
+        (TaskOutcome::Completed(Vec::new()), 1),
+        (TaskOutcome::Failed(TaskError::Unreachable), 2),
+    ] {
+        let mut runner = house();
+        runner.action(action_id(WHATS_ON));
+        answer(
+            &mut runner,
+            br#"[["light.desk","Desk lamp","off"],["media_player.hall","Hall speaker","stop"]]"#,
+        );
+        runner.action(action_id(REST_ALL));
+        let task = runner.app().rest_task.expect("under way");
+        runner.action(ActionId::BACK);
+        runner.action(action_id(WHATS_ON));
+        assert_eq!(runner.app().running.as_ref().map(Vec::len), Some(2));
+        runner.task_outcome(task, outcome);
+        assert_eq!(runner.app().running.as_ref().map(Vec::len), Some(left));
+        assert_eq!(runner.app().on_count, Some(left));
+    }
+}
+
 #[test]
 fn one_thing_can_be_turned_off_and_a_refusal_keeps_the_rest_listed() {
     let mut runner = house();

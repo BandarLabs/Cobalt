@@ -1379,10 +1379,15 @@ impl HomePanel {
 
     fn open_on_now(&mut self, context: &mut Context) {
         self.view = View::OnNow;
-        self.running = None;
         self.running_page = 0;
         self.banner = None;
-        self.note = None;
+        // While things are being turned off the list cannot be asked for
+        // again, and each answer takes away only what it turned off. Cleared
+        // here, the first answer would find nothing left and say so.
+        if self.rest_task.is_none() {
+            self.running = None;
+            self.note = None;
+        }
         self.task = None;
         self.look_around(context);
         self.show(context);
