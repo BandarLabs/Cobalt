@@ -62,6 +62,8 @@ enum Checks {
     }
     private static func run(_ w: [String], _ then: @escaping (String) -> Void) {
         guard let verb = w.first, let b = window, let win = b.window else { return then("no window") }
+        // The system says nothing of windows that others are in front of.
+        BrowserWindow.open.forEach { $0.looksWhetherSeen(onlyNews: true) }
         func n(_ i: Int) -> Double { i < w.count ? Double(w[i]) ?? 0 : 0 }
         func mods(_ t: String) -> NSEvent.ModifierFlags {
             var m: NSEvent.ModifierFlags = []
@@ -210,6 +212,8 @@ enum Checks {
         case "numbers": b.counted(then)
         case "js": b.asks(w.dropFirst().joined(separator: " "), then)
         case "state": then(b.checked)
+        case "tiles":
+            then(BrowserWindow.open.map { "\($0.page.isInFront ? "front" : "behind") \($0.page.count) tiles \($0.page.bytes >> 20) MB" }.joined(separator: " | "))
         case "tabs": then(BrowserWindow.open.map { ($0.window?.title ?? "") + ($0 === b ? " *" : "") }.joined(separator: " | "))
         case "draw":
             // The windows as they draw themselves, wherever they are.

@@ -1,4 +1,5 @@
 import AppKit
+import IOSurface
 
 /// Shows a page and passes on the mouse and the keys.
 ///
@@ -34,7 +35,8 @@ final class PageView: NSView, NSTextInputClient {
     private var tiles: [Tile.Place: Tile] = [:]
     /// Those that belong to a plan that has not come yet.
     private var next: [Tile] = []
-    private var bytes = 0
+    private(set) var bytes = 0
+    var count: Int { tiles.count }
     /// What is shown is still the page before.
     private var isPast = true
     /// The top of what the page takes for its window, in its own pixels.
@@ -44,7 +46,13 @@ final class PageView: NSView, NSTextInputClient {
 
     /// Bytes for the tiles of a page in front and of one behind others.
     private static let room = [160 << 20, 40 << 20]
-    var isInFront = true { didSet { if isInFront != oldValue { tell(now: true) } } }
+    var isInFront = true {
+        didSet {
+            guard isInFront != oldValue else { return }
+            tell(now: true)
+            if !isInFront { dropSpares() }
+        }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -150,14 +158,19 @@ final class PageView: NSView, NSTextInputClient {
         guard let s = sheets[t.place.sheet] else { return }
         if t.isPart {
             guard var whole = tiles[t.place] else { return }
+            let before = whole.bytes
             whole.takes(t)
+            bytes += whole.bytes - before
             tiles[t.place] = whole
             s.tiles[t.place.row]?.contents = whole.surface
+            spareAt = CACurrentMediaTime()
+            restsSoon()
             return
         }
         // A page says less than this. One that does not is not to be trusted.
         guard bytes + t.bytes - (tiles[t.place]?.bytes ?? 0) < 400 << 20 else { return }
         bytes += t.bytes - (tiles[t.place]?.bytes ?? 0)
+        if let was = tiles[t.place] { throwsAway(was.surfaces) }
         tiles[t.place] = t
         let l = s.tiles[t.place.row] ?? {
             let l = CALayer()
@@ -174,9 +187,50 @@ final class PageView: NSView, NSTextInputClient {
         l.contents = t.surface
         l.backgroundColor = t.color
     }
+    /// A second surface of each tile that changes saves making one for every
+    /// step. It is as large as the tile, so it goes once nothing has changed
+    /// for so many seconds.
+    private static let spareStays = 2.0
+    private var spareAt = 0.0
+    private var willDropSpares = false
+    private func restsSoon(after: Double = PageView.spareStays) {
+        guard !willDropSpares else { return }
+        willDropSpares = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+            guard let self else { return }
+            willDropSpares = false
+            let left = Self.spareStays - (CACurrentMediaTime() - spareAt)
+            left > 0.01 ? restsSoon(after: left) : dropSpares()
+        }
+    }
+    private func dropSpares() {
+        for (place, t) in tiles where t.hasSpare {
+            bytes -= t.bytes
+            tiles[place]?.rests()
+            bytes += tiles[place]?.bytes ?? 0
+            throwsAway(t.surfaces.filter { $0 !== t.surface })
+        }
+    }
+    /// The system holds on to what a window has shown until it draws that
+    /// window again, which it does not while nobody sees it. So the pixels are
+    /// thrown away here, once the layers have something else or are gone. That
+    /// goes for the last ones before the window was hidden too, as another tab
+    /// often changes the height of this one on its way.
+    private var past: [IOSurface] = []
+    private func throwsAway(_ all: [IOSurface]) {
+        guard !all.isEmpty else { return }
+        past += all
+        guard past.count == all.count else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            if !isInFront { past.forEach { _ = $0.setPurgeable(.purgeableEmpty, oldState: nil) } }
+            past = []
+        }
+    }
     private func drop(_ p: Tile.Place) {
         guard let t = tiles.removeValue(forKey: p) else { return }
         bytes -= t.bytes
+        throwsAway(t.surfaces)
         sheets[p.sheet]?.tiles.removeValue(forKey: p.row)?.removeFromSuperlayer()
     }
     private func order(_ p: Plan) {

@@ -31,7 +31,14 @@ struct Tile {
         guard x < s.width, y < s.height else { return false }
         return s.baseAddress.load(fromByteOffset: y * s.bytesPerRow + x * 4 + 3, as: UInt8.self) > 25
     }
-    var bytes: Int { surface.map { $0.bytesPerRow * $0.height } ?? 0 }
+    /// With what it keeps to be written on next.
+    var bytes: Int { Self.bytes(surface) + Self.bytes(spare?.surface) }
+    private static func bytes(_ s: IOSurface?) -> Int { s.map { $0.bytesPerRow * $0.height } ?? 0 }
+    var hasSpare: Bool { spare != nil }
+    /// Nothing of it has changed for a while. The next time begins anew.
+    mutating func rests() { spare = nil }
+    /// All that it has in memory.
+    var surfaces: [IOSurface] { [surface, spare?.surface].compactMap { $0 } }
 
     /// Not on the main thread, as there are megabytes to go through.
     init?(_ m: Msg) {

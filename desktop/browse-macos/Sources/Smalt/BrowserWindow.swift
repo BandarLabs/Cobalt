@@ -1077,13 +1077,19 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         default: return true
         }
     }
-    func windowDidChangeOcclusionState(_: Notification) {
+    func windowDidChangeOcclusionState(_: Notification) { looksWhetherSeen() }
+    private var isSeen: Bool {
         #if CHECKS
-        // Whoever checks it has other windows in front of it.
-        let seen = true
+        // Whoever checks it has other windows in front of it, so the tab that
+        // is chosen counts as seen.
+        return window?.tabGroup?.selectedWindow.map { $0 === window } ?? true
         #else
-        let seen = window?.occlusionState.contains(.visible) ?? true
+        return window?.occlusionState.contains(.visible) ?? true
         #endif
+    }
+    func looksWhetherSeen(onlyNews: Bool = false) {
+        let seen = isSeen
+        if onlyNews, seen == page.isInFront { return }
         page.isInFront = seen
         page.send("Q", [seen ? "0" : "1"])
         if seen, isAsleep, let url = trail.reload() { go(url) }
