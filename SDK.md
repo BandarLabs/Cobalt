@@ -452,15 +452,12 @@ the actual E Ink renderer and is the quickest visual reference.
 | `text_scale(scale)` / `reading(reading)` / `reading_font(font)` | Reader-only typography configuration; ordinary app UI follows the user's scale. |
 | `build_checked()` | Builds only when screen diagnostics contain no errors. |
 
-There is no free-form drawing, no colour of your own, no font choice and no
-pixel positioning. Every size comes from the panel's *physical* dimensions, so a
-control that is comfortable under a thumb on a six inch panel is comfortable on
-a ten inch one, and a line of text holds roughly the same number of words on
-both. A larger reader is held further away, so the runtime draws the whole
-interface a little over life size on one: six per cent on a seven inch panel,
-a quarter on a ten inch one, nothing on six inches. It does this through the
-density it hands the application in `context.metrics()`, so measure with those
-metrics rather than with a figure from a specification sheet.
+Use `context.metrics()` to measure the space available to your app. The
+runtime and simulator report the panel's actual pixel density. At the same
+text setting, type, icons and touch targets keep their physical size across
+readers. A wider screen can fit more words per line or more columns in a grid.
+Use the same column count for drawing, pagination and touch targets, and
+recalculate it when the viewport changes.
 
 Wrapping uses the installed face's measured glyph advances, Unicode line-break
 opportunities and grapheme boundaries. It does not estimate from character

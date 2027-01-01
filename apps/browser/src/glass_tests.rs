@@ -1152,8 +1152,8 @@ fn back_leaves_a_page_that_has_come_but_still_loads_for_the_one_before() {
     assert!(reader.text().contains("Opened"), "{}", reader.text());
 }
 
-/// A page has as many CSS pixels to an inch on every reader, so that its text
-/// is as large on one with fewer dots, and a little larger on a large one.
+/// At the same zoom, wider panels show more of the page and text keeps
+/// the same physical size even on a reader with fewer dots per inch.
 #[test]
 fn text_is_as_large_on_a_reader_with_fewer_dots() {
     for profile in kobo_profile::SUPPORTED_PROFILES {
@@ -1169,15 +1169,19 @@ fn text_is_as_large_on_a_reader_with_fewer_dots() {
         let (width, height) = crate::glass::size(&metrics, 100).unwrap();
         let expected = match (profile.width, ppi) {
             (1072, 300) | (758, 212) => 536,
-            (1264, 300) => 596,
-            (1404, 227) => 742,
+            (1264, 300) => 632,
+            (1404, 227) => 928,
             other => panic!("no page has been measured for {} {other:?}", profile.id),
         };
         assert_eq!(width, expected, "{}", profile.id);
         assert!(height > width, "{}", profile.id);
         let inches = f64::from(profile.width) / f64::from(ppi);
-        let to_an_inch = f64::from(width) / inches;
-        assert!((118.0..152.0).contains(&to_an_inch), "{}", profile.id);
+        // The layout rounds the viewport to the nearest whole CSS pixel.
+        assert!(
+            (f64::from(width) - 150.0 * inches).abs() <= 0.5,
+            "{}",
+            profile.id
+        );
         let dots = crate::glass::dots(&metrics, 100) * f64::from(width);
         assert!(
             (dots - f64::from(profile.width)).abs() < 2.0,
