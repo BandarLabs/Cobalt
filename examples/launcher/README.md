@@ -6,13 +6,17 @@ back to the Kobo reader.
 <table>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/home.png" alt="Home with pinned apps and recent activity"><br>Home</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/books.png" alt="The Library with cover art and reading progress"><br>Library</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/books.png" alt="Library with titles and reading progress below each cover"><br>Library</td>
 </tr>
 </table>
 
 On a [Libra Colour](screenshots/home-libra-colour.png) or an
 [Elipsa 2E](screenshots/home-elipsa.png), wider rows fit more pins. These
 previews use the simulator. The colour preview shows ideal ink colours.
+
+The [Library on Libra Colour](screenshots/books-libra-colour.png) fits four
+books across. Tap a cover or its title to open the book. Switch to list
+view to see authors alongside the titles.
 
 ## First start
 

@@ -1,9 +1,8 @@
 //! The shelves of Books that are drawn whole, each as one picture: the
 //! covers of the library, and what was open lately.
 //!
-//! A cover is what somebody looks for, so it is what the page is made of. It
-//! stands on the bare page with one short line under it, and nothing is put
-//! behind it or around it. What arranges the shelf is a line of words above.
+//! Each cover has a readable title and a quieter line of reading progress.
+//! The whole cell opens the same book, including its caption.
 //!
 //! A drawn page is set by the panel and not by the text size, so an owner
 //! who reads at a large size, or holds the reader sideways, gets the laid
@@ -30,11 +29,13 @@ const EDGE: i32 = 48;
 /// and what the line that arranges a shelf adds.
 const HEADER: i32 = Drawing::UNDER_TITLE + 24;
 const ARRANGED: i32 = 72;
-/// The least a cover takes across a page, and down it with its line.
+/// The least a cover takes across a page, and down it with its caption.
 const CELL: (i32, i32) = (300, 500);
 const BETWEEN: i32 = 44;
-/// What stands under a cover.
-const UNDER: i32 = 60;
+/// Reserve two lines for every title so covers stay aligned across a row.
+const TITLE_GAP: i32 = 12;
+const TITLE_STEP: i32 = 34;
+const UNDER: i32 = TITLE_GAP + 2 * TITLE_STEP + 36;
 /// The least a book takes of Recent.
 const ROW: i32 = 238;
 /// And an article of the list.
@@ -677,7 +678,7 @@ impl Books {
         let each = (page.across() - 2 * EDGE + BETWEEN) / columns;
         let deep = (down - top) / rows;
         // The shape of a book, as large as its place allows.
-        let tall = (deep - UNDER - 34).min((each - BETWEEN) * 3 / 2);
+        let tall = (deep - UNDER - 24).min((each - BETWEEN) * 3 / 2);
         let wide = tall * 2 / 3;
         for (nth, entry) in (0..).zip(&sheet.books) {
             // The outer ones stand on the margins, under the title.
@@ -959,26 +960,39 @@ fn said(entry: &Entry) -> String {
     }
 }
 
-/// The line under a cover, and how far in over it.
+/// Keep progress close to the last line, even for a short title.
 fn under(page: &mut Drawing, (x, y): (i32, i32), width: i32, entry: &Entry, colour: bool) {
+    let status = page.lines(
+        (x, y + TITLE_GAP),
+        &entry.title,
+        Letters::Plain,
+        29,
+        (width, TITLE_STEP),
+        2,
+        BLACK,
+    ) + 3;
     if let Some(read) = entry.read.filter(|r| *r >= 10) {
         let left = page.words_to(
-            (x + width, y + 15),
+            (x + width, status),
             &format!("{}%", read / 10),
             Letters::Plain,
-            28,
-            BLACK,
+            25,
+            QUIET,
         );
-        page.bar(Part::new(x, y + 30, left - x - 16, 6), read, inks(colour));
+        page.bar(
+            Part::new(x, status + 14, left - x - 14, 5),
+            read,
+            inks(colour),
+        );
     } else {
-        let words = page.shortened(&said(entry), Letters::Plain, 28, width - 32);
         let dx = if entry.finished {
-            page.tick(Part::new(x, y + 21, 23, 23), 3, BLACK);
-            32
+            page.tick(Part::new(x, status + 5, 21, 21), 3, QUIET);
+            28
         } else {
             0
         };
-        page.words((x + dx, y + 15), &words, Letters::Plain, 28, BLACK);
+        let words = page.shortened(&said(entry), Letters::Plain, 25, width - dx);
+        page.words((x + dx, status), &words, Letters::Plain, 25, QUIET);
     }
 }
 
@@ -1028,4 +1042,40 @@ fn draw_header(page: &mut Drawing, sheet: &Sheet) -> Vec<(Part, Target)> {
         ));
     }
     places
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_titles_wrap_above_progress_and_stop_at_the_cell_edge() {
+        kobo_text::install(kobo_sdk::CLARA_BW_METRICS).expect("reader fonts");
+        let caption = |title: &str| {
+            let mut page = Drawing::new((1072, 160), false).expect("caption");
+            let mut entry = Books::seeded().entry(0);
+            entry.title = title.to_owned();
+            entry.read = Some(400);
+            under(&mut page, (0, 0), 200, &entry, false);
+            Thumb::from_picture(page.finish().expect("drawn caption")).grey
+        };
+        let short = caption("Dracula");
+        let long = caption("A Christmas Carol in Prose, Being a Ghost Story of Christmas");
+        let ink = |pixels: &[u8], start: usize, end: usize| {
+            pixels[start * 1072..end * 1072].iter().any(|&v| v < 128)
+        };
+        for pixels in [&short, &long] {
+            assert!(ink(pixels, 12, 45), "title under the cover");
+            assert!(!ink(pixels, UNDER as usize, 160), "clear of the next row");
+            assert!(pixels
+                .chunks_exact(1072)
+                .all(|row| row[200..].iter().all(|&v| v == 255)));
+        }
+        assert!(ink(&long, 46, 79), "second title line");
+        assert!(ink(&long, 83, 116), "reading progress after two lines");
+        assert!(
+            !ink(&short, 83, 116),
+            "progress follows a short title immediately"
+        );
+    }
 }
