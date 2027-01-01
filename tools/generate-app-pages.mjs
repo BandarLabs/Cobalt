@@ -41,7 +41,7 @@ const screenshots = {
   chat: ["chat.png", "An answer displayed for touch-friendly reading on a Kobo"],
   stash: ["stash.png", "Stash on a Kobo listing four unread Web Clipper articles by published date, with sort and filter buttons in the bar."],
   crossword: ["crossword.png", "Crossword grid on a Kobo with an answer filled in, the current clue above it and every clue below it."],
-  deck: ["deck.png", "Deck paired with a computer, showing Test, Format, Lint, Docs and Deploy command pads."],
+  deck: ["deck.png", "Deck paired with a computer, showing twelve pads such as Play or pause, Timer, Mail and Desk lamp."],
   draft: ["draft.png", "A page of a draft on a Kobo, the paragraph being written in black and the ones before it in grey."],
   fanshelf: ["fanshelf.png", "A followed work in Fanshelf with actions to read it or download new chapters."],
   fieldbook: ["fieldbook.png", "Fieldbook during an outing at Lake Merced, listing the birds logged so far with a Finish outing button."],
