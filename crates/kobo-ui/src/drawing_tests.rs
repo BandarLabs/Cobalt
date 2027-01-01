@@ -151,6 +151,25 @@ fn a_button_that_is_off_is_paler_than_one_that_is_on() {
 }
 
 #[test]
+fn pager_chevrons_keep_the_whole_outer_third_tappable() {
+    let mut drawing = page((1072, 1448));
+    let band = Part::new(0, 1200, 1072, Drawing::TURN);
+    let (back, next) = drawing.turn(band, 1, 3);
+    assert_eq!(back, Some(Part::new(0, 1200, 357, 100)));
+    assert_eq!(next, Some(Part::new(715, 1200, 357, 100)));
+    for center in [106, 966] {
+        let marks = (1200..1300)
+            .flat_map(|y| (center - 70..center + 70).map(move |x| (x, y)))
+            .filter(|&(x, y)| dark(&drawing, x, y))
+            .collect::<Vec<_>>();
+        assert!(!marks.is_empty());
+        assert!(marks
+            .iter()
+            .all(|&(x, y)| x.abs_diff(center) <= 25 && y.abs_diff(1250) <= 25));
+    }
+}
+
+#[test]
 fn a_list_offers_only_the_ways_there_are_and_its_bar_covers_every_page_once() {
     let part = Part::new(0, 1200, 1072, Drawing::TURN);
     let ways = |at, of| {

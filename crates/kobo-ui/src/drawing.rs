@@ -588,34 +588,28 @@ impl Drawing {
     /// Where the line under [`Self::headed`] is.
     pub const UNDER_TITLE: i32 = 168;
 
-    /// The way to the other pages of a list, across the page at `part`: Back
-    /// and More, each where there is a page that way, and between them how far
-    /// along this one is. Gives back where a tap means either, which is more
-    /// than the button.
-    ///
-    /// For a list that is not plainly a book. Somebody holding a book turns
-    /// its pages unasked, and the same person takes a list that ends at the
-    /// bottom of the panel for the whole of it.
+    /// Match the standard pager. A small chevron marks each available
+    /// direction, but the whole outer third still accepts a tap.
     pub fn turn(&mut self, part: Part, at: usize, of: usize) -> (Option<Part>, Option<Part>) {
-        const MARGIN: i32 = 48;
-        const WIDE: i32 = 176;
-        const HIGH: i32 = 72;
-        self.rule((part.x + MARGIN, part.y), part.width - 2 * MARGIN);
+        let ways = Self::ways(part, at, of);
+        if of < 2 {
+            return ways;
+        }
         let words = format!("{} of {of}", at + 1);
         let x = part.x + (part.width - self.width(&words, Letters::Plain, 30)) / 2;
-        self.words((x, part.y + 32), &words, Letters::Plain, 30, [85; 3]);
-        let y = part.y + (Self::TURN - HIGH) / 2 + 2;
-        let (back, more) = Self::ways(part, at, of);
-        if back.is_some() {
-            let button = Part::new(part.x + MARGIN, y, WIDE, HIGH);
-            self.button(button, "Back", 32, None);
+        let middle = part.y + part.height / 2;
+        self.words((x, middle - 18), &words, Letters::Plain, 30, [85; 3]);
+        let size = 50.min(part.height).min(part.width / 6);
+        let inset = 106.min(part.width / 6);
+        for (target, glyph, center) in [
+            (ways.0, Glyph::Previous, part.x + inset),
+            (ways.1, Glyph::Next, part.x + part.width - inset),
+        ] {
+            if target.is_some() {
+                self.glyph((center - size / 2, middle - size / 2), glyph, size, [0; 3]);
+            }
         }
-        if more.is_some() {
-            let right = part.x + part.width;
-            let button = Part::new(right - MARGIN - WIDE, y, WIDE, HIGH);
-            self.button(button, "More", 32, None);
-        }
-        (back, more)
+        ways
     }
 
     /// Where a tap means the page before and the page after on what
@@ -676,16 +670,12 @@ impl Drawing {
         links
     }
 
-    /// Both of what says that a list has more pages, [`Self::turn`] at the
-    /// foot of this one and [`Self::how_far`] beside the list from `top` down
-    /// to it, or neither where the list is all here.
-    pub fn listed(&mut self, top: i32, at: usize, of: usize) {
-        if of < 2 {
-            return;
+    /// The pager supplies both progress and navigation. Keep the old top
+    /// argument for apps built against the version that also drew a rail.
+    pub fn listed(&mut self, _top: i32, at: usize, of: usize) {
+        if of > 1 {
+            self.turn(Self::turned(self.room()), at, of);
         }
-        let foot = Self::turned(self.room());
-        self.how_far(Part::new(0, top, foot.width, foot.y - top), at, of);
-        self.turn(foot, at, of);
     }
 
     /// The links of a page of `size` pixels that [`Self::listed`] drew on.

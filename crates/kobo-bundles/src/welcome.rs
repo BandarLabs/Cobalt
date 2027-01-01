@@ -385,21 +385,8 @@ const fn because(error: DeviceError) -> &'static str {
     }
 }
 
-const fn intro_note(preview: bool) -> &'static str {
-    if preview {
-        "Preview only. Nothing will be saved or installed."
-    } else {
-        "Send to Kobo is on Home. Find Print to Kobo in Settings → Wi-Fi."
-    }
-}
-
-const fn start_note(preview: bool) -> &'static str {
-    if preview {
-        "Preview only. Your start page won\u{2019}t change."
-    } else {
-        "Change this later in Home → Edit."
-    }
-}
+const INTRO_NOTE: &str = "Send to Kobo is on Home. Find Print to Kobo in Settings → Wi-Fi.";
+const START_NOTE: &str = "Change this later in Home → Edit.";
 
 fn already(held: &[&str]) -> String {
     format!("Already on your Kobo: {}.", listed(held))
@@ -462,7 +449,11 @@ impl Welcome {
             return false;
         }
         match self.source {
-            Source::Interests => chosen,
+            // Browse is pinned on a fresh Home. Offer it once on any
+            // first-start review, without requiring the entire News group.
+            Source::Interests => {
+                chosen || (pick.id == kobo_sdk::places::BROWSER && self.chosen.contains(&true))
+            }
             Source::Group(id) => bundle.id == id,
             Source::Poem(_) => pick.id == "verses",
         }
@@ -679,14 +670,9 @@ impl Welcome {
         if self.laid_out || !context.draws_pages() {
             return None;
         }
-        let preview = self.catalog == Catalog::Preview;
-        // The launcher has the clock over its pages. Settings, which shows the
-        // preview, hides its bar and gives a page all of the panel.
-        let taken = if preview {
-            0
-        } else {
-            context.metrics().status_band_height()
-        };
+        // Use the same status band and in-page navigation for the preview.
+        // A hidden reader bar would take the first tap on the back arrow.
+        let taken = context.metrics().status_band_height();
         let room = context
             .page_room(false, false)
             .less(u32::try_from(taken).unwrap_or(0));
@@ -715,23 +701,15 @@ impl Welcome {
                 picture,
             }
         };
-        let mut screen = ScreenBuilder::new(self.name());
-        if preview {
-            screen = screen.top_bar("Preview onboarding").owns_back(true);
-        }
-        screen = screen
+        let mut screen = ScreenBuilder::new(self.name())
+            .owns_back(self.catalog == Catalog::Preview)
             .full_bleed_picture(drawn.picture, 500)
             .picture_links(drawn.links.clone());
         self.drawn = Some(drawn);
         if self.pages > 1 && matches!(self.step, Step::Review(_)) {
             screen = screen.page_turns(LESS, MORE);
         }
-        Some(
-            screen
-                .build()
-                .with_reading(preview)
-                .with_auto_hidden_top_bar(preview),
-        )
+        Some(screen.build())
     }
 
     const fn name(&self) -> &'static str {
@@ -749,7 +727,6 @@ impl Welcome {
 
     /// Everything the screen says, for one that is drawn whole.
     fn page(&mut self, on: &Drawing) -> Page {
-        let preview = self.catalog == Catalog::Preview;
         let plate = |figure, title: &str, body: &str, buttons| Page::Plate {
             figure,
             title: title.to_owned(),
@@ -764,7 +741,7 @@ impl Welcome {
                 figure: Figure::Rabbit,
                 title: "Welcome to Cobalt".to_owned(),
                 body: INTRO.to_owned(),
-                note: intro_note(preview).to_owned(),
+                note: INTRO_NOTE.to_owned(),
                 back: false,
                 progress: None,
                 buttons: vec![
@@ -774,7 +751,7 @@ impl Welcome {
             },
             Step::Start => Page::Start {
                 opening: self.opening,
-                note: start_note(preview),
+                note: START_NOTE,
             },
             Step::Poem(_) => {
                 self.pages = 1;
@@ -997,7 +974,6 @@ impl Welcome {
     }
 
     fn intro(&mut self, context: &mut Context) -> Screen {
-        let preview = self.catalog == Catalog::Preview;
         self.illustrated(
             context,
             "welcome-page",
@@ -1006,14 +982,13 @@ impl Welcome {
                 screen
                     .heading("Welcome to Cobalt")
                     .text(INTRO)
-                    .secondary(intro_note(preview))
+                    .secondary(INTRO_NOTE)
             },
             &|screen| screen.action_pair((SKIP, "Skip"), (NEXT, "Get started")),
         )
     }
 
     fn start_page(&mut self, context: &mut Context) -> Screen {
-        let preview = self.catalog == Catalog::Preview;
         let selected = [HOME, BOOKS, LAST]
             .iter()
             .position(|&id| id == self.opening)
@@ -1025,7 +1000,7 @@ impl Welcome {
             &|screen| {
                 screen
                     .heading("Where should Cobalt open?")
-                    .secondary(start_note(preview))
+                    .secondary(START_NOTE)
                     .segmented(
                         selected,
                         [(HOME, "Home"), (BOOKS, "Library"), (LAST, "Last app")],

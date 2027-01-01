@@ -141,7 +141,7 @@ fn cover(on: &mut Drawing, thing: &Thing, part: Part, covers: &Covers) -> i32 {
             part.y + (part.height - size) / 2,
         );
         if let Some(id) = thing.action.strip_prefix("open-") {
-            on.app_mark(at, id, glyph, size, INK);
+            on.app_mark(at, id, glyph, size, [32; 3]);
         } else {
             on.glyph(at, glyph, size, INK);
         }
@@ -197,7 +197,7 @@ fn mark(on: &mut Drawing, tile: &Tile, badge: Option<&str>, part: Part) {
     let size = (part.height * 46 / 100).clamp(54, 84);
     let left = part.x + (part.width - size) / 2;
     let top = part.y + (part.height - size - 16 - LABEL * 12 / 10) / 2;
-    on.app_mark((left, top), &tile.name, tile.glyph, size, INK);
+    on.app_mark((left, top), &tile.name, tile.glyph, size, [32; 3]);
     if let Some(badge) = badge {
         on.badge((left + size + 6, top + 8), 20, badge, INK, PAPER);
     }
@@ -250,7 +250,7 @@ fn section(
     places: &mut Vec<Place>,
 ) {
     on.rule((MARGIN, y), on.across() - 2 * MARGIN);
-    on.words((MARGIN, y + 12), title, Letters::Title, 43, INK);
+    on.words((MARGIN, y + 12), title, Letters::Reading, 41, INK);
     right(on, y, label, action, places);
 }
 
@@ -264,14 +264,14 @@ fn row(on: &mut Drawing, part: Part, item: &Thing, covers: &Covers, places: &mut
         covers,
     );
     let width = part.width - 148;
-    let title = on.shortened(&item.title, Letters::Title, 35, width);
+    let title = on.shortened(&item.title, Letters::Plain, 36, width);
     let detail = match (item.author.is_empty(), item.state.is_empty()) {
         (false, false) => format!("{} · {}", item.author, item.state),
         (false, true) => item.author.clone(),
         _ => item.state.clone(),
     };
     let top = part.y + (part.height - if detail.is_empty() { 46 } else { 84 }) / 2;
-    on.words((x, top), &title, Letters::Title, 35, INK);
+    on.words((x, top), &title, Letters::Plain, 36, INK);
     if !detail.is_empty() {
         let text = on.shortened(&detail, Letters::Plain, 28, width);
         on.words((x, top + 47), &text, Letters::Plain, 28, QUIET);
@@ -322,7 +322,7 @@ pub(super) fn display(on: &mut Drawing, part: Part, name: &str, item: &HomeDispl
     let top = part.y + (part.height - height) / 2;
     for (offset, label, font, size, ink) in [
         (0, name, Letters::Plain, 30, QUIET),
-        (43, item.title.as_str(), Letters::Title, 44, INK),
+        (43, item.title.as_str(), Letters::Reading, 43, INK),
         (108, item.value.as_str(), Letters::Plain, 36, INK),
         (157, item.detail.as_str(), Letters::Plain, 30, QUIET),
     ] {
@@ -403,7 +403,7 @@ fn suggestion(
     let x = MARGIN + 112;
     on.rule((MARGIN, y), width);
     on.glyph((MARGIN + 12, y + 55), icon, 64, INK);
-    on.words((x, y + 32), title, Letters::Title, 40, INK);
+    on.words((x, y + 32), title, Letters::Plain, 40, INK);
     let line = on.shortened(summary, Letters::Plain, 31, width - 162);
     on.words((x, y + 94), &line, Letters::Plain, 31, QUIET);
     on.words((MARGIN + width - 25, y + 50), "›", Letters::Plain, 48, INK);

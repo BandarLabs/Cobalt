@@ -1,4 +1,4 @@
-//! Larger marks for app grids, with stronger silhouettes than toolbar glyphs.
+//! App marks use a lighter stroke at launcher sizes than small toolbar glyphs.
 use super::{shapes, Glyph, Path, Shape};
 
 fn stroke(path: Path) -> Shape {
@@ -11,7 +11,7 @@ fn bar(x: i32, y: i32, w: i32, h: i32) -> Shape {
 /// A few applications share a generic manifest glyph. Keep their launcher
 /// marks distinct without changing the glyphs used by ordinary controls.
 pub(crate) fn app_mark(id: &str, glyph: Glyph) -> Vec<Shape> {
-    match id {
+    let mut paths = match id {
         "browser" => icon(Glyph::Globe),
         "tailscale" => {
             let mut dots = Vec::new();
@@ -47,7 +47,7 @@ pub(crate) fn app_mark(id: &str, glyph: Glyph) -> Vec<Shape> {
                     .line_to(63, 962)
                     .close(),
             ),
-            bar(462, 865, 450, 60),
+            bar(462, 865, 450, 42),
         ],
         "hn" => vec![
             stroke(
@@ -71,7 +71,15 @@ pub(crate) fn app_mark(id: &str, glyph: Glyph) -> Vec<Shape> {
             ),
         ],
         _ => icon(glyph),
+    };
+    // A stroke designed for a small control gets heavy at twice the size.
+    // Keep fine interior detail, and leave the original toolbar glyph alone.
+    for shape in &mut paths {
+        if let Shape::Stroke { width, .. } = shape {
+            *width = (*width).min(42);
+        }
     }
+    paths
 }
 
 pub(crate) fn icon(glyph: Glyph) -> Vec<Shape> {
@@ -117,15 +125,18 @@ pub(crate) fn icon(glyph: Glyph) -> Vec<Shape> {
         Glyph::Remote => pads(),
         Glyph::Photo => vec![
             stroke(Path::rounded(66, 135, 868, 730, 90)),
-            Shape::Fill(Path::circle(687, 347, 95)),
-            Shape::Fill(
+            stroke(Path::circle(680, 345, 70)),
+            stroke(
                 Path::new()
-                    .move_to(130, 760)
-                    .line_to(385, 390)
-                    .line_to(610, 687)
-                    .line_to(735, 540)
-                    .line_to(870, 760)
-                    .close(),
+                    .move_to(75, 751)
+                    .line_to(380, 421)
+                    .line_to(694, 865),
+            ),
+            stroke(
+                Path::new()
+                    .move_to(551, 656)
+                    .line_to(725, 505)
+                    .line_to(934, 738),
             ),
         ],
         Glyph::News => vec![
@@ -141,14 +152,14 @@ pub(crate) fn icon(glyph: Glyph) -> Vec<Shape> {
                     .line_to(234, 779)
                     .quad_to(234, 898, 158, 898),
             ),
-            bar(330, 218, 478, 108),
-            bar(330, 421, 190, 206),
-            bar(584, 424, 225, 58),
-            bar(584, 564, 225, 58),
-            bar(330, 711, 478, 58),
+            bar(330, 244, 478, 48),
+            stroke(Path::rounded(350, 430, 158, 158, 12)),
+            bar(584, 424, 225, 44),
+            bar(584, 564, 225, 44),
+            bar(330, 711, 478, 44),
         ],
         Glyph::Rss => vec![
-            Shape::Fill(Path::circle(215, 785, 115)),
+            Shape::Fill(Path::circle(197, 803, 71)),
             wave(457),
             wave(743),
         ],
@@ -158,13 +169,13 @@ pub(crate) fn icon(glyph: Glyph) -> Vec<Shape> {
             stroke(Path::line(634, 99, 634, 901)),
             stroke(Path::line(99, 366, 901, 366)),
             stroke(Path::line(99, 634, 901, 634)),
-            bar(366, 99, 268, 267),
-            bar(634, 366, 267, 268),
-            bar(99, 634, 267, 267),
+            bar(438, 174, 122, 122),
+            bar(707, 440, 122, 122),
+            bar(171, 706, 122, 122),
         ],
         Glyph::Checklist => vec![
             stroke(Path::rounded(151, 133, 698, 797, 90)),
-            bar(327, 53, 346, 172),
+            bar(341, 76, 318, 106),
             Shape::Stroke {
                 path: Path::new()
                     .move_to(310, 553)
@@ -173,7 +184,6 @@ pub(crate) fn icon(glyph: Glyph) -> Vec<Shape> {
                 width: 98,
             },
         ],
-        Glyph::ChessWhiteKnight => shapes(Glyph::ChessBlackKnight),
         _ => shapes(glyph),
     }
 }

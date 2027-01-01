@@ -28,6 +28,8 @@ pick interests, review individual apps and leave any of them out.
 </table>
 
 **Try a poem** works offline. **Skip** takes you straight to Home.
+Choose any interest and **Browse** is selected by default if available.
+Untick it to leave it out. Nothing installs until you confirm.
 
 ## Getting something onto your Kobo
 
