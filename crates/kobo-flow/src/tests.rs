@@ -769,6 +769,122 @@ fn tables_in_tables_that_are_shares_of_their_cells_take_little_more_with_each() 
 }
 
 #[test]
+fn deep_flex_and_grid_keep_text_without_changing_shallow_siblings() {
+    for (display, limit) in [(Display::Flex, 50), (Display::Grid, 34)] {
+        for depth in [limit - 1, limit, 300] {
+            let mut p = Page::new(block());
+            let mut at = p.root;
+            for _ in 0..depth {
+                at = p.add(at, Style { display, ..block() });
+            }
+            let text = p.text(at, "hello");
+            let row = p.add(
+                p.root,
+                Style {
+                    display: Display::Flex,
+                    ..block()
+                },
+            );
+            p.add(row, sized(20.0, 8.0));
+            let right = p.add(row, sized(20.0, 8.0));
+            assert_eq!(p.lines(text), [[0.0, 0.0, 50.0, 10.0]]);
+            assert_eq!(p.at(right), [20.0, 10.0, 20.0, 8.0]);
+            assert_eq!(p.flow.take_depth_warning(), depth >= limit);
+            assert!(!p.flow.take_depth_warning());
+            assert!(!p.flow.gave_up);
+
+            // Move the last container back up to the root.
+            p.flow.set_kids(p.root, vec![at, row]);
+            assert_eq!(p.lines(text), [[0.0, 0.0, 50.0, 10.0]]);
+            assert_eq!(p.flow.layout_display(at), display);
+            assert!(!p.flow.take_depth_warning());
+        }
+    }
+}
+
+#[test]
+fn the_retry_discards_the_first_pass_grid_tracks() {
+    let mut p = Page::new(block());
+    let mut at = p.root;
+    let mut ids = Vec::new();
+    for _ in 0..34 {
+        at = p.add(
+            at,
+            Style {
+                display: Display::Grid,
+                ..block()
+            },
+        );
+        ids.push(at);
+    }
+    p.text(at, "x");
+    assert_eq!(p.at(p.root)[3], 10.0);
+    assert!(p.flow.tracks_reach(ids[0]).is_some());
+    assert_eq!(p.flow.layout_display(ids[20]), Display::FlowRoot);
+    assert_eq!(p.flow.tracks_reach(ids[20]), None);
+}
+
+#[test]
+fn the_retry_counts_inline_blocks_in_a_mixed_path() {
+    let mut p = Page::new(block());
+    let mut at = p.root;
+    for _ in 0..30 {
+        at = p.add(
+            at,
+            Style {
+                display: Display::InlineBlock,
+                ..block()
+            },
+        );
+    }
+    for _ in 0..40 {
+        at = p.add(
+            at,
+            Style {
+                display: Display::Flex,
+                ..block()
+            },
+        );
+    }
+    let text = p.text(at, "x");
+    assert_eq!(p.lines(text).len(), 1);
+    assert!(p.flow.take_depth_warning());
+    assert!(!p.flow.gave_up);
+}
+
+#[test]
+fn the_retry_respects_independent_positioned_rows() {
+    let mut p = Page::new(block());
+    let mut at = p.root;
+    for _ in 0..50 {
+        at = p.add(
+            at,
+            Style {
+                display: Display::Flex,
+                ..block()
+            },
+        );
+    }
+    p.text(at, "x");
+    let mut row = p.root;
+    for _ in 0..55 {
+        row = p.add(
+            row,
+            Style {
+                position: Position::Absolute,
+                display: Display::Flex,
+                ..sized(60.0, 30.0)
+            },
+        );
+    }
+    let a = p.add(row, sized(20.0, 8.0));
+    let b = p.add(row, sized(20.0, 8.0));
+    assert_eq!(p.at(b)[0] - p.at(a)[0], 20.0);
+    assert!(p.flow.take_depth_warning());
+    assert_eq!(p.flow.layout_display(row), Display::Flex);
+}
+
+#[test]
 fn boxes_within_boxes_without_end_are_given_up() {
     for display in [
         Display::Block,
