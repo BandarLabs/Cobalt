@@ -1,6 +1,9 @@
 use kobo_json::{ObjectBuilder, Value};
 
 pub const MAX_ITEMS: usize = 500;
+/// How many rows are read to find that many papers, notes and all. The
+/// runtime's rule for the Zotero key ends at the same row.
+pub const MAX_ROWS: usize = 2_000;
 const MAX_COLLECTIONS: usize = 100;
 const MAX_TAGS: usize = 10;
 const MAX_AUTHORS: usize = 64;

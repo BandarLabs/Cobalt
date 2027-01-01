@@ -108,6 +108,8 @@ enum View {
 enum Awaiting {
     Collections,
     SnapshotPage(usize),
+    /// One row, asked for only to learn whether there is anything more.
+    SnapshotEnd(usize),
     Detail,
     DetailChildren,
     ZoteroFullText,
@@ -330,6 +332,15 @@ impl ReadingList {
                     self.fetch_snapshot_page(context, &key, start);
                 }
             }
+            Awaiting::SnapshotEnd(start) => {
+                if let Some(key) = self
+                    .selected
+                    .as_ref()
+                    .map(|collection| collection.key.clone())
+                {
+                    self.fetch_snapshot_end(context, &key, start);
+                }
+            }
             Awaiting::Detail => {
                 if let Some(key) = self.opened_key.clone() {
                     self.fetch_zotero(
@@ -400,18 +411,34 @@ impl ReadingList {
     }
 
     fn fetch_snapshot_page(&mut self, context: &mut Context, collection: &str, start: usize) {
-        let limit = if start >= model::MAX_ITEMS {
-            1
-        } else {
-            ITEMS_PER_PAGE
-        };
+        self.fetch_snapshot_rows(
+            context,
+            collection,
+            start,
+            ITEMS_PER_PAGE,
+            Awaiting::SnapshotPage(start),
+        );
+    }
+
+    fn fetch_snapshot_end(&mut self, context: &mut Context, collection: &str, start: usize) {
+        self.fetch_snapshot_rows(context, collection, start, 1, Awaiting::SnapshotEnd(start));
+    }
+
+    fn fetch_snapshot_rows(
+        &mut self,
+        context: &mut Context,
+        collection: &str,
+        start: usize,
+        limit: usize,
+        awaiting: Awaiting,
+    ) {
         self.fetch_zotero(
             context,
             &format!(
                 "/collections/{collection}/items/top?format=json&itemType=-attachment&limit={limit}&start={start}&sort=dateAdded&direction=desc"
             ),
             ZOTERO_RESPONSE_BYTES,
-            Awaiting::SnapshotPage(start),
+            awaiting,
         );
     }
 
@@ -792,29 +819,61 @@ impl ReadingList {
             self.trouble = Some("Zotero returned an unreadable item page.".to_owned());
             return;
         };
-        // The runtime lets this app ask for the first rows only, as many as
-        // there may be papers. Notes among them leave fewer papers, and what
-        // comes after is said to be missing rather than asked for.
-        if start >= model::MAX_ITEMS {
-            self.finish_snapshot(context, model::zotero_rows(bytes) != Some(0));
+        let page_was_full = model::zotero_rows(bytes) == Some(ITEMS_PER_PAGE);
+        let room = model::MAX_ITEMS.saturating_sub(self.pending_snapshot.len());
+        let over = page.len() > room;
+        page.truncate(room);
+        self.pending_snapshot.extend(page);
+        if over || !page_was_full {
+            self.finish_snapshot(context, over);
             return;
         }
-        let page_was_full = model::zotero_rows(bytes) == Some(ITEMS_PER_PAGE);
-        let remaining = model::MAX_ITEMS.saturating_sub(self.pending_snapshot.len());
-        page.truncate(remaining);
-        self.pending_snapshot.extend(page);
-        if page_was_full && self.pending_snapshot.len() < model::MAX_ITEMS {
-            let Some(collection) = self.selected.as_ref().map(|one| one.key.clone()) else {
-                return;
-            };
-            self.fetch_snapshot_page(context, &collection, start + ITEMS_PER_PAGE);
-        } else if page_was_full && self.pending_snapshot.len() == model::MAX_ITEMS {
-            let Some(collection) = self.selected.as_ref().map(|one| one.key.clone()) else {
-                return;
-            };
-            self.fetch_snapshot_page(context, &collection, model::MAX_ITEMS);
+        let Some(collection) = self.selected.as_ref().map(|one| one.key.clone()) else {
+            return;
+        };
+        // Notes among the rows are not papers, so it is the papers that are
+        // counted here and the rows that say where the next page starts.
+        let next = start + ITEMS_PER_PAGE;
+        if self.pending_snapshot.len() < model::MAX_ITEMS && next < model::MAX_ROWS {
+            self.fetch_snapshot_page(context, &collection, next);
         } else {
-            self.finish_snapshot(context, false);
+            self.fetch_snapshot_end(context, &collection, next);
+        }
+    }
+
+    fn took_detail(&mut self, context: &mut Context, bytes: &[u8]) {
+        if let Some(detail) = model::zotero_detail(bytes) {
+            let key = detail.paper.key.clone();
+            self.opened_creators.clone_from(&detail.paper.creators);
+            self.detail = Some(detail);
+            self.fetch_zotero(
+                context,
+                &format!("/items/{key}/children?format=json&itemType=attachment&limit=100"),
+                512 * 1024,
+                Awaiting::DetailChildren,
+            );
+        } else {
+            self.trouble = Some("The paper details were unreadable.".to_owned());
+        }
+    }
+
+    /// An older Cobalt lets this app read the first rows only, and ask whether
+    /// there is one more. The papers found so far are shown then.
+    ///
+    /// Gives whether that is what the refusal was about.
+    fn stopped_short(&mut self, context: &mut Context, awaiting: Awaiting) -> bool {
+        match awaiting {
+            Awaiting::SnapshotPage(model::MAX_ITEMS..) => {
+                if let Some(key) = self.selected.as_ref().map(|one| one.key.clone()) {
+                    self.fetch_snapshot_end(context, &key, model::MAX_ITEMS);
+                }
+                true
+            }
+            Awaiting::SnapshotEnd(_) => {
+                self.finish_snapshot(context, true);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -1140,9 +1199,12 @@ impl ReadingList {
             screen = screen.banner(BannerLevel::Info, format!("Last opened: {}", last.title));
         }
         if self.snapshot.papers.is_empty()
-            && self
-                .task
-                .is_some_and(|(_, awaiting)| matches!(awaiting, Awaiting::SnapshotPage(_)))
+            && self.task.is_some_and(|(_, awaiting)| {
+                matches!(
+                    awaiting,
+                    Awaiting::SnapshotPage(_) | Awaiting::SnapshotEnd(_)
+                )
+            })
         {
             return screen.skeleton(6).build();
         }
@@ -1787,6 +1849,12 @@ impl KoboApp for ReadingList {
             return;
         }
         self.task = None;
+        if matches!(outcome, TaskOutcome::Failed(TaskError::Denied))
+            && self.stopped_short(context, awaiting)
+        {
+            self.show(context);
+            return;
+        }
         match outcome {
             TaskOutcome::Completed(bytes) => match awaiting {
                 Awaiting::Collections => {
@@ -1800,23 +1868,10 @@ impl KoboApp for ReadingList {
                     }
                 }
                 Awaiting::SnapshotPage(start) => self.took_snapshot_page(context, start, &bytes),
-                Awaiting::Detail => {
-                    if let Some(detail) = model::zotero_detail(&bytes) {
-                        let key = detail.paper.key.clone();
-                        self.opened_creators.clone_from(&detail.paper.creators);
-                        self.detail = Some(detail);
-                        self.fetch_zotero(
-                            context,
-                            &format!(
-                                "/items/{key}/children?format=json&itemType=attachment&limit=100"
-                            ),
-                            512 * 1024,
-                            Awaiting::DetailChildren,
-                        );
-                    } else {
-                        self.trouble = Some("The paper details were unreadable.".to_owned());
-                    }
+                Awaiting::SnapshotEnd(_) => {
+                    self.finish_snapshot(context, model::zotero_rows(&bytes) != Some(0));
                 }
+                Awaiting::Detail => self.took_detail(context, &bytes),
                 Awaiting::DetailChildren => {
                     if let Ok(attachment) = model::zotero_pdf_attachment(&bytes) {
                         self.attachment = attachment;
@@ -3112,6 +3167,83 @@ mod tests {
             Some(super::Awaiting::SnapshotPage(super::ITEMS_PER_PAGE))
         );
         assert_eq!(asked(&rows(3)), None);
+    }
+
+    /// Zotero holding `papers` papers with a note in front of them, read to
+    /// the end. Gives the snapshot and the rows asked for from 500 on.
+    fn read_through(papers: usize, older: bool) -> (Snapshot, Vec<(usize, usize)>) {
+        let row = |at: usize| {
+            let (key, kind) = if at == 0 {
+                ("NOTE0000".to_owned(), "note")
+            } else {
+                (format!("PAP{at:05}"), "book")
+            };
+            let title = if at == 0 { "" } else { "A paper" };
+            format!(
+                r#"{{"key":"{key}","version":1,"data":{{"key":"{key}","itemType":"{kind}","title":"{title}"}}}}"#
+            )
+        };
+        let mut runner = AppRunner::new(ReadingList {
+            view: super::View::Feed,
+            user_id: Some("12345".into()),
+            selected: Some(Collection {
+                key: "ABCD2345".into(),
+                name: "Reading".into(),
+            }),
+            ..ReadingList::default()
+        });
+        let mut commands = runner.action(action_id(super::REFRESH));
+        let mut late = Vec::new();
+        loop {
+            let asked = commands.iter().find_map(|command| match command {
+                Command::Spawn {
+                    task,
+                    work: Task::Fetch { url, .. },
+                    ..
+                } => Some((*task, url.clone())),
+                _ => None,
+            });
+            let Some((task, url)) = asked else {
+                return (runner.app().snapshot.clone(), late);
+            };
+            let number = |name: &str| -> usize {
+                let rest = url.split(name).nth(1).unwrap();
+                rest.split('&').next().unwrap().parse().unwrap()
+            };
+            let (limit, start) = (number("&limit="), number("&start="));
+            if start >= 500 {
+                late.push((limit, start));
+            }
+            let refused = older && start >= 500 && (limit, start) != (1, 500);
+            commands = runner.task_outcome(
+                task,
+                if refused {
+                    TaskOutcome::Failed(TaskError::Denied)
+                } else {
+                    let rows: Vec<String> =
+                        (start..(start + limit).min(papers + 1)).map(row).collect();
+                    TaskOutcome::Completed(format!("[{}]", rows.join(",")).into_bytes())
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_note_among_the_rows_does_not_cost_a_paper() {
+        let (snapshot, late) = read_through(500, false);
+        assert_eq!((snapshot.papers.len(), snapshot.truncated), (500, false));
+        assert_eq!(late, [(25, 500)]);
+        let (snapshot, _) = read_through(600, false);
+        assert_eq!((snapshot.papers.len(), snapshot.truncated), (500, true));
+    }
+
+    #[test]
+    fn an_older_cobalt_shows_the_papers_it_may_read_and_says_there_are_more() {
+        let (snapshot, late) = read_through(600, true);
+        assert_eq!((snapshot.papers.len(), snapshot.truncated), (499, true));
+        assert_eq!(late, [(25, 500), (1, 500)]);
+        let (snapshot, _) = read_through(499, true);
+        assert_eq!((snapshot.papers.len(), snapshot.truncated), (499, false));
     }
 
     #[test]

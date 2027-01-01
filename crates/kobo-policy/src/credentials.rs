@@ -754,7 +754,11 @@ fn zotero_read_api_path(path_and_query: &str) -> bool {
             let Ok(start) = start.parse::<usize>() else {
                 return false;
             };
-            (limit == "25" && start < 500 && start % 25 == 0) || (limit == "1" && start == 500)
+            // Stacks shows 500 papers, and reads past the notes among them to
+            // find those. The single row is how it learns there are more.
+            start % 25 == 0
+                && ((limit == "25" && start < 2_000)
+                    || (limit == "1" && (500..=2_000).contains(&start)))
         }
         ["users", _, "items", item] if zotero_key(item) => query == Some("format=json"),
         ["users", _, "items", item, "children"] if zotero_key(item) => {
@@ -1525,6 +1529,8 @@ mod tests {
             "https://api.zotero.org/users/12345/collections?format=json&limit=100&sort=title&direction=asc",
             "https://api.zotero.org/users/12345/collections/ABCD2345/items/top?format=json&itemType=-attachment&limit=25&start=475&sort=dateAdded&direction=desc",
             "https://api.zotero.org/users/12345/collections/ABCD2345/items/top?format=json&itemType=-attachment&limit=1&start=500&sort=dateAdded&direction=desc",
+            "https://api.zotero.org/users/12345/collections/ABCD2345/items/top?format=json&itemType=-attachment&limit=25&start=1975&sort=dateAdded&direction=desc",
+            "https://api.zotero.org/users/12345/collections/ABCD2345/items/top?format=json&itemType=-attachment&limit=1&start=2000&sort=dateAdded&direction=desc",
             "https://api.zotero.org/users/12345/items/EFGH6789?format=json",
             "https://api.zotero.org/users/12345/items/EFGH6789/children?format=json&itemType=attachment&limit=100",
             "https://api.zotero.org/users/12345/items/JKLM2345/fulltext",
@@ -1568,6 +1574,9 @@ mod tests {
             "https://api.zotero.org/users/12345/items/PAPER001?format=json&key=leak",
             "https://api.zotero.org/users/12345/items/%2e%2e/fulltext",
             "https://api.zotero.org/users/12345/collections/COLL1234/items/top?format=json&itemType=-attachment&limit=100&start=0&sort=dateAdded&direction=desc",
+            "https://api.zotero.org/users/12345/collections/ABCD2345/items/top?format=json&itemType=-attachment&limit=25&start=2000&sort=dateAdded&direction=desc",
+            "https://api.zotero.org/users/12345/collections/ABCD2345/items/top?format=json&itemType=-attachment&limit=1&start=475&sort=dateAdded&direction=desc",
+            "https://api.zotero.org/users/12345/collections/ABCD2345/items/top?format=json&itemType=-attachment&limit=25&start=510&sort=dateAdded&direction=desc",
             "https://api.zotero.org/users/12345/items/ABCD0EFG?format=json",
             "https://api.zotero.org/users/12345/items/ABCD1EFG?format=json",
             "https://api.zotero.org/users/12345/items/ABCDOEFG?format=json",
