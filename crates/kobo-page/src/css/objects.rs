@@ -101,6 +101,9 @@ pub struct Css {
     class: Option<u16>,
     all: Vec<Option<Entry>>,
     free: Vec<u32>,
+    // Slot numbers can be reused in any order. Media queries must be
+    // notified in creation order, even after a collection.
+    watches: Vec<u32>,
     known: HashMap<(u8, usize), u32>,
     /// `style` attributes as they were read, with the text they are from.
     pub inline: HashMap<NodeId, (Text, SharedBlock)>,
@@ -160,7 +163,13 @@ impl Part for Css {
             .inline
             .values()
             .map(|(t, b)| 80 + t.bytes() + (120 + t.bytes() * 7) / Rc::strong_count(b));
-        self.all.iter().flatten().map(entry).chain(blocks).sum()
+        self.all
+            .iter()
+            .flatten()
+            .map(entry)
+            .chain(blocks)
+            .sum::<usize>()
+            + self.watches.capacity() * std::mem::size_of::<u32>()
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -224,6 +233,7 @@ impl Part for Css {
                 self.free.push(i as u32);
             }
         }
+        self.watches.retain(|&id| self.all[id as usize].is_some());
     }
     fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
         self.inline.retain(|n, _| !gone(*n));
@@ -356,6 +366,9 @@ fn make_here(vm: &mut Vm, i: &'static Interface, thing: Thing, owner: Value) -> 
     let o = vm.new_with(proto, Kind::Page { class, id });
     vm.root(o.into());
     let c = css(vm);
+    if matches!(thing, Thing::Watch(_)) {
+        c.watches.push(id);
+    }
     c.all[id as usize] = Some(Entry { thing, object: o });
     if let Some(k) = key {
         c.known.insert(k, id);
@@ -380,8 +393,17 @@ pub fn this(vm: &mut Vm, c: &Call) -> Res<Thing> {
         None => illegal_this(vm),
     }
 }
-/// Every object of these that is alive.
-pub fn living(vm: &mut Vm) -> Vec<(Thing, Obj)> {
-    let all = css(vm).all.iter().flatten();
-    all.map(|e| (e.thing.clone(), e.object)).collect()
+/// Snapshot the lists before callbacks can create more of them.
+pub fn watches(vm: &mut Vm) -> Vec<(Rc<Watch>, Obj)> {
+    let c = css(vm);
+    c.watches
+        .iter()
+        .filter_map(|&id| {
+            let e = c.all[id as usize].as_ref()?;
+            let Thing::Watch(w) = &e.thing else {
+                return None;
+            };
+            Some((Rc::clone(w), e.object))
+        })
+        .collect()
 }
