@@ -1,9 +1,7 @@
 # Requires the native page worker alongside kobo.
 # python3 scripts/check-apps-sim.py books --bare --seed-root examples/books/fixtures/pdf --route examples/books/fixtures/pdf/reading.kobo
-wait-for Library
-tap Library
-wait-for Ferries
-tap Ferries
+wait-for-id book-0
+tap-id book-0
 wait-for-id pdf-menu
 wait-idle
 shot whole
@@ -38,8 +36,8 @@ shot upper-right
 tap-id pdf-menu
 expect Part 4 of 6
 tap Close
-wait-for Ferries
-tap Ferries
+wait-for-id book-0
+tap-id book-0
 wait-for-id pdf-menu
 wait-idle
 shot reopened

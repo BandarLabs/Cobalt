@@ -14,6 +14,7 @@ wait-for-id display-lichess
 shot choose-display
 tap-id display-lichess
 wait-for-id skip-puzzle
+expect-state /simulation#/navigation/app "lichess"
 shot offline-puzzle
 tap Back
 tap Back
@@ -24,6 +25,7 @@ shot preview-display
 # Explore the app before committing a display to Home.
 tap-id try-display
 wait-for-id skip-puzzle
+expect-state /simulation#/navigation/app "lichess"
 tap Back
 tap Back
 tap Back
@@ -34,6 +36,7 @@ wait-for-id open-display
 shot home-puzzle
 tap-id open-display
 wait-for-id skip-puzzle
+expect-state /simulation#/navigation/app "lichess"
 shot same-puzzle
 tap-id square-e2
 tap-id square-e8
@@ -46,6 +49,7 @@ wait-idle
 shot after-reply
 tap-id open-display
 wait-for-id skip-puzzle
+expect-state /simulation#/navigation/app "lichess"
 tap-id square-e1
 tap-id square-e8
 wait-for Solved
@@ -57,6 +61,7 @@ tap-id choose-display
 wait-for-id display-todo
 tap-id display-todo
 wait-for Add a task
+expect-state /simulation#/navigation/app "todo"
 tap Back
 wait-for-id pin-display
 expect Replace display

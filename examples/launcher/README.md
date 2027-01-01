@@ -104,6 +104,23 @@ kobo dev --runtime   # the launcher and every local app in the browser simulator
 kobo deploy --device <ip>   # install Cobalt, with this app, over Wi-Fi
 ```
 
+To check single taps and rapid double taps, run the multi-app simulator
+from the repository root with an empty temporary folder and notes marked read.
+
+~~~sh
+export TMPDIR="$(mktemp -d)"
+unset KOBO_SIM_DATA KOBO_SIM_APP_STORE
+python3 scripts/sim-notes-read.py "$TMPDIR"
+KOBO_SIM_OFFLINE=1 target/debug/kobo dev --runtime 127.0.0.1:8787 --apps books,settings,store,frame,sudoku
+~~~
+
+In another terminal, pass the same apps to the check. It verifies the foreground
+app after every launch and returns Home with Command-H.
+
+~~~sh
+python3 scripts/quality/check-launches-sim.py --address 127.0.0.1:8787 books settings store frame sudoku
+~~~
+
 ---
 
 Part of [Cobalt](../../README.md). See [all apps](../../README.md#apps).
