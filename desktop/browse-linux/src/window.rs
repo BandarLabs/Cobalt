@@ -422,7 +422,6 @@ impl Window {
             w.imp().find_bar.set_search_mode(false);
             w.imp().hint.set_visible(false);
             w.imp().over.set_reveal_child(false);
-            w.imp().stopped.set_revealed(false);
             w.looks_what_is_seen();
             w.shows();
             Browser::get().notes_tabs(None);
@@ -711,7 +710,7 @@ impl Window {
     pub fn shows(&self) {
         let imp = self.imp();
         let Some(view) = self.view() else { return };
-        let (url, title, is_loading, back, on) = {
+        let (url, title, is_loading, back, on, gone) = {
             let tab = view.tab();
             let t = &tab.trail;
             (
@@ -720,8 +719,15 @@ impl Window {
                 tab.is_loading,
                 t.can_go_back(),
                 t.can_go_on(),
+                tab.gone.clone(),
             )
         };
+        if let Some(why) = &gone {
+            let what = format!("This page has stopped. {why}");
+            imp.stopped
+                .set_title(glib::markup_escape_text(&what).trim());
+        }
+        imp.stopped.set_revealed(gone.is_some());
         self.set_title(Some(&title));
         if !self.is_writing() {
             self.fills(&url);
@@ -863,12 +869,6 @@ impl Window {
                 }
                 Deed::Elsewhere(url) => dialogs::opens_elsewhere(self, &url),
                 Deed::Copy(text) => self.clipboard().set_text(&text),
-                Deed::Stopped(why) => {
-                    self.imp()
-                        .stopped
-                        .set_title(&format!("This page has stopped. {why}"));
-                    self.imp().stopped.set_revealed(true);
-                }
             }
         }
     }
@@ -881,7 +881,6 @@ impl Window {
             page.set_icon(view.icon().borrow().as_ref());
         }
         if is_seen {
-            self.imp().stopped.set_revealed(false);
             self.shows();
         }
         Browser::get().notes_tabs(None);

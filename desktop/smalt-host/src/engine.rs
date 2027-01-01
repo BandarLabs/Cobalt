@@ -22,8 +22,8 @@ const LAST: Duration = Duration::from_secs(3);
 pub enum News {
     Says(Msg),
     Tile(Box<Tile>),
-    /// It is not there any more. It starts again with the next word to it.
-    Ended,
+    /// Why it is not there any more. It starts again with the next word to it.
+    Ended(String),
 }
 /// How it is started.
 pub struct Start {
@@ -84,8 +84,8 @@ impl Engine {
             match self.start(running.0) {
                 Ok(new) => running.1 = Some(new),
                 Err(why) => {
-                    eprintln!("the page engine could not be started: {why}");
-                    self.0.comes(0, News::Ended, 0);
+                    let why = format!("The page engine could not be started: {why}.");
+                    self.0.comes(0, News::Ended(why), 0);
                 }
             }
         }
@@ -213,7 +213,8 @@ impl Shared {
                 let _ = r.child.kill();
                 let _ = r.child.wait();
                 drop(running);
-                self.comes(0, News::Ended, 0);
+                let why = "The page engine stopped.".into();
+                self.comes(0, News::Ended(why), 0);
             }
         }
     }
@@ -248,7 +249,7 @@ mod tests {
         match news {
             News::Says(m) => m.kind,
             News::Tile(_) => b'i',
-            News::Ended => 0,
+            News::Ended(_) => 0,
         }
     }
 
@@ -319,7 +320,7 @@ mod tests {
         };
         let e = Engine::new(start, || ());
         e.send(Msg::new(b'L', 1));
-        assert!(matches!(e.next(), Some((0, News::Ended))));
+        assert!(matches!(e.next(), Some((0, News::Ended(_)))));
         e.ends();
     }
 }

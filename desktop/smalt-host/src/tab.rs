@@ -106,7 +106,6 @@ pub enum Deed {
     },
     Elsewhere(String),
     Copy(String),
-    Stopped(String),
     /// To something that was asked of the page.
     Answer(u32, bool),
 }
@@ -139,6 +138,8 @@ pub struct Tab<P> {
     pub is_article: bool,
     /// Nothing of it is loaded. It is as soon as somebody looks at it.
     pub is_asleep: bool,
+    /// Why there is no page in it any more, until another one is asked for.
+    pub gone: Option<String>,
     pub is_in_front: bool,
     pub zoom: f64,
     /// Counts the pages, so that an answer goes only to the one that asked.
@@ -175,6 +176,7 @@ impl<P: Picture> Tab<P> {
             is_loading: false,
             is_article: false,
             is_asleep: false,
+            gone: None,
             is_in_front: true,
             zoom: 1.0,
             arrivals: 0,
@@ -235,14 +237,16 @@ impl<P: Picture> Tab<P> {
         }
     }
     /// The engine has ended, and with it the page.
-    pub fn is_lost(&mut self) -> Vec<Deed> {
+    pub fn is_lost(&mut self, why: &str) -> Vec<Deed> {
         self.is_left();
-        vec![Deed::Stopped("The page engine stopped.".into()), Deed::Show]
+        self.gone = Some(why.into());
+        vec![Deed::Show]
     }
     pub fn goes(&mut self, url: &str, ticket: &str) {
         self.introduces();
         self.went = Some(Instant::now());
         (self.is_asleep, self.is_loading) = (false, true);
+        self.gone = None;
         self.say(self.msg(b'o').with(url).with(ticket));
     }
     fn takes(&mut self, way: Option<Way>) {
@@ -691,10 +695,8 @@ impl<P: Picture> Tab<P> {
                         Deed::Show,
                     ];
                 }
-                vec![
-                    Deed::Stopped(m.text(0).chars().take(600).collect()),
-                    Deed::Show,
-                ]
+                self.gone = Some(m.text(0).chars().take(600).collect());
+                vec![Deed::Show]
             }
             b'&' => {
                 self.is_left();
@@ -892,10 +894,12 @@ mod tests {
         c.opens("https://a.example/");
         c.hears(b'Z', &["why", "1"]);
         assert_eq!(c.said(), ["o https://a.example/"]);
-        let again = c.hears(b'Z', &["why", "1"]);
-        assert_eq!(again[0], Deed::Stopped("why".into()));
+        assert_eq!(c.tab.gone, None);
+        assert_eq!(c.hears(b'Z', &["why", "1"]), [Deed::Show]);
+        assert_eq!(c.tab.gone.as_deref(), Some("why"));
         assert!(c.said().is_empty() && !c.tab.is_loading);
         c.tab.reloads();
+        assert_eq!(c.tab.gone, None);
         assert_eq!(c.said().len(), 1);
     }
     #[test]

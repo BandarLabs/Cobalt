@@ -73,6 +73,19 @@ install -d "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" "$st
 mv "$app/icons" "$stage/usr/share/icons"
 install -m644 "$here/$name.desktop" "$stage/usr/share/applications/"
 ln -s ../lib/smalt/smalt "$stage/usr/bin/smalt"
+# Where AppArmor lets only programs that it knows make namespaces for users, as
+# in Ubuntu since 24.04, no page could be locked in without this.
+install -d "$stage/etc/apparmor.d"
+install -m644 "$here/apparmor" "$stage/etc/apparmor.d/smalt"
+echo /etc/apparmor.d/smalt >"$stage/DEBIAN/conffiles"
+cat >"$stage/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && aa-enabled --quiet 2>/dev/null; then
+    apparmor_parser -r -T -W /etc/apparmor.d/smalt || true
+fi
+POSTINST
+chmod 755 "$stage/DEBIAN/postinst"
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")
 arch=$(dpkg --print-architecture)
 cat >"$stage/DEBIAN/control" <<CONTROL

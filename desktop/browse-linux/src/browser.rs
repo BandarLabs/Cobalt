@@ -116,9 +116,9 @@ impl Profile {
     fn hears(self: &Rc<Self>) -> bool {
         let until = Instant::now() + TURN;
         while let Some((tab, news)) = self.engine.next() {
-            if let News::Ended = news {
+            if let News::Ended(why) = &news {
                 for view in self.all_views() {
-                    let deeds = view.tab().is_lost();
+                    let deeds = view.tab().is_lost(why);
                     view.does(deeds);
                 }
                 continue;
@@ -129,7 +129,7 @@ impl Profile {
             let deeds = match news {
                 News::Tile(t) => vec![view.tab().takes_tile(*t)],
                 News::Says(m) => view.tab().hears(m, &mut self.library.borrow_mut()),
-                News::Ended => vec![],
+                News::Ended(_) => vec![],
             };
             view.does(deeds);
             if Instant::now() > until {
