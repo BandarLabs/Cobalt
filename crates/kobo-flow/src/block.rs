@@ -700,7 +700,9 @@ impl Flow {
                 };
                 self.turn(id, 1 - axis, e, &mut ask);
                 is_done = true;
-                Some(self.by_itself(id, ask).size[axis])
+                // Placement asks again with a definite width. Keep this
+                // measurement too, or every change of axis doubles the work.
+                Some(self.size_of(id, ask).size[axis])
             }
             Len::Auto if is_shrunk || side.is_some() => None,
             // One with a height and a ratio is as wide as those say.
