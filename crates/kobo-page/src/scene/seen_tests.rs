@@ -1420,6 +1420,10 @@ fn styled_controls_use_the_page_border_and_background() {
             );
         }
     }
+    let select = "<select><option>choice</option></select>";
+    let dropdown = of(select, "appearance:menulist-button");
+    assert!(dropdown == of(select, "background-position:0% 0%"));
+    assert!(dropdown != of(select, "appearance:none"));
     for ty in ["checkbox", "radio", "range"] {
         let html = format!("<input type={ty}>");
         assert!(

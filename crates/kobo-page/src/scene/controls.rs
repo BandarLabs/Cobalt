@@ -158,6 +158,11 @@ impl Painter<'_, '_> {
         if names.has(number_of(P::Appearance)) && &*how == "none" {
             return false;
         }
+        // A dropdown with menulist-button keeps its arrow over the
+        // page's own background and border. Only none hides the arrow.
+        if kind == Kind::Select(false) && &*how == "menulist-button" {
+            return false;
+        }
         if own {
             return true;
         }
