@@ -466,3 +466,49 @@ for Smalt. Keep its generated lockfile and build.json with the results.
 The driver runs outside AppKit with extra testing features. The native
 fixture and wheel tests exercise Smalt itself. A result from a physical
 Kobo always requires a separate capture on the reader.
+
+### Full manifest inventory and Smalt engine coverage
+
+Use a clean, complete checkout of the revision in `wpt-runs.json`. Run
+`./wpt manifest --no-download` there with no filters. For a GitHub source
+archive, extract it into an empty directory, generate the manifest there,
+and pass the original tarball as `--archive FILE` to verify its revision and
+regular files. Start `python3 tools/page-check/serve.py "$WPT"` separately
+with the WPT server dependencies installed. Then run from the repository root
+
+```sh
+python3 tools/browser-benchmark/wpt_manifest.py "$WPT" "$PAGE_CHECK" "$OUT" --jobs 4
+python3 tools/browser-benchmark/wpt_test262.py "$WPT" "$PAGE_CHECK" "$OUT" --jobs 3
+python3 tools/browser-benchmark/wpt_coverage.py "$OUT" "$CACHE"
+```
+
+The inventory includes every test type from WPT's manifest, excluding support
+files and spec metadata. The engine worker runs `testharness` and
+`test262`. The second command uses the first command’s inventory and
+the same revision check. Its temporary
+directory holds only WPT-generated top-level wrappers for the current shard.
+The nested pages come from wptserve. Three infrastructure cases check for
+success, intentional failure and asynchronous completion before the run.
+
+The worker gets exact URLs including queries, workers and tentative cases in a
+fixed hash order. Normal and long cases use 10 and 60 seconds, plus a 15-second
+worker watchdog. A second run with the same inputs resumes after complete
+shards. Use a separate output directory for changed inputs. Keep the server
+and checkout unchanged. Results are machine-local and include subtest names.
+
+To check the setup first, pass `--stop-after 256` to each runner. It stops
+after the first complete shard reaching the requested count. Rerun without
+that flag to continue. Use one writer per test type and output folder.
+
+Run the coverage command during or after testing. It reads only complete
+shards. Check `remaining` before quoting results. `coverage.tsv.gz` keeps
+all manifest URLs, including UNRUN entries. `coverage.json` reports shared
+results and the stricter subset with equal subtest counts. Neither guarantees
+matching subtest names. Timed-out and crashed tests count as unsuccessful.
+Skips, missing results, preconditions and unreadable records stay visible but
+do not contribute to the shared denominator.
+
+Do not present these results as an official browser run. The worker synthesizes
+some responses, advances timers and delivers some input directly to DOM nodes.
+It lacks wptrunner's WebDriver integration, full network environment and
+screenshot comparison. Keep static visual diagnostics in a separate table.
