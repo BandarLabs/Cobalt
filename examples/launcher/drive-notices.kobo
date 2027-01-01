@@ -43,7 +43,8 @@ tap Clear all
 wait-for Clear all notifications?
 tap-id clear-notifications-confirmed
 wait-for Nothing new
-expect Articles you send from your computer show up here.
+expect Files and articles you send will appear here.
+wait-for-id send-guide
 shot notifications-empty
 tap Back
 wait-for-id place-store

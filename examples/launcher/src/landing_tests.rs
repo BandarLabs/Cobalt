@@ -109,6 +109,24 @@ fn what_comes_with_cobalt_can_be_opened_from_the_menu_and_not_removed() {
 }
 
 #[test]
+fn a_fresh_reader_can_send_find_apps_and_get_books() {
+    kobo_text::install(panel("clara-bw-391", TextScale::Default, false)).unwrap();
+    let mut home = Launcher::default();
+    let mut cx = Context::default();
+    let (room, pages) = home.landing_pages(&cx);
+    let mut drawing = kobo_sdk::Drawing::new(room, false).unwrap();
+    let places = landing::draw(&mut drawing, &pages[0], &landing::Covers::new());
+    for name in [kobo_sdk::places::SEND_GUIDE, "open-store", "place-library"] {
+        assert!(places.iter().any(|(_, action)| action == name), "{name}");
+    }
+    home.on_action(&mut cx, action_id(kobo_sdk::places::SEND_GUIDE));
+    assert!(cx
+        .take_commands()
+        .iter()
+        .any(|c| matches!(c, Command::Launch(id) if id == "settings#send-guide")));
+}
+
+#[test]
 fn home_stays_an_app_launcher_with_a_book_open() {
     let mut home = Launcher {
         installed: vec![info("rss", "Feeds", true), info("sudoku", "Sudoku", true)],

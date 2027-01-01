@@ -3,6 +3,7 @@
 # how to add books instead of only that there are none.
 # The text and illustration are one picture. Check its actual actions.
 wait-for-id free-classics
+wait-for-id send-guide
 wait-for-id place-home
 wait-for-id place-library
 expect-missing not readable yet

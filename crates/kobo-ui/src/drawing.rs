@@ -755,6 +755,12 @@ impl Drawing {
         self.draw_mark(at, &vector::icon(glyph), size, rgb);
     }
 
+    /// The same app identity in the launcher, recent activity and Store.
+    /// Unrecognised applications get the glyph from their manifest.
+    pub fn app_mark(&mut self, at: (i32, i32), id: &str, glyph: Glyph, size: i32, rgb: [u8; 3]) {
+        self.draw_mark(at, &vector::app_mark(id, glyph), size, rgb);
+    }
+
     fn draw_mark(&mut self, (x, y): (i32, i32), paths: &[vector::Shape], size: i32, rgb: [u8; 3]) {
         let across = self.pixels(size);
         if across <= 0 {

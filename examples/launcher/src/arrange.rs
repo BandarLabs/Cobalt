@@ -31,6 +31,28 @@ pub(super) struct Layout {
 }
 type Row = (String, String, String, Glyph);
 
+/// Use the launcher silhouette in the editor too. Only draw the visible
+/// rows and reuse the picture slots on the next page.
+fn app_lead(cx: &mut Context, slot: usize, id: &str, glyph: Glyph) -> kobo_ui::RowLead {
+    let mut picture = || {
+        let room = Room {
+            width: 80,
+            height: 80,
+            across: 80,
+        };
+        let mut on = kobo_sdk::Drawing::new(room, false)?;
+        on.app_mark((15, 15), id, glyph, 50, [0; 3]);
+        cx.put_picture_shown(
+            PictureHandle(60 + u32::try_from(slot).ok()?),
+            80,
+            80,
+            on.finish()?.into_planes().0,
+            None,
+        )
+    };
+    picture().map_or_else(|| glyph.into(), |p| kobo_ui::RowLead::Picture(p, glyph))
+}
+
 enum Editor {
     Apps,
     Pins,
@@ -293,20 +315,31 @@ impl Launcher {
                     },
                     |a| a.title.clone(),
                 );
-                let detail = if !installed {
-                    format!("{label} · View in Store")
-                } else if self.layout.selected == id {
+                let detail = if self.layout.selected == id {
                     format!("{label} · On Home")
-                } else if self.layout.snapshots.contains_key(id) {
-                    label
                 } else {
-                    format!("Open {label} to set up")
+                    label
                 };
                 rows.push((
                     format!("display-{id}"),
                     description.into(),
                     detail,
-                    app.map_or(Glyph::Download, |a| a.glyph),
+                    app.map_or_else(
+                        || match id {
+                            "lichess" => Glyph::ChessWhiteKnight,
+                            "homepanel" => Glyph::House,
+                            "todo" => Glyph::Checklist,
+                            "habits" => Glyph::CalendarCheck,
+                            "rss" => Glyph::Rss,
+                            "sudoku" => Glyph::CellGrid,
+                            "nonograms" => Glyph::CluedGrid,
+                            "draft" => Glyph::Note,
+                            "deck" => Glyph::Remote,
+                            "frame" => Glyph::Photo,
+                            _ => Glyph::App,
+                        },
+                        |a| a.glyph,
+                    ),
                 ));
             }
         }
@@ -424,12 +457,65 @@ impl Launcher {
                 screen = screen
                     .top_bar("Home display")
                     .top_bar_action("done-edit", "Done");
-                self.choices()
+                return self.display_choices(context, screen);
             }
             Editor::Pins | Editor::QuickMove => return self.edit_pins(context, screen),
         };
         let place = matches!(editor, Editor::Apps).then_some(Place::Apps);
         self.arranged(context, screen, &rows, place)
+    }
+
+    fn display_choices(
+        &mut self,
+        context: &mut Context,
+        mut screen: ScreenBuilder,
+    ) -> Option<Screen> {
+        let group = |row: &Row| {
+            let id = row.0.strip_prefix("display-")?;
+            Some(if !self.is_here(id) {
+                (2, "Available in Store")
+            } else if self.layout.snapshots.contains_key(id) {
+                (0, "Ready to preview")
+            } else {
+                (1, "Open once to set up")
+            })
+        };
+        let mut rows = self.choices();
+        rows.sort_by_key(|row| group(row).map(|(order, _)| order));
+        let measured: Vec<_> = rows
+            .iter()
+            .map(|r| (group(r).map(|(_, title)| title), r.1.as_str(), r.2.as_str()))
+            .collect();
+        let pages = context.paginate_rows_in_sections_under(
+            &measured,
+            false,
+            Position::AtTheFoot,
+            &screen.clone().build(),
+        );
+        self.layout.pages = pages.len();
+        self.layout.sheet = self.layout.sheet.min(pages.len().saturating_sub(1));
+        let indices = pages.get(self.layout.sheet)?;
+        let mut pending = indices.as_slice();
+        while let Some(&first) = pending.first() {
+            let group = measured[first].0;
+            if let Some(label) = group {
+                screen = screen.section(label);
+            }
+            let n = pending
+                .iter()
+                .take_while(|&&i| measured[i].0 == group)
+                .count();
+            screen = screen.rows(pending[..n].iter().enumerate().map(|(j, &i)| {
+                let (action, title, detail, glyph) = &rows[i];
+                let lead = match action.strip_prefix("display-") {
+                    Some(id) => app_lead(context, indices.len() - pending.len() + j, id, *glyph),
+                    None => (*glyph).into(),
+                };
+                (action, title, detail, lead)
+            }));
+            pending = &pending[n..];
+        }
+        self.turns(screen).map(ScreenBuilder::build)
     }
 
     fn destination_grid(
@@ -536,7 +622,7 @@ impl Launcher {
 
     fn pin_rows(
         &mut self,
-        context: &Context,
+        context: &mut Context,
         mut screen: ScreenBuilder,
         rows: &[(&Tile, String, &str)],
         pinned: usize,
@@ -576,11 +662,15 @@ impl Launcher {
                 format!("pin-{id}")
             }
         };
-        screen = screen.rows(
-            indices
-                .iter()
-                .map(|&i| (action(i), rows[i].1.clone(), "", rows[i].0.glyph)),
-        );
+        screen = screen.rows(indices.iter().enumerate().map(|(slot, &i)| {
+            let (app, title, _) = &rows[i];
+            (
+                action(i),
+                title,
+                "",
+                app_lead(context, slot, &app.name, app.glyph),
+            )
+        }));
         for &i in indices {
             if !rows[i].2.is_empty() {
                 screen = screen.row_button(action(i), format!("pin-{}", rows[i].0.name), rows[i].2);

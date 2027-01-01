@@ -25,6 +25,11 @@ pub const BROWSER: &str = kobo_protocol::WEB_BROWSER;
 /// What Home is asked for by when somebody taps Browse and it is not here yet.
 pub const GET_BROWSER: &str = "get-browser";
 
+/// The transfer guide in Settings. Opening it never turns on printing.
+pub const SEND_GUIDE: &str = "send-guide";
+/// The same guide opened from Library. Back returns to the shelf.
+pub const LIBRARY_SEND_GUIDE: &str = "library-send-guide";
+
 /// The install question shared by Home and the other places.
 #[must_use]
 pub fn browse_question(screen: ScreenBuilder) -> ScreenBuilder {

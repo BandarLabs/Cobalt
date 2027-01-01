@@ -314,12 +314,12 @@ impl Books {
                 .map(|(part, name)| (part, Target::Action(name)))
                 .collect();
             let w = page.across();
-            let (print, width, title, lines, action, label) = if self.library_failed {
+            let (print, width, title, hint, action, label) = if self.library_failed {
                 (
                     Engraving::Rabbit,
                     504,
                     "Couldn’t load your library",
-                    &["Cobalt couldn’t read the list of books."][..],
+                    "Cobalt couldn’t read the list of books.",
                     crate::RELIST,
                     "Try again",
                 )
@@ -328,10 +328,7 @@ impl Books {
                     Engraving::Armchair,
                     402,
                     "No books yet",
-                    &[
-                        "Choose Send to Kobo in the Cobalt app on your",
-                        "computer, or copy books to your Kobo over USB.",
-                    ][..],
+                    "You can copy EPUBs and PDFs over USB.",
                     crate::CLASSICS,
                     "Get free classics",
                 )
@@ -363,10 +360,8 @@ impl Books {
                 Some(())
             };
             center(title, base, Letters::Title, 54, BLACK)?;
-            for (y, line) in [base + 93, base + 143].into_iter().zip(lines) {
-                center(line, y, Letters::Plain, 35, QUIET)?;
-            }
-            let button = Part::new((w - 504) / 2, base + 244, 504, 104);
+            center(hint, base + 93, Letters::Plain, 35, QUIET)?;
+            let button = Part::new((w - 504) / 2, base + 188, 504, 104);
             page.button(
                 button,
                 label,
@@ -378,6 +373,14 @@ impl Books {
                 }),
             );
             places.push((button, Target::Action(action)));
+            if !self.library_failed {
+                let send = Part::new(button.x, button.y + button.height + 12, button.width, 96);
+                if send.y + send.height > page.height() {
+                    return None;
+                }
+                page.button(send, "Send from computer", 35, None);
+                places.push((send, Target::Action(kobo_sdk::places::SEND_GUIDE)));
+            }
             self.pages.drawn = Some(Drawn {
                 key: key.clone(),
                 turning: page.turning(),
@@ -560,8 +563,9 @@ impl Books {
         let screen = self.shelf_menu(screen.page_turns(PREVIOUS, NEXT), pile);
         let screen = if self.pages.adding {
             screen.dialog("Add books", "close-add", |s| {
-                s.text("On your computer, choose Send to Kobo in the Cobalt app and select a book.")
-                    .button(crate::CLASSICS, "Get free classics")
+                s.button(crate::CLASSICS, "Get free classics")
+                    .button(kobo_sdk::places::SEND_GUIDE, "Send from computer")
+                    .secondary("You can also copy books over USB.")
             })
         } else {
             screen

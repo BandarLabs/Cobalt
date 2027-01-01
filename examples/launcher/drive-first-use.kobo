@@ -1,0 +1,46 @@
+# sweep: skip
+# Start with an empty TMPDIR, without books, deliveries or downloaded apps.
+# TMPDIR="$(mktemp -d)" KOBO_SIM_NEW_READER=1 kobo dev --runtime 127.0.0.1:8989 --apps launcher,books,store,settings
+# kobo drive --address 127.0.0.1:8989 --ideal --shots target/first-use --script examples/launcher/drive-first-use.kobo
+wait-for-id welcome-skip
+shot welcome
+tap-id welcome-skip
+wait-for-id send-guide
+wait-idle
+shot blank
+tap-id send-guide
+wait-for Send to Kobo
+wait-for-id wifi
+shot guide
+tap-id wifi
+wait-for Print to Kobo
+shot wifi
+tap Back
+wait-for Send to Kobo
+tap Back
+wait-for-id send-guide
+tap-id place-library
+wait-for-id free-classics
+wait-idle
+shot library
+tap-id send-guide
+wait-for Send to Kobo
+tap-id wifi
+wait-for Print to Kobo
+tap Back
+wait-for Send to Kobo
+tap Back
+wait-for-id free-classics
+tap-id shelf-articles
+wait-for-id browser-help
+expect-missing kobo clip install
+shot articles
+tap-id browser-help
+wait-for Done
+tap Done
+wait-for-id browser-help
+tap-id place-home
+wait-for-id open-store
+tap-id open-store
+wait-for-id app-frame
+shot discover

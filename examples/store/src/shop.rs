@@ -1773,8 +1773,7 @@ impl Pictures {
         true
     }
 
-    /// Sets the picture of an app into `part`: its square for `nth` 0, and
-    /// one of its screens after that. Says whether there is one.
+    /// Draw a numbered screenshot on the app detail page.
     fn set(&mut self, page: &mut Drawing, part: Part, id: &str, nth: usize) -> bool {
         let Some(shown) = kobo_store_art::of(id) else {
             return false;
@@ -1783,11 +1782,7 @@ impl Pictures {
         let key = (id.to_owned(), nth, size.0);
         if !self.used.contains_key(&key) {
             let cut = self.kept.remove(&key).or_else(|| {
-                let made = if nth == 0 {
-                    shown.square(size.0, page.shows_colour())
-                } else {
-                    shown.screen(nth - 1, size)
-                }?;
+                let made = shown.screen(nth.checked_sub(1)?, size)?;
                 let size = (made.width(), made.height());
                 let (grey, colour) = made.into_planes();
                 Some(Cut { size, grey, colour })
@@ -1813,26 +1808,20 @@ impl Pictures {
     }
 }
 
-/// The square of an app, or its mark where it came with no picture.
-fn square(page: &mut Drawing, part: Part, cell: &Cell, art: &mut Pictures) {
-    // Text from a browser page or a saved article is illegible at tile size.
-    if matches!(cell.id.as_str(), BROWSER | "stash") || !art.set(page, part, &cell.id, 0) {
-        page.fill(part, [238; 3]);
-        let size = part.width / 2;
-        let at = (part.x + size / 2, part.y + size / 2);
-        page.glyph(
-            at,
-            if cell.id == BROWSER {
-                Glyph::Globe
-            } else {
-                cell.glyph
-            },
-            size,
-            accent(page.shows_colour()),
-        );
-    }
-    // A board or a page is as white as what it stands on.
-    page.frame(part, 2, EDGES);
+/// The launcher mark identifies the app. Keep screenshots at reading size
+/// on its detail page, where a miniature page of type is unnecessary.
+fn square(page: &mut Drawing, part: Part, cell: &Cell) {
+    let size = (part.width.min(part.height) * 2 / 3).min(150);
+    page.app_mark(
+        (
+            part.x + (part.width - size) / 2,
+            part.y + (part.height - size) / 2,
+        ),
+        &cell.id,
+        cell.glyph,
+        size,
+        BLACK,
+    );
 }
 
 type Links = Vec<(Part, String)>;
@@ -1912,8 +1901,9 @@ fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links
             let x = EDGE + 124;
             let right = part.width - EDGE;
             page.rule((EDGE, y), right - EDGE);
-            page.app_icon(
+            page.app_mark(
                 (EDGE + 16, y + (part.height - 72) / 2),
+                &cell.id,
                 cell.glyph,
                 72,
                 BLACK,
@@ -1965,14 +1955,14 @@ fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links
             more,
             offer: get,
         } => section(page, part, words, more.as_ref(), get.as_ref(), links),
-        Piece::Cells(cells) => squares(page, part, cells, art, links),
-        Piece::Row { cell, side, ruled } => row(page, part, cell, *side, *ruled, art, links),
+        Piece::Cells(cells) => squares(page, part, cells, links),
+        Piece::Row { cell, side, ruled } => row(page, part, cell, *side, *ruled, links),
         Piece::Line(words, matters) => {
             let ink = if *matters { BLACK } else { QUIET };
             let words = line(page, words, 28, inner);
             page.words((EDGE, y + 16), &words, Letters::Plain, 28, ink);
         }
-        Piece::App(whole) => app(page, part, whole, art, links),
+        Piece::App(whole) => app(page, part, whole, links),
         Piece::Screens(id, count) => {
             for nth in 0..*count {
                 let at = i32::try_from(nth).unwrap_or(0);
@@ -1982,7 +1972,7 @@ fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links
                 }
             }
         }
-        Piece::Others(cells) => others(page, part, cells, art, links),
+        Piece::Others(cells) => others(page, part, cells, links),
         Piece::Foot(words) => foot(page, part, words, links),
         Piece::Along(at, of) => page.how_far(part, *at, *of),
         Piece::Pager(at, of) => {
@@ -2115,14 +2105,14 @@ fn section(
 }
 
 /// Squares across the page, each with its name and its button under it.
-fn squares(page: &mut Drawing, part: Part, cells: &[Cell], art: &mut Pictures, links: &mut Links) {
+fn squares(page: &mut Drawing, part: Part, cells: &[Cell], links: &mut Links) {
     let inner = part.width - 2 * EDGE;
     let y = part.y;
     let count = Room::fit(inner + BETWEEN, CELL + BETWEEN, 3);
     let side = (inner - BETWEEN * (count - 1)) / count;
     for (nth, cell) in (0..).zip(cells) {
         let x = EDGE + nth * (side + BETWEEN);
-        square(page, Part::new(x, y, side, side), cell, art);
+        square(page, Part::new(x, y, side, side), cell);
         links.push((Part::new(x, y, side, side + 130), app_action(&cell.id)));
         let name = page.shortened(&cell.name, Letters::Title, 36, side);
         let under = y + side;
@@ -2153,13 +2143,13 @@ fn squares(page: &mut Drawing, part: Part, cells: &[Cell], art: &mut Pictures, l
 }
 
 /// Three apps side by side, by picture and name.
-fn others(page: &mut Drawing, part: Part, cells: &[Cell], art: &mut Pictures, links: &mut Links) {
+fn others(page: &mut Drawing, part: Part, cells: &[Cell], links: &mut Links) {
     let inner = part.width - 2 * EDGE;
     let y = part.y;
     let wide = inner / 3;
     for (nth, cell) in (0..).zip(cells) {
         let x = EDGE + nth * wide;
-        square(page, Part::new(x, y, 96, 96), cell, art);
+        square(page, Part::new(x, y, 96, 96), cell);
         let room = wide - 96 - 20 - 36;
         let size = page.unbroken(&cell.name, Letters::Title, 31, room);
         let rows = page.count(&cell.name, Letters::Title, size, room).min(2);
@@ -2309,18 +2299,10 @@ fn widened(page: &Drawing, part: Part, end: &End, ends: bool) -> Part {
     }
 }
 
-fn row(
-    page: &mut Drawing,
-    part: Part,
-    cell: &Cell,
-    side: i32,
-    ruled: bool,
-    art: &mut Pictures,
-    links: &mut Links,
-) {
+fn row(page: &mut Drawing, part: Part, cell: &Cell, side: i32, ruled: bool, links: &mut Links) {
     let right = part.width - EDGE;
     let picture = Part::new(EDGE, part.y + (part.height - side) / 2, side, side);
-    square(page, picture, cell, art);
+    square(page, picture, cell);
     let x = EDGE + side + 28;
     if ruled {
         page.rule((x, part.y), right - x);
@@ -2382,9 +2364,9 @@ fn row(
 }
 
 /// The top of an app's page: its picture, its name, and what there is to do.
-fn app(page: &mut Drawing, part: Part, whole: &Whole, art: &mut Pictures, links: &mut Links) {
+fn app(page: &mut Drawing, part: Part, whole: &Whole, links: &mut Links) {
     let picture = Part::new(EDGE, part.y, HERO, HERO);
-    square(page, picture, &whole.cell, art);
+    square(page, picture, &whole.cell);
     let x = EDGE + HERO + 40;
     let room = part.width - EDGE - x;
     let foot = part.y + HERO;

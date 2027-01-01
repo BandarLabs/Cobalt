@@ -53,9 +53,9 @@ const LEAST_CARD: i32 = 120;
 pub(crate) const CHOOSE_TITLE: &str = "What interests you?";
 /// The same question where the type is too large for all of it.
 const CHOOSE_TITLE_SHORT: &str = "What do you like?";
-pub(crate) const CHOOSE_HINT: &str = "Pick one or more. You can review each app before installing.";
+pub(crate) const CHOOSE_HINT: &str = "Choose what to explore. You can add more in Store.";
 const REVIEW_TITLE: &str = "Install these apps?";
-const INTRO: &str = "Send files, read, play and run apps on your Kobo.";
+const INTRO: &str = "Read, play and run apps on your Kobo.";
 const OFFLINE_TITLE: &str = "Check your Wi-Fi";
 const OFFLINE: &str = "The apps couldn\u{2019}t be reached. Your choices are saved.";
 
@@ -389,7 +389,7 @@ const fn intro_note(preview: bool) -> &'static str {
     if preview {
         "Preview only. Nothing will be saved or installed."
     } else {
-        "To go back to the Kobo reader, open Settings."
+        "Send to Kobo is on Home. Find Print to Kobo in Settings → Wi-Fi."
     }
 }
 
@@ -397,7 +397,7 @@ const fn start_note(preview: bool) -> &'static str {
     if preview {
         "Preview only. Your start page won\u{2019}t change."
     } else {
-        "Change this later in Home under Edit."
+        "Change this later in Home → Edit."
     }
 }
 

@@ -1000,6 +1000,10 @@ impl KoboApp for Launcher {
         if self.browse_action(context, action) || self.sheet_action(context, action) {
             return;
         }
+        if action == action_id(kobo_sdk::places::SEND_GUIDE) {
+            context.launch_at("settings", kobo_sdk::places::SEND_GUIDE);
+            return;
+        }
         if self.notice_action(context, action)
             || self.held_action(context, action)
             || self.landing_action(context, action)

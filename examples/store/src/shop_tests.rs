@@ -58,6 +58,29 @@ fn catalog(installed: &dyn Fn(&str) -> bool) -> Vec<AppInfo> {
         .collect()
 }
 
+#[test]
+fn every_catalog_app_has_a_distinct_mark_at_row_size() {
+    kobo_text::install(panels()[0]).unwrap();
+    let mut seen = std::collections::BTreeMap::new();
+    let room = kobo_sdk::Room {
+        width: 48,
+        height: 48,
+        across: 48,
+    };
+    for app in catalog(&ships)
+        .into_iter()
+        .take(kobo_catalog::bundled().unwrap().len())
+    {
+        let mut icon = kobo_sdk::Drawing::new(room, false).unwrap();
+        icon.app_mark((0, 0), &app.id, app.glyph, 48, [0; 3]);
+        let grey = icon.finish().unwrap().into_planes().0;
+        assert!(grey.iter().any(|&shade| shade < 100), "{}", app.id);
+        if let Some(previous) = seen.insert(grey, app.id.clone()) {
+            panic!("{} and {previous} have the same app icon", app.id);
+        }
+    }
+}
+
 fn panels() -> Vec<DisplayMetrics> {
     [
         (1072, 1448, 300),

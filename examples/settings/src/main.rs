@@ -21,6 +21,7 @@ use release_notes::Note;
 
 const BLUETOOTH: &str = "bluetooth";
 const WIFI: &str = "wifi";
+use kobo_sdk::places::{LIBRARY_SEND_GUIDE, SEND_GUIDE};
 const BATTERY: &str = "battery";
 const LIGHT: &str = "light";
 /// The two ends of the brightness control.
@@ -206,7 +207,7 @@ const PRINTER: &str = kobo_sdk::printed::SWITCH;
 /// The printer switch's name, the one the owner gave the feature.
 const PRINTER_LABEL: &str = "Print to Kobo";
 /// What the printer switch says under its name.
-const PRINTER_SUMMARY: &str = "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.";
+const PRINTER_SUMMARY: &str = "Use a trusted Wi-Fi network. Pages arrive in Library under Printed.";
 
 const fn sleep_summary(on: bool) -> &'static str {
     if on {
@@ -269,6 +270,7 @@ enum View {
     Storage,
     Bluetooth,
     Wifi,
+    Transfer,
     WifiPassword,
     Battery,
     Light,
@@ -840,6 +842,7 @@ struct Settings {
     detail: Detail,
     identity: Option<DeviceIdentity>,
     about_page: usize,
+    transfer_page: usize,
     /// Whether developer mode is on. `None` until the saved state has
     /// answered, so the switch is drawn from what is kept, as the sleep
     /// switch is.
@@ -859,8 +862,8 @@ struct Settings {
     /// rather than a guess that a tap would then contradict.
     auto_update: Option<(bool, bool)>,
     update_channel: Option<UpdateChannel>,
-    /// Whether Home sent the owner to the update, and Back leads there.
-    sent: bool,
+    /// Where Back leads after a direct link to an update or transfer help.
+    return_to: Option<Place>,
     /// The update is to be looked for once the channel is known.
     check_when_known: bool,
     /// Why the runtime would not read or keep a standing update choice,
@@ -940,6 +943,11 @@ impl Settings {
             View::Storage => self.storage.screen(context),
             View::Bluetooth => self.bluetooth_for(context),
             View::Wifi => self.wifi_for(context),
+            View::Transfer => {
+                let pages = self.transfer_pages(context);
+                let page = self.transfer_page.min(pages.len() - 1);
+                self.transfer_screen(&pages[page], page, pages.len())
+            }
             View::WifiPassword => self.wifi_password(),
             View::Battery => self.battery_for(context),
             View::Light => self.light_for(context),
@@ -953,7 +961,8 @@ impl Settings {
             View::AwakeApps => self.awake_apps.screen(context),
             View::Leaving => Self::leaving(),
         };
-        let passing = self.sent && self.view == View::Update;
+        let passing = self.return_to == Some(Place::Home)
+            && matches!(self.view, View::Update | View::Transfer);
         context.set_screen(self.browse_prompt.over(if passing {
             screen.with_own_back(false)
         } else {
@@ -1966,6 +1975,9 @@ impl Settings {
                 },
             );
         }
+        if self.wifi_back != View::Transfer {
+            screen = screen.top_bar_action(SEND_GUIDE, "Send & print");
+        }
         // Under the Wi-Fi switch because it is the network the printer is
         // on, and above the list so it does not move as networks come and
         // go. It keeps its place with Wi-Fi off: the choice stands, and the
@@ -2836,14 +2848,73 @@ impl Settings {
     /// to the next page rather than running off the foot of this one, so the
     /// owner who needs big type turns a page instead of losing a fact.
     fn about_pages(&self, context: &Context) -> Vec<Vec<usize>> {
-        let count = self.about_parts().len();
+        Self::fitting_parts(context, self.about_parts().len(), |parts, page, pages| {
+            self.about_page_screen(parts, page, pages)
+        })
+    }
+
+    fn transfer_parts(&self) -> Vec<(&'static str, &'static str)> {
+        let mut parts = vec![(
+            "Send to Kobo",
+            "On your computer, open Cobalt and choose Send to Kobo. Drop a file or paste a link. Open it from Home on your Kobo.",
+        )];
+        if self.can_print() {
+            parts.extend([
+                ("Print to Kobo", "In Settings → Wi-Fi, turn on Print to Kobo. Keep your Kobo awake on the same trusted network as your computer."),
+                ("On your computer", "Add your Kobo as a printer and select it when you print. Approve the first request on your Kobo only if you recognise the sender."),
+                ("Where to read", "Books and articles go to Library. For printed pages, choose Printed in Library."),
+            ]);
+        } else {
+            parts.push((
+                "Using a cable",
+                "You can also copy books to your Kobo over USB.",
+            ));
+        }
+        parts
+    }
+
+    fn can_print(&self) -> bool {
+        self.printer.is_some()
+            && !matches!(
+                self.wifi_state,
+                RadioState::Unsupported | RadioState::Unavailable
+            )
+    }
+
+    fn transfer_screen(&self, parts: &[usize], page: usize, pages: usize) -> Screen {
+        let mut screen = ScreenBuilder::new("settings-transfer")
+            .top_bar("Send & print")
+            .owns_back(true);
+        let copy = self.transfer_parts();
+        for &i in parts {
+            let (title, body) = copy[i];
+            screen = screen.section(title).text(body);
+        }
+        if self.can_print() {
+            screen = screen.top_bar_action(WIFI, "Wi-Fi settings");
+        }
+        page_controls(screen, page, pages).build()
+    }
+
+    fn transfer_pages(&self, context: &Context) -> Vec<Vec<usize>> {
+        Self::fitting_parts(
+            context,
+            self.transfer_parts().len(),
+            |parts, page, pages| self.transfer_screen(parts, page, pages),
+        )
+    }
+
+    fn fitting_parts(
+        context: &Context,
+        count: usize,
+        build: impl Fn(&[usize], usize, usize) -> Screen,
+    ) -> Vec<Vec<usize>> {
         let all = (0..count).collect::<Vec<_>>();
         let metrics = context.metrics();
         // Measured as the last page, the one that also carries Read again,
         // so a page that fits here fits wherever it lands.
         let fits = |parts: &[usize], pages: usize| {
-            !self
-                .about_page_screen(parts, pages - 1, pages)
+            !build(parts, pages - 1, pages)
                 .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
                 .has_errors()
         };
@@ -3339,6 +3410,7 @@ impl Settings {
             View::Bluetooth => self.bluetooth_pages(context).len(),
             View::Wifi => self.wifi_pages(context).len(),
             View::About => self.about_pages(context).len(),
+            View::Transfer => self.transfer_pages(context).len(),
             View::Light => self.light_pages(context),
             _ => return,
         };
@@ -3347,6 +3419,7 @@ impl Settings {
             View::Bluetooth => &mut self.bluetooth_page,
             View::Wifi => &mut self.wifi_page,
             View::About => &mut self.about_page,
+            View::Transfer => &mut self.transfer_page,
             View::Light => &mut self.light_page,
             _ => return,
         };
@@ -3593,17 +3666,32 @@ impl KoboApp for Settings {
     /// The light page does the same, for both of its settings. Books has a
     /// light control of its own and the Kobo reader is still running
     /// underneath, so either may have moved while Settings was away.
-    /// The update Home sent somebody to is not what the Settings tab opens on.
+    /// A direct link should not change where the Settings tab opens.
     fn on_background(&mut self, context: &mut Context) {
-        if std::mem::take(&mut self.sent) && self.view == View::Update {
+        if self.return_to.take().is_some()
+            && (matches!(self.view, View::Update | View::Transfer)
+                || (self.view == View::Wifi && self.wifi_back == View::Transfer))
+        {
             self.view = View::Home;
             self.show(context);
         }
     }
 
-    /// Home sends the owner to where a newer Cobalt is installed from.
+    /// Open the requested settings page without changing any switches.
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
         if self.browse_prompt.ask(place) {
+            self.show(context);
+            return;
+        }
+        if matches!(place, SEND_GUIDE | LIBRARY_SEND_GUIDE) && self.preview.is_none() {
+            self.view = View::Transfer;
+            self.return_to = Some(if place == LIBRARY_SEND_GUIDE {
+                Place::Library
+            } else {
+                Place::Home
+            });
+            self.transfer_page = 0;
+            context.store().load(PRINTER);
             self.show(context);
             return;
         }
@@ -3611,7 +3699,7 @@ impl KoboApp for Settings {
             return;
         }
         self.view = View::Update;
-        self.sent = true;
+        self.return_to = Some(Place::Home);
         if self.update_channel.is_some() {
             self.check_for_update(context);
         } else {
@@ -3657,7 +3745,10 @@ impl KoboApp for Settings {
             self.storage
                 .action(context, action_id(if forward { MORE } else { PREVIOUS }));
             self.show(context);
-        } else if matches!(self.view, View::Home | View::Bluetooth | View::Wifi) {
+        } else if matches!(
+            self.view,
+            View::Home | View::Bluetooth | View::Wifi | View::Transfer
+        ) {
             self.turn_page(context, forward);
             self.show(context);
         }
@@ -3760,6 +3851,11 @@ impl KoboApp for Settings {
                 View::UpdateChannelConfirm => View::UpdateOptions,
                 View::UpdateOptions => View::Update,
                 View::Wifi => self.wifi_back,
+                View::Transfer if self.return_to == Some(Place::Library) => {
+                    Place::Library.open(context);
+                    return;
+                }
+                View::Transfer => View::Wifi,
                 View::SleepPicture | View::AwakeApps => View::Battery,
                 _ => View::Home,
             };
@@ -3768,9 +3864,17 @@ impl KoboApp for Settings {
             self.view = View::Bluetooth;
             context.device().read_bluetooth();
             self.show(context);
+        } else if action == action_id(SEND_GUIDE) && self.view == View::Wifi {
+            self.transfer_page = 0;
+            self.view = View::Transfer;
+            self.show(context);
         } else if action == action_id(WIFI) {
+            if self.view != View::Transfer {
+                self.wifi_back = View::Home;
+            } else if self.return_to.is_some() {
+                self.wifi_back = View::Transfer;
+            }
             self.view = View::Wifi;
-            self.wifi_back = View::Home;
             context.device().read_wifi();
             context.store().load(PRINTER);
             self.show(context);
@@ -3903,6 +4007,7 @@ impl KoboApp for Settings {
                 View::Bluetooth
                 | View::Wifi
                 | View::Home
+                | View::Transfer
                 | View::WifiPassword
                 | View::Battery
                 | View::Light
@@ -3937,6 +4042,7 @@ impl KoboApp for Settings {
                     context.device().read_update_channel();
                 }
                 View::Home
+                | View::Transfer
                 | View::WifiPassword
                 | View::UpdateOptions
                 | View::UpdateChannelConfirm
@@ -4154,7 +4260,7 @@ impl KoboApp for Settings {
                 if self.printer_save == SleepSave::Refused {
                     self.printer_save = SleepSave::Settled;
                 }
-                if self.view == View::Wifi {
+                if matches!(self.view, View::Wifi | View::Transfer) {
                     self.show(context);
                 }
                 return;
@@ -10017,7 +10123,7 @@ mod tests {
             printer_switch(&settings.wifi()),
             Some((
                 "Print to Kobo".to_owned(),
-                "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.".to_owned(),
+                "Use a trusted Wi-Fi network. Pages arrive in Library under Printed.".to_owned(),
                 false
             ))
         );
@@ -10103,6 +10209,67 @@ mod tests {
             kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
         );
         assert_eq!(printer_switch(&settings.wifi()), None);
+    }
+
+    #[test]
+    fn transfer_help_is_read_only_and_leads_back_from_wifi() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_open_place(&mut context, super::SEND_GUIDE);
+        load_sleep(&mut settings, &mut context, super::PRINTER, None);
+        assert_eq!(settings.view, View::Transfer);
+        assert!(settings.can_print());
+        settings.on_action(&mut context, action_id(super::WIFI));
+        assert_eq!(settings.view, View::Wifi);
+        assert_eq!(settings.printer, Some(false));
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        assert_eq!(settings.view, View::Transfer);
+        assert!(saved(&mut context).is_empty());
+        settings.on_background(&mut context);
+        assert_eq!(settings.view, View::Home);
+        settings.wifi_state = RadioState::Unavailable;
+        assert!(!settings.can_print());
+        assert!(!settings
+            .transfer_parts()
+            .iter()
+            .any(|(title, _)| *title == super::PRINTER_LABEL));
+    }
+
+    #[test]
+    fn library_transfer_help_returns_to_the_library_after_visiting_wifi() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_open_place(&mut context, super::LIBRARY_SEND_GUIDE);
+        load_sleep(&mut settings, &mut context, super::PRINTER, None);
+        settings.on_action(&mut context, action_id(super::WIFI));
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        assert_eq!(settings.view, View::Transfer);
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        assert!(context
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, kobo_sdk::Command::Launch(id) if id == "books#shelf-library")));
+    }
+
+    #[test]
+    fn send_and_print_fits_every_panel_and_type_size() {
+        let settings = Settings {
+            printer: Some(false),
+            ..Settings::default()
+        };
+        for metrics in every_panel_the_light_page_is_drawn_on() {
+            let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+            let pages = settings.transfer_pages(&context);
+            for (n, parts) in pages.iter().enumerate() {
+                fits(
+                    &settings.transfer_screen(parts, n, pages.len()),
+                    metrics,
+                    "Send & print",
+                );
+            }
+        }
     }
 
     #[test]

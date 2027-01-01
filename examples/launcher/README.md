@@ -29,6 +29,20 @@ pick interests, review individual apps and leave any of them out.
 
 **Try a poem** works offline. **Skip** takes you straight to Home.
 
+## Getting something onto your Kobo
+
+On a new reader, tap **Send to Kobo** on Home. In the Cobalt app on your
+computer, choose **Send to Kobo** and drop a file or paste an article link.
+When something arrives, open it from Home. Books and articles stay in Library.
+
+To read a printed document, open **Settings → Wi-Fi → Print to Kobo** on a
+trusted network. Printing is off until you enable it. Open **Send & print**
+on the Wi-Fi screen to see how to add the printer and approve a sender.
+
+<img width="260" src="screenshots/empty-home.png" alt="Home before the first delivery">
+<img width="260" src="../settings/screenshots/send-guide.png" alt="Sending and printing instructions">
+<img width="260" src="screenshots/empty-library.png" alt="Library with free classics and computer transfer">
+
 ## Features
 
 - **Home**, **Apps**, **Library**, **Store** and **Settings** share the bottom bar.

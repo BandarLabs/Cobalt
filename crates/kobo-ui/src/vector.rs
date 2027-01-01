@@ -33,7 +33,7 @@ use crate::{Glyph, Percent, Signal};
 
 mod apps;
 mod tabler;
-pub(super) use apps::icon;
+pub(super) use apps::{app_mark, icon};
 
 /// The side of the box every icon is designed in.
 ///

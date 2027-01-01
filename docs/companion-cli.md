@@ -647,7 +647,7 @@ the card refuses, such as `?` or `:`, is saved without them.
 
 ## Printing pages from another app
 
-For a book, use `kobo send` and look in **Books → Recent**. For page images
+For a book, use `kobo send` and look in **Library → Recent**. For page images
 from another app, expand **Print to Kobo** in **Send to Kobo**. On a Kobo
 that supports printing, turn on **Settings → Wi-Fi → Print to Kobo**. Keep
 Cobalt awake on the same trusted Wi-Fi network. Add the printer in **Printers
@@ -655,7 +655,7 @@ Cobalt awake on the same trusted Wi-Fi network. Add the printer in **Printers
 or Linux computer with CUPS, use `lp -d PRINTER -o fit-to-page FILE.pdf`.
 
 Approve the first print on the Kobo only if you recognize the sender.
-Open **Books → Printed** to read it. Printing uses the system print queue
+Open **Library → Printed** to read it. Printing uses the system print queue
 and requires Wi-Fi even when the USB cable is connected.
 
 ## Sending a web article

@@ -136,15 +136,15 @@ fn cover(on: &mut Drawing, thing: &Thing, part: Part, covers: &Covers) -> i32 {
         };
         let size = part.width.min(part.height) * 56 / 100;
         let square = part.width.min(part.height);
-        on.glyph(
-            (
-                part.x + (square - size) / 2,
-                part.y + (part.height - size) / 2,
-            ),
-            glyph,
-            size,
-            INK,
+        let at = (
+            part.x + (square - size) / 2,
+            part.y + (part.height - size) / 2,
         );
+        if let Some(id) = thing.action.strip_prefix("open-") {
+            on.app_mark(at, id, glyph, size, INK);
+        } else {
+            on.glyph(at, glyph, size, INK);
+        }
         return square;
     };
     let shape = |length: i32, by: u32, of: u32| {
@@ -169,7 +169,7 @@ fn cover(on: &mut Drawing, thing: &Thing, part: Part, covers: &Covers) -> i32 {
 }
 
 fn app(on: &mut Drawing, tile: &Tile, part: Part, places: &mut Vec<Place>) {
-    mark(on, tile.glyph, &tile.label, tile.badge.as_deref(), part);
+    mark(on, tile, tile.badge.as_deref(), part);
     places.push((part, crate::opening(&tile.name)));
 }
 
@@ -185,23 +185,23 @@ pub(super) fn destinations(on: &mut Drawing, pins: &[Tile], moving: &str) -> Vec
                 [225; 3],
             );
         }
-        mark(on, tile.glyph, &tile.label, None, part);
+        mark(on, tile, None, part);
         places.push((part, format!("position-{}", tile.name)));
     }
     places
 }
 
 /// An app's icon with the name under it.
-fn mark(on: &mut Drawing, glyph: Glyph, label: &str, badge: Option<&str>, part: Part) {
+fn mark(on: &mut Drawing, tile: &Tile, badge: Option<&str>, part: Part) {
     const LABEL: i32 = 31;
     let size = (part.height * 46 / 100).clamp(54, 84);
     let left = part.x + (part.width - size) / 2;
     let top = part.y + (part.height - size - 16 - LABEL * 12 / 10) / 2;
-    on.app_icon((left, top), glyph, size, INK);
+    on.app_mark((left, top), &tile.name, tile.glyph, size, INK);
     if let Some(badge) = badge {
         on.badge((left + size + 6, top + 8), 20, badge, INK, PAPER);
     }
-    let label = on.shortened(label, Letters::Plain, LABEL, part.width - 16);
+    let label = on.shortened(&tile.label, Letters::Plain, LABEL, part.width - 16);
     let width = on.width(&label, Letters::Plain, LABEL);
     let at = (part.x + (part.width - width) / 2, top + size + 16);
     on.words(at, &label, Letters::Plain, LABEL, INK);
@@ -340,6 +340,76 @@ pub(super) fn display(on: &mut Drawing, part: Part, name: &str, item: &HomeDispl
     );
 }
 
+fn empty_copy(tab: usize, query: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    if !query.is_empty() {
+        (
+            "No matching apps",
+            "Try another name or clear your search.",
+            "apps-all",
+            "Clear search",
+        )
+    } else if tab == 1 {
+        (
+            "No pinned apps",
+            "Choose which apps appear on Home.",
+            "edit-home",
+            "Choose apps",
+        )
+    } else if tab == 2 {
+        (
+            "Nothing opened yet",
+            "Apps you use will appear here.",
+            "apps-all",
+            "All apps",
+        )
+    } else {
+        (
+            "No apps yet",
+            "Choose your first app in Store.",
+            "open-store",
+            "Open Store",
+        )
+    }
+}
+
+fn empty_apps(
+    on: &mut Drawing,
+    top: i32,
+    (title, body, action, label): (&str, &str, &str, &str),
+    places: &mut Vec<Place>,
+) {
+    let y = top + ((on.height() - top - 302) / 3).max(28);
+    for (offset, text, face, size, ink) in [
+        (0, title, Letters::Title, 48, INK),
+        (78, body, Letters::Plain, 34, QUIET),
+    ] {
+        let w = on.width(text, face, size);
+        on.words(((on.across() - w) / 2, y + offset), text, face, size, ink);
+    }
+    let button = Part::new((on.across() - 432) / 2, y + 172, 432, 102);
+    on.button(button, label, 36, Some(INK));
+    places.push((button, action.into()));
+}
+
+/// A single tap target for a next step. It gives way to the reader's own
+/// deliveries and activity as soon as there is something to show.
+fn suggestion(
+    on: &mut Drawing,
+    y: i32,
+    (title, summary, icon, action): (&str, &str, Glyph, &str),
+    places: &mut Vec<Place>,
+) {
+    let width = on.across() - 2 * MARGIN;
+    let x = MARGIN + 112;
+    on.rule((MARGIN, y), width);
+    on.glyph((MARGIN + 12, y + 55), icon, 64, INK);
+    on.words((x, y + 32), title, Letters::Title, 40, INK);
+    let line = on.shortened(summary, Letters::Plain, 31, width - 162);
+    on.words((x, y + 94), &line, Letters::Plain, 31, QUIET);
+    on.words((MARGIN + width - 25, y + 50), "›", Letters::Plain, 48, INK);
+    places.push((Part::new(MARGIN, y, width, 172), action.into()));
+}
+
 pub fn draw(on: &mut Drawing, page: &Page, covers: &Covers) -> Vec<Place> {
     let mut places = Vec::new();
     match page {
@@ -386,22 +456,25 @@ pub fn draw(on: &mut Drawing, page: &Page, covers: &Covers) -> Vec<Place> {
                 };
                 app(on, tile, part, &mut places);
             }
+            let small = tiles.len() <= 3 && *tab == 0 && query.is_empty() && *of == 1;
             if tiles.is_empty() {
-                on.words(
-                    (MARGIN, top + 45),
-                    if query.is_empty() {
-                        "No apps yet"
-                    } else {
-                        "No matching apps"
-                    },
-                    Letters::Plain,
-                    37,
-                    QUIET,
+                empty_apps(on, top, empty_copy(*tab, query), &mut places);
+            } else if small {
+                suggestion(
+                    on,
+                    top + height + 28,
+                    (
+                        "Find apps in Store",
+                        "Explore reading, games and projects for your Kobo.",
+                        Glyph::Download,
+                        "open-store",
+                    ),
+                    &mut places,
                 );
             }
             if *of > 1 {
                 on.listed(top, *at, *of);
-            } else {
+            } else if !(tiles.is_empty() || small) {
                 on.rule((MARGIN, bottom), on.across() - 2 * MARGIN);
                 on.words(
                     (MARGIN, bottom + 22),
@@ -478,9 +551,18 @@ fn draw_home(on: &mut Drawing, home: &Home, covers: &Covers, places: &mut Vec<Pl
         );
     }
     if home.pins.is_empty() {
-        right(on, y + 10, "Choose apps  ›", "edit-home", places);
+        on.words(
+            (MARGIN, y + 18),
+            "No pinned apps",
+            Letters::Plain,
+            34,
+            QUIET,
+        );
+        right(on, y + 16, "Choose apps  ›", "edit-home", places);
+        y += 105;
+    } else {
+        y += rows * tall + 12;
     }
-    y += rows * tall + 12;
     draw_activity(on, home, covers, places, y, bottom);
     if let Some((label, action)) = &home.status {
         on.rule((MARGIN, bottom), w);
@@ -524,41 +606,48 @@ fn draw_activity(
             y += h;
         }
     }
-    if home.sent.is_empty() && bottom - y >= 180 {
-        section(
-            on,
-            y,
-            "Sent to Kobo",
-            if home.bell { "View all  ›" } else { "" },
-            crate::notices::OPEN_LIST,
-            places,
-        );
-        on.words(
-            (MARGIN, y + 97),
-            "Send files and links from the Cobalt app.",
-            Letters::Plain,
-            32,
-            QUIET,
-        );
-        y += 180;
+    if !home.sent.is_empty() || bottom - y < 172 {
+        return;
     }
-    if home.recent.is_empty() && bottom - y >= 150 && home.display.is_none() {
-        on.rule((MARGIN, y), w);
-        on.glyph((MARGIN + 14, y + 44), Glyph::Download, 55, INK);
-        on.words(
-            (MARGIN + 104, y + 39),
-            "Find apps in Store",
-            Letters::Title,
-            39,
-            INK,
-        );
-        on.words(
-            (on.across() - MARGIN - 25, y + 30),
-            "›",
-            Letters::Plain,
-            48,
-            INK,
-        );
-        places.push((Part::new(MARGIN, y, w, 145), "open-store".into()));
+    suggestion(
+        on,
+        y,
+        (
+            "Send to Kobo",
+            "Send books and links, or print over Wi-Fi.",
+            Glyph::Screens,
+            kobo_sdk::places::SEND_GUIDE,
+        ),
+        places,
+    );
+    y += 172;
+    if home.recent.is_empty() && home.display.is_none() {
+        if bottom - y >= 172 {
+            suggestion(
+                on,
+                y,
+                (
+                    "Find apps in Store",
+                    "Try a puzzle or turn your Kobo into a photo frame.",
+                    Glyph::Download,
+                    "open-store",
+                ),
+                places,
+            );
+            y += 172;
+        }
+        if bottom - y >= 172 {
+            suggestion(
+                on,
+                y,
+                (
+                    "Open Library",
+                    "Read a free classic or add your own books.",
+                    Glyph::Books,
+                    "place-library",
+                ),
+                places,
+            );
+        }
     }
 }

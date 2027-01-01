@@ -619,6 +619,7 @@ struct Books {
     printed: printed::State,
     /// The Articles shelf: what is known about each article, and Sync.
     articles: articles::State,
+    browser_help: bool,
     /// The book or article held down, its details and its delete. See
     /// [`held`].
     held: held::State,
@@ -727,6 +728,7 @@ impl Books {
             placed: BTreeMap::new(),
             stats_turning: Vec::new(),
             articles: articles::State::default(),
+            browser_help: false,
             held: held::State::default(),
             magazine: magazine::State::default(),
             pages: pages::State::default(),
@@ -1134,9 +1136,10 @@ impl Books {
                 .splash(
                     Some(Glyph::Book),
                     "No books yet",
-                    "On your computer, choose Send to Kobo in the Cobalt app, or copy books to your Kobo over USB.",
+                    "You can copy EPUBs and PDFs over USB.",
                 )
                 .button(CLASSICS, "Get free classics")
+                .button(kobo_sdk::places::SEND_GUIDE, "Send from computer")
                 .build(),
         )
     }
@@ -1786,15 +1789,20 @@ impl Books {
             return screen.secondary("No articles yet.").build();
         }
         let screen = screen.heading("No articles yet");
-        // The shelf used to say that pages sent from a computer arrive here,
-        // and not how one is sent, which left an owner who had just paired
-        // looking at an empty shelf with nothing to do.
+        if self.browser_help {
+            return screen
+                .text("To share from a browser, run this once on your computer:")
+                .command("kobo clip install --all")
+                .text("Then right-click a page in your computer's browser and choose Send to Kobo.")
+                .button("browser-help", "Done")
+                .build();
+        }
         screen
-            .text("In Browse, open a page and choose Save article. You can then read it here without Wi-Fi.")
-            .button(BROWSE, "See Browse in the Store")
-            .text("To send one, right-click a page in your computer's browser and choose Send to Kobo.")
-            .text("If the browser has no Send to Kobo, run this once on the computer:")
-            .command("kobo clip install --all")
+            .text("On your computer, paste a link into Send to Kobo in the Cobalt app.")
+            .button("browser-help", "Set up a browser shortcut")
+            .section("On this Kobo")
+            .text("Open a page in Browse and choose Save article to read it offline.")
+            .button(BROWSE, "View Browse in Store")
             .build()
     }
 
@@ -3346,6 +3354,18 @@ impl Books {
 
     /// The Articles shelf's taps. Returns whether the action was one.
     fn article_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if self.view == View::Shelf(Shelf::Articles) && action == action_id("browser-help") {
+            self.browser_help = !self.browser_help;
+            self.show(context);
+            return true;
+        }
+        if self.browser_help {
+            self.browser_help = false;
+            if action == ActionId::BACK || action == action_id(BACK) {
+                self.show(context);
+                return true;
+            }
+        }
         if self.magazine_action(context, action) {
             return true;
         }
@@ -3560,6 +3580,8 @@ fn goes_elsewhere(context: &mut Context, action: ActionId, tabs: LibraryTabs) ->
         tabs.open_audiobooks(context);
     } else if action == action_id(BROWSE) {
         context.launch_at("store", "app-browser");
+    } else if action == action_id(kobo_sdk::places::SEND_GUIDE) {
+        context.launch_at("settings", kobo_sdk::places::LIBRARY_SEND_GUIDE);
     } else if action == action_id(CLASSICS) {
         context.launch_at("store", "app-gutenbird");
     } else {
@@ -3615,6 +3637,7 @@ impl KoboApp for Books {
 
     /// Another application's way into one of Books' own places.
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        self.browser_help = false;
         if self.browse_prompt.ask(place) {
             self.show(context);
             return;
@@ -3848,6 +3871,7 @@ impl KoboApp for Books {
     /// Keeps the place before the panel goes elsewhere, because an
     /// application in the background can be stopped without another word.
     fn on_background(&mut self, context: &mut Context) {
+        self.browser_help = false;
         self.keep_position(context);
         self.note_reading(context);
         self.leave_for_home(context);
@@ -3936,10 +3960,9 @@ impl KoboApp for Books {
         if self.pages.adding {
             self.pages.adding = false;
             self.show(context);
-            if action == action_id(CLASSICS) {
-                context.launch_at("store", "app-gutenbird");
+            if action != action_id(CLASSICS) && action != action_id(kobo_sdk::places::SEND_GUIDE) {
+                return;
             }
-            return;
         }
         if goes_elsewhere(context, action, self.tabs(context)) {
             return;
@@ -7458,7 +7481,16 @@ mod tests {
         runner.start();
         answer_start(&mut runner, None, None, None);
         let text = words(&shown(nothing_listed(&mut runner)));
-        assert!(text.contains("choose Send to Kobo"), "{text}");
+        assert!(
+            text.contains("Send from computer") && text.contains("USB"),
+            "{text}"
+        );
+        let guide = runner.action(action_id(kobo_sdk::places::SEND_GUIDE));
+        assert!(
+            guide.iter().any(|command| matches!(command,
+            Command::Launch(place) if place == "settings#library-send-guide")),
+            "{guide:?}"
+        );
         let store = runner.action(action_id(super::CLASSICS));
         assert!(
             store.iter().any(|command| matches!(command,
@@ -8870,9 +8902,8 @@ mod tests {
                 if holds_articles || line.next.is_some() {
                     assert_eq!(commands_on(&screen), expected, "{said:?}");
                 } else {
-                    // Nothing to type for the failure, so the empty shelf
-                    // still says how a first article is sent.
-                    assert_eq!(commands_on(&screen), ["kobo clip install --all"]);
+                    assert!(commands_on(&screen).is_empty());
+                    assert!(words(&screen).contains("paste a link"));
                 }
                 if holds_articles {
                     assert!(
@@ -8899,8 +8930,10 @@ mod tests {
         let said = words(&screen);
         assert!(said.contains("No articles yet"), "{said}");
         assert!(said.contains("Sync"), "{said}");
-        // How the first one gets here, in something an owner can do: the
-        // menu in their browser, and the one command that puts it there.
+        assert!(said.contains("paste a link"));
+        assert!(commands_on(&screen).is_empty());
+        let screen = shown(runner.action(action_id("browser-help")));
+        let said = words(&screen);
         assert!(
             said.contains("right-click a page in your computer's browser and choose Send to Kobo"),
             "{said}"

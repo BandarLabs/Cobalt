@@ -562,7 +562,7 @@ impl Pen<'_> {
             (
                 HOME,
                 "Home",
-                "See pinned apps, incoming files and recent work.",
+                "Pinned apps, Send to Kobo and recent activity.",
             ),
             (
                 BOOKS,
