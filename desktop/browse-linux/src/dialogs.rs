@@ -375,7 +375,7 @@ pub fn tells_about(window: &Window) {
     let d = adw::AboutDialog::builder()
         .application_name("Smalt")
         .application_icon(crate::NAME)
-        .version(env!("CARGO_PKG_VERSION"))
+        .version(option_env!("SMALT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
         .license_type(gtk::License::Agpl30Only)
         .build();
     d.present(Some(window));

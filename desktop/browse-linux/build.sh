@@ -29,6 +29,8 @@ fi
 ours=${CARGO_TARGET_DIR:-"$desktop/target"}
 theirs=${CARGO_TARGET_DIR:-"$engine/target"}
 mkdir -p "$out"
+SMALT_VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")
+export SMALT_VERSION
 
 (cd "$desktop" && cargo build --locked --profile "$built" -p smalt --target-dir "$ours")
 if [ "$profile" = pgo ]; then
@@ -44,7 +46,9 @@ if [ "$profile" = pgo ]; then
         cargo build --locked --release --target "$host" --target-dir "$theirs/counts")
     (cd "$desktop" && cargo run --locked --profile quick -p smalt-host --example train \
         --target-dir "$ours" -- "$theirs/counts/$host/release/browse-engine" "$counts")
-    "$merges" merge -o "$counts/all.profdata" "$counts"/page-*.profraw
+    # That tool has the LLVM of Rust's own folder.
+    LD_LIBRARY_PATH="$(rustc --print sysroot)/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        "$merges" merge -o "$counts/all.profdata" "$counts"/page-*.profraw
     (cd "$engine" && RUSTFLAGS="${RUSTFLAGS:-} -Cprofile-use=$counts/all.profdata" \
         cargo build --locked --release --target "$host" --target-dir "$theirs/trained")
     binary="$theirs/trained/$host/release/browse-engine"
@@ -86,11 +90,10 @@ if [ "$1" = configure ] && aa-enabled --quiet 2>/dev/null; then
 fi
 POSTINST
 chmod 755 "$stage/DEBIAN/postinst"
-version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")
 arch=$(dpkg --print-architecture)
 cat >"$stage/DEBIAN/control" <<CONTROL
 Package: smalt
-Version: $version~preview2
+Version: $SMALT_VERSION~preview2
 Section: web
 Priority: optional
 Architecture: $arch

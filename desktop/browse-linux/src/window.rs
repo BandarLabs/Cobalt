@@ -710,10 +710,11 @@ impl Window {
     pub fn shows(&self) {
         let imp = self.imp();
         let Some(view) = self.view() else { return };
-        let (url, title, is_loading, back, on, gone) = {
+        let (asked, url, title, is_loading, back, on, gone) = {
             let tab = view.tab();
             let t = &tab.trail;
             (
+                tab.url().to_string(),
                 t.url().to_string(),
                 tab.title().to_string(),
                 tab.is_loading,
@@ -730,7 +731,7 @@ impl Window {
         imp.stopped.set_revealed(gone.is_some());
         self.set_title(Some(&title));
         if !self.is_writing() {
-            self.fills(&url);
+            self.fills(&asked);
         }
         let can = |name: &str, yes| {
             let action = self.lookup_action(name);
@@ -740,7 +741,7 @@ impl Window {
         let is_any = !url.is_empty();
         can("back", back);
         can("forward", on);
-        can("reload", is_any && !is_loading);
+        can("reload", !asked.is_empty() && !is_loading);
         can("stop", is_loading);
         can("reopen-tab", !self.profile().closed.borrow().is_empty());
         for name in ["bookmark", "reader", "copy-address", "report"] {

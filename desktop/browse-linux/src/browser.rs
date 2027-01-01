@@ -14,6 +14,7 @@ use smalt_host::wire::Msg;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -58,6 +59,21 @@ pub struct Profile {
     pub downloads: RefCell<Vec<Rc<Download>>>,
     last: Cell<u32>,
     will_keep: Cell<bool>,
+    /// Whether any page has ever painted something.
+    has_painted: Cell<bool>,
+}
+/// Why no page can be locked in on this computer, if that is so. None is opened
+/// then.
+fn refusal() -> Option<String> {
+    let mut tries = Command::new("/usr/bin/bwrap");
+    tries.args(["--unshare-all", "--ro-bind", "/", "/", "true"]);
+    let why = match tries.output() {
+        Ok(o) if o.status.success() => return None,
+        Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        Err(why) => why.to_string(),
+    };
+    let what = "Smalt keeps pages apart from your files with bubblewrap, and it does not work here";
+    Some(format!("{what} ({why})."))
 }
 impl Profile {
     fn new(folder: Option<&Path>) -> Rc<Profile> {
@@ -93,6 +109,7 @@ impl Profile {
             downloads: RefCell::default(),
             last: Cell::new(0),
             will_keep: Cell::new(false),
+            has_painted: Cell::new(false),
         });
         let weak = Rc::downgrade(&p);
         glib::spawn_future_local(async move {
@@ -116,9 +133,13 @@ impl Profile {
     fn hears(self: &Rc<Self>) -> bool {
         let until = Instant::now() + TURN;
         while let Some((tab, news)) = self.engine.next() {
-            if let News::Ended(why) = &news {
+            if let News::Ended(why) = news {
+                let why = match self.has_painted.get() {
+                    false => refusal().unwrap_or(why),
+                    true => why,
+                };
                 for view in self.all_views() {
-                    let deeds = view.tab().is_lost(why);
+                    let deeds = view.tab().is_lost(&why);
                     view.does(deeds);
                 }
                 continue;
@@ -127,7 +148,10 @@ impl Profile {
                 continue;
             };
             let deeds = match news {
-                News::Tile(t) => vec![view.tab().takes_tile(*t)],
+                News::Tile(t) => {
+                    self.has_painted.set(true);
+                    vec![view.tab().takes_tile(*t)]
+                }
                 News::Says(m) => view.tab().hears(m, &mut self.library.borrow_mut()),
                 News::Ended(_) => vec![],
             };

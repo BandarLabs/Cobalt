@@ -149,6 +149,8 @@ pub struct Tab<P> {
     is_cut: bool,
     is_wanted: bool,
     went: Option<Instant>,
+    /// What was asked for last.
+    going_to: String,
     touched: Option<Instant>,
     stopped: Option<Instant>,
     /// Of the window in its own pixels, and how many dots each has.
@@ -184,6 +186,7 @@ impl<P: Picture> Tab<P> {
             is_cut: false,
             is_wanted: false,
             went: None,
+            going_to: String::new(),
             touched: None,
             stopped: None,
             size: (0.0, 0.0, 1.0),
@@ -240,11 +243,12 @@ impl<P: Picture> Tab<P> {
     pub fn is_lost(&mut self, why: &str) -> Vec<Deed> {
         self.is_left();
         self.gone = Some(why.into());
-        vec![Deed::Show]
+        vec![Deed::Say(String::new()), Deed::Show]
     }
     pub fn goes(&mut self, url: &str, ticket: &str) {
         self.introduces();
         self.went = Some(Instant::now());
+        self.going_to = url.into();
         (self.is_asleep, self.is_loading) = (false, true);
         self.gone = None;
         self.say(self.msg(b'o').with(url).with(ticket));
@@ -266,8 +270,16 @@ impl<P: Picture> Tab<P> {
         let way = self.trail.step(by);
         self.takes(way);
     }
+    /// The address of the page, or the one that is to be its first.
+    pub fn url(&self) -> &str {
+        match self.trail.url() {
+            "" => &self.going_to,
+            url => url,
+        }
+    }
     pub fn reloads(&mut self) {
-        if let Some(url) = self.trail.reload() {
+        let url = self.trail.reload().unwrap_or_else(|| self.going_to.clone());
+        if !url.is_empty() {
             self.goes(&url, "");
         }
     }
@@ -696,7 +708,7 @@ impl<P: Picture> Tab<P> {
                     ];
                 }
                 self.gone = Some(m.text(0).chars().take(600).collect());
-                vec![Deed::Show]
+                vec![line(""), Deed::Show]
             }
             b'&' => {
                 self.is_left();
@@ -895,12 +907,24 @@ mod tests {
         c.hears(b'Z', &["why", "1"]);
         assert_eq!(c.said(), ["o https://a.example/"]);
         assert_eq!(c.tab.gone, None);
-        assert_eq!(c.hears(b'Z', &["why", "1"]), [Deed::Show]);
+        assert!(c.hears(b'Z', &["why", "1"]).contains(&Deed::Show));
         assert_eq!(c.tab.gone.as_deref(), Some("why"));
         assert!(c.said().is_empty() && !c.tab.is_loading);
         c.tab.reloads();
         assert_eq!(c.tab.gone, None);
         assert_eq!(c.said().len(), 1);
+    }
+    #[test]
+    fn a_first_page_that_never_came_can_be_asked_for_again() {
+        let mut c = Case::new();
+        c.tab.reloads();
+        assert!(c.said().is_empty());
+        c.tab.goes("https://a.example/", "");
+        c.tab.is_lost("why");
+        c.said();
+        assert_eq!((c.tab.url(), c.tab.trail.url()), ("https://a.example/", ""));
+        c.tab.reloads();
+        assert!(c.said().contains(&"o https://a.example/".into()));
     }
     #[test]
     fn a_tab_that_sleeps_is_loaded_again_where_it_was_when_somebody_looks() {
