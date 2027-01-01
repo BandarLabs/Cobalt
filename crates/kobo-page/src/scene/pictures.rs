@@ -1079,7 +1079,7 @@ pub fn develop_beside(
         pictures: sources,
         ..
     } = &mut *scene;
-    let places = heights(items, top, bottom);
+    let places = heights(items, Some([top, bottom]));
     let is_seen = |s: &&Source| (places.get(&s.item)).is_some_and(|p| p[0] < bottom && p[1] > top);
     let mut filled = Vec::new();
     let mut is_done = true;
