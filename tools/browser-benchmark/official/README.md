@@ -16,8 +16,10 @@ loopback-only network namespace. No changes are needed in WPT or on Kobo.
 This measures the page process. Native window behavior, persistent storage,
 multi-window interaction, cookies and network transports differ from a
 production browser. Testdriver supports simple clicks, text, and common editing
-and navigation keys in the top document. Held modifiers, action sequences and
-other browsing contexts remain unsupported. A generated report does not imply
+and navigation keys in the top document. A single mouse can move, click and
+drag with the primary button. Wheel steps use viewport coordinates. Timed pauses
+are supported. Interpolated motion, touch, pen, key sequences, held modifiers
+and other browsing contexts remain unsupported. A generated report does not imply
 publication on wpt.fyi or parity with other products.
 
 ## Install on the existing Ubuntu benchmark host
