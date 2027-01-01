@@ -137,6 +137,7 @@ impl Desk {
                 let id = m.get(0);
                 if self.open.contains(&id) {
                     match crate::broker::redirect(m) {
+                        Ok(head) if head.kind == b'H' => self.take(head),
                         Ok(next) => say(&next),
                         Err(why) => {
                             self.open.remove(&id);

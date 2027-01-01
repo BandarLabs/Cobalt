@@ -678,13 +678,45 @@ pub(crate) fn redirect(mut m: Msg) -> Result<Msg, &'static str> {
     if !matches!(&*next.scheme, "http" | "https")
         || !next.username.is_empty()
         || !next.password.is_empty()
-        || r.is_stopped_at(&next).is_some()
     {
         return Err("redirect refused");
+    }
+    if let Some(stop) = r.is_stopped_at(&next) {
+        // Match the native broker. The page needs the refused destination
+        // to dispatch its policy violation event. No further request is sent.
+        return Ok(stopped(id, 0, stop));
     }
     r.is_sent_on(&head, &last, &next);
     r.url = next.href();
     Ok(write_request(Msg::new(REDIRECT, 0).num(hop).num(id), &r))
+}
+
+fn stopped(id: u64, tab: u32, stop: Head) -> Msg {
+    Msg::new(b'H', tab)
+        .num(id)
+        .num(stop.status)
+        .with(stop.url)
+        .with("")
+}
+
+#[test]
+fn a_stopped_redirect_reports_its_destination_to_the_page() {
+    let mut r = Request::get("https://first.example/");
+    r.mode = Mode::SameOrigin;
+    r.from = "https://first.example".into();
+    let other = "https://other.example/next";
+    let reply = Msg::new(REDIRECT, 0)
+        .num(17)
+        .num(302)
+        .num(1)
+        .num(1)
+        .with("Location")
+        .with(other);
+    let message = redirect(write_request(reply, &r)).unwrap();
+    assert_eq!(message.kind, b'H');
+    assert_eq!(message.get::<u64>(0), 17);
+    assert_eq!(message.text(2), other);
+    assert!(message.bytes(3).is_empty());
 }
 
 #[test]
@@ -1262,8 +1294,7 @@ impl Broker {
             };
             if let Some(stop) = f.request.is_stopped_at(&next) {
                 if let Some((_, p)) = self.pages.get(&f.page) {
-                    let m = Msg::new(b'H', f.tab).num(f.id).num(stop.status);
-                    let _ = p.to.send(m.with(stop.url).with(""));
+                    let _ = p.to.send(stopped(f.id, f.tab, stop));
                 }
                 return self.more();
             }
