@@ -39,7 +39,7 @@ pub enum List {
 }
 
 impl List {
-    const ALL: [Self; 4] = [Self::Top, Self::Best, Self::Ask, Self::Show];
+    pub const ALL: [Self; 4] = [Self::Top, Self::Best, Self::Ask, Self::Show];
 
     pub fn index(self) -> String {
         let list = match self {

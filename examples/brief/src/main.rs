@@ -43,7 +43,7 @@ mod sources;
 
 use kobo_bookview::offline::{Heard, Keeper};
 use kobo_bookview::positions::{self, Progress};
-use kobo_bookview::BookView;
+use kobo_bookview::{BookView, PictureHosts};
 use kobo_feed::discover;
 use kobo_json::Value;
 use kobo_sdk::keyboard::{TextEntry, Typing};
@@ -118,6 +118,22 @@ struct Story {
     /// The article itself, when a feed carried it whole. Not written into the
     /// brief: it is put away with the other saved stories instead.
     body: String,
+}
+
+impl Story {
+    /// Where the story's pictures may come from.
+    ///
+    /// A feed's publisher often keeps them on an image host of its own, and
+    /// the owner chose to follow it. A page a list points at is a stranger's,
+    /// so it stays with its own site.
+    fn picture_hosts(&self) -> PictureHosts {
+        let listed = List::ALL.iter().any(|list| list.label() == self.from);
+        if listed || self.from.is_empty() {
+            PictureHosts::OwnSite
+        } else {
+            PictureHosts::Public
+        }
+    }
 }
 
 /// One thing a source offered for the brief.
@@ -1021,10 +1037,19 @@ impl Brief {
             && !story.url.is_empty()
             && !story.id.is_empty()
             && !self.keeper.is_kept(&story.id);
-        if unsaved {
-            format!("Not saved offline · {}", story.site)
+        // A list points at other people's sites, so the site does not say
+        // which list a story is from. Worth saying only where it could be
+        // from another.
+        let mixed = self.stories.iter().any(|other| other.from != story.from);
+        let place = if mixed && !story.from.is_empty() && story.from != story.site {
+            format!("{} · {}", story.from, story.site)
         } else {
             story.site.clone()
+        };
+        if unsaved {
+            format!("Not saved offline · {place}")
+        } else {
+            place
         }
     }
 
@@ -1236,9 +1261,9 @@ impl Brief {
         match &self.missed[..] {
             [] => None,
             [one] => Some(format!("{one} did not answer, so it is not in this brief.")),
-            more => Some(format!(
-                "{} sources did not answer, so they are not in this brief.",
-                more.len()
+            [names @ .., last] => Some(format!(
+                "{} and {last} did not answer, so they are not in this brief.",
+                names.join(", ")
             )),
         }
     }
@@ -1253,6 +1278,7 @@ impl Brief {
             if story.url.is_empty() || story.id.is_empty() {
                 continue;
             }
+            self.keeper.set_picture_hosts(story.picture_hosts());
             if story.body.is_empty() {
                 self.keeper.keep_page(context, &story.id, &story.url);
             } else {
@@ -1359,6 +1385,7 @@ impl Brief {
             Heard::Opened(id, kept) => {
                 if self.reading_id() == Some(id.as_str()) && self.view != View::Reading {
                     let memory = self.memory();
+                    self.book.set_picture_hosts(self.reading_hosts());
                     if self.book.open_kept(context, kept, memory) {
                         self.view = View::Reading;
                     } else {
@@ -1457,6 +1484,8 @@ impl Brief {
             return;
         };
         let source = String::from_utf8_lossy(body).into_owned();
+        self.keeper.set_picture_hosts(story.picture_hosts());
+        self.book.set_picture_hosts(story.picture_hosts());
         if !story.id.is_empty()
             && !self.keeper.is_kept(&story.id)
             && !self.keeper.is_keeping(&story.id)
@@ -1505,21 +1534,29 @@ impl Brief {
         self.show(context);
     }
 
+    /// [`Story::picture_hosts`] of the story being opened.
+    fn reading_hosts(&self) -> PictureHosts {
+        self.reading
+            .and_then(|index| self.stories.get(index))
+            .map_or_else(PictureHosts::default, Story::picture_hosts)
+    }
+
     /// A story that is not on the device yet: read from what its feed
     /// carried, or fetched from its site.
     fn open_carried(&mut self, context: &mut Context) {
-        let body = self
+        let story = self
             .reading
             .and_then(|index| self.stories.get(index))
-            .map(|story| story.body.clone())
+            .cloned()
             .unwrap_or_default();
         let memory = self.memory();
-        if !body.is_empty()
+        self.book.set_picture_hosts(story.picture_hosts());
+        if !story.body.is_empty()
             && self
                 .book
-                .open_bytes(context, "story.html", body.as_bytes(), memory)
-                .is_ok()
+                .open_html(context, &story.body, &story.url, memory)
         {
+            self.book.set_web_source(&story.url);
             self.view = View::Reading;
         } else {
             self.fetch_article(context);
@@ -2505,6 +2542,80 @@ mod tests {
             brief.note.as_deref(),
             Some("The Tide Letter did not answer, so it is not in this brief.")
         );
+    }
+
+    #[test]
+    fn every_source_that_did_not_answer_is_named() {
+        let mut brief = ready();
+        for name in ["Global Voices", "NASA Science", "The Tide Letter"] {
+            brief.missed.push(name.to_owned());
+        }
+        assert_eq!(
+            brief.missing().as_deref(),
+            Some(
+                "Global Voices, NASA Science and The Tide Letter did not answer, \
+                 so they are not in this brief."
+            )
+        );
+    }
+
+    /// The site alone does not say whether a story was on the front page or
+    /// among the questions.
+    #[test]
+    fn a_mixed_brief_says_which_source_each_story_is_from() {
+        let story = |from: &str, site: &str| Story {
+            title: "A story".to_owned(),
+            from: from.to_owned(),
+            site: site.to_owned(),
+            ..Story::default()
+        };
+        let mut brief = ready();
+        brief.stories = vec![
+            story("Best of Hacker News", "example.org"),
+            story("The Tide Letter", "The Tide Letter"),
+        ];
+        let details = |brief: &Brief| -> Vec<String> {
+            brief
+                .stories
+                .iter()
+                .map(|one| brief.row_detail(one))
+                .collect()
+        };
+        assert_eq!(
+            details(&brief),
+            ["Best of Hacker News · example.org", "The Tide Letter"]
+        );
+        brief.stories.pop();
+        assert_eq!(details(&brief), ["example.org"]);
+    }
+
+    /// A feed's article opened before it has been put away asks for its
+    /// pictures, from the image host its publisher uses. A page that a list
+    /// points at gets no more than its own site.
+    #[test]
+    fn a_carried_article_opens_with_its_pictures_on_the_way() {
+        for (from, asked) in [("The Tide Letter", true), ("Hacker News", false)] {
+            let mut context = Context::default();
+            let mut brief = ready();
+            brief.stories = vec![Story {
+                id: "7".to_owned(),
+                title: "High water".to_owned(),
+                url: "https://tide.example/1".to_owned(),
+                from: from.to_owned(),
+                body: "<h1>High water</h1><p>At six.</p>\
+                       <img src=\"https://images.example/a.png\" alt=\"The quay\">"
+                    .to_owned(),
+                ..Story::default()
+            }];
+            brief.reading = Some(0);
+            brief.open_carried(&mut context);
+            assert_eq!(brief.view, View::Reading);
+            let sent = context.take_commands().iter().any(|command| {
+                matches!(command, kobo_sdk::Command::Spawn { work: Task::Fetch { url, .. }, .. }
+                    if url == "https://images.example/a.png")
+            });
+            assert_eq!(sent, asked, "{from}");
+        }
     }
 
     /// With no network the first source says so for all of them.

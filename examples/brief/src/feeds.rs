@@ -72,6 +72,17 @@ pub fn stories(
     found
 }
 
+/// Plain text as markup, a paragraph to a line.
+fn paragraphs(text: &str) -> String {
+    let mut markup = String::new();
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        markup.push_str("<p>");
+        markup.push_str(&feed::escape_html(line));
+        markup.push_str("</p>");
+    }
+    markup
+}
+
 fn story(
     item: &feed::Item,
     home: whole::Home<'_>,
@@ -90,14 +101,17 @@ fn story(
         link: url.clone(),
         ..item.clone()
     };
-    let carried = if item.html.trim().is_empty() || (linked && whole::is_teaser(item, home)) {
+    // Some feeds give the article as plain text, which the reader is handed
+    // as the paragraphs it is.
+    let markup = if item.html.trim().is_empty() {
+        paragraphs(&item.body)
+    } else {
+        kobo_html::article::main_content(&item.html)
+    };
+    let carried = if markup.is_empty() || (linked && whole::is_teaser(item, home)) {
         String::new()
     } else {
-        head::headed(
-            &item.title,
-            &head::head(item, now),
-            &kobo_html::article::main_content(&item.html),
-        )
+        head::headed(&item.title, &head::head(item, now), &markup)
     };
     if !linked && (carried.is_empty() || carried.len() > LINKLESS_BYTES) {
         return None;
@@ -108,7 +122,13 @@ fn story(
         (String::new(), clean(&carried), String::new())
     };
     Some(Story {
-        id: number(if linked { &url } else { &title }),
+        // Without an address, a story is told by its feed, its day and what
+        // it says: a feed may call every one of them "Daily update".
+        id: number(&if linked {
+            url.clone()
+        } else {
+            [home.feed, &item.title, &item.stamp, &item.body].join("\n")
+        }),
         title,
         site: clean(name),
         url,
@@ -157,6 +177,48 @@ mod tests {
         assert_eq!(found[1].url, "https://tide.example/teaser");
         assert!(found[1].body.is_empty());
         assert!(found.iter().all(|story| story.from == "The Tide Letter"));
+    }
+
+    #[test]
+    fn a_feed_of_plain_text_is_read_like_any_other() {
+        let whole = "word ".repeat(300);
+        let parsed = read(
+            format!(
+                r#"{{"version":"https://jsonfeed.org/version/1.1","title":"Tide","items":[
+                {{"id":"1","url":"https://tide.example/1","title":"Whole","content_text":"{whole}"}},
+                {{"id":"2","title":"A note","content_text":"High <water>\nat six."}}]}}"#
+            )
+            .into_bytes(),
+        )
+        .expect("the feed was not read");
+        let found = stories(&parsed, "https://tide.example/feed", "Tide", None);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].body.contains("<p>word word"), "{}", found[0].body);
+        let note = &found[1].text;
+        assert!(note.contains("High &lt;water&gt;</p><p>at six."), "{note}");
+    }
+
+    #[test]
+    fn stories_with_one_title_and_no_address_are_told_apart() {
+        let notes = "<item><title>Daily update</title><description>High water at six.\
+             </description></item><item><title>Daily update</title>\
+             <description>High water at seven.</description></item>";
+        let parsed = read(feed(notes)).unwrap();
+        let ids = |address| -> Vec<String> {
+            stories(&parsed, address, "Tide", None)
+                .into_iter()
+                .map(|story| story.id)
+                .collect()
+        };
+        let here = ids("https://tide.example/feed");
+        assert_eq!(here.len(), 2);
+        assert_ne!(here[0], here[1]);
+        assert_eq!(
+            here,
+            ids("https://tide.example/feed"),
+            "the same every time"
+        );
+        assert_ne!(here[0], ids("https://other.example/feed")[0]);
     }
 
     #[test]

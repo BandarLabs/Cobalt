@@ -222,12 +222,15 @@ enum Source {
 struct Job {
     id: String,
     source: Source,
+    /// Where its pictures may come from, as it was when this was asked for.
+    hosts: PictureHosts,
 }
 
 #[derive(Debug, Default)]
 struct Running {
     id: String,
     origin: String,
+    hosts: PictureHosts,
     html: String,
     /// The page or picture fetch in flight.
     task: Option<TaskId>,
@@ -309,8 +312,15 @@ impl Keeper {
     /// in, so a kept article fetches nothing the open one would not.
     #[must_use]
     pub const fn with_picture_hosts(mut self, hosts: PictureHosts) -> Self {
-        self.picture_hosts = hosts;
+        self.set_picture_hosts(hosts);
         self
+    }
+
+    /// [`Self::with_picture_hosts`] for an application whose articles are not
+    /// all alike: it goes for the articles asked for after it, and leaves the
+    /// ones already waiting as they were.
+    pub const fn set_picture_hosts(&mut self, hosts: PictureHosts) {
+        self.picture_hosts = hosts;
     }
 
     /// Asks for the index. Call once, at start.
@@ -413,6 +423,7 @@ impl Keeper {
         self.queue.push_back(Job {
             id: id.to_owned(),
             source,
+            hosts: self.picture_hosts,
         });
         self.pump(context);
         true
@@ -515,6 +526,7 @@ impl Keeper {
             }
             let mut job = Running {
                 id: next.id,
+                hosts: next.hosts,
                 ..Running::default()
             };
             match next.source {
@@ -523,7 +535,7 @@ impl Keeper {
                     job.page = Some(url);
                 }
                 Source::Markup { origin, html } => {
-                    job.wanted = wanted_pictures(&origin, &html, self.picture_hosts);
+                    job.wanted = wanted_pictures(&origin, &html, job.hosts);
                     job.origin = origin;
                     job.html = html;
                 }
@@ -592,7 +604,7 @@ impl Keeper {
                 }
                 TaskOutcome::Completed(body) => {
                     job.html = kobo_doc::web::main_content(&String::from_utf8_lossy(body));
-                    job.wanted = wanted_pictures(&job.origin, &job.html, self.picture_hosts);
+                    job.wanted = wanted_pictures(&job.origin, &job.html, job.hosts);
                 }
                 TaskOutcome::Failed(error) => {
                     let id = job.id.clone();
@@ -621,9 +633,7 @@ impl Keeper {
                         // The next range would put this article over its
                         // offline limit. Leave room for later, smaller figures.
                         job.transfer = super::figures::Transfer::default();
-                    } else if let Some(url) =
-                        picture_url_from(&job.origin, &name, self.picture_hosts)
-                    {
+                    } else if let Some(url) = picture_url_from(&job.origin, &name, job.hosts) {
                         job.wanted.push_front((name, url));
                     }
                 }
