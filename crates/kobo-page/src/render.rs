@@ -36,7 +36,7 @@ impl LivePage {
             return None;
         }
         let mut scene = self.scene()?;
-        self.develop(&mut scene, window.top, bottom);
+        self.develop_at(&mut scene, window.top, bottom, window.scale);
         let pixels = painter.paint(&scene, &Bands::of(&scene), &self.fonts(), window);
         (pixels.data.len() == bytes).then_some(pixels)
     }
