@@ -1147,8 +1147,19 @@ impl View {
     /// asks for has a number, which goes back with the answer: it may have gone
     /// on to another page.
     fn picture_of(&mut self, number: &[u8], top: f32, high: u32) {
-        let Some(mut scene) = self.scene.clone() else {
-            return say(&Msg::new(b'E', 0).with(number));
+        // A page with only a root background may never trigger first_screen.
+        // For an explicit capture, lay out the loaded page without telling
+        // the window that it has shown a first frame.
+        let mut scene = match self.scene.clone() {
+            Some(scene) => scene,
+            None if !self.p.is_aside() && self.p.loading().loaded => {
+                let Some(scene) = self.p.scene() else {
+                    return say(&Msg::new(b'E', 0).with(number));
+                };
+                self.bands = Bands::of(&scene);
+                scene
+            }
+            None => return say(&Msg::new(b'E', 0).with(number)),
         };
         let high = high.clamp(1, 6000);
         self.p.develop_all(&mut scene, top, top + high as f32);
