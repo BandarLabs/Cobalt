@@ -4,11 +4,12 @@
   "short_label": "Home",
   "summary": "Control saved Home Assistant tiles from a low-power panel. Needs an account. Home Assistant must be on HTTPS.",
   "page_description": "Keep your favorite Home Assistant controls on a simple, low-power panel.",
-  "version": "0.2.14",
-  "release_notes": "Choose how to enter the server address during setup.",
+  "version": "0.2.15",
+  "release_notes": "Connects to Home Assistant again. Tiles turn black when something is on, and On now lists what is on and turns it off. Opening a garage or unlocking a door asks first. A wall panel can stay awake.",
   "glyph": "house",
   "capabilities": [
-    "network"
+    "network",
+    "keep-awake"
   ],
   "setup": {
     "steps": [
@@ -17,7 +18,7 @@
         "command": "kobo setup"
       },
       {
-        "text": "Create a long-lived access token on your Home Assistant profile page."
+        "text": "Create a long-lived access token on your Home Assistant profile page, signed in as an administrator."
       },
       {
         "text": "Connect Home Panel from your computer. It asks for the address and the token, checks them, and sets the panel up. Open Home Panel, or tap Check again.",

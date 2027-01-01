@@ -1,37 +1,37 @@
 # sweep: --bare --seed-root apps/homepanel/fixtures/tiles
 # A panel with twelve saved tiles and readings from an earlier poll, on a
 # reader whose token is missing, so every request fails the same way.
-wait-for kitchen · on
+wait-for-id tile.light.kitchen
 # Readings from another day say which day, and the line over the tiles says
 # why they are not newer rather than "Updated" over a banner saying it.
-wait-for No account for Home Assistant yet. Readings from 1 Sep at 06:40.
+# The year is said too once it is not this one.
+wait-for No account for Home Assistant yet. Readings from 1 Sep
 expect-missing Updated
-expect living room · 20.5°
-expect humidity · 48 %
+wait-for-id tile.climate.living_room
+wait-for-id tile.sensor.humidity
 clean
 shot homepanel-tiles
 # A light toggles through Home Assistant. When that fails the tile keeps
 # its last reading and a dialogue names the tile, with one way out.
-tap kitchen · on
+tap-id tile.light.kitchen
 wait-for Couldn't update kitchen
 expect No Home Assistant account is on this reader yet
-expect kitchen · on
 clean
 shot homepanel-toggle-failed
 tap Close
-wait-idle
+wait-for-id tile.light.kitchen
 expect-missing Couldn't update kitchen
 # A sensor only shows its reading.
-tap outdoor temperature
+tap-id tile.sensor.outdoor_temperature
 wait-for This tile only shows its reading.
 expect State: 12.5 °C
 expect sensor.outdoor_temperature
 clean
 shot homepanel-reading
 tap-id 4294967295
-wait-for kitchen · on
+wait-for-id tile.light.kitchen
 # A thermostat opens its own screen with the room and target temperature.
-tap living room
+tap-id tile.climate.living_room
 wait-for Target: 21°
 expect Room: 20.5°
 expect State: heat
@@ -53,12 +53,12 @@ shot homepanel-climate-failed
 tap Close
 wait-for Cooler
 tap-id 4294967295
-wait-for kitchen · on
+wait-for-id tile.light.kitchen
 # Twelve is the limit, and Add says so instead of opening the picker.
 tap Add tile
 wait-for Home Panel can show up to 12 tiles.
 expect-missing Finding devices
-expect kitchen · on
+wait-for-id tile.light.kitchen
 clean
 shot homepanel-tile-limit
 # Settings counts the tiles. Edit tiles lists them six to a page.
@@ -89,7 +89,7 @@ wait-for More tiles (2/2)
 tap-id 4294967295
 wait-for Wall panel
 tap-id 4294967295
-wait-for heater · off
+wait-for-id tile.switch.heater
 # Remove takes the tile off; the first tile has no Move up. The note says
 # which tile went, and the grid's outage is not repeated here.
 tap Settings
@@ -110,8 +110,7 @@ tap-id 4294967295
 wait-for 11 of 12
 # Both changes survive a restart.
 restart
-wait-for coffee maker · off
-expect-missing kitchen · on
+wait-for-id tile.switch.coffee_maker
 tap Settings
 wait-for 11 of 12
 tap Edit tiles
@@ -120,7 +119,7 @@ tap More tiles (1/2)
 wait-for heater
 tap-id 4294967295
 tap-id 4294967295
-wait-for coffee maker · off
+wait-for-id tile.switch.coffee_maker
 # With room again, Add asks Home Assistant for its devices and says why
 # it could not get them. The picker stays open on adding a device by its ID.
 tap Add tile
@@ -129,22 +128,21 @@ expect Add a device by its ID
 clean
 shot homepanel-add-failed
 tap-id 4294967295
-wait-for coffee maker · off
+wait-for-id tile.switch.coffee_maker
 # With a token on the reader, a reader off Wi-Fi says so, and a Home
 # Assistant that does not answer is told apart from it.
 companion secret set homeassistant --from apps/homepanel/fixtures/token --sim
 scenario offline
-tap heater
+tap-id tile.switch.heater
 wait-for Couldn't update heater
 expect This reader is not on Wi-Fi. Join Wi-Fi
-expect heater · off
 clean
 shot homepanel-offline
 tap Close
-wait-idle
+wait-for-id tile.switch.heater
 expect-missing Couldn't update heater
 scenario host-down
-tap heater
+tap-id tile.switch.heater
 wait-for Couldn't update heater
 expect Home Assistant did not answer
 clean

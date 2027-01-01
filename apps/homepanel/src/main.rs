@@ -1,15 +1,18 @@
 //! Home Panel keeps a handful of Home Assistant controls on the reader:
 //! tiles that toggle, climate tiles that set a temperature, and honest
 //! connection state for everything else.
+mod face;
 mod ha;
 
 use kobo_sdk::clock::{Clock, ManualClock, Snapshot, SystemClock};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
-    action_id, ActionId, BannerLevel, Context, FieldKind, Glyph, Heartbeat, KoboApp, Position,
-    Screen, ScreenBuilder, StoreResult, TaskError, TaskId, TaskOutcome,
+    action_id, ActionId, BannerLevel, Context, DenyReason, DeviceRequest, DeviceResult, FieldKind,
+    Glyph, Heartbeat, KoboApp, Position, Screen, ScreenBuilder, StoreResult, TaskError, TaskId,
+    TaskOutcome, TilePicture,
 };
 use std::process::ExitCode;
+use std::time::Duration;
 
 const BASE: &str = "base-url";
 const TILES: &str = "tiles";
@@ -28,6 +31,20 @@ const HOME_URL: &str = "home-url";
 const PHONE: &str = "phone";
 /// The one way out of the dialogue a failed action opens.
 const CLOSE_DIALOG: &str = "close-dialog";
+const WHATS_ON: &str = "whats-on";
+const REST_ALL: &str = "rest-all";
+const AWAKE: &str = "awake";
+/// The two answers to whether a door should open.
+const ASK_YES: &str = "ask-yes";
+const ASK_NO: &str = "ask-no";
+/// How long each request to stay awake holds. The panel asks again every ten
+/// seconds, so it lasts as long as the panel is looking at Home Assistant and
+/// ends by itself within a minute of it stopping.
+const AWAKE_FOR: Duration = Duration::from_secs(60);
+/// How many readings a door gets to start moving before the panel says it did
+/// not. A garage door with no sensor for "opening" reads closed until it is
+/// fully up, which takes longer than the lamp a single reading is right for.
+const DOOR_LOOKS: u8 = 4;
 /// What Check again says when nothing has arrived. It is answered by checking
 /// again, so the banner that says it carries that action.
 const NO_ADDRESS_YET: &str =
@@ -53,6 +70,17 @@ enum View {
     Climate(String),
     /// A tile that is shown and not switched.
     Detail(String),
+    /// The lights, fans and speakers that are on.
+    OnNow,
+}
+
+/// A tap that has been sent and not yet seen in a reading.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Pending {
+    id: String,
+    before: String,
+    /// Readings left before the panel says nothing happened.
+    looks: u8,
 }
 
 #[allow(
@@ -89,7 +117,7 @@ struct HomePanel {
     banner: Option<(BannerLevel, String)>,
     wall: bool,
     last_ok: Option<(i64, String)>,
-    pending: Option<(String, String)>,
+    pending: Option<Pending>,
     edit_page: usize,
     grid_page: usize,
     picker_page: usize,
@@ -114,6 +142,26 @@ struct HomePanel {
     /// the readings on show, rather than "Updated 14:39." over a banner
     /// saying Home Assistant had stopped answering.
     trouble: Option<kobo_sdk::failure::Cause>,
+    /// What kind of cover each tile is, for the ones Home Assistant says.
+    kinds: Vec<(String, String)>,
+    /// The door a tap would open, waiting for the owner's answer.
+    asking: Option<(String, ha::Move)>,
+    /// How many things are on, once Home Assistant has said.
+    on_count: Option<usize>,
+    /// What is on, by name, once the list has arrived.
+    running: Option<Vec<ha::Running>>,
+    running_page: usize,
+    /// What is still to be put to rest, one request for each way of doing
+    /// it, the one under way first.
+    resting: Vec<(ha::Rest, Vec<String>)>,
+    /// The request putting things to rest. Kept apart from `task`, so a tap
+    /// on a tile meanwhile does not leave half the house on.
+    rest_task: Option<TaskId>,
+    /// Whether the reader is kept awake while the panel is open.
+    awake: bool,
+    /// Why the reader would not stay awake, until it does.
+    awake_refused: Option<DenyReason>,
+    faces: face::Faces,
 }
 
 impl Default for HomePanel {
@@ -146,6 +194,16 @@ impl Default for HomePanel {
             note: None,
             dialog: None,
             trouble: None,
+            kinds: Vec::new(),
+            asking: None,
+            on_count: None,
+            running: None,
+            running_page: 0,
+            resting: Vec::new(),
+            rest_task: None,
+            awake: false,
+            awake_refused: None,
+            faces: face::Faces::default(),
         }
     }
 }
@@ -228,7 +286,7 @@ fn reading_time(minutes: i64, hhmm: &str, now: Option<Snapshot>) -> String {
 /// so that is said before "check the address".
 fn failure(base: &str, error: TaskError) -> kobo_sdk::failure::Problem {
     let service = kobo_sdk::failure::Service::new("Home Assistant").fixed_by(
-        "Run kobo connect homepanel on your computer with a new long-lived access token.",
+        "Run kobo connect homepanel on your computer with a new access token made by an administrator.",
     );
     let service = if base.is_empty() {
         service
@@ -293,15 +351,25 @@ fn is_climate(id: &str) -> bool {
 fn entity_glyph(id: &str) -> Glyph {
     match id.split('.').next().unwrap_or_default() {
         "light" => Glyph::Light,
-        "switch" | "input_boolean" | "fan" | "scene" | "script" | "button" | "automation" => {
-            Glyph::Power
-        }
+        "switch" | "input_boolean" | "fan" | "scene" | "script" | "button" | "automation"
+        | "group" => Glyph::Power,
         "sensor" | "binary_sensor" => Glyph::Chart,
         "climate" => Glyph::Clock,
         "person" | "device_tracker" => Glyph::Person,
         "media_player" => Glyph::Play,
+        "lock" => Glyph::Lock,
+        "cover" => Glyph::House,
         _ => Glyph::Circle,
     }
+}
+
+/// A state as a person would write it: "Not home" for `not_home`.
+fn said(state: &str) -> String {
+    let state = state.replace('_', " ");
+    let mut letters = state.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 fn format_degrees(value: f64) -> String {
@@ -381,17 +449,47 @@ impl HomePanel {
         self.labels != before
     }
 
+    /// What the tile says under its name: the room's temperature for a
+    /// thermostat, and otherwise the state or reading.
+    fn tile_state(&self, id: &str) -> String {
+        if let Some(current) = self.climate_of(id).current.filter(|_| is_climate(id)) {
+            return format!("{}°", format_degrees(current));
+        }
+        self.reading_of(id)
+            .map_or_else(|| "Not connected".to_owned(), |reading| said(&reading))
+    }
+
     fn tile_label(&self, id: &str) -> String {
-        let climate = self.climate_of(id);
-        if is_climate(id) {
-            if let Some(current) = climate.current {
-                return format!("{} · {}°", self.name_of(id), format_degrees(current));
-            }
-        }
-        match self.reading_of(id) {
-            Some(reading) => format!("{} · {reading}", self.name_of(id)),
-            None => format!("{} · Not connected", self.name_of(id)),
-        }
+        format!("{} · {}", self.name_of(id), self.tile_state(id))
+    }
+
+    /// Whether the tile is filled in. Only what is switched on and doing
+    /// something: an automation reads "on" for being allowed to run, and a
+    /// sensor for having noticed something.
+    fn is_on(&self, id: &str) -> bool {
+        matches!(
+            (id.split('.').next(), self.state_of(id)),
+            (
+                Some(
+                    "light"
+                        | "switch"
+                        | "fan"
+                        | "group"
+                        | "input_boolean"
+                        | "media_player"
+                        | "humidifier"
+                        | "siren"
+                ),
+                Some("on")
+            ) | (Some("media_player"), Some("playing" | "buffering"))
+        )
+    }
+
+    fn kind_of(&self, id: &str) -> Option<&str> {
+        self.kinds
+            .iter()
+            .find(|(known, _)| known == id)
+            .map(|(_, kind)| kind.as_str())
     }
 
     /// When the readings on show were taken, and why they are not newer
@@ -430,6 +528,15 @@ impl HomePanel {
     /// The dialogue for an action that did not happen, over whichever of
     /// the grid and the climate screen is showing.
     fn with_dialog(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        if let Some((id, towards)) = &self.asking {
+            let now = self.state_of(id).unwrap_or("not connected");
+            return screen.confirm(
+                format!("{} {}?", towards.verb(), self.name_of(id)),
+                format!("It is {now} now."),
+                (ASK_YES, towards.verb()),
+                (ASK_NO, "Cancel"),
+            );
+        }
         match &self.dialog {
             Some((title, text)) => screen.dialog(title, CLOSE_DIALOG, |dialog| {
                 dialog.text(text).button(CLOSE_DIALOG, "Close")
@@ -484,7 +591,10 @@ impl HomePanel {
         self.banner = Some((level, message));
     }
 
-    fn show(&self, context: &mut Context) {
+    fn show(&mut self, context: &mut Context) {
+        if self.view == View::Grid && !self.tiles.is_empty() {
+            self.draw_tiles(context);
+        }
         let screen = match &self.view {
             View::Opening => ScreenBuilder::new("homepanel-opening")
                 .top_bar("Home Panel")
@@ -492,13 +602,14 @@ impl HomePanel {
                 .build(),
             View::Setup => self.setup(context),
             View::Grid => self.grid(context),
-            View::Settings => self.settings(),
+            View::Settings => self.settings(context.metrics()),
             View::Edit => self.edit(),
             View::Tile(index) => self.tile(*index),
             View::Add => self.add(context),
             View::Search => self.search(),
             View::Climate(id) => self.climate_screen(id),
             View::Detail(id) => self.detail_screen(id),
+            View::OnNow => self.on_now(context),
         };
         context.set_screen(screen.with_own_back(
             (self.phone && self.view == View::Setup)
@@ -511,6 +622,7 @@ impl HomePanel {
                         | View::Search
                         | View::Climate(_)
                         | View::Detail(_)
+                        | View::OnNow
                 ),
         ));
     }
@@ -623,7 +735,18 @@ impl HomePanel {
         if let Some(line) = self.status_line() {
             screen = screen.secondary(line);
         }
-        self.with_dialog(screen)
+        if !self.tiles.is_empty() {
+            screen = screen.bottom_action(
+                WHATS_ON,
+                match self.on_count {
+                    None => "What's on".to_owned(),
+                    Some(0) => "Nothing on".to_owned(),
+                    Some(1) => "1 thing on".to_owned(),
+                    Some(count) => format!("{count} things on"),
+                },
+            );
+        }
+        screen
     }
 
     fn page_controls(screen: ScreenBuilder, page: usize, pages: usize) -> ScreenBuilder {
@@ -638,22 +761,83 @@ impl HomePanel {
             )
     }
 
-    fn grid_slice(&self, indices: &[usize], page: usize, pages: usize) -> Screen {
-        let screen = self.grid_prefix().grid(
+    /// The page of tiles as plain buttons, for a reader with no typeface to
+    /// draw them in.
+    fn grid_slice(&self, indices: &[usize], page: usize, pages: usize) -> ScreenBuilder {
+        let screen = self.grid_prefix().grid_with_selection(
             if self.wall { 1 } else { 2 },
             false,
             indices.iter().filter_map(|&index| {
                 let id = self.tiles.get(index)?;
-                Some((format!("tile.{id}"), self.tile_label(id)))
+                Some((format!("tile.{id}"), self.tile_label(id), self.is_on(id)))
             }),
         );
-        Self::page_controls(screen, page, pages).build()
+        Self::page_controls(screen, page, pages)
+    }
+
+    /// The pixels the tiles have on a page, with or without a line under them
+    /// saying which page it is. Asked of the real layout, with one picture far
+    /// wider than any panel and one far taller, so it is right whatever stands
+    /// around them.
+    fn tile_space(&self, context: &Context, paged: bool) -> (i32, i32) {
+        let drawn = |width, height| {
+            let probe = TilePicture::new(kobo_sdk::PictureHandle(0), width, height);
+            let screen = self.grid_prefix().unframed_picture(probe, 500);
+            Self::page_controls(screen, 0, if paged { 2 } else { 1 })
+                .build()
+                .layout_with(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
+                .nodes
+                .iter()
+                .find(|node| matches!(node.kind, kobo_ui::LayoutKind::Picture(_)))
+                .map_or((1, 1), |node| (node.rect.width, node.rect.height))
+        };
+        (drawn(8192, 1).0, drawn(1, 8192).1)
+    }
+
+    fn tile_plan(&self, context: &Context) -> face::Plan {
+        let metrics = context.metrics();
+        let plan = face::Plan::of(&metrics, self.tile_space(context, false), self.wall);
+        if self.tiles.len() <= plan.most {
+            return plan;
+        }
+        face::Plan::of(&metrics, self.tile_space(context, true), self.wall)
+    }
+
+    fn draw_tiles(&mut self, context: &mut Context) {
+        let plan = self.tile_plan(context);
+        let cells = self.cells(&plan);
+        self.faces.send(context, plan, cells);
+    }
+
+    /// The tiles on the page in view.
+    fn cells(&self, plan: &face::Plan) -> Vec<face::Cell> {
+        let page = self.grid_page.min((self.tiles.len() - 1) / plan.most);
+        self.tiles
+            .iter()
+            .skip(page * plan.most)
+            .take(plan.most)
+            .map(|id| face::Cell {
+                id: id.clone(),
+                glyph: entity_glyph(id),
+                name: self.name_of(id),
+                state: self.tile_state(id),
+                on: self.is_on(id),
+            })
+            .collect()
+    }
+
+    fn grid_page_count(&self, context: &Context) -> usize {
+        match &self.faces.sheet {
+            Some(sheet) => self.tiles.len().div_ceil(sheet.plan.most),
+            None => self.grid_pages(context).len(),
+        }
     }
 
     fn grid_pages(&self, context: &Context) -> Vec<Vec<usize>> {
         let all: Vec<usize> = (0..self.tiles.len()).collect();
         if self
             .grid_slice(&all, 0, 1)
+            .build()
             .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
             .issues
             .is_empty()
@@ -670,6 +854,7 @@ impl HomePanel {
             if page.len() > 1
                 && !self
                     .grid_slice(&page, 0, 2)
+                    .build()
                     .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
                     .issues
                     .is_empty()
@@ -687,42 +872,165 @@ impl HomePanel {
 
     fn grid(&self, context: &Context) -> Screen {
         if self.tiles.is_empty() {
-            return self
+            let screen = self.grid_prefix().splash(
+                Some(Glyph::Light),
+                "No tiles",
+                "Add a Home Assistant device.",
+            );
+            return self.with_dialog(screen).build();
+        }
+        if let Some(sheet) = &self.faces.sheet {
+            let pages = self.grid_page_count(context);
+            let screen = self
                 .grid_prefix()
-                .splash(
-                    Some(Glyph::Light),
-                    "No tiles",
-                    "Add a Home Assistant device.",
-                )
+                .unframed_picture(sheet.picture, 500)
+                .picture_links(sheet.links.clone());
+            let page = self.grid_page.min(pages.saturating_sub(1));
+            return self
+                .with_dialog(Self::page_controls(screen, page, pages))
                 .build();
         }
         let pages = self.grid_pages(context);
         let page = self.grid_page.min(pages.len().saturating_sub(1));
-        self.grid_slice(&pages[page], page, pages.len())
+        self.with_dialog(self.grid_slice(&pages[page], page, pages.len()))
+            .build()
     }
 
     /// Settings. The address is shown as the labelled field the setup screen
     /// uses, and tapping it opens setup with the address in it. Back is the
     /// way out; a Done beside it meant the same thing.
-    fn settings(&self) -> Screen {
+    ///
+    /// Held sideways at the largest sizes there is no room for the tiles'
+    /// heading and button under two switches, so Edit tiles moves into the
+    /// bar rather than off the panel.
+    fn settings(&self, metrics: kobo_sdk::DisplayMetrics) -> Screen {
+        let screen = self.settings_in(false);
+        if screen
+            .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
+            .has_errors()
+        {
+            self.settings_in(true)
+        } else {
+            screen
+        }
+    }
+
+    fn settings_in(&self, short: bool) -> Screen {
         // One setting with two states, so it is a switch, and its summary
         // says how the tiles are laid out now rather than what a tap does.
         let wall = if self.wall {
             "One large tile per row, for a reader by the door."
         } else {
-            "Two tiles per row."
+            "Smaller tiles, more on a page."
         };
-        Self::say(
-            ScreenBuilder::new("homepanel-settings").top_bar("Settings"),
-            self.acknowledgement(),
-        )
-        .field("change-url", &self.base, "https://ha.example.net")
-        .field_label("Home Assistant address")
-        .field_kind(FieldKind::Address)
-        .toggle("wall", "Wall panel", wall, self.wall)
-        .section_with_value("Tiles", format!("{} of {MAX_TILES}", self.tiles.len()))
-        .outlined_button("edit", "Edit tiles")
-        .build()
+        let mut screen = ScreenBuilder::new("homepanel-settings").top_bar("Settings");
+        if short {
+            screen = screen.top_bar_action("edit", "Edit tiles");
+        }
+        let screen = Self::say(screen, self.acknowledgement())
+            .field("change-url", &self.base, "https://ha.example.net")
+            .field_label("Home Assistant address")
+            .field_kind(FieldKind::Address)
+            .toggle("wall", "Wall panel", wall, self.wall)
+            .toggle(AWAKE, "Stay awake", self.awake_summary(), self.awake);
+        if short {
+            return screen.build();
+        }
+        screen
+            .section_with_value("Tiles", format!("{} of {MAX_TILES}", self.tiles.len()))
+            .outlined_button("edit", "Edit tiles")
+            .build()
+    }
+
+    /// What the switch does, or why it is not doing it.
+    fn awake_summary(&self) -> &'static str {
+        match self.awake_refused {
+            None => "While the panel is open. Keep it on a charger.",
+            Some(DenyReason::PolicyRejected) => "You said no. Reopen Home Panel to be asked again.",
+            Some(DenyReason::WithheldForBattery) => "Off until the battery is charged.",
+            Some(_) => "This reader cannot stay awake for Home Panel yet.",
+        }
+    }
+
+    fn on_now_prefix(&self) -> ScreenBuilder {
+        let mut screen = ScreenBuilder::new("homepanel-on-now").top_bar("On now");
+        if let Some(note) = &self.note {
+            screen = screen.secondary(note);
+        }
+        let count = self.running.as_ref().map_or(0, Vec::len);
+        if count > 1 {
+            screen = screen.bottom_action(REST_ALL, format!("Turn off all {count}"));
+        }
+        self.with_dialog(Self::say(screen, self.banner.as_ref()))
+    }
+
+    fn on_now_rows(&self, indices: &[usize], page: usize, pages: usize) -> ScreenBuilder {
+        let items = self.running.as_deref().unwrap_or_default();
+        let rows = indices.iter().filter_map(|&index| {
+            let item = items.get(index)?;
+            Some((
+                format!("rest.{}", item.id),
+                item.name.clone(),
+                String::new(),
+                entity_glyph(&item.id),
+                "Turn off",
+            ))
+        });
+        Self::page_controls(self.on_now_prefix().rows_with_trailing(rows), page, pages)
+    }
+
+    /// The list measured as rows that have the page to themselves, then
+    /// shortened by what the lines above them take.
+    fn on_now_pages(&self, context: &Context) -> Vec<Vec<usize>> {
+        let rows = self
+            .running
+            .iter()
+            .flatten()
+            .map(|item| (item.name.as_str(), "", "Turn off"))
+            .collect::<Vec<_>>();
+        let mut pages = Vec::new();
+        let mut from = 0;
+        while from < rows.len() {
+            let fits = context.paginate_rows_with_trailing(&rows[from..], rows.len() > 1);
+            let mut page: Vec<usize> = (from..from + fits.first().map_or(1, Vec::len)).collect();
+            while page.len() > 1
+                && self
+                    .on_now_rows(&page, 0, 2)
+                    .build()
+                    .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
+                    .has_errors()
+            {
+                page.pop();
+            }
+            from += page.len();
+            pages.push(page);
+        }
+        pages
+    }
+
+    /// Everything that is on, each a tap from being off, and one button for
+    /// the lot on the way to bed.
+    fn on_now(&self, context: &Context) -> Screen {
+        let screen = self.on_now_prefix();
+        let Some(running) = &self.running else {
+            return if self.banner.is_some() {
+                screen.build()
+            } else {
+                screen.activity("Looking around the house", None).build()
+            };
+        };
+        if running.is_empty() {
+            return screen
+                .splash(
+                    Some(Glyph::Light),
+                    "Nothing is on",
+                    "Lights, fans and speakers that are on are listed here.",
+                )
+                .build();
+        }
+        let pages = self.on_now_pages(context);
+        let page = self.running_page.min(pages.len().saturating_sub(1));
+        self.on_now_rows(&pages[page], page, pages.len()).build()
     }
 
     /// The tiles in order, a page at a time. Back returns to settings.
@@ -978,7 +1286,10 @@ impl HomePanel {
 
     fn save_settings(&self, context: &mut Context) {
         let wall = if self.wall { "wall=1\n" } else { "" };
-        context.store().save(SETTINGS, wall.as_bytes().to_vec());
+        let awake = if self.awake { "awake=1\n" } else { "" };
+        context
+            .store()
+            .save(SETTINGS, format!("{wall}{awake}").into_bytes());
     }
 
     fn save_last_ok(&self, context: &mut Context) {
@@ -1059,8 +1370,182 @@ impl HomePanel {
         }
     }
 
+    /// Asks to stay awake a little longer, while the owner wants that.
+    fn hold_awake(&self, context: &mut Context) {
+        if self.awake {
+            context.device().keep_awake(AWAKE_FOR);
+        }
+    }
+
+    fn open_on_now(&mut self, context: &mut Context) {
+        self.view = View::OnNow;
+        self.running = None;
+        self.running_page = 0;
+        self.banner = None;
+        self.note = None;
+        self.task = None;
+        self.look_around(context);
+        self.show(context);
+    }
+
+    /// Asks again what is on, unless the last answer is still coming or is
+    /// about to be out of date.
+    fn look_around(&mut self, context: &mut Context) {
+        if self.base.is_empty() || self.task.is_some() || self.rest_task.is_some() {
+            return;
+        }
+        if let Some(id) = context.spawn(ha::running(&self.base)) {
+            self.task = Some((id, "running"));
+        }
+    }
+
+    /// Puts `items` to rest, in as few requests as Home Assistant allows.
+    fn rest(&mut self, context: &mut Context, items: &[ha::Running]) {
+        if self.rest_task.is_some() {
+            return;
+        }
+        self.resting = ha::Rest::ALL
+            .into_iter()
+            .map(|rest| {
+                let ids = items.iter().filter(|item| item.rest == rest);
+                (rest, ids.map(|item| item.id.clone()).collect::<Vec<_>>())
+            })
+            .filter(|(_, ids)| !ids.is_empty())
+            .collect();
+        self.note = Some(match items {
+            [only] => format!("Turning off {}…", only.name),
+            _ => "Turning everything off…".to_owned(),
+        });
+        // A list asked for before this would come back with it all still on.
+        self.task = None;
+        self.rest_next(context);
+    }
+
+    fn rest_next(&mut self, context: &mut Context) {
+        if let Some((rest, ids)) = self.resting.first() {
+            let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+            self.rest_task = context.spawn(ha::put_to_rest(&self.base, *rest, &ids));
+            if self.rest_task.is_none() {
+                self.resting.clear();
+                self.note = Some("The reader is busy. Try again in a moment.".into());
+            }
+        }
+        self.show(context);
+    }
+
+    /// Takes the answer to putting things to rest. They leave the list at
+    /// once; the next look puts back any that are somehow still on.
+    fn rested(&mut self, context: &mut Context, outcome: &TaskOutcome) {
+        self.rest_task = None;
+        match outcome {
+            TaskOutcome::Completed(_) => {
+                let (_, ids) = self.resting.remove(0);
+                let mut left = self.running.take().unwrap_or_default();
+                let name = left
+                    .iter()
+                    .find(|item| ids.contains(&item.id))
+                    .map(|item| item.name.clone());
+                left.retain(|item| !ids.contains(&item.id));
+                self.on_count = Some(left.len());
+                if self.resting.is_empty() {
+                    self.note = match (left.is_empty(), name) {
+                        (false, Some(name)) => Some(format!("{name} is off.")),
+                        _ => None,
+                    };
+                }
+                self.running = Some(left);
+                self.rest_next(context);
+            }
+            TaskOutcome::Failed(error) => {
+                self.resting.clear();
+                self.action_failed("Couldn't turn that off".into(), *error);
+                self.show(context);
+            }
+            TaskOutcome::Cancelled => {
+                self.resting.clear();
+                self.note = None;
+                self.show(context);
+            }
+        }
+    }
+
+    /// Turns the page of whichever list is showing.
+    fn turn_page(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id("page-previous") || action == action_id("page-next") {
+            let (page, count) = match self.view {
+                View::Grid => (self.grid_page, self.grid_page_count(context)),
+                View::Add => (self.picker_page, self.picker_pages(context).len()),
+                View::OnNow => (self.running_page, self.on_now_pages(context).len()),
+                _ => return true,
+            };
+            let last = count.saturating_sub(1);
+            let page = page.min(last);
+            let next = if action == action_id("page-next") {
+                page.saturating_add(1).min(last)
+            } else {
+                page.saturating_sub(1)
+            };
+            match self.view {
+                View::Grid => self.grid_page = next,
+                View::OnNow => self.running_page = next,
+                _ => self.picker_page = next,
+            }
+            self.show(context);
+            return true;
+        }
+        false
+    }
+
+    fn act_on_now(&mut self, context: &mut Context, action: ActionId) {
+        let running = self.running.clone().unwrap_or_default();
+        if action == action_id(REST_ALL) {
+            self.rest(context, &running);
+        } else if let Some(item) = running
+            .iter()
+            .find(|item| action == action_id(&format!("rest.{}", item.id)))
+        {
+            self.rest(context, std::slice::from_ref(item));
+        }
+    }
+
+    /// Takes the owner's answer about a door, and says whether it was one.
+    fn answer(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id(ASK_YES) {
+            if let Some((id, towards)) = self.asking.take() {
+                self.send_door(context, &id, towards);
+            }
+        } else if action == action_id(ASK_NO) || action == ActionId::BACK {
+            self.asking = None;
+            self.show(context);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn send_door(&mut self, context: &mut Context, id: &str, towards: ha::Move) {
+        if let Some(task) = context.spawn(ha::move_door(&self.base, id, towards)) {
+            self.task = Some((task, "service"));
+            self.note = Some(format!("{} {}…", towards.doing(), self.name_of(id)));
+            self.pending = Some(Pending {
+                id: id.to_owned(),
+                before: self.state_of(id).unwrap_or_default().to_owned(),
+                looks: DOOR_LOOKS,
+            });
+        }
+        self.show(context);
+    }
+
     fn on_poll(&mut self, context: &mut Context, bytes: &[u8]) {
         self.states = ha::state_rows(bytes);
+        self.kinds = ha::kind_rows(bytes);
+        self.on_count = ha::running_count(bytes);
+        // Somebody else moved the door while the question was up.
+        if self.asking.as_ref().is_some_and(|(id, towards)| {
+            ha::next_move(id, self.state_of(id).unwrap_or_default()) != Some(*towards)
+        }) {
+            self.asking = None;
+        }
         self.climate = ha::climate_rows(bytes);
         if self.learn_labels(ha::label_rows(bytes)) {
             self.save_labels(context);
@@ -1070,13 +1555,19 @@ impl HomePanel {
         self.save_states(context);
         self.save_climate(context);
         self.save_last_ok(context);
-        if let Some((id, before)) = self.pending.take() {
+        if let Some(pending) = self.pending.take() {
+            let Pending { id, before, looks } = pending.clone();
             let now = self.state_of(&id).unwrap_or("Not connected").to_owned();
             let name = self.name_of(&id);
             // A tile that moved is the tap done, said in the status line. One
             // that did not is a tap that did not happen, which the owner has
             // to look into in Home Assistant.
-            if now == before {
+            if now == before && looks > 1 {
+                self.pending = Some(Pending {
+                    looks: looks - 1,
+                    ..pending
+                });
+            } else if now == before {
                 self.note = None;
                 self.dialog = Some((
                     format!("{name} did not change"),
@@ -1131,6 +1622,18 @@ impl HomePanel {
             self.grid_page = 0;
             self.save_settings(context);
             self.show(context);
+        } else if action == action_id(AWAKE) {
+            self.awake = !self.awake;
+            self.awake_refused = None;
+            self.save_settings(context);
+            if self.awake {
+                self.hold_awake(context);
+            } else {
+                context.device().allow_sleep();
+            }
+            self.show(context);
+        } else if action == action_id(WHATS_ON) {
+            self.open_on_now(context);
         } else if action == action_id("edit") {
             self.edit_page = 0;
             self.view = View::Edit;
@@ -1246,6 +1749,15 @@ impl HomePanel {
     }
 
     fn toggle_tile(&mut self, context: &mut Context, id: &str) {
+        if let Some(towards) = ha::next_move(id, self.state_of(id).unwrap_or_default()) {
+            if towards.asks(self.kind_of(id)) {
+                self.asking = Some((id.to_owned(), towards));
+                self.show(context);
+            } else {
+                self.send_door(context, id, towards);
+            }
+            return;
+        }
         let Some(request) = ha::service(&self.base, id) else {
             self.banner = None;
             self.view = View::Detail(id.to_owned());
@@ -1256,7 +1768,11 @@ impl HomePanel {
             self.task = Some((task, "service"));
             let state = self.state_of(id).unwrap_or_default().to_owned();
             self.note = Some(format!("Updating {}…", self.name_of(id)));
-            self.pending = Some((id.to_owned(), state));
+            self.pending = Some(Pending {
+                id: id.to_owned(),
+                before: state,
+                looks: 1,
+            });
             self.show(context);
         }
     }
@@ -1318,6 +1834,8 @@ impl KoboApp for HomePanel {
                 .collect();
         } else if key == SETTINGS {
             self.wall = text.lines().any(|line| line == "wall=1");
+            self.awake = text.lines().any(|line| line == "awake=1");
+            self.hold_awake(context);
         } else if key == LASTOK {
             self.last_ok = text
                 .split_once('|')
@@ -1368,6 +1886,9 @@ impl KoboApp for HomePanel {
         {
             self.dialog = None;
             self.show(context);
+            return;
+        }
+        if self.asking.is_some() && self.answer(context, action) {
             return;
         }
         if action == ActionId::BACK && self.view == View::Setup && self.phone {
@@ -1432,28 +1953,7 @@ impl KoboApp for HomePanel {
                 None => {}
             }
         }
-        if action == action_id("page-previous") || action == action_id("page-next") {
-            let (page, count) = match self.view {
-                View::Grid => (self.grid_page, self.grid_pages(context).len()),
-                View::Add => (self.picker_page, self.picker_pages(context).len()),
-                _ => return,
-            };
-            let last = count.saturating_sub(1);
-            let page = page.min(last);
-            let next = if action == action_id("page-next") {
-                page.saturating_add(1).min(last)
-            } else {
-                page.saturating_sub(1)
-            };
-            if self.view == View::Grid {
-                self.grid_page = next;
-            } else {
-                self.picker_page = next;
-            }
-            self.show(context);
-            return;
-        }
-        if self.act_chrome(context, action) {
+        if self.turn_page(context, action) || self.act_chrome(context, action) {
             return;
         }
         match self.view.clone() {
@@ -1462,15 +1962,23 @@ impl KoboApp for HomePanel {
             View::Grid => self.act_grid(context, action),
             View::Edit => self.act_edit(context, action),
             View::Add => self.act_add(context, action),
+            View::OnNow => self.act_on_now(context, action),
             _ => {}
         }
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
         if self.poll_clock.on_task(context, task, &outcome) {
-            if self.view == View::Grid {
-                self.fetch(context);
+            self.hold_awake(context);
+            match self.view {
+                View::Grid => self.fetch(context),
+                View::OnNow => self.look_around(context),
+                _ => {}
             }
+            return;
+        }
+        if self.rest_task == Some(task) {
+            self.rested(context, &outcome);
             return;
         }
         let Some((known, kind)) = self.task else {
@@ -1490,7 +1998,7 @@ impl KoboApp for HomePanel {
                 self.fetch(context);
                 self.poll_clock.start(context);
             }
-            ("test", TaskOutcome::Failed(error)) => {
+            ("test" | "running", TaskOutcome::Failed(error)) => {
                 self.fail(None, error, None);
                 self.show(context);
             }
@@ -1498,7 +2006,7 @@ impl KoboApp for HomePanel {
                 self.on_poll(context, &bytes);
             }
             ("poll", TaskOutcome::Failed(error)) => {
-                if let Some((id, _)) = self.pending.take() {
+                if let Some(Pending { id, .. }) = self.pending.take() {
                     self.action_failed(format!("Couldn't confirm {}", self.name_of(&id)), error);
                 } else {
                     // A look that nobody tapped for is said in the status
@@ -1506,6 +2014,15 @@ impl KoboApp for HomePanel {
                     self.trouble = Some(failure(&self.base, error).cause);
                     self.note = None;
                 }
+                self.show(context);
+            }
+            ("running", TaskOutcome::Completed(bytes)) => {
+                let running = ha::running_rows(&bytes);
+                self.on_count = Some(running.len());
+                self.running = Some(running);
+                self.banner = None;
+                self.note = None;
+                self.trouble = None;
                 self.show(context);
             }
             ("entities", TaskOutcome::Completed(bytes)) => {
@@ -1528,7 +2045,11 @@ impl KoboApp for HomePanel {
                 self.show(context);
             }
             ("service", TaskOutcome::Completed(_)) => {
-                self.note = Some("Updated. Checking status…".into());
+                // A door has only been told to move, so the line goes on
+                // saying which way.
+                if self.pending.as_ref().is_none_or(|sent| sent.looks == 1) {
+                    self.note = Some("Updated. Checking status…".into());
+                }
                 self.show(context);
                 self.fetch(context);
             }
@@ -1536,7 +2057,7 @@ impl KoboApp for HomePanel {
                 let name = self
                     .pending
                     .take()
-                    .map_or_else(|| "that device".to_owned(), |(id, _)| self.name_of(&id));
+                    .map_or_else(|| "that device".to_owned(), |sent| self.name_of(&sent.id));
                 self.action_failed(format!("Couldn't update {name}"), error);
                 self.show(context);
             }
@@ -1551,8 +2072,39 @@ impl KoboApp for HomePanel {
         }
     }
 
+    fn on_device_result(
+        &mut self,
+        context: &mut Context,
+        request: DeviceRequest,
+        result: DeviceResult,
+    ) {
+        if !matches!(request, DeviceRequest::KeepAwake { .. }) {
+            return;
+        }
+        let refused = match result {
+            DeviceResult::Denied(reason) => Some(reason),
+            _ => None,
+        };
+        if refused != self.awake_refused {
+            self.awake_refused = refused;
+            // The reader asks its owner the first time. A no is their answer
+            // to this switch, so it goes back to off.
+            if self.awake && refused == Some(DenyReason::PolicyRejected) {
+                self.awake = false;
+                self.save_settings(context);
+            }
+            if self.view == View::Settings {
+                self.show(context);
+            }
+        }
+    }
+
     fn on_background(&mut self, context: &mut Context) {
         self.poll_clock.stop(context);
+        // Leaving the panel lets the reader sleep now, not in a minute.
+        if self.awake {
+            context.device().allow_sleep();
+        }
     }
 
     fn on_foreground(&mut self, context: &mut Context) {
@@ -1583,11 +2135,18 @@ impl HomePanel {
     /// Coming back to the front: the grid refreshes, and setup looks for an
     /// address `kobo connect homepanel` may have written meanwhile.
     fn returned(&mut self, context: &mut Context) {
-        if self.view == View::Grid {
-            self.poll_clock.start(context);
-            self.fetch(context);
-        } else if self.view == View::Setup {
-            context.store().load(BASE);
+        match self.view {
+            View::Setup => context.store().load(BASE),
+            View::Opening => {}
+            _ => {
+                self.poll_clock.start(context);
+                self.hold_awake(context);
+            }
+        }
+        match self.view {
+            View::Grid => self.fetch(context),
+            View::OnNow => self.look_around(context),
+            _ => {}
         }
     }
 }
@@ -1643,7 +2202,7 @@ mod tests {
     #[test]
     fn climate_tile_leads_with_the_room_temperature() {
         assert_eq!(panel().tile_label("climate.bedroom"), "bedroom · 19.5°");
-        assert_eq!(panel().tile_label("light.desk"), "desk · on");
+        assert_eq!(panel().tile_label("light.desk"), "desk · On");
         assert_eq!(
             panel().tile_label("sensor.unknown"),
             "unknown · Not connected"
@@ -1670,10 +2229,10 @@ mod tests {
                 {"id":"sensor.humidity","s":"unavailable","a":{"unit":"%","name":"Humidity"}}
             ]"#,
         );
-        assert_eq!(app.tile_label("light.desk"), "Desk lamp · on");
+        assert_eq!(app.tile_label("light.desk"), "Desk lamp · On");
         assert_eq!(app.tile_label("climate.bedroom"), "Bedroom · 19.5°");
         assert_eq!(app.tile_label("sensor.outside"), "Outside · 12.3 °C");
-        assert_eq!(app.tile_label("sensor.humidity"), "Humidity · unavailable");
+        assert_eq!(app.tile_label("sensor.humidity"), "Humidity · Unavailable");
         app.states.retain(|(id, _)| id != "sensor.humidity");
         app.states.push(("sensor.humidity".into(), "48".into()));
         assert_eq!(app.tile_label("sensor.humidity"), "Humidity · 48%");
@@ -1684,7 +2243,7 @@ mod tests {
             &mut test_context(),
             br#"[{"id":"light.desk","s":"off","a":{"unit":null,"name":null}}]"#,
         );
-        assert_eq!(app.tile_label("light.desk"), "Desk lamp · off");
+        assert_eq!(app.tile_label("light.desk"), "Desk lamp · Off");
     }
 
     #[test]
@@ -1714,7 +2273,7 @@ mod tests {
         );
         runner.app_mut().view = View::Add;
         runner.action(action_id("entity.switch.no_name"));
-        assert_eq!(runner.app().tile_label("switch.no_name"), "no name · off");
+        assert_eq!(runner.app().tile_label("switch.no_name"), "no name · Off");
     }
 
     /// A panel saved before names were kept has a tile list and no labels.
@@ -1738,7 +2297,7 @@ mod tests {
             );
         }
         assert_eq!(app.tiles.len(), 2);
-        assert_eq!(app.tile_label("light.desk"), "desk · on");
+        assert_eq!(app.tile_label("light.desk"), "desk · On");
         assert_eq!(app.tile_label("sensor.outside"), "outside · 12.3");
         app.on_store(
             &mut context,
@@ -1749,7 +2308,7 @@ mod tests {
                 ),
             },
         );
-        assert_eq!(app.tile_label("light.desk"), "Desk lamp · on");
+        assert_eq!(app.tile_label("light.desk"), "Desk lamp · On");
         assert_eq!(app.tile_label("sensor.outside"), "Outside · 12.3 °C");
     }
 
@@ -1781,7 +2340,7 @@ mod tests {
             .contains("did not answer"));
         assert!(failure(base, TaskError::Unauthorized)
             .message
-            .contains("long-lived access token"));
+            .contains("access token made by an administrator"));
         assert!(!failure(base, TaskError::Unauthorized)
             .message
             .contains("address"));
@@ -1889,7 +2448,9 @@ mod tests {
             BannerLevel::Attention,
             "Home Assistant did not answer.".into(),
         ));
-        assert!(!format!("{:?}", app.settings()).contains("did not answer"));
+        assert!(
+            !format!("{:?}", app.settings(kobo_ui::CLARA_BW_METRICS)).contains("did not answer")
+        );
         assert!(!format!("{:?}", app.edit()).contains("did not answer"));
         app.banner = Some((BannerLevel::Success, "fan removed.".into()));
         assert!(format!("{:?}", app.edit()).contains("fan removed."));
@@ -1941,6 +2502,8 @@ mod tests {
             ..panel()
         });
         let context = test_context();
+        // Puts the tiles on the panel, which is when they are drawn.
+        runner.action(action_id("page-previous"));
         let first = places(&runner.app().grid(&context), &TILES_ON_GRID);
         let mut said = vec![runner.app().status_line().expect("a status line")];
         runner.action(action_id("tile.light.desk"));
@@ -2009,6 +2572,8 @@ mod tests {
             ..panel()
         });
         let context = test_context();
+        // Puts the tiles on the panel, which is when they are drawn.
+        runner.action(action_id("page-previous"));
         let first = places(&runner.app().grid(&context), &TILES_ON_GRID);
         runner.action(action_id("tile.light.desk"));
         let (service, _) = runner.app().task.expect("the switch went out");
@@ -2166,6 +2731,9 @@ mod tests {
 
 #[cfg(test)]
 mod ui_review_tests;
+
+#[cfg(test)]
+mod house_tests;
 
 #[cfg(test)]
 mod large_text_tests {
@@ -2418,10 +2986,16 @@ mod large_text_tests {
                 _ => None,
             })
         };
-        assert_eq!(toggle(&runner.app().settings()), Some(false));
+        assert_eq!(
+            toggle(&runner.app().settings(kobo_ui::CLARA_BW_METRICS)),
+            Some(false)
+        );
         runner.action(action_id("wall"));
         assert!(runner.app().wall);
-        assert_eq!(toggle(&runner.app().settings()), Some(true));
+        assert_eq!(
+            toggle(&runner.app().settings(kobo_ui::CLARA_BW_METRICS)),
+            Some(true)
+        );
     }
 
     #[test]
@@ -2431,7 +3005,7 @@ mod large_text_tests {
             view: View::Settings,
             ..panel_for_settings()
         });
-        let settings = runner.app().settings();
+        let settings = runner.app().settings(kobo_ui::CLARA_BW_METRICS);
         assert!(
             settings.nodes.iter().any(|node| matches!(
                 node,
@@ -2464,7 +3038,7 @@ mod large_text_tests {
                 wall,
                 ..HomePanel::default()
             }
-            .settings()
+            .settings(kobo_ui::CLARA_BW_METRICS)
             .nodes
             .into_iter()
             .find_map(|node| match node {
@@ -2472,7 +3046,10 @@ mod large_text_tests {
                 _ => None,
             })
         };
-        assert_eq!(summary(false).as_deref(), Some("Two tiles per row."));
+        assert_eq!(
+            summary(false).as_deref(),
+            Some("Smaller tiles, more on a page.")
+        );
         assert_eq!(
             summary(true).as_deref(),
             Some("One large tile per row, for a reader by the door.")
@@ -2496,7 +3073,7 @@ mod large_text_tests {
                         banner: Some((BannerLevel::Success, "fan removed.".into())),
                         ..panel_for_settings()
                     };
-                    fits(&app.settings().with_own_back(true), metrics);
+                    fits(&app.settings(metrics).with_own_back(true), metrics);
                 }
             }
         }

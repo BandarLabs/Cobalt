@@ -12,6 +12,10 @@ Home Assistant controls on a Kobo, for a desk or a wall.
 <td width="50%" valign="top"><img width="300" src="screenshots/wall.png" alt="The one-column wall layout"><br>The one-column wall layout</td>
 </tr>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/on-now.png" alt="Everything that is on, with a control to turn it all off"><br>Everything that is on</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/ask.png" alt="The question before a garage door opens"><br>Asking before a garage door opens</td>
+</tr>
+<tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/setup.png" alt="Connecting to Home Assistant"><br>Connecting to Home Assistant</td>
 </tr>
 </table>
@@ -21,8 +25,15 @@ Home Assistant controls on a Kobo, for a desk or a wall.
 - Up to twelve tiles, refreshed every ten seconds while the app is open.
 - Add tiles by browsing or searching devices by name, or by typing an entity
   ID.
-- Lights, switches, scenes, scripts, automations and buttons act on a tap.
-  Sensors and other entities open a detail screen.
+- A tile is black while its light, switch, fan or speaker is on, and grey
+  while it is off.
+- Lights, switches, groups, scenes, scripts, automations and buttons act on a
+  tap. Sensors and other entities open a detail screen.
+- Locks, garage doors, gates and blinds open and close on a tap. Unlocking, or
+  opening a door or a gate, asks first.
+- **On now** lists every light, fan and speaker that is on in the house. Turn
+  them off one at a time or all at once. Switches are left out, because one
+  may be running a freezer.
 - Climate tiles show room and target temperature, adjust the target in
   half-degree steps and switch the unit on or off.
 - Each action shows a confirmation until the next one. Failures name the cause
@@ -31,6 +42,8 @@ Home Assistant controls on a Kobo, for a desk or a wall.
   the time of the last successful refresh.
 - In **Settings**, **Edit tiles** removes and reorders tiles, and **Wall
   panel** switches to one large tile per row for a wall-mounted reader.
+  **Stay awake** keeps the reader from sleeping while the panel is open. Keep
+  it on a charger.
 
 ## Setup
 
@@ -40,7 +53,9 @@ install with `kobo trust set homeassistant --from ROOT.pem`. Plain `http://`
 addresses do not work.
 
 1. Set up the reader once over USB, if you have not already: `kobo setup`.
-2. In Home Assistant, create a long-lived access token on your profile page.
+2. In Home Assistant, signed in as an administrator, create a long-lived
+   access token on your profile page. Home Assistant answers the panel's
+   questions only for an administrator's token.
 3. Connect from your computer:
 
    ```sh
@@ -56,6 +71,8 @@ The token never appears in a URL, request body, log or the app's storage.
 ## Permissions
 
 - `network`: talks to your Home Assistant server.
+- `keep-awake`: holds off sleep while the panel is open, when you turn **Stay
+  awake** on.
 
 ## Development
 

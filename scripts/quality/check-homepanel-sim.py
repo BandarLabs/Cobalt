@@ -33,20 +33,38 @@ class Home:
                 'friendly_name': 'Bedroom', 'current_temperature': 19.5, 'temperature': 21}},
             'sensor.outside': {'state': '12.3', 'attributes': {
                 'friendly_name': 'Outside', 'unit_of_measurement': '°C'}},
+            'lock.front': {'state': 'locked', 'attributes': {'friendly_name': 'Front door'}},
+            'cover.garage': {'state': 'closed', 'attributes': {
+                'friendly_name': 'Garage', 'device_class': 'garage'}},
+            'media_player.kitchen': {'state': 'playing', 'attributes': {
+                'friendly_name': 'Kitchen speaker', 'supported_features': 1}},
+            'group.downstairs': {'state': 'on', 'attributes': {
+                'friendly_name': 'Downstairs', 'entity_id': ['light.desk']}},
         }
+
+    def running(self):
+        """What is on and can be turned off, as the panel's template lists it."""
+        return [[eid, e['attributes']['friendly_name'],
+                 'pause' if eid.startswith('media_player.') else 'off']
+                for eid, e in self.entities.items()
+                if eid.split('.')[0] in ('light', 'fan', 'media_player')
+                and e['state'] in ('on', 'playing')]
 
     def states_payload(self):
         return [{'entity_id': eid, 'state': e['state'], 'attributes': e['attributes']}
                 for eid, e in self.entities.items()]
 
     def template(self, body):
-        if 'for e in states' in body:
+        if body.endswith('{{ns.on|tojson}}'):
+            return self.running()
+        if 'for e in states %}' in body:
             # Discovery: every entity with its friendly name and unit.
             return [{'id': eid, 's': e['state'],
                      'n': e['attributes'].get('friendly_name', eid),
                      'u': e['attributes'].get('unit_of_measurement', '')}
                     for eid, e in sorted(self.entities.items())]
-        ids = re.findall(r"'([a-z_]+\.[a-z_0-9]+)'", body)
+        # The tiles asked about follow the part that counts what is on.
+        ids = re.findall(r"'([a-z_]+\.[a-z_0-9]+)'", body[body.rindex('{% for e in ['):])
         answer = []
         for eid in ids:
             entity = self.entities.get(eid)
@@ -58,19 +76,34 @@ class Home:
                 'unit': attrs.get('unit_of_measurement'),
                 'name': attrs.get('friendly_name'),
                 'ct': attrs.get('current_temperature'),
-                't': attrs.get('temperature')}})
-        return answer
+                't': attrs.get('temperature'),
+                'dc': attrs.get('device_class')}})
+        return answer + [{'on': len(self.running())}]
 
     def service(self, domain, action, body):
-        entity = self.entities.get(body.get('entity_id'))
-        if entity is None:
-            return
+        named = body.get('entity_id')
+        for eid in named if isinstance(named, list) else [named]:
+            if eid in self.entities:
+                self.act(self.entities[eid], domain, action, body)
+        # A group is on while anything in it is.
+        group = self.entities['group.downstairs']
+        members = group['attributes']['entity_id']
+        group['state'] = 'on' if any(
+            self.entities[eid]['state'] == 'on' for eid in members) else 'off'
+
+    @staticmethod
+    def act(entity, domain, action, body):
         if domain == 'climate' and action == 'set_temperature':
             entity['attributes']['temperature'] = body['temperature']
-        elif action == 'toggle':
+            return
+        if action == 'toggle':
+            # Home Assistant has no toggle for a lock or a group of its own.
+            assert domain not in ('lock', 'group'), f'{domain}.toggle does not exist'
             entity['state'] = 'off' if entity['state'] != 'off' else 'on'
-        elif action == 'turn_on':
-            entity['state'] = 'on'
+            return
+        after = {'turn_on': 'on', 'turn_off': 'off', 'lock': 'locked', 'unlock': 'unlocked',
+                 'open_cover': 'open', 'close_cover': 'closed', 'media_pause': 'paused'}
+        entity['state'] = after.get(action, entity['state'])
 
 
 def handler_for(home):
@@ -85,9 +118,9 @@ def handler_for(home):
                                   'authorization': self.headers.get('Authorization'),
                                   'body': body})
 
-        def reply(self, payload):
+        def reply(self, payload, status=200):
             body = json.dumps(payload).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
@@ -131,7 +164,14 @@ def handler_for(home):
                 return
             if self.path == '/api/template':
                 self.record('POST', raw.decode())
-                self.reply(home.template(raw.decode()))
+                # Home Assistant reads the template out of a JSON object and
+                # refuses anything else. A fixture that took the bare text let
+                # a panel pass here that no real Home Assistant ever answered.
+                try:
+                    template = json.loads(raw)['template']
+                except (ValueError, KeyError, TypeError):
+                    return self.reply({'message': 'Invalid JSON specified.'}, 400)
+                self.reply(home.template(template))
             elif self.path.startswith('/api/services/'):
                 domain, _, action = self.path[len('/api/services/'):].partition('/')
                 body = json.loads(raw or b'{}')
@@ -161,6 +201,9 @@ def main():
                        CARGO_PROFILE_DEV_DEBUG='0', CARGO_INCREMENTAL='0')
             config = private / 'config'
             env.update(KOBO_STREAM_CONFIG_DIR=str(config), KOBO_SIM_TRUST_DIR=str(config / 'trust'))
+            # Staying awake is not one of the simulator's ordinary services.
+            env.update(KOBO_SIM_BACKENDS='network,battery-read,frontlight-control,wifi-control,'
+                                         'cover-sensor,library,keep-awake')
             subprocess.run([str(cli), 'stream', 'init', '--sim', '--host', '127.0.0.1'], cwd=ROOT,
                            env=env, check=True, capture_output=True, timeout=60)
 
@@ -248,33 +291,78 @@ def main():
                 drive('tap Check again', 'wait-for No tiles')
                 capture('homepanel-empty')
 
-                # Add four tiles from the discovered devices.
-                for name in ('Bedroom', 'Desk lamp', 'Fan', 'Outside'):
+                # Add eight tiles from the discovered devices.
+                for name in ('Desk lamp', 'Bedroom', 'Front door', 'Garage',
+                             'Kitchen speaker', 'Outside', 'Downstairs', 'Fan'):
                     drive('tap Add tile', f'wait-for {name}', f'tap {name}',
                           'wait-for Home Panel')
-                # Tiles go by their friendly names, and a reading carries its unit.
-                drive('wait-for Bedroom · 19.5°', 'expect Outside · 12.3 °C')
+                # The tiles are one picture, so they are found by the device
+                # each one is for. What they say is looked at in the shots.
+                drive('wait-for-id tile.climate.bedroom', 'wait-for 2 things on')
                 capture('homepanel-grid')
 
                 # A tile action is acknowledged by name after the next poll.
-                drive('tap Desk lamp · on', 'wait-for Desk lamp is now off.')
+                drive('tap-id tile.light.desk', 'wait-for Desk lamp is now off.')
                 capture('homepanel-ack')
 
                 # Climate: room temperature on the tile, target on the screen.
-                drive('tap Bedroom · 19.5°', 'wait-for Target: 21°')
+                drive('tap-id tile.climate.bedroom', 'wait-for Target: 21°')
                 capture('homepanel-climate')
                 drive('tap Warmer', 'wait-for Target: 21.5°')
                 capture('homepanel-climate-warmer')
                 drive('tap back', 'wait-for Home Panel')
 
+                # Opening a door asks first, and Cancel sends nothing.
+                def moves():
+                    return [r['body']['action'] for r in home.requests
+                            if r['method'] == 'POST' and isinstance(r['body'], dict)
+                            and r['body'].get('domain') in ('lock', 'cover')]
+                drive('tap-id tile.cover.garage', 'wait-for Open Garage?',
+                      'expect It is closed now.')
+                capture('homepanel-ask')
+                drive('tap Cancel', 'wait-idle', 'expect-missing Open Garage?')
+                assert moves() == [], f'a cancelled door moved: {moves()}'
+                drive('tap-id tile.cover.garage', 'wait-for Open Garage?', 'tap Open',
+                      'wait-for Garage is now open.')
+                # Closing it, and locking up, take one tap.
+                drive('tap-id tile.cover.garage', 'wait-for Garage is now closed.')
+                drive('tap-id tile.lock.front', 'wait-for Unlock Front door?', 'tap Unlock',
+                      'wait-for Front door is now unlocked.')
+                drive('tap-id tile.lock.front', 'wait-for Front door is now locked.')
+                assert moves() == ['open_cover', 'close_cover', 'unlock', 'lock'], moves()
+
+                # On now lists the house, not only the tiles, and turns it off.
+                drive('tap-id tile.light.desk', 'wait-for Desk lamp is now on.')
+                home.entities['light.hall'] = {
+                    'state': 'on', 'attributes': {'friendly_name': 'Hall'}}
+                drive('tap things on', 'wait-for Turn off all 3', 'expect Hall',
+                      'expect Kitchen speaker')
+                capture('homepanel-on-now')
+                drive('tap Hall', 'wait-for Turn off all 2', 'expect Hall is off.')
+                drive('tap Turn off all 2', 'wait-for Nothing is on')
+                capture('homepanel-nothing-on')
+                assert home.running() == [], home.running()
+                drive('tap back', 'wait-for Nothing on')
+                drive('tap-id tile.light.desk', 'wait-for Desk lamp is now on.')
+
+                # Stay awake is granted, and is kept with the other switch.
+                drive('tap Settings', 'wait-for Stay awake', 'tap Stay awake', 'wait-idle',
+                      'expect While the panel is open. Keep it on a charger.')
+                capture('homepanel-settings')
+                saved = private / 'cobalt-sim-state/homepanel/settings'
+                assert saved.read_text() == 'awake=1\n', saved.read_text()
+                drive('tap back', 'wait-for Home Panel')
+
                 # Edit tiles: move up, then remove.
                 drive('tap Settings', 'wait-for Edit tiles', 'tap Edit tiles',
-                      'wait-for Fan')
+                      'tap More tiles', 'wait-for Fan')
                 drive('tap Fan', 'wait-for Move up', 'tap Move up',
                       'wait-for Edit tiles')
                 drive('tap Fan', 'wait-for Remove', 'tap Remove',
                       'wait-for Fan removed.', 'tap back', 'wait-for Wall panel', 'tap back',
-                      'wait-for Home Panel', 'expect-missing Fan · off')
+                      'wait-for Home Panel')
+                tiles = (private / 'cobalt-sim-state/homepanel/tiles').read_text()
+                assert 'switch.fan' not in tiles, tiles
                 capture('homepanel-edited')
 
                 # Wall panel: one large tile per row.
@@ -302,28 +390,30 @@ def main():
                 # State survives a restart.
                 stop()
                 address = start()
-                drive('wait-for Desk lamp · off')
+                drive('wait-for-id tile.light.desk', 'wait-for 1 thing on')
                 capture('homepanel-restored')
 
                 toggles = [r for r in home.requests
                            if r['method'] == 'POST' and isinstance(r['body'], dict)
                            and r['body'].get('action') == 'toggle']
-                assert any(t['body'].get('entity_id') == 'light.desk' for t in toggles), \
-                    f'no toggle for light.desk: {home.requests}'
+                assert any(t['body'].get('entity_id') == ['light.desk'] for t in toggles), \
+                    f'no toggle for light.desk: {toggles}'
                 sets = [r for r in home.requests
                         if r['method'] == 'POST' and isinstance(r['body'], dict)
                         and r['body'].get('action') == 'set_temperature']
                 assert any(s['body'].get('temperature') == 21.5 for s in sets), \
-                    f'no set_temperature 21.5: {home.requests}'
+                    f'no set_temperature 21.5: {sets}'
                 authed = [r for r in home.requests if r['authorization'] == f'Bearer {TOKEN}']
                 assert authed and len(authed) == len(home.requests), \
                     'a request reached the server without the token'
 
                 result['checks'].append(dict(
                     name='homepanel journey',
-                    detail='guided https setup with a connection test, four tiles added '
+                    detail='guided https setup with a connection test, eight tiles added '
                            'from discovery, toggle acknowledged by name after repoll, '
-                           'climate target set to 21.5, tiles reordered and removed, '
+                           'climate target set to 21.5, a garage and a lock that ask before '
+                           'opening and not before closing, everything on in the house listed '
+                           'and turned off, staying awake, tiles reordered and removed, '
                            'wall-panel layout, server outage reported with the last '
                            'good reading time, a rotated token blamed on the token, recovery, '
                            'and a restart with state kept. '
