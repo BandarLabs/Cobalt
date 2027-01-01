@@ -546,6 +546,8 @@ struct Books {
     sent: bool,
     /// Whether the owner has touched nothing here since Books came forward.
     just_arrived: bool,
+    /// Only a return from the background needs another scan of the card.
+    was_away: bool,
     page: usize,
     documents: Vec<Document>,
     book: BookView,
@@ -697,6 +699,7 @@ impl Books {
             came_from: View::Home,
             sent: false,
             just_arrived: true,
+            was_away: false,
             page: 0,
             documents: Vec::new(),
             // Books passes on the answers a copy of the reader's notes waits
@@ -3867,6 +3870,12 @@ impl KoboApp for Books {
     /// restart.
     fn on_foreground(&mut self, context: &mut Context) {
         self.just_arrived = true;
+        // The first Foreground follows Start, which already asked for the
+        // card, printed pages and pairing. Even a quick trip away while the
+        // scan is pending must still pick up deliveries on return.
+        if !std::mem::take(&mut self.was_away) && self.starting {
+            return;
+        }
         if matches!(self.view, View::Home | View::Shelf(_)) {
             context.device().list_library();
         }
@@ -3890,6 +3899,7 @@ impl KoboApp for Books {
     /// Keeps the place before the panel goes elsewhere, because an
     /// application in the background can be stopped without another word.
     fn on_background(&mut self, context: &mut Context) {
+        self.was_away = true;
         self.browser_help = false;
         self.keep_position(context);
         self.note_reading(context);
@@ -7446,6 +7456,21 @@ mod tests {
             value: None,
         }));
         commands
+    }
+
+    #[test]
+    fn opening_scans_once_and_even_a_quick_return_refreshes_the_shelf() {
+        let mut runner = AppRunner::new(Books::empty());
+        let scans = |commands: Vec<Command>| {
+            commands
+                .iter()
+                .filter(|command| matches!(command, Command::Device(DeviceRequest::ListLibrary)))
+                .count()
+        };
+        assert_eq!(scans(runner.start()), 1);
+        assert!(runner.lifecycle(Lifecycle::Foreground).is_empty());
+        runner.lifecycle(Lifecycle::Background);
+        assert_eq!(scans(runner.lifecycle(Lifecycle::Foreground)), 1);
     }
 
     #[test]

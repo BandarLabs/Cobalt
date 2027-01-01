@@ -4058,6 +4058,7 @@ impl ApplicationChild {
 }
 
 struct AppLaunch {
+    admitted: Option<crate::app_store::Admitted>,
     listener: kobo_protocol::channel::Listener,
     socket_path: PathBuf,
     child_socket: PathBuf,
@@ -4088,24 +4089,25 @@ fn identity_slot_for(taken: impl Iterator<Item = u32>, id: u64) -> u32 {
 }
 
 impl AppLaunch {
-    /// `verified` is the binary exactly as admission checked it, for a Store
-    /// app. The jail is written from those bytes rather than from the file,
-    /// which could otherwise change between the check and the copy.
     fn prepare(
         path: &Path,
-        verified: Option<&[u8]>,
+        signed: Option<&str>,
         id: u64,
         identity_slot: u32,
     ) -> Result<Self, String> {
         if kobo_abi::sandbox::is_root() {
-            return Self::sandboxed(path, verified, id, identity_slot);
+            return Self::sandboxed(path, signed, id, identity_slot);
         }
+        let admitted = signed
+            .map(|name| crate::app_store::admit(Path::new(COBALT_ROOT), name, None))
+            .transpose()?;
         let socket_path =
             std::env::temp_dir().join(format!("kobo-session-{}-{id}.sock", std::process::id()));
         let _ignored = fs::remove_file(&socket_path);
         let listener = kobo_protocol::channel::Listener::bind(&socket_path)
             .map_err(|error| format!("bind application socket: {error}"))?;
         Ok(Self {
+            admitted,
             listener,
             child_socket: socket_path.clone(),
             socket_path,
@@ -4118,7 +4120,7 @@ impl AppLaunch {
 
     fn sandboxed(
         path: &Path,
-        verified: Option<&[u8]>,
+        signed: Option<&str>,
         id: u64,
         identity_slot: u32,
     ) -> Result<Self, String> {
@@ -4141,21 +4143,26 @@ impl AppLaunch {
             // Unreachable on Windows (is_root() is false there); mode bits
             // are the Unix sandbox mechanism.
             #[cfg(unix)]
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o755))
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
                 .map_err(|error| format!("protect application sandbox: {error}"))?;
             let program = root.join("app");
-            match verified {
-                Some(bytes) => fs::write(&program, bytes)
-                    .map_err(|error| format!("write {} into sandbox: {error}", path.display()))?,
-                None => {
-                    fs::copy(path, &program).map_err(|error| {
-                        format!("copy {} into sandbox: {error}", path.display())
-                    })?;
-                }
-            }
+            let admitted = if let Some(name) = signed {
+                Some(crate::app_store::admit(
+                    Path::new(COBALT_ROOT),
+                    name,
+                    Some(&program),
+                )?)
+            } else {
+                fs::copy(path, &program)
+                    .map_err(|error| format!("copy {} into sandbox: {error}", path.display()))?;
+                None
+            };
             #[cfg(unix)]
             fs::set_permissions(&program, fs::Permissions::from_mode(0o555))
                 .map_err(|error| format!("protect sandboxed application: {error}"))?;
+            #[cfg(unix)]
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o755))
+                .map_err(|error| format!("open application sandbox: {error}"))?;
             let socket_path = root.join("runtime.sock");
             let listener = kobo_protocol::channel::Listener::bind(&socket_path)
                 .map_err(|error| format!("bind sandbox application socket: {error}"))?;
@@ -4165,6 +4172,7 @@ impl AppLaunch {
             let sandbox = kobo_abi::sandbox::Sandbox::new(&root, identity_slot)
                 .map_err(|error| format!("prepare application sandbox: {error}"))?;
             Ok(Self {
+                admitted,
                 listener,
                 socket_path,
                 child_socket: PathBuf::from("/runtime.sock"),
@@ -11215,35 +11223,13 @@ fn start_application(
 ) -> Result<u64, String> {
     let opening = Instant::now();
     let expected_name = installed_name(path)?;
-    // Capabilities are part of admission, not post-launch setup. Reading them
-    // before any process exists means a corrupt or concurrently removed
-    // manifest cannot leave an unowned child and jail behind. A Store app is
-    // admitted from one read of its binary: the bytes its signature vouches
-    // for are the bytes the jail receives.
-    let (declared, verified, label) = if path.starts_with(Path::new(COBALT_ROOT).join("apps")) {
-        let admitted = crate::app_store::admit(Path::new(COBALT_ROOT), &expected_name)?;
-        (
-            admitted.declared,
-            Some(admitted.binary),
-            Some(admitted.label),
-        )
-    } else if let Some(declared) = crate::app_store::builtin_declared(&expected_name) {
-        (declared, None, None)
-    } else {
-        (Declared::all(), None, None)
-    };
-    let label =
-        label.or_else(|| crate::app_store::builtin_label(&expected_name).map(str::to_owned));
-    let admitted_after = opening.elapsed();
+    // Verify Store applications while staging them, before spawning any
+    // process. A failed admission tears down the unfinished jail.
+    let signed_app = path.starts_with(Path::new(COBALT_ROOT).join("apps"));
     let identity_slot =
         identity_slot_for(apps.iter().filter_map(|app| app.identity_slot), *next_id);
-    let launch = AppLaunch::prepare(path, verified.as_deref(), *next_id, identity_slot)?;
-    // The jail has its own copy now. Several megabytes for a large
-    // application, and held until it had said hello they were held at the
-    // very moment it was reading itself into memory.
-    let signed_app = verified.is_some();
-    drop(verified);
     let AppLaunch {
+        admitted,
         listener,
         socket_path,
         child_socket,
@@ -11251,7 +11237,21 @@ fn start_application(
         jail,
         sandbox,
         identity_slot,
-    } = launch;
+    } = AppLaunch::prepare(
+        path,
+        signed_app.then_some(&expected_name),
+        *next_id,
+        identity_slot,
+    )?;
+    let admitted_after = opening.elapsed();
+    let (declared, label) = if let Some(app) = admitted {
+        (app.declared, Some(app.label))
+    } else {
+        (
+            crate::app_store::builtin_declared(&expected_name).unwrap_or_else(Declared::all),
+            crate::app_store::builtin_label(&expected_name).map(str::to_owned),
+        )
+    };
     let mut command = application_command(
         &expected_name,
         &program,
@@ -11385,13 +11385,7 @@ fn start_application(
     } else {
         app_data_root
     };
-    // The launcher waits for its own first page, and what is under it until
-    // then is the logo, with no way back on it.
-    let first_screen = if name == "launcher" {
-        kobod::opening::Opening::at_once()
-    } else {
-        kobod::opening::Opening::default()
-    };
+    let first_screen = kobod::opening::Opening::for_app(&name);
     apps.push(Hosted {
         visit: kobod::navigation::Visit::default(),
         selection: kobod::displays::Selection::default(),

@@ -520,7 +520,8 @@ fn walk(
             continue;
         }
         let named = Kind::from_name(name);
-        let Some(document) = named.or_else(|| is_unnamed_epub(&path, name).then_some(Kind::Epub))
+        let Some(document) =
+            named.or_else(|| is_unnamed_epub(root, &path, name).then_some(Kind::Epub))
         else {
             continue;
         };
@@ -598,6 +599,25 @@ fn title_of(name: &str) -> String {
     name.to_owned()
 }
 
+/// Browse keeps hundreds of extensionless responses (see
+/// `kobo_browser::cache::blob_name`). Avoid a card read for every page.
+/// Match only the browser shelves in Cobalt's data folder, never a
+/// sideloaded file or another application's publication.
+fn cached_web_page(root: &Path, path: &Path, name: &str) -> bool {
+    name.strip_prefix("page-").is_some_and(|hash| {
+        hash.len() == 16
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    }) && root.ends_with(".adds/cobalt/data")
+        && matches!(
+            path.parent()
+                .and_then(|parent| parent.strip_prefix(root).ok())
+                .and_then(Path::to_str),
+            Some("browser" | "webpreview" | "webcheck")
+        )
+}
+
 /// Whether a file with no extension is an EPUB, by its first bytes.
 ///
 /// Cobalt applications keep what they download as shelf blobs named
@@ -606,9 +626,9 @@ fn title_of(name: &str) -> String {
 /// the format requires a `mimetype` file, stored uncompressed, holding
 /// `application/epub+zip`. Only names without a dot are opened to check, so a
 /// card of photos and archives is not read on the way past.
-fn is_unnamed_epub(path: &Path, name: &str) -> bool {
+fn is_unnamed_epub(root: &Path, path: &Path, name: &str) -> bool {
     const SIGNATURE: &[u8] = b"application/epub+zip";
-    if name.contains('.') {
+    if name.contains('.') || cached_web_page(root, path, name) {
         return false;
     }
     let mut head = [0_u8; 512];
@@ -713,7 +733,7 @@ pub fn resolve_in(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
     if hidden(name) || parts.iter().any(|part| skipped_directory(part)) {
         return None;
     }
-    (Kind::from_name(name).is_some() || is_unnamed_epub(&real, name)).then_some(real)
+    (Kind::from_name(name).is_some() || is_unnamed_epub(&real_root, &real, name)).then_some(real)
 }
 
 /// The folder on the card a computer delivers clipped articles into.
@@ -1692,6 +1712,29 @@ mod tests {
             }],
         )
         .expect("a written book")
+    }
+
+    #[test]
+    fn web_cache_keys_are_private_only_inside_the_browser_shelves() {
+        let card = scratch("web-cache");
+        let data = card.join(".adds/cobalt/data");
+        let key = "page-0123456789abcdef";
+        let book = a_book_called("Jane Eyre");
+        for app in ["browser", "webpreview", "webcheck", "another"] {
+            fs::create_dir_all(data.join(app)).expect("shelf");
+            fs::write(data.join(app).join(key), &book).expect("blob");
+        }
+        fs::write(card.join(key), &book).expect("sideloaded book");
+        fs::write(data.join("browser/page-1"), &book).expect("other key");
+        let roots = [card, data];
+        let listing = list_in(&roots);
+        assert_eq!(listing.entries.len(), 3);
+        for entry in listing.entries {
+            assert_eq!(read_in(&roots, &entry.id).as_ref(), Some(&book));
+        }
+        for app in ["browser", "webpreview", "webcheck"] {
+            assert!(read_in(&roots, &format!("1/{app}/{key}")).is_none());
+        }
     }
 
     #[test]

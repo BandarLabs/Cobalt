@@ -15,7 +15,12 @@
 /// no second copy of it.
 #[must_use]
 pub fn hex_digest(message: &[u8]) -> String {
-    let hash = ring::digest::digest(&ring::digest::SHA256, message);
+    hex(&ring::digest::digest(&ring::digest::SHA256, message))
+}
+
+/// The same spelling for a digest computed in chunks.
+#[must_use]
+pub fn hex(hash: &ring::digest::Digest) -> String {
     let mut digest = String::with_capacity(64);
     for byte in hash.as_ref() {
         digest.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));

@@ -788,31 +788,68 @@ fn resolve_checked(
 pub struct Admitted {
     /// The capabilities its signed manifest declares, and nothing more.
     pub declared: kobo_policy::Declared,
-    /// The binary exactly as it was verified. The jail is written from this,
-    /// never from the installed file.
-    pub binary: Vec<u8>,
     /// The name the launcher sets under its tile, from the same manifest.
     pub label: String,
 }
 
-/// Reads an installed application once and verifies those bytes.
-///
-/// Launch used to verify the installed file twice and then copy it into the
-/// jail with a third read, so the bytes that ran were never the bytes that
-/// were checked, and an application was hashed four times before it opened.
-/// This reads the binary once, holds it against its signed manifest's length
-/// and digest, and hands back that same buffer for the jail.
+/// Checks the signed application while copying it into a fresh, private
+/// jail. Only the caller can make the staged file executable, after success.
+/// Host runs without a jail pass no destination.
 ///
 /// # Errors
 ///
-/// Returns a description when the identity is invalid or reserved, the
-/// package is absent, or its manifest, signature or binary fail verification.
-pub fn admit(root: &Path, id: &str) -> Result<Admitted, String> {
+/// Fails if the application cannot be verified or staged.
+pub fn admit(root: &Path, id: &str, stage: Option<&Path>) -> Result<Admitted, String> {
     let key = public_key().map_err(|error| format!("read app signing key: {error:?}"))?;
-    admit_using(root, id, &key)
+    admit_using(root, id, &key, stage)
 }
 
-fn admit_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<Admitted, String> {
+enum AdmissionError {
+    Installed(DeviceError),
+    Sandbox(std::io::Error),
+}
+
+/// Browse is about 50 MB. Reading into a Vec held a second copy of the
+/// entire program while writing it into the memory-backed jail.
+fn stage_binary(
+    path: &Path,
+    manifest: &Manifest,
+    stage: Option<&Path>,
+) -> Result<(), AdmissionError> {
+    use std::io::Read as _;
+    use AdmissionError::{Installed, Sandbox};
+    let source = |err| Installed(installed_component_read_error(&err));
+    let mut input = fs::File::open(path).map_err(source)?;
+    let mut output = stage.map(fs::File::create).transpose().map_err(Sandbox)?;
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut left = manifest.binary_bytes();
+    let mut buffer = [0; 8192];
+    while left > 0 {
+        let count = usize::try_from(left)
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        let chunk = &mut buffer[..count];
+        input.read_exact(chunk).map_err(source)?;
+        digest.update(chunk);
+        if let Some(file) = &mut output {
+            file.write_all(chunk).map_err(Sandbox)?;
+        }
+        left -= count as u64;
+    }
+    if input.read(&mut buffer[..1]).map_err(source)? != 0
+        || kobo_net::sha256::hex(&digest.finish()) != manifest.binary_sha256().as_str()
+    {
+        return Err(Installed(DeviceError::Integrity));
+    }
+    Ok(())
+}
+
+fn admit_using(
+    root: &Path,
+    id: &str,
+    key: &Ed25519PublicKey,
+    stage: Option<&Path>,
+) -> Result<Admitted, String> {
     if !kobo_protocol::valid_app_id(id) || kobo_app_store::is_public_reserved_app_id(id) {
         return Err(format!("{id:?} is not an installable application identity"));
     }
@@ -822,22 +859,25 @@ fn admit_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<Admitted
     if !safe_directory(&directory).map_err(|error| format!("read application {id}: {error:?}"))? {
         return Err(format!("no application named {id} is installed"));
     }
-    let invalid = |error: DeviceError| format!("installed application {id} is invalid: {error:?}");
-    let read = || -> Result<Admitted, DeviceError> {
-        let manifest = read_signed_manifest(&directory, id, key)?;
-        let binary = fs::read(app_binary(root, id))
-            .map_err(|error| installed_component_read_error(&error))?;
-        if !binary_matches(&manifest, &binary) {
-            return Err(DeviceError::Integrity);
+    let invalid = |error| match error {
+        AdmissionError::Installed(error) => {
+            format!("installed application {id} is invalid: {error:?}")
         }
+        AdmissionError::Sandbox(error) => format!("write {id} into sandbox: {error}"),
+    };
+    let read = || -> Result<Admitted, AdmissionError> {
+        let manifest =
+            read_signed_manifest(&directory, id, key).map_err(AdmissionError::Installed)?;
+        stage_binary(&app_binary(root, id), &manifest, stage)?;
         Ok(Admitted {
             declared: manifest.declared_capabilities().clone(),
-            binary,
             label: manifest.short_label().to_owned(),
         })
     };
     match read() {
         Ok(admitted) => Ok(admitted),
+        // A full jail is no reason to roll back a working installation.
+        Err(error @ AdmissionError::Sandbox(_)) => Err(invalid(error)),
         // The bytes are wrong under the right length, or would not be read
         // at all, neither of which recovery looks for. The version an update
         // kept is run instead when it verifies, so a binary that rotted on
@@ -2250,7 +2290,11 @@ mod tests {
         glyph: &str,
         capabilities: &[&str],
     ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-        let binary = format!("{id} app binary").into_bytes();
+        let binary = if id == "multi-chunk" {
+            vec![42; 2 * 8192 + 31]
+        } else {
+            format!("{id} app binary").into_bytes()
+        };
         let manifest = Manifest::new(
             ManifestInput {
                 id: id.to_owned(),
@@ -2311,13 +2355,15 @@ mod tests {
         let next = publish("1.0.1", &["network", "frontlight-control"]);
         // A download that breaks off leaves the version people already have.
         assert!(install_with(&root, "shelf", &key, |_, _| Ok(next[..20].to_vec())).is_err());
-        let kept = admit_using(&root, "shelf", &key).expect("the old version still opens");
+        let kept = admit_using(&root, "shelf", &key, Some(&root.join("staged")))
+            .expect("the old version still opens");
         assert!(!kept
             .declared
             .holds(kobo_policy::Capability::FrontlightControl));
 
         install_with(&root, "shelf", &key, |_, _| Ok(next.clone())).expect("update");
-        let updated = admit_using(&root, "shelf", &key).expect("the new version opens");
+        let updated = admit_using(&root, "shelf", &key, Some(&root.join("staged")))
+            .expect("the new version opens");
         assert!(updated.declared.holds(kobo_policy::Capability::Network));
         assert!(updated
             .declared
@@ -3277,20 +3323,30 @@ mod tests {
         }
         let binary_path = app_binary(&root, "word-count");
         let whole = fs::read(&binary_path).expect("binary");
+        // An unwritable destination must leave the good update and its
+        // fallback in place.
+        assert!(admit_using(&root, "word-count", &key, Some(&root)).is_err());
+        assert!(apps_root(&root).join("word-count.prev").is_dir());
         let mut broken = whole.clone();
         broken[0] ^= 1;
         fs::write(&binary_path, &broken).expect("flip one byte");
 
-        let admitted = admit_using(&root, "word-count", &key).expect("the kept copy is admitted");
-        assert_eq!(admitted.binary, whole);
+        admit_using(&root, "word-count", &key, Some(&root.join("staged")))
+            .expect("the kept copy is admitted");
+        assert_eq!(
+            fs::read(root.join("staged")).expect("staged program"),
+            whole
+        );
         assert!(!apps_root(&root).join("word-count.prev").exists());
 
         // With no copy kept there is nothing to fall back on, and the broken
         // binary is refused as it always was.
         fs::write(&binary_path, &broken).expect("flip one byte again");
-        assert!(admit_using(&root, "word-count", &key)
-            .err()
-            .is_some_and(|why| why.contains("invalid")));
+        assert!(
+            admit_using(&root, "word-count", &key, Some(&root.join("staged")))
+                .err()
+                .is_some_and(|why| why.contains("invalid"))
+        );
         let _ignored = fs::remove_dir_all(root);
     }
 
@@ -3329,8 +3385,12 @@ mod tests {
             return;
         }
 
-        let admitted = admit_using(&root, "word-count", &key).expect("the kept copy is admitted");
-        assert_eq!(admitted.binary, whole);
+        admit_using(&root, "word-count", &key, Some(&root.join("staged")))
+            .expect("the kept copy is admitted");
+        assert_eq!(
+            fs::read(root.join("staged")).expect("staged program"),
+            whole
+        );
         assert_eq!(
             installed_manifest(&root, "word-count", &key)
                 .expect("the restored copy verifies")
@@ -3424,11 +3484,11 @@ mod tests {
     }
 
     #[test]
-    fn admission_hands_back_the_bytes_it_verified() {
+    fn admission_stages_only_the_bytes_it_verified() {
         let root = root();
         let seed = [9_u8; 32];
         let key = derive_public_key(&seed).expect("key");
-        let (json, signature, package) = release(&seed);
+        let (json, signature, package) = release_for(&seed, "multi-chunk", "1.0.0");
         refresh_with(&root, &key, |url, _| {
             if url == CATALOG_URL {
                 Ok(json.clone())
@@ -3437,22 +3497,35 @@ mod tests {
             }
         })
         .expect("refresh");
-        install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
-        let binary_path = app_binary(&root, "word-count");
+        install_with(&root, "multi-chunk", &key, |_, _| Ok(package.clone())).expect("install");
+        let binary_path = app_binary(&root, "multi-chunk");
         let installed = fs::read(&binary_path).expect("binary");
-        let manifest = installed_manifest(&root, "word-count", &key).expect("manifest");
+        let manifest = installed_manifest(&root, "multi-chunk", &key).expect("manifest");
 
-        let admitted = admit_using(&root, "word-count", &key).expect("admit");
-        assert_eq!(admitted.binary, installed);
+        let admitted =
+            admit_using(&root, "multi-chunk", &key, Some(&root.join("staged"))).expect("admit");
+        assert_eq!(
+            fs::read(root.join("staged")).expect("staged program"),
+            installed
+        );
         assert_eq!(&admitted.declared, manifest.declared_capabilities());
 
+        for wrong in [
+            &installed[..installed.len() - 1],
+            &[&installed[..], b"x"].concat(),
+        ] {
+            fs::write(&binary_path, wrong).expect("wrong size");
+            assert!(admit_using(&root, "multi-chunk", &key, None).is_err());
+        }
         let mut tampered = installed;
-        tampered[0] ^= 1;
+        tampered[8192] ^= 1;
         fs::write(&binary_path, tampered).expect("tamper binary");
-        assert!(admit_using(&root, "word-count", &key)
-            .err()
-            .is_some_and(|error| error.contains("invalid")));
-        assert!(admit_using(&root, "store", &key).is_err());
+        assert!(
+            admit_using(&root, "multi-chunk", &key, Some(&root.join("staged")))
+                .err()
+                .is_some_and(|error| error.contains("invalid"))
+        );
+        assert!(admit_using(&root, "store", &key, Some(&root.join("staged"))).is_err());
         let _ignored = fs::remove_dir_all(root);
     }
 
