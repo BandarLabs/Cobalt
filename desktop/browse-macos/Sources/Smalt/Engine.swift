@@ -135,6 +135,19 @@ final class Engine {
         while process.isRunning, Date() < until { usleep(10_000) }
     }
 
+    /// After so many seconds a tab that nobody looks at sleeps while the Mac is
+    /// short of memory.
+    private static let soon = "60"
+    private static var isShortOfMemory = false
+    /// Has tabs sleep sooner as long as the system says that memory is short.
+    static let pressure: DispatchSourceMemoryPressure = {
+        let s = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+        s.setEventHandler {
+            isShortOfMemory = !s.data.contains(.normal)
+            for e in [shared, hidden] where e?.process != nil { e?.send(Msg("&", 0, isShortOfMemory ? [soon] : [])) }
+        }
+        return s
+    }()
     private func start() {
         let beside = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/browse-engine")
         let named = ProcessInfo.processInfo.environment["SMALT_ENGINE"].map(URL.init(fileURLWithPath:))
@@ -154,6 +167,9 @@ final class Engine {
         starts += 1
         if !isPrivate, !Library.loud.all.isEmpty { send(Msg("l", 0, Library.loud.all)) }
         if !Self.leavesOutAds { send(Msg("b", 0, ["0"])) }
+        // Tabs can sleep, as they are woken here. When is for the engine to say,
+        // unless the Mac is short of memory.
+        send(Msg("&", 0, Self.isShortOfMemory ? [Self.soon] : []))
         tellMovement()
         let from = o.fileHandleForReading
         let reader = Thread { [weak self] in

@@ -227,6 +227,22 @@ final class PageView: NSView, NSTextInputClient {
             past = []
         }
     }
+    /// Its page is gone until somebody looks at it again. What was seen of it
+    /// last may stay for that, as long as nothing else needs the memory.
+    func sleeps() {
+        for t in tiles.values { t.surfaces.forEach { _ = $0.setPurgeable(.purgeableVolatile, oldState: nil) } }
+    }
+    /// Shows that until the page is there again, where it is left.
+    func wakes() {
+        for (place, t) in tiles {
+            let isGone = t.surfaces.contains { s in
+                // None of the states is the one that nothing is taken from.
+                var was: IOSurfacePurgeabilityState = []
+                return s.setPurgeable([], oldState: &was) != KERN_SUCCESS || was == .purgeableEmpty
+            }
+            if isGone { drop(place) }
+        }
+    }
     private func drop(_ p: Tile.Place) {
         guard let t = tiles.removeValue(forKey: p) else { return }
         bytes -= t.bytes

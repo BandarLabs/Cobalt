@@ -212,8 +212,12 @@ enum Checks {
         case "numbers": b.counted(then)
         case "js": b.asks(w.dropFirst().joined(separator: " "), then)
         case "state": then(b.checked)
+        case "sleep":
+            // Has tabs that nobody looks at sleep after so many seconds.
+            b.page.send("&", [w[1]])
+            then("ok")
         case "tiles":
-            then(BrowserWindow.open.map { "\($0.page.isInFront ? "front" : "behind") \($0.page.count) tiles \($0.page.bytes >> 20) MB" }.joined(separator: " | "))
+            then(BrowserWindow.open.map { "\($0.isAsleep ? "asleep " : "")\($0.page.isInFront ? "front" : "behind") \($0.page.count) tiles \($0.page.bytes >> 20) MB" }.joined(separator: " | "))
         case "tabs": then(BrowserWindow.open.map { ($0.window?.title ?? "") + ($0 === b ? " *" : "") }.joined(separator: " | "))
         case "draw":
             // The windows as they draw themselves, wherever they are.

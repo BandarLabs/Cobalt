@@ -4,6 +4,9 @@
 //! processes. A page may be somebody else's by the time it writes to us, so
 //! what it says of itself is checked against what was put into it.
 
+#[path = "sleep.rs"]
+mod sleep;
+
 use crate::fetch::{END, MORE};
 use crate::fresh::{Fresh, Key};
 use crate::jar::Answer;
@@ -193,6 +196,10 @@ struct Page {
     url: kobo_web_document::Url,
     /// The origins of whose `localStorage` it has been told.
     reads: HashSet<String>,
+    /// It has something that loading it again would not bring back.
+    stays: bool,
+    /// Somebody has clicked in it, which may have changed something of it.
+    is_clicked: bool,
 }
 #[derive(Default)]
 struct Tab {
@@ -207,6 +214,7 @@ struct Tab {
     behind: Option<u64>,
     /// Nobody sees the window of this tab.
     is_hidden: bool,
+    rest: sleep::Rest,
     /// `sessionStorage` by origin.
     session: Kept,
     wanted: VecDeque<Wanted>,
@@ -286,6 +294,7 @@ struct Broker {
     as_text: HashSet<u64>,
     /// What was asked for in a new tab, until the window has made that.
     opening: VecDeque<(u64, Request)>,
+    sleep: sleep::Sleep,
 }
 
 pub fn run() {
@@ -342,6 +351,7 @@ pub fn run() {
         lost: HashMap::new(),
         as_text: HashSet::new(),
         opening: VecDeque::new(),
+        sleep: sleep::Sleep::default(),
     };
     for n in heard {
         match n {
@@ -353,6 +363,7 @@ pub fn run() {
             News::Net(m) => b.answer(m),
             News::Look => {
                 b.look();
+                b.looks_for_tired_ones();
                 b.keep();
             }
             News::WindowGone | News::NetGone => break,
@@ -677,6 +688,14 @@ fn protected(url: &str) -> Option<Url> {
 impl Broker {
     fn window(&mut self, m: Msg) {
         let tab = m.tab;
+        let (stays, is_click) = (sleep::leaves_something(&m), m.kind == b'd');
+        if stays || is_click {
+            let page = self.tabs.get(&tab).and_then(|t| t.page);
+            if let Some((_, p)) = page.and_then(|p| self.pages.get_mut(&p)) {
+                p.stays |= stays;
+                p.is_clicked |= is_click;
+            }
+        }
         match m.kind {
             crate::logins::KIND => {
                 if let Some(p) = self.login_page(tab, m.get(0)) {
@@ -708,9 +727,12 @@ impl Broker {
                 self.pass(m);
             }
             b'Q' => {
-                self.tabs.entry(tab).or_default().is_hidden = m.get::<u8>(0) == 1;
+                let t = self.tabs.entry(tab).or_default();
+                t.is_hidden = m.get::<u8>(0) == 1;
+                t.rest.is_seen(!t.is_hidden);
                 self.pass(m);
             }
+            sleep::KIND => self.sleep.hears(&m),
             // Back from its article to the page itself.
             b'|' => self.leaves_article(tab),
             b'x' => {
@@ -1209,6 +1231,10 @@ impl Broker {
                 headers.push((GOES_ON.into(), "1".into()));
             }
             self.show(f.tab, f.page, &f.url.href(), status, m.bytes(3), headers);
+            // What a form was answered with comes only once.
+            if let Some((_, p)) = self.pages.get_mut(&f.page) {
+                p.stays |= f.request.method != "GET";
+            }
             // It keeps its place among what is under way, and is called off with
             // the page.
             if m.kind == b'h' && self.pages.contains_key(&f.page) {
@@ -1426,6 +1452,8 @@ impl Broker {
             owner: Owner::at(url),
             url: document,
             reads: HashSet::new(),
+            stays: is_article || is_text || !(200..300).contains(&status),
+            is_clicked: false,
         };
         self.pages.insert(page, (tab, p));
         let cookies = self.cookies_for(page);
@@ -1615,7 +1643,14 @@ impl Broker {
                 out.fields.extend(m.fields);
                 let _ = self.net.send(out);
             }
-            b'a' => self.film(tab, page, m),
+            b'a' => {
+                // Where it was played to is not written down anywhere.
+                if let Some((_, p)) = self.pages.get_mut(&page) {
+                    p.stays = true;
+                }
+                self.film(tab, page, m);
+            }
+            sleep::KIND => self.is_tired(tab, page, &m),
             b'R' => {
                 let id: u64 = m.get(0);
                 let mut r = read_request(&m, 1);
@@ -2343,7 +2378,7 @@ mod tests {
 
     /// A broker with one page in each of two tabs, and what it says to the
     /// network process.
-    fn broker() -> (Broker, std::sync::mpsc::Receiver<Msg>) {
+    pub(super) fn broker() -> (Broker, std::sync::mpsc::Receiver<Msg>) {
         let (net, said) = channel();
         let mut b = Broker {
             news: sync_channel(1).0,
@@ -2366,6 +2401,7 @@ mod tests {
             lost: HashMap::new(),
             as_text: HashSet::new(),
             opening: VecDeque::new(),
+            sleep: sleep::Sleep::default(),
         };
         for tab in [1, 2] {
             let page = u64::from(tab);
@@ -2385,6 +2421,8 @@ mod tests {
                 owner: Owner::at(url),
                 url: kobo_web_document::Url::parse(url).unwrap(),
                 reads: HashSet::new(),
+                stays: false,
+                is_clicked: false,
             };
             b.pages.insert(page, (tab, p));
             b.tabs.entry(tab).or_default().page = Some(page);
