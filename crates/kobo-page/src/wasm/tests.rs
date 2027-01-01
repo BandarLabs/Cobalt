@@ -186,6 +186,29 @@ fn imports_are_read_in_declaration_order_and_linked_by_kind() {
 }
 
 #[test]
+fn only_instantiation_from_bytes_waits_to_read_imports() {
+    let mut p = page();
+    let r = said(
+        &mut p,
+        "var order = [], answer = 0, failed = false;
+         const imports = label => ({ get env() { order.push(label); return env; } });
+         WebAssembly.instantiate(bytes, imports('bytes')).then(r => answer = r.instance.exports.add1(3));
+         WebAssembly.instantiate(module, imports('module'));
+         WebAssembly.instantiate(bytes, { get env() { throw 42; } }).catch(e => failed = e === 42);
+         Promise.resolve().then(() => order.push('tick'));
+         bytes.fill(0);
+         order.join()",
+    );
+    assert_eq!(r, "module,module,module,module");
+    p.vm.collect_garbage();
+    p.run(Duration::from_millis(200));
+    assert_eq!(
+        said(&mut p, "[...order,answer,failed].join()"),
+        "module,module,module,module,tick,bytes,bytes,bytes,bytes,4,true"
+    );
+}
+
+#[test]
 fn a_module_tells_what_is_in_it_and_promises_give_the_same() {
     let mut p = page();
     let r = "WebAssembly.Module.imports(module).map(i => i.module + i.name + i.kind).join()";

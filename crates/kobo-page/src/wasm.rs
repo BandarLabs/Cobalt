@@ -847,9 +847,12 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
 fn from_bytes(vm: &mut Vm, bytes: &[u8], imports: Option<Value>) -> Res<Value> {
     let m = compile(vm, bytes)?;
     let module: Value = new_object(vm, &MODULE, m).into();
-    let Some(imports) = imports else {
-        return Ok(module);
-    };
+    match imports {
+        None => Ok(module),
+        Some(imports) => instantiated_source(vm, module, imports),
+    }
+}
+fn instantiated_source(vm: &mut Vm, module: Value, imports: Value) -> Res<Value> {
     let exports = put_together(vm, module, imports)?;
     let instance = new_object(vm, &INSTANCE, Instance(exports)).into();
     Ok(conv::dict(vm, &[("module", module), ("instance", instance)]).into())
@@ -867,12 +870,30 @@ fn compile_later(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn instantiate(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (v, imports) = (c.arg(vm, 0), c.arg(vm, 1));
-    let r = if vm.host_data::<Module>(v).is_some() {
-        put_together(vm, v, imports).map(|e| new_object(vm, &INSTANCE, Instance(e)).into())
-    } else {
-        bytes_of(vm, v).and_then(|b| from_bytes(vm, &b, Some(imports)))
-    };
-    as_promise(vm, r).map(Value::from)
+    if vm.host_data::<Module>(v).is_some() {
+        let r = put_together(vm, v, imports).map(|e| new_object(vm, &INSTANCE, Instance(e)).into());
+        return as_promise(vm, r).map(Value::from);
+    }
+    // Capture the bytes now, before the caller can change or detach them.
+    // Only the buffer overload waits until a later task to read the imports.
+    crate::idl::promised(vm, |vm| {
+        let bytes = bytes_of(vm, v)?;
+        let module = from_bytes(vm, &bytes, None)?;
+        let promise = vm.new_promise();
+        vm.root(promise.into());
+        let job = vm.new_array(vec![module, imports, promise.into()]);
+        crate::task::queue(vm, instantiate_compiled, job.into());
+        Ok(promise.into())
+    })
+}
+fn instantiate_compiled(vm: &mut Vm, job: Value) -> Res<()> {
+    let args = vm.list_from(job)?;
+    let promise = args[2].as_object().expect("the instantiation promise");
+    match crate::streams::caught(instantiated_source(vm, args[0], args[1]))? {
+        Ok(result) => vm.resolve_promise(promise, result),
+        Err(reason) => vm.reject_promise(promise, reason),
+    }
+    Ok(())
 }
 /// `compileStreaming` and `instantiateStreaming`. The whole module is there
 /// before any of it is compiled.
