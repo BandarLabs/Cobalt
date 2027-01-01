@@ -42,6 +42,24 @@ fn all_say(body: &str, cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn math_depth_resolves_random_before_the_font_is_ready() {
+    assert_eq!(
+        says(
+            "<div style='math-depth: 2'><i id=t style='math-depth: add(random(3, 3))'></i></div>",
+            "cs.getPropertyValue('math-depth')",
+        ),
+        "5"
+    );
+    assert_eq!(
+        says(
+            "<i id=t style='math-depth: calc(-3 / 2)'></i>",
+            "cs.getPropertyValue('math-depth')",
+        ),
+        "-1"
+    );
+}
+
+#[test]
 fn typed_css_checks_argument_counts_before_conversion() {
     all_say(
         "",

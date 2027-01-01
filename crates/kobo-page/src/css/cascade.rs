@@ -1494,6 +1494,8 @@ impl Here<'_> {
                     || matches!(
                         name,
                         "line-height"
+                            | "math-depth"
+                            | "math-style"
                             | "color"
                             | "color-scheme"
                             | "zoom"
@@ -2575,7 +2577,16 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
         Some(t) => {
             let t = t.unwrap_or_default();
             let more = t.strip_prefix("add(").and_then(|t| t.strip_suffix(')'));
-            let number = |t: &str| t.trim().parse::<i32>().ok();
+            // A computed integer rounds ties towards positive infinity.
+            let number = |t: &str| {
+                t.trim().parse::<i32>().ok().or_else(|| {
+                    let n = super::grammar::resolve_math(t, outer);
+                    n.trim()
+                        .parse::<f64>()
+                        .ok()
+                        .map(|n| (n + 0.5).floor() as i32)
+                })
+            };
             match (&*t, more) {
                 ("auto-add", _) => outer_depth + i32::from(outer_compact),
                 (_, Some(n)) => outer_depth.saturating_add(number(n).unwrap_or(0)),
