@@ -803,6 +803,88 @@ fn deep_flex_and_grid_keep_text_without_changing_shallow_siblings() {
 }
 
 #[test]
+fn the_retry_discards_the_first_pass_grid_tracks() {
+    let mut p = Page::new(block());
+    let mut at = p.root;
+    let mut ids = Vec::new();
+    for _ in 0..34 {
+        at = p.add(
+            at,
+            Style {
+                display: Display::Grid,
+                ..block()
+            },
+        );
+        ids.push(at);
+    }
+    p.text(at, "x");
+    assert_eq!(p.at(p.root)[3], 10.0);
+    assert!(p.flow.tracks_reach(ids[0]).is_some());
+    assert_eq!(p.flow.layout_display(ids[20]), Display::FlowRoot);
+    assert_eq!(p.flow.tracks_reach(ids[20]), None);
+}
+
+#[test]
+fn the_retry_counts_inline_blocks_in_a_mixed_path() {
+    let mut p = Page::new(block());
+    let mut at = p.root;
+    for _ in 0..30 {
+        at = p.add(
+            at,
+            Style {
+                display: Display::InlineBlock,
+                ..block()
+            },
+        );
+    }
+    for _ in 0..40 {
+        at = p.add(
+            at,
+            Style {
+                display: Display::Flex,
+                ..block()
+            },
+        );
+    }
+    let text = p.text(at, "x");
+    assert_eq!(p.lines(text).len(), 1);
+    assert!(p.flow.take_depth_warning());
+    assert!(!p.flow.gave_up);
+}
+
+#[test]
+fn the_retry_respects_independent_positioned_rows() {
+    let mut p = Page::new(block());
+    let mut at = p.root;
+    for _ in 0..50 {
+        at = p.add(
+            at,
+            Style {
+                display: Display::Flex,
+                ..block()
+            },
+        );
+    }
+    p.text(at, "x");
+    let mut row = p.root;
+    for _ in 0..55 {
+        row = p.add(
+            row,
+            Style {
+                position: Position::Absolute,
+                display: Display::Flex,
+                ..sized(60.0, 30.0)
+            },
+        );
+    }
+    let a = p.add(row, sized(20.0, 8.0));
+    let b = p.add(row, sized(20.0, 8.0));
+    assert_eq!(p.at(b)[0] - p.at(a)[0], 20.0);
+    assert!(p.flow.take_depth_warning());
+    assert_eq!(p.flow.layout_display(row), Display::Flex);
+}
+
+#[test]
 fn boxes_within_boxes_without_end_are_given_up() {
     for display in [
         Display::Block,

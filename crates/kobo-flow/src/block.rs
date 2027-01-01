@@ -12,8 +12,8 @@ use crate::{Ask, Done, Edges, Flow, Got, Id, Kind, Len, Room, PAGE};
 /// How often a box is laid out anew to find where it fits beside floats.
 const TRIES: u32 = 12;
 /// For how many boxes a grid counts when it is asked how deep all may go.
-pub(super) const GRID: u32 = 12;
-pub(super) const FLEX: u32 = 8;
+const GRID: u32 = 12;
+const FLEX: u32 = 8;
 
 /// Margins that touch: the largest and the most negative of them.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -1567,6 +1567,24 @@ impl Flow {
         }
     }
 
+    /// Shared by layout and the retry walk, which must count mixed paths
+    /// the same way when deciding which containers need simpler layout.
+    #[inline]
+    pub(super) fn stack_weight(&self, id: Id, display: Display) -> u32 {
+        if display.is_flex() {
+            FLEX
+        } else if display.is_grid() {
+            GRID
+        } else if display.is_table() {
+            4
+        } else {
+            let look = &self.node(id).look;
+            1 + 2 * u32::from(look.floats() || look.display.is_inline())
+                + 2 * u32::from(look.columns.is_some())
+                + 2 * u32::from(self.is_formula(id))
+        }
+    }
+
     /// Lays out a box that nothing around it reaches into.
     pub(crate) fn by_itself(&mut self, id: Id, ask: Ask) -> Got {
         if let Some(pages) = self.pages.take() {
@@ -1582,25 +1600,22 @@ impl Flow {
         }
         self.work += 1;
         self.start(id);
-        let look = self.node(id).look.clone();
-        let display = self.layout_display(id);
         let got = if matches!(self.node(id).kind, Kind::Replaced(_)) {
             let got = self.replaced(id, ask);
             self.node_mut(id).place.size = got.size;
             got
-        } else if display.is_flex() {
-            self.deeper(FLEX, |flow| flow.flex(id, ask, true))
-        } else if display.is_grid() {
-            self.deeper(GRID, |flow| flow.grid(id, ask, true))
-        } else if look.display.is_table() {
-            self.deeper(4, |flow| flow.table(id, ask))
         } else {
-            // In a line and in columns they take more of the stack.
-            let by = 1
-                + 2 * u32::from(look.floats() || look.display.is_inline())
-                + 2 * u32::from(look.columns.is_some())
-                + 2 * u32::from(self.is_formula(id));
-            self.deeper(by, |flow| flow.closed_block(id, ask))
+            let display = self.layout_display(id);
+            let by = self.stack_weight(id, display);
+            if display.is_flex() {
+                self.deeper(by, |flow| flow.flex(id, ask, true))
+            } else if display.is_grid() {
+                self.deeper(by, |flow| flow.grid(id, ask, true))
+            } else if display.is_table() {
+                self.deeper(by, |flow| flow.table(id, ask))
+            } else {
+                self.deeper(by, |flow| flow.closed_block(id, ask))
+            }
         };
         let got = self.lines_seen(id, got);
         if !self.cut {
@@ -1676,7 +1691,7 @@ impl Flow {
         let display = self.layout_display(id);
         let is_core = display.is_flex() || display.is_grid();
         let got = if is_core && !matches!(self.node(id).kind, Kind::Replaced(_)) {
-            let by = if display.is_grid() { GRID } else { FLEX };
+            let by = self.stack_weight(id, display);
             self.deeper(by, |flow| match display.is_grid() {
                 true => flow.grid(id, ask, false),
                 false => flow.flex(id, ask, false),

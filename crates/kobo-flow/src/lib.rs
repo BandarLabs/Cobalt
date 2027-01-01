@@ -1388,6 +1388,10 @@ impl Flow {
                 // Cached sizes may include the empty answer at the limit.
                 // Keep both the original work budget and the interrupt check.
                 self.forget();
+                // A grid that becomes a block will never replace the first
+                // pass tracks or inherited subgrid measurements.
+                self.grids.clear();
+                self.given.clear();
                 self.stale = false;
                 self.through = 0;
                 self.place_tree(root);
@@ -1434,14 +1438,11 @@ impl Flow {
         while let Some((id, depth, child, deep)) = path.pop() {
             let n = self.node(id);
             let d = n.look.display;
-            let weight = if d.is_grid() {
-                block::GRID
-            } else if d.is_flex() {
-                block::FLEX
-            } else {
-                1
-            };
-            let end = depth + weight;
+            // Positioned boxes start afresh in place_out. Neither their
+            // depth nor their overflow belongs to the surrounding box.
+            let independent = n.look.is_out();
+            let depth = if independent { 0 } else { depth };
+            let end = depth + self.stack_weight(id, d);
             if left > 0 && path.len() < DEEPEST as usize {
                 if let Some(&kid) = n.kids.get(child) {
                     left -= 1;
@@ -1451,10 +1452,12 @@ impl Flow {
                 }
             }
             if deep || end > DEEPEST {
-                if let Some(parent) = path.last_mut() {
-                    parent.3 = true;
+                if !independent {
+                    if let Some(parent) = path.last_mut() {
+                        parent.3 = true;
+                    }
                 }
-                if depth >= DEEPEST / 5 && weight > 1 {
+                if depth >= DEEPEST / 5 && (d.is_grid() || d.is_flex()) {
                     if self.plain.is_empty() {
                         self.plain.resize(self.nodes.len(), false);
                     }
