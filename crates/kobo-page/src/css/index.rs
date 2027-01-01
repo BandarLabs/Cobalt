@@ -874,7 +874,12 @@ impl Tree {
             pseudos,
             is_starting: false,
         };
-        for s in sheets {
+        // Keep every sheet in Seen. Editing, disabling or removing either
+        // copy then rebuilds the affected run, including the skipped rules.
+        for (i, s) in sheets.iter().enumerate() {
+            if sheets.get(i + 1).is_some_and(|next| next.0.repeats(&s.0)) {
+                continue;
+            }
             b.sheet(&s.0, 0, &None, 0);
         }
         let mut index = b.index;

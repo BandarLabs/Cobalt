@@ -2943,6 +2943,62 @@ mod tests {
             all.push(root) }";
 
     #[test]
+    fn repeated_style_elements_share_matching_but_not_cssom() {
+        let mut p = page_of(
+            r#"document.head.innerHTML = '<style>b{padding-left:3px}</style>'.repeat(40);
+               document.body.innerHTML = '<b>x</b>';
+               var first = document.styleSheets[0], last = document.styleSheets[39];
+               var see = () => getComputedStyle(document.querySelector('b')).paddingLeft;"#,
+        );
+        assert_eq!(p.eval("see()").as_deref(), Ok("3px"));
+        let entries: usize = super::styles(&mut p.vm)
+            .trees
+            .values()
+            .flat_map(|t| &t.runs)
+            .map(|ix| ix.entries.len())
+            .sum();
+        assert_eq!(entries, 1);
+        assert_eq!(
+            p.eval("first.cssRules[0] === last.cssRules[0]").as_deref(),
+            Ok("false")
+        );
+        assert_eq!(
+            p.eval("first.cssRules[0].style.paddingLeft='7px'; see()")
+                .as_deref(),
+            Ok("3px")
+        );
+        assert_eq!(
+            p.eval("last.cssRules[0].style.paddingLeft='9px'; see()")
+                .as_deref(),
+            Ok("9px")
+        );
+        assert_eq!(p.eval("last.disabled = true; see()").as_deref(), Ok("3px"));
+        assert_eq!(p.eval("while(document.head.children.length>1) document.head.lastElementChild.remove(); see()").as_deref(), Ok("7px"));
+    }
+
+    #[test]
+    fn media_and_layer_rules_stay_distinct() {
+        let mut p = page_of(
+            r#"document.head.innerHTML = '<style>b{padding-left:3px}</style>' +
+               '<style media="print">b{padding-left:3px}</style>' +
+               '<style>@layer {b{margin-left:4px}}</style>'.repeat(2);
+               document.body.innerHTML = '<b>x</b>';"#,
+        );
+        assert_eq!(
+            p.eval("getComputedStyle(document.querySelector('b')).paddingLeft")
+                .as_deref(),
+            Ok("3px")
+        );
+        let entries: usize = super::styles(&mut p.vm)
+            .trees
+            .values()
+            .flat_map(|t| &t.runs)
+            .map(|ix| ix.entries.len())
+            .sum();
+        assert_eq!(entries, 3);
+    }
+
+    #[test]
     fn components_under_the_same_sheets_have_one_index() {
         let mut p = page_of(COMPONENTS);
         let ones = vec!["1"; 40].join(",");

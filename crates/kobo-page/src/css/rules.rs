@@ -1375,6 +1375,24 @@ impl Sheet {
             rules: RefCell::new(Vec::new()),
         }
     }
+    /// Consecutive copies of plain inline rules have the same effect as
+    /// their last copy. Keep distinct sheets for CSSOM and never skip an
+    /// at-rule (imports, anonymous layers, scopes and names have identity).
+    pub(super) fn repeats(&self, other: &Sheet) -> bool {
+        let plain = |s: &Sheet| {
+            s.owner.get().is_some()
+                && s.href.is_none()
+                && s.stamp.get() == 0
+                && !s.disabled.get()
+                && s.media.borrow().is_empty()
+        };
+        self.text == other.text
+            && plain(self)
+            && plain(other)
+            && self.is_old == other.is_old
+            && self.base == other.base
+            && !self.text.contains('@')
+    }
     /// How much is told of whoever asks for what it names. What stands in the
     /// page itself goes by the rules of the page.
     pub fn policy(&self) -> &'static str {
