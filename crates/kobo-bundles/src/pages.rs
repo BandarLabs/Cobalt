@@ -1,10 +1,9 @@
 //! The welcome drawn whole, on a reader held upright at an ordinary text size.
 //! Any other gets the same words laid out, which grow with the type.
 //!
-//! Two tones and the paper between them: a dark ground and a pale one, both
-//! grey, or both Cobalt blue on a reader that shows colour. The engravings are
-//! printed in one ink. The words keep their size on every reader and a larger
-//! panel has larger figures.
+//! Print the engravings on paper, with a single ink on colour readers.
+//! The words keep their size on every reader and a larger panel has
+//! larger figures.
 //!
 //! A [`Page`] is everything one screen says. It is drawn again only when that
 //! changes.
@@ -124,35 +123,8 @@ const BOX: i32 = 60;
 /// The strip that leads to the rest of a list.
 const STRIP: i32 = 96;
 const INK: [u8; 3] = [0; 3];
-const PAPER: [u8; 3] = [255; 3];
 const QUIET: [u8; 3] = [68; 3];
 const RULE: [u8; 3] = [153; 3];
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Tone {
-    Dark,
-    Pale,
-}
-
-impl Tone {
-    fn ground(self, colour: bool) -> [u8; 3] {
-        match (self, colour) {
-            (Self::Dark, true) => cobalt(),
-            (Self::Dark, false) => [51; 3],
-            (Self::Pale, true) => [187, 204, 238],
-            (Self::Pale, false) => [204; 3],
-        }
-    }
-
-    /// What a figure is printed in. Cobalt itself would not show on Cobalt.
-    fn ink(self, colour: bool) -> [u8; 3] {
-        match (self, colour) {
-            (Self::Dark, true) => [0, 17, 51],
-            (Self::Pale, true) => cobalt(),
-            (_, false) => INK,
-        }
-    }
-}
 
 fn cobalt() -> [u8; 3] {
     Accent::Cobalt.shades().strong
@@ -369,54 +341,59 @@ impl Pen<'_> {
         self.places.push((part, action.to_owned()));
     }
 
-    /// A ground with a figure on it. It stays as it is on a dark screen, where
-    /// an engraving would otherwise come out as its own negative.
-    fn scene(&mut self, block: Part, tone: Tone, stand: Stand) {
-        let colour = self.colour();
-        self.on.fill(block, tone.ground(colour));
+    /// Keep the engraving on its white paper in dark mode too.
+    fn scene(&mut self, block: Part, stand: Stand) {
+        let ink = if self.colour() { cobalt() } else { [34; 3] };
         self.on.keep(block);
         let key = (stand, block, self.on.pixels_of(block));
         let cut = match self.held.iter().position(|(held, _)| *held == key) {
             Some(at) => Some(self.held.swap_remove(at).1),
-            None => stand.cut(block, key.2, tone == Tone::Dark),
+            None => stand.cut(block, key.2, false),
         };
         if let Some(cut) = cut {
-            cut.print(self.on, block, tone.ink(colour));
+            cut.print(self.on, block, ink);
             self.used.push((key, cut));
         }
     }
 
-    fn back(&mut self, ink: [u8; 3]) {
+    fn back(&mut self) {
         if self.native_back {
             return;
         }
-        self.on.glyph((30, 19), Glyph::Previous, 60, ink);
+        self.on.glyph((30, 19), Glyph::Previous, 60, INK);
         self.touch(Part::new(0, 0, 200, 110), crate::welcome::BACK);
     }
 
-    /// The buttons at the foot: one across the page, or the quiet one as wide
-    /// as its words need and the next step in the rest, or three alike.
+    /// Keep the primary outline in the same column from one step to the next.
     fn foot(&mut self, buttons: &[Button]) {
         const GAP: i32 = 24;
-        const SIZE: i32 = 37;
+        const SIZE: i32 = 35;
         let y = self.on.height() - FOOT + OVER;
         let room = self.wide() - 2 * MARGIN;
-        let widths = if let [first, _] = buttons {
-            let words = self.on.width(&first.words, Letters::Plain, SIZE);
-            let first = (words + 180).clamp(250, (room - GAP) / 2);
-            vec![first, room - GAP - first]
-        } else {
-            let many = i32::try_from(buttons.len()).unwrap_or(1).max(1);
-            vec![(room - GAP * (many - 1)) / many; buttons.len()]
-        };
-        let main = if self.colour() { cobalt() } else { INK };
+        let many = i32::try_from(buttons.len()).unwrap_or(1).max(1);
+        let width = (room - GAP * (many - 1)) / many;
         let mut x = MARGIN;
-        for (button, width) in buttons.iter().zip(widths) {
+        for button in buttons {
+            // Keep the full touch area around the shallower visible control.
             let part = Part::new(x, y, width, TALL);
+            let w = if many == 1 { width.min(520) } else { width };
+            let face = Part::new(x + (width - w) / 2, y + 12, w, TALL - 24);
             match button.weight {
-                Weight::Quiet => self.on.button(part, &button.words, SIZE, None),
-                Weight::Main => self.on.button(part, &button.words, SIZE, Some(main)),
-                Weight::Off => self.on.button_off(part, &button.words, SIZE),
+                Weight::Main => self.on.button(face, &button.words, SIZE, None),
+                Weight::Off => self.on.button_off(face, &button.words, SIZE),
+                Weight::Quiet => {
+                    let text = self
+                        .on
+                        .shortened(&button.words, Letters::Plain, SIZE, width - 32);
+                    let left = x + (width - self.on.width(&text, Letters::Plain, SIZE)) / 2;
+                    self.on.words(
+                        (left, y + (TALL - SIZE * 12 / 10) / 2),
+                        &text,
+                        Letters::Plain,
+                        SIZE,
+                        INK,
+                    );
+                }
             }
             if button.weight != Weight::Off {
                 self.touch(part, button.action);
@@ -425,14 +402,10 @@ impl Pen<'_> {
         }
     }
 
-    fn tick(&mut self, (x, y): (i32, i32), ticked: bool, ink: [u8; 3], ground: [u8; 3]) {
-        let part = Part::new(x, y, BOX, BOX);
+    fn tick(&mut self, (x, y): (i32, i32), ticked: bool) {
+        self.on.button(Part::new(x, y, BOX, BOX), "", 1, None);
         if ticked {
-            self.on.button(part, "", 1, Some(ink));
-            self.on
-                .glyph((x + 8, y + 8), Glyph::Check, BOX - 16, ground);
-        } else {
-            self.on.button(part, "", 1, None);
+            self.on.glyph((x + 7, y + 7), Glyph::Check, BOX - 14, INK);
         }
     }
 
@@ -457,14 +430,14 @@ impl Pen<'_> {
             + if progress.is_some() { 130 } else { 0 };
         let height = self.on.height() - FOOT - words;
         let block = Part::new(0, 0, self.wide(), height);
-        let (tone, usual, scale) = match figure {
-            Figure::Turtle => (Tone::Pale, 891, 1130),
-            Figure::Rabbit => (Tone::Dark, 877, 1160),
-            Figure::Humpty => (Tone::Dark, 891, 1240),
-            Figure::Footmen => (Tone::Dark, 957, 858),
-            Figure::Kings => (Tone::Pale, 476, 860),
-            Figure::Reader => (Tone::Pale, 877, 1000),
-            Figure::Chair | Figure::Gryphon => (Tone::Pale, 891, 1000),
+        let (usual, scale) = match figure {
+            Figure::Turtle => (891, 1130),
+            Figure::Rabbit => (877, 1160),
+            Figure::Humpty => (891, 1240),
+            Figure::Footmen => (957, 858),
+            Figure::Kings => (476, 860),
+            Figure::Reader => (877, 1000),
+            Figure::Chair | Figure::Gryphon => (891, 1000),
         };
         let stand = match figure {
             // The two of them stand at the right of the page they were drawn
@@ -472,11 +445,12 @@ impl Pen<'_> {
             Figure::Kings => centred(*figure, block),
             _ => stand(*figure, block, usual, scale),
         };
-        self.scene(block, tone, stand);
+        self.scene(block, stand);
+        self.on.rule((MARGIN, height), room);
         if *back {
-            self.back(if tone == Tone::Dark { PAPER } else { INK });
+            self.back();
         }
-        let size = fitted(self.on, title, Letters::Reading, 124, room);
+        let size = fitted(self.on, title, Letters::Reading, 84, room);
         line(
             self.on,
             (MARGIN - 4, height + 124),
@@ -542,7 +516,7 @@ impl Pen<'_> {
         use crate::welcome::{APPS, BOOKS, HOME, LAST, SAMPLE, SKIP};
         let wide = self.wide();
         let foot = self.on.height() - FOOT;
-        self.back(INK);
+        self.back();
         self.on
             .words_to((wide - MARGIN, 34), "Skip", Letters::Plain, 33, INK);
         self.touch(Part::new(wide - 200, 0, 200, 110), SKIP);
@@ -563,7 +537,7 @@ impl Pen<'_> {
             );
         }
         for (text, size, font, y) in [
-            ("Where should Cobalt open?", 55, Letters::Title, top - 135),
+            ("Where should Cobalt open?", 54, Letters::Reading, top - 135),
             (note, 30, Letters::Plain, top - 56),
         ] {
             let width = self.on.width(text, font, size);
@@ -599,8 +573,8 @@ impl Pen<'_> {
             self.on.words(
                 (MARGIN + 80, y + each / 2 - 60),
                 name,
-                Letters::Title,
-                42,
+                Letters::Plain,
+                40,
                 INK,
             );
             self.on.words(
@@ -622,7 +596,7 @@ impl Pen<'_> {
         const TOP: i32 = 247;
         let wide = self.wide();
         let foot = self.on.height() - FOOT;
-        self.back(INK);
+        self.back();
         line(
             self.on,
             (MARGIN - 3, 159),
@@ -652,32 +626,18 @@ impl Pen<'_> {
         for (nth, (row, bundle)) in (0..).zip(rows.iter().zip(crate::BUNDLES)) {
             let (y, height) = (edge(nth), edge(nth + 1) - edge(nth));
             let cell = Part::new(wide - height * 300 / 165, y, height * 300 / 165, height);
-            let tone = if nth % 2 == 0 { Tone::Pale } else { Tone::Dark };
-            self.scene(cell, tone, in_cell(figure_of(bundle.id), cell));
-            let ground = Tone::Dark.ground(self.colour());
-            let label = Part::new(0, y, cell.x, height);
-            let ink = if row.ticked {
-                self.on.block(label, ground);
-                if nth > 0 {
-                    self.on.fill(Part::new(0, y, cell.x, 2), PAPER);
-                }
-                PAPER
-            } else {
-                if nth > 0 {
-                    self.on.fill(Part::new(0, y, cell.x, 2), RULE);
-                }
-                INK
-            };
+            self.scene(cell, in_cell(figure_of(bundle.id), cell));
+            self.on.rule((MARGIN, y), wide - 2 * MARGIN);
             let middle = y + height / 2;
-            self.tick((MARGIN, middle - BOX / 2), row.ticked, ink, ground);
+            self.tick((MARGIN, middle - BOX / 2), row.ticked);
             let room = cell.x - WORDS - 16;
             let title = fitted(self.on, &row.title, Letters::Reading, 48, room);
             let at = (WORDS - 4, middle - 10);
-            line(self.on, at, &row.title, Letters::Reading, title, ink);
+            line(self.on, at, &row.title, Letters::Reading, title, INK);
             let size = fitted(self.on, &row.about, Letters::Plain, 29, room).max(26);
             let about = self.on.shortened(&row.about, Letters::Plain, size, room);
             let at = (WORDS - 3, middle + 36);
-            line(self.on, at, &about, Letters::Plain, size, ink);
+            line(self.on, at, &about, Letters::Plain, size, QUIET);
             self.touch(Part::new(0, y, wide, height), &row.action);
         }
         self.foot(buttons);
@@ -698,8 +658,9 @@ impl Pen<'_> {
         };
         let wide = self.wide();
         let head = Part::new(0, 0, wide, LIST);
-        self.scene(head, Tone::Pale, at_right(*figure, head));
-        self.back(INK);
+        self.scene(head, at_right(*figure, head));
+        self.on.rule((MARGIN, LIST), wide - 2 * MARGIN);
+        self.back();
         let room = wide - MARGIN - 470;
         let size = self.on.unbroken(title, Letters::Reading, 88, room);
         let lines = self.title(title, size, room);
@@ -747,12 +708,7 @@ impl Pen<'_> {
         let about = self.broken(&row.about, Letters::Plain, 28, room);
         let deep = 46 + 36 * i32::try_from(about.len()).unwrap_or(1);
         let mut y = part.y + (part.height - deep) / 2 + 38;
-        self.tick(
-            (MARGIN, part.y + (part.height - BOX) / 2),
-            row.ticked,
-            INK,
-            PAPER,
-        );
+        self.tick((MARGIN, part.y + (part.height - BOX) / 2), row.ticked);
         line(self.on, (WORDS, y), &row.title, Letters::Reading, 42, INK);
         for words in about {
             y += if y == part.y + (part.height - deep) / 2 + 38 {
@@ -760,7 +716,7 @@ impl Pen<'_> {
             } else {
                 36
             };
-            line(self.on, (WORDS + 1, y), &words, Letters::Plain, 28, INK);
+            line(self.on, (WORDS + 1, y), &words, Letters::Plain, 28, QUIET);
         }
         self.touch(part, &row.action);
     }
@@ -810,12 +766,12 @@ impl Pen<'_> {
         // The poem has what it needs first, and the block over it the rest.
         let height = (self.on.height() - FOOT - verse - 130).max(417);
         let block = Part::new(0, 0, wide, height);
-        self.scene(block, Tone::Dark, stand(Figure::Gryphon, block, 417, 600));
-        self.back(PAPER);
-        line(self.on, (102, 64), "Verses", Letters::Plain, 38, PAPER);
+        self.scene(block, stand(Figure::Gryphon, block, 417, 600));
+        self.back();
+        line(self.on, (102, 64), "Verses", Letters::Plain, 38, INK);
         let mut y = height - 212;
         for words in ["Hope is the thing", "with feathers"] {
-            line(self.on, (MARGIN - 3, y), words, Letters::Reading, 76, PAPER);
+            line(self.on, (MARGIN - 3, y), words, Letters::Reading, 76, INK);
             y += 84;
         }
         line(
@@ -824,7 +780,7 @@ impl Pen<'_> {
             "Emily Dickinson",
             Letters::Plain,
             34,
-            PAPER,
+            INK,
         );
         let mut y = height + 80;
         for stanza in lines.chunks(4) {

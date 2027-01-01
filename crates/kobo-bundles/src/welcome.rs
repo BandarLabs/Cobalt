@@ -991,7 +991,7 @@ impl Welcome {
                     .text(INTRO)
                     .secondary(INTRO_NOTE)
             },
-            &|screen| screen.action_pair((SKIP, "Skip"), (NEXT, "Get started")),
+            &|screen| Self::pair(screen, "Skip", NEXT, "Get started", true),
         )
     }
 
@@ -1014,7 +1014,7 @@ impl Welcome {
                     )
                     .button(SAMPLE, "Try a poem")
             },
-            &|screen| screen.action_pair((SKIP, "Skip"), (APPS, "Continue")),
+            &|screen| Self::pair(screen, "Skip", APPS, "Continue", true),
         )
     }
 
@@ -1043,7 +1043,23 @@ impl Welcome {
 
     /// Keep both buttons in place as choices are ticked and unticked.
     fn choice_foot(&self, screen: ScreenBuilder) -> ScreenBuilder {
-        let state = if self.chosen.contains(&true) {
+        Self::pair(
+            screen,
+            "Not now",
+            NEXT,
+            "Review apps",
+            self.chosen.contains(&true),
+        )
+    }
+
+    fn pair(
+        screen: ScreenBuilder,
+        skip: &'static str,
+        next: &'static str,
+        label: &'static str,
+        enabled: bool,
+    ) -> ScreenBuilder {
+        let state = if enabled {
             kobo_sdk::ControlState::Enabled
         } else {
             kobo_sdk::ControlState::Disabled
@@ -1053,13 +1069,13 @@ impl Welcome {
             [
                 (
                     SlotWidth::Fill,
-                    Box::new(|slot: ScreenBuilder| slot.outlined_button(SKIP, "Not now"))
+                    Box::new(move |slot: ScreenBuilder| slot.button(SKIP, skip))
                         as Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>,
                 ),
                 (
                     SlotWidth::Fill,
                     Box::new(move |slot: ScreenBuilder| {
-                        slot.primary_button_with_state(NEXT, "Review apps", state)
+                        slot.outlined_button_with_state(next, label, state)
                     }),
                 ),
             ],

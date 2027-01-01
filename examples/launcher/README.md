@@ -14,7 +14,7 @@ back to the Kobo reader.
 
 Cobalt opens at **Home** by default. You can choose **Library** or **Last app**
 instead and change your choice under **Home → Edit**. The next step lets you
-pick interests, review individual apps and leave any of them out.
+pick [interests](screenshots/interests-selected.png), review individual apps and leave any of them out.
 
 <table>
 <tr>

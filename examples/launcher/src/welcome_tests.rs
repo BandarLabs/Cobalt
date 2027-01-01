@@ -117,8 +117,12 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn on(metrics: DisplayMetrics) -> Self {
+        Self::with_launcher(metrics, launcher())
+    }
+
+    fn with_launcher(metrics: DisplayMetrics, app: Launcher) -> Self {
         Self {
-            runner: AppRunner::with_metrics(launcher(), metrics).showing_colour(colour()),
+            runner: AppRunner::with_metrics(app, metrics).showing_colour(colour()),
             metrics,
             cache: PictureCache::default(),
             screen: None,
@@ -253,11 +257,7 @@ impl Reader {
         self.tap(NEXT);
     }
 
-    /// Writes what is on the panel to `WELCOME_OUT`, for a person to look at.
-    fn paint(&self, name: &str) {
-        let Ok(out) = std::env::var("WELCOME_OUT") else {
-            return;
-        };
+    fn rendered(&self) -> Surface {
         let screen = self.screen.clone().expect("a screen was sent");
         let chrome = Chrome::for_screen(
             &screen,
@@ -292,6 +292,17 @@ impl Reader {
             &mut surface,
             None,
         );
+        surface
+    }
+
+    /// Writes what is on the panel to `WELCOME_OUT`, for a person to look at.
+    fn paint(&self, name: &str) {
+        let Ok(out) = std::env::var("WELCOME_OUT") else {
+            return;
+        };
+        let surface = self.rendered();
+        let width = u32::try_from(surface.width).unwrap();
+        let height = u32::try_from(surface.height).unwrap();
         let png = if surface.has_colour() {
             let rgb: Vec<u8> = surface
                 .pixels
@@ -369,6 +380,40 @@ fn reachable(screen: &Screen, metrics: &DisplayMetrics) -> BTreeSet<ActionId> {
         .chain([(1, middle), (metrics.width - 2, middle)])
         .filter_map(|(x, y)| layout.hit_test(x, y))
         .collect()
+}
+
+#[test]
+fn choosing_an_interest_changes_only_its_check_and_the_footer() {
+    let metrics = panel("clara-bw-391", TextScale::Default, false);
+    let mut reader = Reader::with_launcher(
+        metrics,
+        Launcher {
+            drawn_in_tests: true,
+            ..launcher()
+        },
+    );
+    reader.start();
+    reader.lists(&SHIPPED);
+    reader.identity();
+    reader.remembers(&[]);
+    reader.interests();
+    let before = reader.rendered();
+    reader.tap("welcome-bundle-books");
+    let after = reader.rendered();
+    // Leave the text and engravings alone when a choice changes. The bottom
+    // band switches from a disabled control to an enabled Review apps.
+    let mut changes = 0;
+    for (y, (left, right)) in before
+        .pixels
+        .chunks(before.width)
+        .zip(after.pixels.chunks(after.width))
+        .take(before.height - 180)
+        .enumerate()
+    {
+        assert_eq!(&left[120..], &right[120..], "unexpected change on line {y}");
+        changes += usize::from(left[..120] != right[..120]);
+    }
+    assert!(changes > 0, "the check must be visible");
 }
 
 #[test]
@@ -1027,7 +1072,16 @@ fn capture_the_welcome_when_requested() {
     }
     let metrics = panel(&id, scale, std::env::var("SIDEWAYS").is_ok());
     kobo_ui::with_text_scale(scale, || {
-        let mut reader = Reader::on(metrics);
+        let capture = || {
+            Reader::with_launcher(
+                metrics,
+                Launcher {
+                    drawn_in_tests: std::env::var_os("WELCOME_LAYOUT").is_none(),
+                    ..launcher()
+                },
+            )
+        };
+        let mut reader = capture();
         reader.start();
         reader.lists(&SHIPPED);
         reader.identity();
@@ -1059,7 +1113,7 @@ fn capture_the_welcome_when_requested() {
         reader.paint("9-home");
 
         let fresh = || {
-            let mut reader = Reader::on(metrics);
+            let mut reader = capture();
             reader.start();
             reader.lists(&SHIPPED);
             reader.identity();
