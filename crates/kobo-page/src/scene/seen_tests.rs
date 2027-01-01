@@ -1420,6 +1420,22 @@ fn styled_controls_use_the_page_border_and_background() {
             );
         }
     }
+    let button = "<button>ok</button>";
+    for (mode, side) in [
+        ("direction:ltr", "left"),
+        ("direction:rtl", "right"),
+        ("writing-mode:vertical-rl", "top"),
+    ] {
+        let native = of(button, mode);
+        let physical = format!("border-{side}-color");
+        for (early, late) in [
+            ("border-inline-start-color", physical.as_str()),
+            (physical.as_str(), "border-inline-start-color"),
+        ] {
+            let style = format!("{mode};{early}:red;{late}:revert");
+            assert!(of(button, &style) == native, "{style}");
+        }
+    }
     let select = "<select><option>choice</option></select>";
     let dropdown = of(select, "appearance:menulist-button");
     assert!(dropdown == of(select, "background-position:0% 0%"));

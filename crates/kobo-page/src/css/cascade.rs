@@ -1001,7 +1001,13 @@ pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
         }
     }
     all.iter().filter(|p| candidates.has(**p)).any(|p| {
-        let mut said = found(&group.hits, &[Name::Long(*p)]);
+        // A physical border can undo a logical one and vice versa. Resolve
+        // them in the same cascade order as the computed value.
+        let mut said = if props::group(*p).is_some() {
+            found(&group.hits, &same_side(vm, k, *p))
+        } else {
+            found(&group.hits, &[Name::Long(*p)])
+        };
         while let Some(word) = said.last().and_then(|f| match &f.val {
             Val::Text(t) if matches!(&**t, "revert" | "revert-layer" | "revert-rule") => {
                 Some(t.clone())
