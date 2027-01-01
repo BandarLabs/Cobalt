@@ -85,6 +85,29 @@ pub struct Rest {
     /// When present, holds every index property and `elems` is empty.
     pub sparse: Option<Box<Sparse>>,
 }
+// Once the elements live outside the object, the inline count is unused.
+// Its low bit marks a queue. Keep the offset in the first vacated slot so
+// ordinary objects and short lists cost no extra bytes on a reader.
+impl Rest {
+    #[inline(always)]
+    fn start(&self, flags: u16) -> usize {
+        if flags & ONE == 0 {
+            return 0;
+        }
+        self.queue_start()
+    }
+    #[cold]
+    fn queue_start(&self) -> usize {
+        self.elems[0].as_int().expect("dense queue offset") as usize
+    }
+    fn compact(&mut self, flags: &mut u16) {
+        if *flags & ONE != 0 {
+            let n = self.start(*flags);
+            self.elems.drain(..n);
+            *flags &= !ONE;
+        }
+    }
+}
 static NO_REST: Rest = Rest {
     elems: Vec::new(),
     sparse: None,
@@ -219,7 +242,7 @@ impl<'a> Ob<'a> {
     #[inline(always)]
     pub fn elems(self) -> &'a [Value] {
         match &self.head.rest {
-            Some(rest) => &rest.elems,
+            Some(rest) => &rest.elems[rest.start(self.head.flags)..],
             None => {
                 let at = self.head.block.start();
                 let all = self.blocks.values.get(at..at + self.head.inside());
@@ -877,7 +900,10 @@ impl Heap {
         let ob = &mut self.objects[o.0 as usize];
         let (at, inside) = (ob.block.start(), ob.inside());
         match &mut ob.rest {
-            Some(rest) => &mut rest.elems,
+            Some(rest) => {
+                let start = rest.start(ob.flags);
+                &mut rest.elems[start..]
+            }
             None => {
                 let all = self.blocks.values.get_mut(at..at + inside);
                 all.unwrap_or_default()
@@ -903,7 +929,8 @@ impl Heap {
             return false;
         }
         if let Some(rest) = &mut ob.rest {
-            let has_room = rest.elems.len() == i && i < rest.elems.capacity();
+            let has_room = rest.elems.len() - rest.start(ob.flags) == i
+                && rest.elems.len() < rest.elems.capacity();
             if !has_room || rest.sparse.is_some() {
                 return false;
             }
@@ -947,15 +974,23 @@ impl Heap {
         if self.head(o).has(flag::INSIDE) {
             self.spill(o);
         }
-        let rest = self.objects[o.0 as usize].rest.as_mut();
-        rest.map(|rest| std::mem::take(&mut rest.elems))
-            .unwrap_or_default()
+        let ob = &mut self.objects[o.0 as usize];
+        let Some(rest) = &mut ob.rest else {
+            return Vec::new();
+        };
+        rest.compact(&mut ob.flags);
+        std::mem::take(&mut rest.elems)
     }
     /// Keeps only the first `n`.
     pub fn cut_elems(&mut self, o: Obj, n: usize) {
         let ob = &mut self.objects[o.0 as usize];
         let inside = ob.inside();
         if let Some(rest) = &mut ob.rest {
+            if n == 0 {
+                ob.flags &= !ONE;
+            } else {
+                rest.compact(&mut ob.flags);
+            }
             rest.elems.truncate(n);
             if rest.elems.capacity() > 1024 && rest.elems.len() < rest.elems.capacity() / 4 {
                 rest.elems.shrink_to_fit();
@@ -970,7 +1005,12 @@ impl Heap {
     pub fn pop_elem(&mut self, o: Obj) -> Option<Value> {
         let ob = &mut self.objects[o.0 as usize];
         if let Some(rest) = &mut ob.rest {
-            return rest.elems.pop();
+            let v = rest.elems.pop();
+            if ob.flags & ONE != 0 && rest.elems.len() == rest.start(ob.flags) {
+                rest.elems.clear();
+                ob.flags &= !ONE;
+            }
+            return v;
         }
         let last = ob.inside().checked_sub(1)?;
         ob.flags -= ONE;
@@ -978,6 +1018,23 @@ impl Heap {
         Some(std::mem::take(place))
     }
     pub fn shift_elem(&mut self, o: Obj) -> Option<Value> {
+        let ob = &mut self.objects[o.0 as usize];
+        if let Some(rest) = &mut ob.rest {
+            let at = rest.start(ob.flags);
+            if rest.elems.len() - at >= 64 && at < i32::MAX as usize {
+                // Clear removed references before the next collection. Moving
+                // only after half the slots are free makes a full drain linear.
+                let first = std::mem::take(&mut rest.elems[at]);
+                ob.flags |= ONE;
+                rest.elems[0] = Value::int((at + 1) as i32);
+                if at + 1 >= rest.elems.len() / 2 {
+                    let moved = rest.elems.len() - at - 1;
+                    rest.compact(&mut ob.flags);
+                    self.work(moved);
+                }
+                return Some(first);
+            }
+        }
         let elems = self.elems_in_place(o);
         let first = *elems.first()?;
         elems.copy_within(1.., 0);
@@ -990,7 +1047,10 @@ impl Heap {
     pub(crate) fn append_elem(&mut self, o: Obj, i: usize, v: Value) -> bool {
         let ob = &mut self.objects[o.0 as usize];
         if let Some(rest) = &mut ob.rest {
-            if rest.elems.len() == i && i < rest.elems.capacity() && rest.sparse.is_none() {
+            if rest.elems.len() - rest.start(ob.flags) == i
+                && rest.elems.len() < rest.elems.capacity()
+                && rest.sparse.is_none()
+            {
                 rest.elems.push(v);
                 return true;
             }
@@ -1065,7 +1125,9 @@ impl Heap {
             self.spill(o);
         }
         let ob = &mut self.objects[o.0 as usize];
-        &mut ob.rest.get_or_insert_default().elems
+        let rest = ob.rest.get_or_insert_default();
+        rest.compact(&mut ob.flags);
+        &mut rest.elems
     }
     /// Gives an object these elements in place of those it has.
     pub fn give_elems(&mut self, o: Obj, elems: Vec<Value>) {
@@ -1126,6 +1188,7 @@ impl Heap {
             let ob = &mut self.objects[p.0 as usize];
             // Without room for elements it cannot get any without a word.
             if let Some(rest) = &mut ob.rest {
+                ob.flags &= !ONE;
                 rest.elems = Vec::new();
             }
             p = self.shapes.proto(ob.shape);
@@ -1763,7 +1826,7 @@ impl Heap {
             self.follow(&self.blocks.all(o.block)[..values], m);
         }
         if let Some(rest) = &o.rest {
-            self.follow(&rest.elems, m);
+            self.follow(&rest.elems[rest.start(o.flags)..], m);
             if let Some(sparse) = &rest.sparse {
                 for e in sparse.values() {
                     m.value(e.value);

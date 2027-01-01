@@ -906,10 +906,11 @@ pub(crate) fn fast_pop(vm: &mut Vm, o: Obj) -> Option<Value> {
     let Kind::Array(len) = ob.kind else {
         return None;
     };
-    if len == 0 || ob.flags & BARS != 0 || ob.elems().len() != len as usize {
+    if len == 0 || ob.flags & BARS != 0 {
         return None;
     }
-    if ob.elems().last().is_some_and(|v| v.is_empty()) {
+    let elems = ob.elems();
+    if elems.len() != len as usize || elems.last()?.is_empty() {
         return None;
     }
     vm.heap.obj_mut(o).kind = Kind::Array(len - 1);
@@ -969,22 +970,27 @@ fn pop(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 
 fn shift(vm: &mut Vm, c: &Call) -> Res<Value> {
+    // A plain list has no length getter. Array-like objects must still
+    // read length before any element, since it can run script.
+    if let Some(o) = c.this.as_object() {
+        if let Some(n) = open_full(vm, o) {
+            if n == 0 {
+                return Ok(Value::UNDEFINED);
+            }
+            let v = vm.heap.shift_elem(o).unwrap_or(Value::EMPTY);
+            set_len(vm, o, n - 1);
+            return Ok(if v.is_empty() {
+                Value::UNDEFINED
+            } else {
+                vm.root(v)
+            });
+        }
+    }
     let (o, len) = this_len(vm, c)?;
     work(vm, o);
     if len == 0 {
         vm.set(o, Atom::LENGTH, Value::ZERO)?;
         return Ok(Value::UNDEFINED);
-    }
-    if let Some(n) = open_full(vm, o) {
-        // One move of memory. For a queue of thousands that is still less
-        // than what the script does with the element it took.
-        let v = vm.heap.shift_elem(o).unwrap_or(Value::EMPTY);
-        set_len(vm, o, n - 1);
-        return Ok(if v.is_empty() {
-            Value::UNDEFINED
-        } else {
-            vm.root(v)
-        });
     }
     let first = fetch(vm, o, 0)?;
     let mark = vm.mark();
@@ -3068,6 +3074,75 @@ mod tests {
         run(&mut vm, a, "sort", &[]).unwrap();
         assert_eq!(vm.get_index(a, 0.0).unwrap(), Value::int(8));
         assert_eq!(vm.length_of(a).unwrap(), 4_294_967_295.0);
+    }
+
+    #[test]
+    fn shifted_elements_stay_indexed_through_growth_collection_and_sparse_writes() {
+        let mut vm = engine();
+        vm.eval_script(
+            "var a = Array.from({length: 513}, (_, i) => ({i}));
+             for(let i=0; i<240; i++) if(a.shift().i !== i) throw i;
+             a.label = 'kept'; a[3] = {i: 42}; a.push({i: 513});",
+            "queue.js",
+        )
+        .unwrap();
+        vm.collect_garbage();
+        let result = vm
+            .eval_script(
+                "let checks = [a.label, a.length, a[0].i, a[3].i, a.pop().i];
+             a.length = 80; a.unshift({i: 1}); checks.push(a[1].i, a[80].i);
+             a.shift(); delete a[4]; a.shift(); checks.push(3 in a);
+             Object.defineProperty(a, '5', {get(){return 99}});
+             checks.push(a[0].i, a[5], a.length); checks.join()",
+                "queue.js",
+            )
+            .unwrap();
+        assert_eq!(
+            vm.describe(result),
+            "kept,274,240,42,513,240,319,false,241,99,79"
+        );
+    }
+
+    #[test]
+    fn queues_can_empty_from_either_end_and_start_again() {
+        let mut vm = engine();
+        let result = vm
+            .eval_script(
+                "var a = [], ok = true;
+             for(let count of [63,64,65,127,128,4096]){
+                for(let i=0;i<count;i++) a.push(i);
+                for(let i=0;i<count;i++) if(a.shift()!==i) ok=false;
+                for(let i=0;i<count;i++) a[i]=i;
+                a.shift();
+                for(let i=count-1;i>0;i--) if(a.pop()!==i) ok=false;
+                if(a.length || a.shift()!==undefined) ok=false;
+             }
+             a.push(37); ok && a[0]===37",
+                "queue.js",
+            )
+            .unwrap();
+        assert_eq!(result, Value::TRUE);
+    }
+
+    #[test]
+    fn shifted_holes_observe_new_prototypes_and_read_only_lengths() {
+        let mut vm = engine();
+        let result = vm
+            .eval_script(
+                "let a = Array.from({length: 256}, (_, i) => i);
+             a.shift(); delete a[1];
+             let proto = Object.create(Array.prototype); proto[1] = 99;
+             Object.setPrototypeOf(a, proto);
+             let first = a.shift(), inherited = a[0], threw = false;
+             Object.defineProperty(a, 'length', {writable: false});
+             try { a.shift() } catch(e) { threw = e instanceof TypeError }
+             let len = 0, item = {get length(){len++;return 2}, set length(n){}, 1: 23};
+             Array.prototype.shift.call(item);
+             [first, inherited, a.length, threw, len, item[0]].join()",
+                "queue.js",
+            )
+            .unwrap();
+        assert_eq!(vm.describe(result), "1,99,254,true,1,23");
     }
 
     #[test]
