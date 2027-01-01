@@ -28,7 +28,7 @@ const VERSION_TONE: u8 = tone::MUTED;
 /// the others light. Returns the rectangle it drew in, which is the whole of
 /// what changes from one step to the next.
 pub fn draw_loading(surface: &mut Surface, space: Rect, current: usize) -> Rect {
-    let (diameter, gap) = dot_size(surface.width);
+    let (diameter, gap) = dot_size(surface.width, space.height);
     let row = diameter * 3 + gap * 2;
     let left = space.x + (space.width - row) / 2;
     let top = space.y + (space.height - diameter) / 2;
@@ -71,11 +71,11 @@ pub fn draw_loading_version(surface: &mut Surface, version: &str) -> Rect {
     area
 }
 
-/// A dot's diameter and the gap between dots, from the panel's width, so the
-/// row is the same size to the eye on every reader.
-fn dot_size(width: usize) -> (i32, i32) {
+/// A compact strip can limit the diameter, for example to match the physical
+/// size of the launch wordmark on different panels.
+fn dot_size(width: usize, height: i32) -> (i32, i32) {
     let width = i32::try_from(width).unwrap_or(i32::MAX);
-    let diameter = (width / 44).max(6);
+    let diameter = (width / 44).max(6).min(height.max(1));
     (diameter, diameter * 3 / 4)
 }
 
@@ -142,7 +142,7 @@ mod tests {
     }
 
     fn centre(area: Rect, index: i32) -> (i32, i32) {
-        let (diameter, gap) = dot_size(CLARA.0);
+        let (diameter, gap) = dot_size(CLARA.0, area.height);
         (
             area.x + index * (diameter + gap) + diameter / 2,
             area.y + diameter / 2,

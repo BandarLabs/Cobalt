@@ -16,6 +16,7 @@ mod awake_apps;
 mod release_notes;
 mod sleep_picture;
 mod storage;
+mod transfer;
 
 use release_notes::Note;
 
@@ -843,6 +844,7 @@ struct Settings {
     identity: Option<DeviceIdentity>,
     about_page: usize,
     transfer_page: usize,
+    transfer_icons: [bool; 3],
     /// Whether developer mode is on. `None` until the saved state has
     /// answered, so the switch is drawn from what is kept, as the sleep
     /// switch is.
@@ -943,11 +945,7 @@ impl Settings {
             View::Storage => self.storage.screen(context),
             View::Bluetooth => self.bluetooth_for(context),
             View::Wifi => self.wifi_for(context),
-            View::Transfer => {
-                let pages = self.transfer_pages(context);
-                let page = self.transfer_page.min(pages.len() - 1);
-                self.transfer_screen(&pages[page], page, pages.len())
-            }
+            View::Transfer => self.transfer(context),
             View::WifiPassword => self.wifi_password(),
             View::Battery => self.battery_for(context),
             View::Light => self.light_for(context),
@@ -2853,55 +2851,12 @@ impl Settings {
         })
     }
 
-    fn transfer_parts(&self) -> Vec<(&'static str, &'static str)> {
-        let mut parts = vec![(
-            "Send to Kobo",
-            "On your computer, open Cobalt and choose Send to Kobo. Drop a file or paste a link. Open it from Home on your Kobo.",
-        )];
-        if self.can_print() {
-            parts.extend([
-                ("Print to Kobo", "In Settings → Wi-Fi, turn on Print to Kobo. Keep your Kobo awake on the same trusted network as your computer."),
-                ("On your computer", "Add your Kobo as a printer and select it when you print. Approve the first request on your Kobo only if you recognise the sender."),
-                ("Where to read", "Books and articles go to Library. For printed pages, choose Printed in Library."),
-            ]);
-        } else {
-            parts.push((
-                "Using a cable",
-                "You can also copy books to your Kobo over USB.",
-            ));
-        }
-        parts
-    }
-
     fn can_print(&self) -> bool {
         self.printer.is_some()
             && !matches!(
                 self.wifi_state,
                 RadioState::Unsupported | RadioState::Unavailable
             )
-    }
-
-    fn transfer_screen(&self, parts: &[usize], page: usize, pages: usize) -> Screen {
-        let mut screen = ScreenBuilder::new("settings-transfer")
-            .top_bar("Send & print")
-            .owns_back(true);
-        let copy = self.transfer_parts();
-        for &i in parts {
-            let (title, body) = copy[i];
-            screen = screen.section(title).text(body);
-        }
-        if self.can_print() {
-            screen = screen.top_bar_action(WIFI, "Wi-Fi settings");
-        }
-        page_controls(screen, page, pages).build()
-    }
-
-    fn transfer_pages(&self, context: &Context) -> Vec<Vec<usize>> {
-        Self::fitting_parts(
-            context,
-            self.transfer_parts().len(),
-            |parts, page, pages| self.transfer_screen(parts, page, pages),
-        )
     }
 
     fn fitting_parts(
@@ -10232,10 +10187,40 @@ mod tests {
         assert_eq!(settings.view, View::Home);
         settings.wifi_state = RadioState::Unavailable;
         assert!(!settings.can_print());
-        assert!(!settings
-            .transfer_parts()
-            .iter()
-            .any(|(title, _)| *title == super::PRINTER_LABEL));
+        let words = drawn_words(&settings.transfer(&mut context));
+        assert!(!words.contains(super::PRINTER_LABEL));
+        assert!(words.contains("Using a cable"));
+    }
+
+    #[test]
+    fn transfer_guide_explains_the_printer_and_follows_the_current_switch() {
+        let mut context = kobo_sdk::Context::default();
+        for enabled in [false, true] {
+            let mut settings = Settings {
+                printer: Some(enabled),
+                ..Settings::default()
+            };
+            let screen = settings.transfer(&mut context);
+            let words = drawn_words(&screen);
+            assert!(words.contains("virtual printer"));
+            assert!(words.contains("Library → Printed"));
+            assert!(words.contains("phone or laptop"));
+            assert!(words.contains("recognise the sender"));
+            assert_eq!(words.contains("Turn on Print to Kobo"), !enabled);
+            assert_eq!(words.contains("Print to Kobo is on"), enabled);
+            let icons = context
+                .take_commands()
+                .into_iter()
+                .filter(|c| {
+                    matches!(
+                        c, kobo_sdk::Command::PutPicture { pixels, .. } if pixels.iter().any(|&pixel| pixel < 255)
+                    )
+                })
+                .count();
+            assert_eq!(icons, 2);
+            let _ = settings.transfer(&mut context);
+            assert!(context.take_commands().is_empty(), "icons sent twice");
+        }
     }
 
     #[test]
@@ -10257,19 +10242,22 @@ mod tests {
 
     #[test]
     fn send_and_print_fits_every_panel_and_type_size() {
-        let settings = Settings {
-            printer: Some(false),
-            ..Settings::default()
-        };
-        for metrics in every_panel_the_light_page_is_drawn_on() {
-            let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
-            let pages = settings.transfer_pages(&context);
-            for (n, parts) in pages.iter().enumerate() {
-                fits(
-                    &settings.transfer_screen(parts, n, pages.len()),
-                    metrics,
-                    "Send & print",
-                );
+        for printer in [None, Some(false), Some(true)] {
+            let settings = Settings {
+                printer,
+                ..Settings::default()
+            };
+            for metrics in every_panel_the_light_page_is_drawn_on() {
+                let context =
+                    kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+                let pages = settings.transfer_pages(&context);
+                for (n, parts) in pages.iter().enumerate() {
+                    fits(
+                        &settings.transfer_screen(parts, n, pages.len()),
+                        metrics,
+                        "Send & print",
+                    );
+                }
             }
         }
     }

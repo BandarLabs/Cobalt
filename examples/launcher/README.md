@@ -42,9 +42,10 @@ computer, choose **Send to Kobo** and drop a file or paste an article link.
 Open unread deliveries under **Sent to Kobo**. The bell opens the full list.
 Books and articles stay in Library.
 
-To read a printed document, open **Settings → Wi-Fi → Print to Kobo** on a
-trusted network. Printing is off until you enable it. Open **Send & print**
-on the Wi-Fi screen to see how to add the printer and approve a sender.
+To use your reader as a virtual printer, turn on **Settings → Wi-Fi → Print to Kobo**.
+Keep the reader awake on the same trusted Wi-Fi network as your phone or laptop.
+Choose **Print** in an app and select your Kobo. Approve the sender on your reader
+if you recognise them. Open **Library → Printed** to read the pages.
 
 <img width="260" src="screenshots/empty-home.png" alt="Home before the first delivery">
 <img width="260" src="../settings/screenshots/send-guide.png" alt="Sending and printing instructions">

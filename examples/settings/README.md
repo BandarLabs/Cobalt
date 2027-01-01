@@ -26,10 +26,11 @@ installs apps. Finish or skip the preview to return to About.
 - Rows show current values, including the connected network and battery level.
 - **Wi-Fi**: turn the radio on or off with its switch, scan, join and
   disconnect. Disconnecting ends any session that reaches the reader over
-  Wi-Fi. **Send & print** explains how to send a file or a link and set up
-  printing. **Print to Kobo** is off by default. Turn it on to show the reader
-  as a printer on a trusted Wi-Fi network. Approve the sender on the reader
-  the first time, then open **Library → Printed**. The paper is the reader's screen, so a document made for A4 or
+  Wi-Fi. [**Send & print**](screenshots/send-guide.png) explains both ways to send a document.
+  **Print to Kobo** is off by default. Turn it on to use your reader as a
+  virtual printer on a trusted Wi-Fi network. Keep it awake. On a phone or laptop
+  on the same network, choose **Print** and select your Kobo. Approve the first
+  request if you recognise the sender, then open **Library → Printed**. The paper is the reader's screen, so a document made for A4 or
   Letter needs fitting to it: from a Mac's command line, print with
   `lp -o fit-to-page`, or the page arrives cropped.
 - **Bluetooth**: turn it on or off with its switch, scan for devices and

@@ -46,6 +46,9 @@ tap-id send-guide
 wait-for Send to Kobo
 expect-state /simulation#/navigation/app "settings"
 wait-for-id wifi
+expect virtual printer
+expect phone or laptop
+expect Library → Printed
 shot guide
 tap-id wifi
 wait-for Print to Kobo

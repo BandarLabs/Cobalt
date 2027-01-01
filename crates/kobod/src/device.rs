@@ -1967,7 +1967,7 @@ pub fn present(
                 "launch: opening screen painted after {} ms",
                 launch_started.elapsed().as_millis()
             ));
-            Some((painter, Instant::now()))
+            Some(painter)
         }
         Err(error) => {
             trace(&format!("launch screen unavailable: {error}"));
@@ -2613,152 +2613,53 @@ fn how_long(span: Duration) -> String {
     }
 }
 
-/// The mark carries white letters, so it takes the same deep blue as a
-/// primary control. The light logo tint is intended for dark ink.
-const COBALT_BLUE: [u8; 3] = kobo_ui::Accent::Cobalt.shades().strong;
-const LOGO_WIDTH: i32 = 264;
-const LOGO_HEIGHT: i32 = 111;
+/// The same open wordmark as Home. Each eight-unit stroke is one millimetre
+/// across, so a wider panel gives it more paper rather than heavier type.
+/// Return the space for the dots with the frame they will be drawn on.
+fn launch_surface(
+    whole_screen: Rect,
+    pixels_per_inch: i32,
+    colour_panel: bool,
+) -> (Surface, kobo_ui::Rect) {
+    use kobo_ui::{logo, tone, Accent, Paint};
 
-// Pixel rectangles from assets/cobalt-logo.svg. Keeping the launch copy as
-// geometry avoids parsing or decoding anything on the path whose whole job is
-// to acknowledge the owner's tap quickly.
-const LOGO_BLUE_RECTS: &[(i32, i32, i32, i32)] = &[
-    (16, 16, 9, 3),
-    (22, 19, 3, 3),
-    (16, 22, 9, 3),
-    (16, 25, 3, 3),
-    (16, 28, 9, 3),
-    (28, 16, 9, 3),
-    (34, 19, 3, 3),
-    (34, 22, 3, 3),
-    (34, 25, 3, 3),
-    (34, 28, 3, 3),
-    (24, 39, 24, 8),
-    (16, 47, 8, 8),
-    (48, 47, 8, 8),
-    (16, 55, 8, 8),
-    (16, 63, 8, 8),
-    (16, 71, 8, 8),
-    (16, 79, 8, 8),
-    (48, 79, 8, 8),
-    (24, 87, 24, 8),
-    (72, 55, 16, 8),
-    (64, 63, 8, 8),
-    (88, 63, 8, 8),
-    (64, 71, 8, 8),
-    (88, 71, 8, 8),
-    (64, 79, 8, 8),
-    (88, 79, 8, 8),
-    (72, 87, 16, 8),
-];
-
-const LOGO_WHITE_RECTS: &[(i32, i32, i32, i32)] = &[
-    (128, 39, 8, 8),
-    (128, 47, 8, 8),
-    (128, 55, 24, 8),
-    (128, 63, 8, 8),
-    (152, 63, 8, 8),
-    (128, 71, 8, 8),
-    (152, 71, 8, 8),
-    (128, 79, 8, 8),
-    (152, 79, 8, 8),
-    (128, 87, 24, 8),
-    (168, 55, 24, 8),
-    (192, 63, 8, 8),
-    (168, 71, 32, 8),
-    (168, 79, 8, 8),
-    (192, 79, 8, 8),
-    (168, 87, 32, 8),
-    (208, 39, 8, 8),
-    (208, 47, 8, 8),
-    (208, 55, 8, 8),
-    (208, 63, 8, 8),
-    (208, 71, 8, 8),
-    (208, 79, 8, 8),
-    (208, 87, 8, 8),
-    (232, 39, 8, 8),
-    (232, 47, 8, 8),
-    (224, 55, 24, 8),
-    (232, 63, 8, 8),
-    (232, 71, 8, 8),
-    (232, 79, 8, 8),
-    (232, 87, 16, 8),
-];
-
-fn logo_rect(bounds: kobo_ui::Rect, source: (i32, i32, i32, i32)) -> kobo_ui::Rect {
-    let (x, y, width, height) = source;
-    let left = bounds.x + x * bounds.width / LOGO_WIDTH;
-    let top = bounds.y + y * bounds.height / LOGO_HEIGHT;
-    let right = bounds.x + (x + width) * bounds.width / LOGO_WIDTH;
-    let bottom = bounds.y + (y + height) * bounds.height / LOGO_HEIGHT;
-    kobo_ui::Rect {
-        x: left,
-        y: top,
-        width: (right - left).max(1),
-        height: (bottom - top).max(1),
-    }
-}
-
-fn fill_colour(surface: &mut Surface, rect: kobo_ui::Rect, colour: [u8; 3]) {
-    for y in rect.y..rect.y.saturating_add(rect.height) {
-        for x in rect.x..rect.x.saturating_add(rect.width) {
-            surface.blend_colour(x, y, colour, u8::MAX);
-        }
-    }
-}
-
-fn fill_cobalt_blue(surface: &mut Surface, rect: kobo_ui::Rect, colour_panel: bool) {
-    if colour_panel {
-        fill_colour(surface, rect, COBALT_BLUE);
-    } else {
-        surface.fill_rect(rect, kobo_ui::tone::INK);
-    }
-}
-
-fn draw_cobalt_logo(surface: &mut Surface, bounds: kobo_ui::Rect, colour_panel: bool) {
-    fill_cobalt_blue(surface, bounds, colour_panel);
-    surface.fill_rect(logo_rect(bounds, (0, 0, 112, 111)), kobo_ui::tone::PAPER);
-    for source in LOGO_BLUE_RECTS {
-        fill_cobalt_blue(surface, logo_rect(bounds, *source), colour_panel);
-    }
-    for source in LOGO_WHITE_RECTS {
-        surface.fill_rect(logo_rect(bounds, *source), kobo_ui::tone::PAPER);
-    }
-    // The SVG's four-pixel inset stroke, expressed as fills so scaling stays
-    // crisp at every panel density.
-    for source in [
-        (0, 0, 264, 4),
-        (0, 107, 264, 4),
-        (0, 0, 4, 111),
-        (260, 0, 4, 111),
-    ] {
-        fill_cobalt_blue(surface, logo_rect(bounds, source), colour_panel);
-    }
-}
-
-/// Where the logo sits on the opening screen: three fifths of the panel's
-/// shorter side across, in the middle.
-fn launch_logo(whole_screen: Rect) -> kobo_ui::Rect {
-    let panel_width = i32::try_from(whole_screen.width).unwrap_or(i32::MAX);
-    let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
-    let width = panel_width.min(panel_height).saturating_mul(3) / 5;
-    let height = width.saturating_mul(LOGO_HEIGHT) / LOGO_WIDTH;
-    kobo_ui::Rect {
-        x: (panel_width - width) / 2,
-        y: (panel_height - height) / 2,
-        width,
-        height,
-    }
-}
-
-fn launch_surface(whole_screen: Rect, colour_panel: bool) -> Surface {
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    surface.pixels.fill(kobo_ui::tone::PAPER);
-    draw_cobalt_logo(&mut surface, launch_logo(whole_screen), colour_panel);
-    surface
+    let width = i32::try_from(whole_screen.width).unwrap_or(i32::MAX);
+    let height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
+    let stroke = ((pixels_per_inch + 12) / 25).max(1);
+    // Snap both edges of every fill to the same grid. On Kaleido, each
+    // two-by-two group shares its colour, including around the small "27".
+    let grid = if colour_panel { 2 } else { 1 };
+    let scale = |units: i32| (units * stroke + 4 * grid) / (8 * grid) * grid;
+    let align = |pixel: i32| pixel / grid * grid;
+    // The SVG has 16 units of padding after the final t.
+    let left = align((width - scale(logo::SIZE.0 - 16)) / 2);
+    let mark_height = scale(logo::SIZE.1);
+    let top = align((height - mark_height + 1) / 2 - mark_height / 4);
+    let ink = if colour_panel {
+        Paint::Colour(Accent::Cobalt.shades().strong)
+    } else {
+        Paint::Grey(tone::INK)
+    };
+    for &(x, y, w, h, solid) in logo::SQUARES {
+        let rect = kobo_ui::Rect {
+            x: left + scale(x),
+            y: top + scale(y),
+            width: scale(x + w) - scale(x),
+            height: scale(y + h) - scale(y),
+        };
+        surface.fill_rect_paint(rect, if solid { ink } else { Paint::Grey(tone::PAPER) });
+    }
+    let dots = kobo_ui::Rect {
+        x: 0,
+        y: top + mark_height + 5 * stroke,
+        width,
+        height: stroke * 3 / 2,
+    };
+    (surface, dots)
 }
 
 /// How long the logo stays on its own before the dots appear. Long enough
@@ -2772,6 +2673,7 @@ const LOADING_STEP: Duration = Duration::from_millis(500);
 /// How long after the dots the version is written at the foot, so it follows
 /// them rather than arriving with them.
 const LOADING_VERSION_DELAY: Duration = Duration::from_secs(1);
+const LAUNCH_VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
 
 /// The dots under the logo while the launcher prepares its first screen. See
 /// [`kobo_ui::draw_loading`].
@@ -2782,7 +2684,7 @@ const LOADING_VERSION_DELAY: Duration = Duration::from_secs(1);
 struct Loading {
     /// The opening screen as it was painted, which the dots are drawn into.
     frame: Surface,
-    /// The panel below the logo, where the dots are centred.
+    /// The narrow strip for the dots just below the logo.
     space: kobo_ui::Rect,
     /// When the next step is due.
     next: Instant,
@@ -2794,19 +2696,11 @@ struct Loading {
 
 impl Loading {
     /// `shown` is when the logo went up, which the first step is timed from.
-    fn new(whole_screen: Rect, colour_panel: bool, shown: Instant) -> Self {
-        let logo = launch_logo(whole_screen);
-        let below = logo.y + logo.height;
-        let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
+    fn new(frame: Surface, space: kobo_ui::Rect, shown: Instant) -> Self {
         let first = shown + LOADING_DELAY;
         Self {
-            frame: launch_surface(whole_screen, colour_panel),
-            space: kobo_ui::Rect {
-                x: 0,
-                y: below,
-                width: logo.x * 2 + logo.width,
-                height: panel_height - below,
-            },
+            frame,
+            space,
             next: first,
             current: 0,
             version_due: Some(first + LOADING_VERSION_DELAY),
@@ -2817,17 +2711,17 @@ impl Loading {
     fn step(
         &mut self,
         panel: &mut Painter,
-        display: &DisplaySession,
+        display: &impl Panel,
         whole_screen: Rect,
+        now: Instant,
     ) -> Result<(), String> {
         let area = kobo_ui::draw_loading(&mut self.frame, self.space, self.current);
         // Waited for: the dots are drawn into a frame of their own, which the
         // session could not paint a held step from.
         panel.waiting(|panel| panel.paint_feedback(display, whole_screen, &self.frame, area))?;
-        if self.version_due.is_some_and(|due| Instant::now() >= due) {
+        if self.version_due.is_some_and(|due| now >= due) {
             self.version_due = None;
-            let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
-            let area = kobo_ui::draw_loading_version(&mut self.frame, &version);
+            let area = kobo_ui::draw_loading_version(&mut self.frame, LAUNCH_VERSION);
             panel
                 .waiting(|panel| panel.paint_feedback(display, whole_screen, &self.frame, area))?;
         }
@@ -2846,11 +2740,18 @@ impl Loading {
 /// session, it lets the launcher's first frame be planned as a change from the
 /// splash instead of a second whole-panel flash over a picture the panel is
 /// already showing.
-fn show_launch_screen(display: &DisplaySession, whole_screen: Rect) -> Result<Painter, String> {
-    let surface = launch_surface(whole_screen, display.colour().is_some());
+fn show_launch_screen(
+    display: &DisplaySession,
+    whole_screen: Rect,
+) -> Result<(Painter, Loading), String> {
+    let (surface, space) = launch_surface(
+        whole_screen,
+        crate::device_metrics().pixels_per_inch,
+        display.colour().is_some(),
+    );
     let mut painter = Painter::new(surface.width, surface.height);
     painter.paint(display, whole_screen, &surface)?;
-    Ok(painter)
+    Ok((painter, Loading::new(surface, space, Instant::now())))
 }
 
 /// Leave the handoff page on the panel while the reader restarts.
@@ -4429,7 +4330,7 @@ fn host_applications(
     watchdog: &Arc<Watchdog>,
     frontlight: Option<kobo_hal::frontlight::Frontlight>,
     network_settled: &AtomicBool,
-    launch_painter: Option<(Painter, Instant)>,
+    launch_painter: Option<(Painter, Loading)>,
     launch_started: Instant,
     sync_windows: &mut SyncWindows,
     tailscale: &mut TailscaleService,
@@ -4463,8 +4364,8 @@ fn host_applications(
     let mut surface = Surface::new(whole_screen.width as usize, whole_screen.height as usize);
     // The dots only go under a logo that is still on the panel. A reader
     // that was asked to calibrate or to accept the notice has drawn over it.
-    let (mut panel, splash_shown) = match launch_painter {
-        Some((painter, shown)) if painter.fits(&surface) => (painter, Some(shown)),
+    let (mut panel, mut loading) = match launch_painter {
+        Some((painter, dots)) if painter.fits(&surface) => (painter, Some(dots)),
         _ => (Painter::new(surface.width, surface.height), None),
     };
     // The loop below is the only reader of touches, so it is told when the
@@ -4760,11 +4661,9 @@ fn host_applications(
         let mut notices = kobod::notices::Notices::open(&Path::new(COBALT_ROOT).join(NOTICES));
         let mut notice_up: Option<(Instant, kobod::notices::Opens)> = None;
         let mut notices_read_at: Option<Instant> = None;
-        let mut loading =
-            splash_shown.map(|shown| Loading::new(whole_screen, display.colour().is_some(), shown));
         // Until an application has drawn a page, that page replaces the
         // splash, whatever else came up on top of it in the meantime.
-        let mut over_splash = splash_shown.is_some();
+        let mut over_splash = loading.is_some();
         // Whether the reader has slept since the last card, so news that came
         // in meanwhile can say so.
         let mut slept = false;
@@ -4794,7 +4693,7 @@ fn host_applications(
                 {
                     loading = None;
                 } else if now >= dots.next {
-                    if let Err(error) = dots.step(&mut panel, display, whole_screen) {
+                    if let Err(error) = dots.step(&mut panel, display, whole_screen, now) {
                         trace(&format!("the loading dots stopped: {error}"));
                         loading = None;
                     }

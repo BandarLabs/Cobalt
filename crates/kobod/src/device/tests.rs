@@ -36,92 +36,89 @@ const FORM: &str = "application/x-www-form-urlencoded";
 static HOSTED_PEER: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
-fn launch_splash_covers_the_panel_and_centres_the_mark_without_chrome() {
-    for (width, height) in [(600_i32, 800_i32), (1072, 1448), (1440, 1920), (1872, 1404)] {
-        let surface = super::launch_surface(
-            kobo_hal::Rect {
-                x: 0,
-                y: 0,
-                width: u32::try_from(width).unwrap(),
-                height: u32::try_from(height).unwrap(),
-            },
-            false,
+fn launch_splash_centres_the_visible_mark_and_keeps_its_physical_size() {
+    for (width, height, ppi, mark_width) in [
+        (600, 800, 167, 217),
+        (758, 1024, 212, 248),
+        (1072, 1448, 300, 372),
+        (1264, 1680, 300, 372),
+        (1440, 1920, 300, 372),
+        (1872, 1404, 227, 279),
+    ] {
+        let whole = kobo_hal::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let (frame, dots) = super::launch_surface(whole, ppi, false);
+        assert_eq!(
+            (frame.width, frame.height),
+            (width as usize, height as usize)
         );
-        assert_eq!(surface.width, usize::try_from(width).unwrap());
-        assert_eq!(surface.height, usize::try_from(height).unwrap());
-        let mark_width = width.min(height) * 3 / 5;
-        let mark_height = mark_width * super::LOGO_HEIGHT / super::LOGO_WIDTH;
-        for (index, pixel) in surface.pixels.iter().enumerate() {
-            if *pixel == kobo_ui::tone::PAPER {
-                continue;
-            }
-            let x = i32::try_from(index % surface.width).unwrap();
-            let y = i32::try_from(index / surface.width).unwrap();
-            assert!(x >= (width - mark_width) / 2 && x < (width + mark_width) / 2);
-            assert!(y >= (height - mark_height) / 2 && y < (height + mark_height) / 2);
-        }
-        assert!(surface
+        assert!(!frame.has_colour());
+        let left = (frame.width - mark_width) / 2;
+        let top = frame.pixels.iter().position(|&v| v == 0).unwrap() / frame.width;
+        let bottom = frame.pixels.iter().rposition(|&v| v == 0).unwrap() / frame.width;
+        assert!(frame.pixels.chunks_exact(frame.width).all(|row| {
+            row[..left]
+                .iter()
+                .chain(&row[left + mark_width..])
+                .all(|&v| v == 255)
+        }));
+        assert_eq!(frame.pixels[top * frame.width + left], 0);
+        assert!(frame
             .pixels
-            .iter()
-            .any(|pixel| *pixel != kobo_ui::tone::PAPER));
+            .chunks_exact(frame.width)
+            .any(|row| row[left + mark_width - 1] == 0));
+        let dots_top = usize::try_from(dots.y).unwrap();
+        assert!(bottom < dots_top);
+        assert!(
+            (top + dots_top + usize::try_from(dots.height).unwrap()).abs_diff(frame.height) < 12
+        );
     }
 }
 
 #[test]
-fn launch_logo_keeps_its_blue_and_a_legible_greyscale_plane() {
-    let mut surface = kobo_ui::Surface::new(264, 111);
-    super::draw_cobalt_logo(
-        &mut surface,
-        kobo_ui::Rect {
+fn launch_logo_keeps_the_white_letters_and_blue_strokes_on_the_colour_grid() {
+    let blue = kobo_ui::Accent::Cobalt.shades().strong;
+    for (width, height) in [(1072, 1448), (1264, 1680)] {
+        let whole = kobo_hal::Rect {
             x: 0,
             y: 0,
-            width: 264,
-            height: 111,
-        },
-        true,
-    );
-    let at = |x: usize, y: usize| y * surface.width + x;
-    assert_eq!(
-        surface.rgb_at(at(120, 10)),
-        Some(kobo_ui::Accent::Cobalt.shades().strong)
-    );
-    assert_eq!(surface.rgb_at(at(8, 8)), Some([255; 3]));
-    assert_eq!(surface.rgb_at(at(17, 17)), Some(super::COBALT_BLUE));
-    assert_eq!(surface.rgb_at(at(129, 40)), Some([255; 3]));
-    assert!(surface.has_colour());
-    assert!(surface.pixels[at(120, 10)] > 0);
-    assert!(surface.pixels[at(120, 10)] < 255);
-
-    let mut greyscale = kobo_ui::Surface::new(264, 111);
-    super::draw_cobalt_logo(
-        &mut greyscale,
-        kobo_ui::Rect {
-            x: 0,
-            y: 0,
-            width: 264,
-            height: 111,
-        },
-        false,
-    );
-    assert!(!greyscale.has_colour());
-    assert_eq!(greyscale.pixels[at(120, 10)], kobo_ui::tone::INK);
-
-    let source = include_str!("../../../../assets/cobalt-logo.svg");
-    assert!(source.contains("viewBox=\"0 0 264 111\""));
-    assert!(source.contains("#6699DD"));
+            width,
+            height,
+        };
+        let (frame, _) = super::launch_surface(whole, 300, true);
+        let first = frame.pixels.iter().position(|&v| v < 255).unwrap();
+        let at = |x: usize, y: usize| first + y * frame.width + x;
+        assert_eq!(first % frame.width, (frame.width - 372) / 2);
+        assert_eq!(frame.rgb_at(first), Some(blue));
+        assert_eq!(frame.rgb_at(at(26, 26)), Some([255; 3])); // 27
+        assert_eq!(frame.rgb_at(at(28, 76)), Some([255; 3])); // Co
+        assert_eq!(frame.rgb_at(at(180, 70)), Some([255; 3])); // gap
+        assert_eq!(frame.rgb_at(at(196, 70)), Some(blue)); // b
+        assert_eq!(frame.pixels[first], kobo_ui::luma(blue));
+        for pair in frame.pixels.chunks_exact(2 * frame.width) {
+            let (a, b) = pair.split_at(frame.width);
+            assert_eq!(a, b);
+            assert!(a.chunks_exact(2).all(|p| p[0] == p[1]));
+        }
+    }
 }
 
 #[test]
 #[ignore = "writes an explicit launch preview for visual review"]
 fn export_launch_splash_preview() {
     let path = std::env::var("COBALT_LAUNCH_PREVIEW").expect("preview output path");
-    let surface = super::launch_surface(
+    let (surface, _) = super::launch_surface(
         kobo_hal::Rect {
             x: 0,
             y: 0,
             width: 1072,
             height: 1448,
         },
+        300,
         false,
     );
     let mut bytes = format!("P5\n{} {}\n255\n", surface.width, surface.height).into_bytes();
@@ -147,7 +144,7 @@ fn export_handoff_previews() {
             width,
             height,
         };
-        let mut surface = super::launch_surface(whole, colour);
+        let (mut surface, dots) = super::launch_surface(whole, pixels_per_inch, colour);
         let save = |surface: &kobo_ui::Surface, page: &str| {
             let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
             for index in 0..surface.pixels.len() {
@@ -156,6 +153,14 @@ fn export_handoff_previews() {
             std::fs::write(root.join(format!("{name}-{page}.ppm")), bytes).unwrap();
         };
         save(&surface, "launch");
+        // One full cycle after the version appears for an animated preview.
+        for step in 0..2 + kobo_ui::LOADING_DOTS {
+            kobo_ui::draw_loading(&mut surface, dots, step % kobo_ui::LOADING_DOTS);
+            if step == 2 {
+                kobo_ui::draw_loading_version(&mut surface, super::LAUNCH_VERSION);
+            }
+            save(&surface, &format!("loading-{step}"));
+        }
         let appearance = if colour {
             kobo_ui::Appearance::Colour
         } else {

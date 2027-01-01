@@ -277,6 +277,47 @@ fn a_panel_that_fails_is_drawn_whole_the_next_time() {
     assert_eq!(*glass.pixels.borrow(), surface.pixels);
 }
 
+#[test]
+fn launch_feedback_cycles_three_dots_and_writes_the_version_once() {
+    let whole = Rect {
+        x: 0,
+        y: 0,
+        width: 1072,
+        height: 1448,
+    };
+    for colour in [false, true] {
+        let glass = Glass::default();
+        let (frame, dots) = launch_surface(whole, 300, colour);
+        let mut painter = Painter::new(frame.width, frame.height);
+        painter.paint(&glass, whole, &frame).unwrap();
+        glass.shown();
+        let shown = Instant::now();
+        let mut loading = Loading::new(frame, dots, shown);
+        assert_eq!(loading.next, shown + Duration::from_millis(400));
+        assert_eq!(
+            loading.version_due,
+            Some(shown + Duration::from_millis(1400))
+        );
+        for (step, elapsed) in [400, 900, 1400, 1900].into_iter().enumerate() {
+            let now = shown + Duration::from_millis(elapsed);
+            assert_eq!(loading.current, step % 3);
+            loading.step(&mut painter, &glass, whole, now).unwrap();
+            let updates = glass.shown();
+            assert_eq!(updates.len(), if step == 2 { 2 } else { 1 });
+            // The frame planner rounds the damaged strip out to eight-pixel edges.
+            let (area, waveform) = updates[0];
+            assert!(area.contains(dots.width / 2, dots.y + dots.height / 2));
+            assert!(area.height < dots.height + 16 && area.width <= 96);
+            assert_eq!(waveform, PanelWaveform::Gl16);
+            if step == 2 {
+                assert!(updates[1].0.y > 1300);
+                assert!(loading.version_due.is_none());
+            }
+            assert_eq!(*glass.pixels.borrow(), loading.frame.pixels);
+        }
+    }
+}
+
 /// A panel showing the splash, and the home screen that comes after it: a
 /// logo in the middle gives way to icons in four corners.
 fn splash_then_home(colour: bool) -> (Glass, Painter, Surface) {
