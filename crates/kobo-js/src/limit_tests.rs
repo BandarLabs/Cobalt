@@ -280,3 +280,30 @@ fn numbers_too_large_for_the_keys_of_elements_are_written_in_their_order() {
         {\"2147483648\":3,\"4294967290\":2,\"b\":1}";
     assert_eq!(run(script), Ok(written.into()));
 }
+
+#[test]
+fn a_single_code_unit_does_not_materialize_all_the_repeated_text() {
+    let mut vm = Vm::new(Limits {
+        heap: HEAP,
+        ..Limits::default()
+    });
+    let before = vm.heap_bytes();
+    let result = vm
+        .eval_script(
+            "let s = 'ab'; for (let i=0; i<20; ++i) s += s;
+         [s[1],s.at(-2),s.charAt(16385),s.charCodeAt(32768)].join()",
+            "piece.js",
+        )
+        .unwrap();
+    assert_eq!(vm.describe(result), "b,a,b,97");
+    assert!(vm.heap_bytes() - before < 256 * 1024);
+}
+
+#[test]
+fn pieces_preserve_utf16_units_and_order_when_joined() {
+    assert_eq!(
+        run("let s = 'aλ😀'; for (let i=0; i<12; ++i) s += s;
+         [s.at(-3),s.charAt(2).charCodeAt(0),s.charCodeAt(3),s.slice(-4),s.length].join()"),
+        Ok("λ,55357,56832,aλ😀,16384".into())
+    );
+}
