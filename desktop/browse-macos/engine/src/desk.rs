@@ -79,6 +79,10 @@ impl View {
                 let is_as_it_came = is_changed.is_ok_and(|said| said == "false");
                 say(&Msg::new(b'&', 0).num(u8::from(!is_as_it_came)));
             }
+            b';' => {
+                self.beat.hears(m);
+                self.p.page().options.frame = self.beat.every;
+            }
             b'Q' => {
                 let is_hidden = m.get::<u8>(0) == 1;
                 crate::haste::is_looked_at(!is_hidden);

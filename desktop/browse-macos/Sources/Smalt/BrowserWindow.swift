@@ -1093,6 +1093,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         }
     }
     func windowDidChangeOcclusionState(_: Notification) { looksWhetherSeen() }
+    func windowDidChangeScreen(_: Notification) { page.isElsewhere() }
     private var isSeen: Bool {
         #if CHECKS
         // Whoever checks it has other windows in front of it, so the tab that

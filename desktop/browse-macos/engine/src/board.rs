@@ -56,7 +56,7 @@ impl Board {
         io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut chance)?;
         let name = format!(
             "/smalt.{:022x}",
-            chance.iter().fold(0, |n, b| n << 8 | u128::from(*b))
+            chance.iter().fold(0, |n, b| (n << 8) | u128::from(*b))
         );
         let how = OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_RDWR;
         let memory = nix::sys::mman::shm_open(&*name, how, Mode::S_IRUSR | Mode::S_IWUSR)?;

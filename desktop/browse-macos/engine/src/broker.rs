@@ -207,6 +207,8 @@ struct Page {
 #[derive(Default)]
 struct Tab {
     size: [String; 3],
+    /// What its window has said of the display.
+    beat: Option<Msg>,
     /// Its window puts tiles together and scrolls them by itself.
     has_tiles: bool,
     /// Which page is in it, and which will be once it has come.
@@ -735,6 +737,10 @@ impl Broker {
             b'r' => {
                 let size = [m.text(0), m.text(1), m.text(2)];
                 self.tabs.entry(tab).or_default().size = size;
+                self.pass(m);
+            }
+            b';' => {
+                self.tabs.entry(tab).or_default().beat = Some(m.clone());
                 self.pass(m);
             }
             b'h' => {
@@ -1477,7 +1483,7 @@ impl Broker {
         let t = self.tabs.entry(tab).or_default();
         t.page = Some(page);
         let [w, h, scale] = t.size.clone();
-        let (has_tiles, is_hidden) = (t.has_tiles, t.is_hidden);
+        let (has_tiles, is_hidden, beat) = (t.has_tiles, t.is_hidden, t.beat.clone());
         let mut m = Msg::new(b'I', tab)
             .with(w)
             .with(h)
@@ -1518,6 +1524,9 @@ impl Broker {
             let _ = p.to.send(m);
             if has_tiles {
                 let _ = p.to.send(Msg::new(b'h', tab).num(1));
+            }
+            if let Some(beat) = beat {
+                let _ = p.to.send(beat);
             }
         }
     }

@@ -51,6 +51,7 @@ final class PageView: NSView, NSTextInputClient {
             guard isInFront != oldValue else { return }
             tell(now: true)
             if !isInFront { dropSpares() }
+            keepsStep()
         }
     }
 
@@ -147,6 +148,7 @@ final class PageView: NSView, NSTextInputClient {
             scroll.reflectScrolledClipView(clip)
         }
         isPlacing = false
+        keepsStep()
         mark(p.marks)
         moved()
         placeFilms()
@@ -334,16 +336,51 @@ final class PageView: NSView, NSTextInputClient {
     private var movedAt = 0.0
 
     /// Tells the page where it stands, but not more often than it can use.
+    /// How long the display shows a picture, and when it was last asked.
+    private var refresh = 1.0 / 60
+    private var askedDisplayAt = -Double.infinity
+    private var display: CADisplayLink?
+    /// Its clock and ours go apart by a thousandth of a second in this time.
+    private static let goesApart = 10.0
+    /// Tells the page when the display shows something new, so that what moves
+    /// there is in step with it. One of its pictures is enough to know the
+    /// next ones by, so nothing ticks while nothing happens.
+    private func keepsStep() {
+        guard isInFront, window != nil else {
+            display?.invalidate()
+            display = nil
+            return
+        }
+        guard display == nil, CACurrentMediaTime() - askedDisplayAt > Self.goesApart else { return }
+        display = displayLink(target: self, selector: #selector(hasShown))
+        display?.add(to: .main, forMode: .common)
+    }
+    @objc private func hasShown(_ d: CADisplayLink) {
+        d.invalidate()
+        display = nil
+        guard d.duration > 0 else { return }
+        (refresh, askedDisplayAt) = (d.duration, CACurrentMediaTime())
+        send(";", ["\(Int(d.duration * 1e9))", "\(Int(d.timestamp * 1e9))"])
+    }
+    override func viewDidMoveToWindow() { keepsStep() }
+    /// Another display, or none any more.
+    func isElsewhere() {
+        askedDisplayAt = -.infinity
+        keepsStep()
+    }
+
     private var toldAt = 0.0
     private var willTell = false
     private var told = -1.0
     func tell(now: Bool = false) {
         guard let plan, !isPast else { return }
         let t = CACurrentMediaTime()
-        if !now, t - toldAt < 0.016 {
+        // The system scrolls with each picture of the display, and one that comes
+        // a little early is still the next one.
+        if !now, t - toldAt < refresh * 0.75 {
             if !willTell {
                 willTell = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + refresh) { [weak self] in
                     self?.willTell = false
                     self?.tell()
                 }

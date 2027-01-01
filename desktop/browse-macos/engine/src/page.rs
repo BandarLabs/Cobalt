@@ -28,6 +28,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[path = "beat.rs"]
+mod beat;
 #[path = "behind.rs"]
 mod behind;
 #[path = "desk.rs"]
@@ -70,7 +72,6 @@ const LOADING: Duration = Duration::from_millis(100);
 /// Scripts that are due go before the painter for no longer than this, which is
 /// half a frame. The layout of a large change takes some of it.
 const HOLDS: Duration = Duration::from_millis(8);
-const MOVING: Duration = Duration::from_micros(16_667);
 /// Memory in which nothing is seen of a page that is said nothing about.
 const LOOKS: Duration = Duration::from_millis(500);
 
@@ -362,6 +363,7 @@ struct View {
     tiles: tiles::Tiles,
     photos: photos::Photos,
     behind: behind::Behind,
+    beat: beat::Beat,
     finding: desk::Finding,
     /// Where the click that was made last wants the next page.
     place: Option<(desk::Place, Instant)>,
@@ -473,7 +475,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         beside: BESIDE,
         patience: LONGEST,
         slice: Some(SLICE),
-        frame: MOVING,
+        frame: beat::Beat::default().every,
         user_agent: crate::agent::of(
             &kobo_page::url::Url::parse(&url, None).map_or(String::new(), |u| u.hostname()),
         )
@@ -567,6 +569,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         tiles: tiles::Tiles::default(),
         photos: photos::Photos::default(),
         behind: behind::Behind::from_the_start(is_hidden),
+        beat: beat::Beat::default(),
         finding: desk::Finding::default(),
         place: None,
         over: None,
@@ -603,6 +606,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         }
         // What moves has a clock of its own, so this waits for the next of it.
         let status = v.p.step(Duration::from_millis(10));
+        v.keeps_step();
         let took = used() - before;
         v.numbers.scripts += took;
         v.numbers.turns[match status {
@@ -667,6 +671,13 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
 }
 
 impl View {
+    /// Has the next frame begin with the display.
+    fn keeps_step(&mut self) {
+        let p = self.p.page();
+        if let Some(right) = p.tasks.last_frame.and_then(|t| self.beat.puts_right(t)) {
+            p.tasks.last_frame = Some(right);
+        }
+    }
     fn tell_loading(&self, on: bool) {
         say(&Msg::new(b'L', 0).num(u8::from(on)));
     }
@@ -1016,13 +1027,14 @@ impl View {
         }
         let asked = self.touched || !self.shown;
         // One that takes long to lay out is not laid out all the time.
-        let moves = self.p.is_moving();
+        // Scripts move things too, a step with each frame they ask for.
+        let moves = self.p.is_moving() || self.p.page().tasks.wants_frame();
         let pause = if moves {
             // The frames of the page keep the time. A second clock as fast as
             // theirs would miss some of them.
-            MOVING / 3
+            self.beat.every / 3
         } else if self.p.loading().loaded {
-            MOVING
+            self.beat.every
         } else {
             LOADING
         };
