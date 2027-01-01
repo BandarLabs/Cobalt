@@ -6,7 +6,7 @@
   "page_description": "Write a book one chapter at a time, or start a loose draft. Draft keeps your writing on your reader and can sync plain text copies to your computer.",
   "version": "0.2.6",
   "minimum_cobalt_version": "0.3.56",
-  "release_notes": "Show the number of saved drafts on Home without sharing their titles.",
+  "release_notes": "Resume a draft from Home and see the word count without revealing what you wrote.",
   "glyph": "note",
   "capabilities": [
     "bluetooth-control"

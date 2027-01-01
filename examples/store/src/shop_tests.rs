@@ -494,6 +494,18 @@ fn new_is_the_three_newest_that_are_not_here_and_fills_up_as_they_are_got() {
 }
 
 #[test]
+fn each_project_opens_the_right_app_before_installing_anything() {
+    for id in ["frame", "homepanel", "deck", "paperterm"] {
+        let mut reader = Reader::with(&ships);
+        reader.tap(&app_action(id));
+        assert_eq!(reader.store().view, View::Detail(id.to_owned()));
+        assert!(reader.installs().is_empty());
+        reader.tap("store-leave");
+        assert!(reader.offers(&app_action("frame")));
+    }
+}
+
+#[test]
 fn an_app_that_asks_for_something_is_read_about_before_it_is_got() {
     let mut reader = Reader::with(&ships);
     reader.tap("store-categories");

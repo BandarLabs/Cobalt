@@ -173,13 +173,31 @@ fn app(on: &mut Drawing, tile: &Tile, part: Part, places: &mut Vec<Place>) {
     places.push((part, crate::opening(&tile.name)));
 }
 
+/// Each destination occupies the same column as it does on Home.
+pub(super) fn destinations(on: &mut Drawing, pins: &[Tile], moving: &str) -> Vec<Place> {
+    let mut places = Vec::new();
+    for (i, tile) in pins.iter().enumerate() {
+        let x = on.across() * units(i % 4) / 4;
+        let part = Part::new(x, units(i / 4) * 200, on.across() / 4, 200);
+        if tile.name == moving {
+            on.fill(
+                Part::new(part.x + 4, part.y + 4, part.width - 8, part.height - 8),
+                [225; 3],
+            );
+        }
+        mark(on, tile.glyph, &tile.label, None, part);
+        places.push((part, format!("position-{}", tile.name)));
+    }
+    places
+}
+
 /// An app's icon with the name under it.
 fn mark(on: &mut Drawing, glyph: Glyph, label: &str, badge: Option<&str>, part: Part) {
     const LABEL: i32 = 31;
-    let size = (part.height * 40 / 100).clamp(50, 78);
+    let size = (part.height * 46 / 100).clamp(54, 84);
     let left = part.x + (part.width - size) / 2;
     let top = part.y + (part.height - size - 16 - LABEL * 12 / 10) / 2;
-    on.glyph((left, top), glyph, size, INK);
+    on.app_icon((left, top), glyph, size, INK);
     if let Some(badge) = badge {
         on.badge((left + size + 6, top + 8), 20, badge, INK, PAPER);
     }
@@ -268,39 +286,58 @@ fn row(on: &mut Drawing, part: Part, item: &Thing, covers: &Covers, places: &mut
     places.push((part, item.action.clone()));
 }
 
-fn display(on: &mut Drawing, part: Part, name: &str, d: &HomeDisplay) {
+pub(super) fn display_height(item: &HomeDisplay) -> i32 {
+    if item.grey.is_empty() {
+        if item.detail.is_empty() {
+            194
+        } else {
+            232
+        }
+    } else {
+        376
+    }
+}
+
+/// Use the same type hierarchy as a library row. The position, when
+/// present, is the subject. Its caption stays at reading size.
+pub(super) fn display(on: &mut Drawing, part: Part, name: &str, item: &HomeDisplay) {
     let mut x = part.x;
-    if !d.grey.is_empty() {
-        let side = (part.height - 34).min(part.width / 2);
-        let board = Part::new(x, part.y + 17, side, side);
+    if !item.grey.is_empty() {
+        let side = (part.height - 48).min(part.width / 2);
+        let diagram = Part::new(x, part.y + (part.height - side) / 2, side, side);
         on.art(
-            board,
+            diagram,
             Art {
                 width: HomeDisplay::SIDE,
                 height: HomeDisplay::SIDE,
-                grey: &d.grey,
+                grey: &item.grey,
                 colour: None,
             },
         );
-        on.frame(board, 2, INK);
-        x += side + 40;
+        on.frame(diagram, 2, INK);
+        x += side + 50;
     }
-    let room = part.x + part.width - x;
-    let top = part.y + (part.height - 236) / 2;
-    let value = (44..=80)
-        .rev()
-        .step_by(4)
-        .find(|&size| on.width(&d.value, Letters::Plain, size) <= room)
-        .unwrap_or(40);
-    for (y, label, font, size, ink) in [
-        (0, d.title.as_str(), Letters::Title, 42, INK),
-        (63, &d.value, Letters::Plain, value, INK),
-        (162, &d.detail, Letters::Plain, 29, QUIET),
-        (209, name, Letters::Plain, 28, INK),
+    let right = part.x + part.width;
+    let height = if item.detail.is_empty() { 155 } else { 200 };
+    let top = part.y + (part.height - height) / 2;
+    for (offset, label, font, size, ink) in [
+        (0, name, Letters::Plain, 30, QUIET),
+        (43, item.title.as_str(), Letters::Title, 44, INK),
+        (108, item.value.as_str(), Letters::Plain, 36, INK),
+        (157, item.detail.as_str(), Letters::Plain, 30, QUIET),
     ] {
-        let line = on.shortened(label, font, size, room);
-        on.words((x, top + y), &line, font, size, ink);
+        if !label.is_empty() {
+            let line = on.shortened(label, font, size, right - x - 46);
+            on.words((x, top + offset), &line, font, size, ink);
+        }
     }
+    on.words(
+        (right - 24, part.y + part.height / 2 - 31),
+        "›",
+        Letters::Plain,
+        45,
+        INK,
+    );
 }
 
 pub fn draw(on: &mut Drawing, page: &Page, covers: &Covers) -> Vec<Place> {
@@ -396,14 +433,9 @@ fn draw_home(on: &mut Drawing, home: &Home, covers: &Covers, places: &mut Vec<Pl
     let w = on.across() - 2 * MARGIN;
     let mut y = HEAD;
     let bottom = on.height() - if home.status.is_some() { 92 } else { 6 };
-    let rows = if home.display.is_some() || home.pins.len() <= 4 {
-        1
-    } else {
-        2
-    };
     if let Some((name, snapshot)) = &home.display {
         on.rule((MARGIN, y), w);
-        let h = ((bottom - y) * 39 / 100).clamp(284, 520);
+        let h = display_height(snapshot);
         let part = Part::new(MARGIN, y, w, h);
         display(on, part, name, snapshot);
         places.push((part, "open-display".into()));
@@ -422,7 +454,12 @@ fn draw_home(on: &mut Drawing, home: &Home, covers: &Covers, places: &mut Vec<Pl
         "choose-display".into(),
     ));
     y += 85;
-    let tall = ((bottom - y) / (rows + 3)).clamp(128, 192);
+    let rows = if home.pins.len() > 4 && bottom - y >= 2 * 142 + 12 {
+        2
+    } else {
+        1
+    };
+    let tall = ((bottom - y - 196) / rows).clamp(142, 192);
     for (i, tile) in home
         .pins
         .iter()

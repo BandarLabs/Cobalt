@@ -32,9 +32,10 @@ pick interests, review individual apps and leave any of them out.
 ## Features
 
 - **Home**, **Apps**, **Library**, **Store** and **Settings** share the bottom bar.
-- Tap **Edit** to pin or unpin apps. A new pin goes first. Home shows up to
-  eight apps, or four with a display. **Apps → Pinned** shows the full set.
-  Open **Apps** to search or see recently used apps.
+- Tap **Edit** to pin up to eight apps. Tap a pinned app’s name, then its new
+  position. You can also hold its icon and choose **Move on Home**. When all
+  eight positions are taken, **Replace** lets you choose which pin to change.
+  **Apps → Pinned** always shows the full set.
 - Tap **Add display** to see what apps can show on Home. Open an app once to
   get its first snapshot, then preview it and choose **Add to Home**. Tap a
   display to open the app. **Change display** lets you replace it or remove it.
@@ -50,17 +51,26 @@ pick interests, review individual apps and leave any of them out.
 <img width="260" src="screenshots/more-apps.png" alt="Apps">
 <img width="260" src="screenshots/edit.png" alt="Edit Home and change the starting screen">
 
+<img width="260" src="screenshots/reorder.png" alt="Choose a new position for Feeds">
+
 ## Home displays
 
+Tap a preview to try the app before pinning. Back returns to the preview.
 Lichess shows the next saved puzzle. Tap the board to play from that position.
-Home Panel can show a sensor reading. Todo, Habits, Feeds, Sudoku, Nonograms,
-Draft, Deck and Frame also offer displays. Each app updates its display when
+Sudoku shows the current grid. Draft shows word counts and resumes your draft
+without showing its title. In Frame, tap the centre of a photo and choose
+**Use on Home** before adding its display. Home Panel, Todo, Habits, Feeds,
+Nonograms and Deck also offer displays. Each app updates its display when
 you leave it. Home can show the last value offline.
 
 <img width="200" src="screenshots/display-picker.png" alt="Choose a display">
 <img width="200" src="screenshots/display-preview.png" alt="Preview the puzzle before pinning">
 <img width="200" src="screenshots/chess.png" alt="A Lichess puzzle pinned to Home">
 <img width="200" src="screenshots/puzzle.png" alt="The same position in Lichess">
+
+<img width="220" src="screenshots/sudoku.png" alt="Current Sudoku grid">
+<img width="220" src="screenshots/draft.png" alt="Draft word count">
+<img width="220" src="screenshots/frame.png" alt="Photo selected in Frame">
 
 See the [SDK example](../../SDK.md#a-display-on-home) to add a display to an app.
 The [simulator walkthrough](drive-home-display.kobo) uses an offline puzzle

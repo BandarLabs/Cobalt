@@ -431,6 +431,22 @@ struct Puzzle {
 }
 
 impl Puzzle {
+    // Preserve case-sensitive puzzle IDs in the runtime's lowercase place names.
+    // The cursor distinguishes two positions in the same puzzle.
+    fn place(&self) -> String {
+        use std::fmt::Write;
+        let mut name = String::from("puzzle-");
+        for byte in self.id.bytes().take(13) {
+            let _ = write!(name, "{byte:02x}");
+        }
+        let _ = write!(name, "-{}", self.cursor);
+        if self.id.is_empty() || name.len() > 32 {
+            "puzzles".into()
+        } else {
+            name
+        }
+    }
+
     fn read(value: &Value) -> Option<Self> {
         let puzzle = value.get("puzzle")?;
         let id = puzzle.get("id")?.as_str()?.to_owned();
@@ -522,7 +538,7 @@ struct Lichess {
     account: AccountState,
     loaded_session: bool,
     loaded_puzzles: bool,
-    open_puzzle: bool,
+    puzzle_link: Option<String>,
     loaded_board_rate: bool,
     loaded_event_rate: bool,
     loaded_seek_rate: bool,
@@ -609,7 +625,7 @@ impl Default for Lichess {
             account: AccountState::Unknown,
             loaded_session: false,
             loaded_puzzles: false,
-            open_puzzle: false,
+            puzzle_link: None,
             loaded_board_rate: false,
             loaded_event_rate: false,
             loaded_seek_rate: false,
@@ -1027,6 +1043,7 @@ impl Lichess {
         };
         let mut screen = ScreenBuilder::new("lichess-solve")
             .top_bar("Puzzle")
+            .top_bar_action("skip-puzzle", "Skip")
             .secondary(puzzle_status);
         if let Some(notice) = &self.notice {
             screen = screen.banner(notice.level, &notice.text);
@@ -1049,7 +1066,6 @@ impl Lichess {
                     last_move,
                 ),
             )
-            .button("skip-puzzle", "Skip puzzle")
             .build()
     }
 
@@ -4799,22 +4815,40 @@ impl Lichess {
 }
 
 impl Lichess {
-    fn open_home_puzzle(&mut self) {
-        if !self.open_puzzle || !self.loaded_puzzles {
-            return;
-        }
-        self.open_puzzle = false;
-        if self.game.as_ref().is_some_and(Game::active) || self.route == Route::Pairing {
-            return;
+    fn resume_puzzle(&mut self, index: usize) {
+        // Use the same board for a tap on Resume and for an app link.
+        if self.current_puzzle != index {
+            self.current_puzzle = index;
+            self.puzzle_wrong = 0;
         }
         self.selected = None;
         self.invalid_square = None;
         self.board_note = None;
-        if let Some(index) = (self.current_puzzle..self.puzzles.len())
+        self.notice = None;
+        self.route = Route::Solve;
+    }
+
+    fn next_unsolved(&self) -> Option<usize> {
+        (self.current_puzzle..self.puzzles.len())
             .find(|&i| self.puzzles[i].cursor < self.puzzles[i].solution.len())
-        {
-            self.current_puzzle = index;
-            self.route = Route::Solve;
+    }
+
+    fn open_home_puzzle(&mut self) {
+        if !self.loaded_puzzles {
+            return;
+        }
+        let Some(place) = self.puzzle_link.take() else {
+            return;
+        };
+        if self.game.as_ref().is_some_and(Game::active) || self.route == Route::Pairing {
+            return;
+        }
+        // A stale link cannot silently switch to another puzzle, rewind
+        // progress or skip an unsolved one in a replacement collection.
+        if let Some(index) = self.next_unsolved().filter(|&i| {
+            place == "home-display" || (place != "puzzles" && self.puzzles[i].place() == place)
+        }) {
+            self.resume_puzzle(index);
         } else {
             self.route = Route::Puzzles;
         }
@@ -4823,8 +4857,8 @@ impl Lichess {
 
 impl KoboApp for Lichess {
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
-        if place == "home-display" {
-            self.open_puzzle = true;
+        if matches!(place, "home-display" | "puzzles") || place.starts_with("puzzle-") {
+            self.puzzle_link = Some(place.to_owned());
             self.open_home_puzzle();
             self.show(context);
         }
@@ -4834,18 +4868,13 @@ impl KoboApp for Lichess {
         if !self.loaded_puzzles {
             return None;
         }
-        let Some(puzzle) = self
-            .puzzles
-            .iter()
-            .skip(self.current_puzzle)
-            .find(|p| p.cursor < p.solution.len())
-        else {
-            return Some(kobo_sdk::HomeDisplay::new(
-                "Chess puzzles",
-                "No puzzles left",
-                "Open Lichess to download a set",
-            ));
+        let Some(index) = self.next_unsolved() else {
+            return Some(
+                kobo_sdk::HomeDisplay::new("Chess puzzles", "Download a set in Lichess", "")
+                    .at("puzzles"),
+            );
         };
+        let puzzle = &self.puzzles[index];
         let black = chess::side_to_move(&puzzle.fen) == Some('b');
         Some(
             kobo_sdk::HomeDisplay::new(
@@ -4855,8 +4884,9 @@ impl KoboApp for Lichess {
                 } else {
                     "White to move"
                 },
-                "Find the best move",
+                "",
             )
+            .at(puzzle.place())
             .illustrated(|board| {
                 for (y, rank) in (1..=8).rev().enumerate() {
                     for (x, file) in (b'a'..=b'h').enumerate() {
@@ -5315,17 +5345,10 @@ impl KoboApp for Lichess {
                 let _ = self.spawn(context, Pending::Puzzle, api::puzzle(false), true);
                 self.notice = Some(Notice::info("Downloading 32 puzzles."));
             }
-        } else if action == action_id("solve") && self.remaining_puzzles() > 0 {
-            // Puzzles keep no heartbeat, so a × left from a game or an earlier
-            // try would otherwise wait on the board for the next tap.
-            self.selected = None;
-            self.invalid_square = None;
-            // A banner from the list, such as the download finishing, would
-            // otherwise sit over the board until the first tap took it away
-            // and moved the board up under the finger.
-            self.notice = None;
-            self.board_note = None;
-            self.route = Route::Solve;
+        } else if action == action_id("solve") {
+            if let Some(index) = self.next_unsolved() {
+                self.resume_puzzle(index);
+            }
         } else if action == action_id("skip-puzzle") {
             self.puzzle_wrong = 2;
             self.selected = None;
@@ -7661,6 +7684,7 @@ mod tests {
         assert_eq!(app.route, Route::Solve);
         let snapshot = app.home_display().unwrap();
         assert_eq!(snapshot.value, "White to move");
+        assert_eq!(snapshot.place(), "puzzle-6261636b52616e6b-0");
         assert_eq!(snapshot.grey.len(), 320 * 320);
         assert!(snapshot.grey.iter().any(|&p| p < 50));
         assert!(!snapshot.detail.contains(&app.puzzles[0].solution[0]));
@@ -7670,6 +7694,41 @@ mod tests {
         };
         assert_eq!(saves(runner.lifecycle(kobo_sdk::Lifecycle::Background)), 1);
         assert_eq!(saves(runner.lifecycle(kobo_sdk::Lifecycle::Background)), 0);
+    }
+
+    #[test]
+    fn home_link_only_resumes_the_position_that_was_shown() {
+        let mut app = Lichess::default();
+        let mut context = Context::default();
+        app.on_open_place(&mut context, "puzzle-6261636b52616e6b-0");
+        app.on_store(
+            &mut context,
+            kobo_sdk::StoreResult::Loaded {
+                key: super::PUZZLE_KEY.to_owned(),
+                value: Some(
+                    include_bytes!(
+                        "../fixtures/puzzles/cobalt-sim-state/lichess/lichess.puzzles.v1"
+                    )
+                    .to_vec(),
+                ),
+            },
+        );
+        assert_eq!(app.route, Route::Solve);
+        let before = app.home_display().unwrap();
+        for square in ["square-e2", "square-e8"] {
+            app.on_action(&mut context, action_id(square));
+        }
+        let after = app.home_display().unwrap();
+        assert_ne!(before.grey, after.grey);
+        assert_eq!(after.place(), "puzzle-6261636b52616e6b-2");
+        app.on_open_place(&mut context, before.place());
+        assert_eq!(app.route, Route::Puzzles);
+        app.on_open_place(&mut context, after.place());
+        assert_eq!(app.route, Route::Solve);
+        assert_eq!(app.home_display(), Some(after));
+        app.route = Route::Pairing;
+        app.on_open_place(&mut context, before.place());
+        assert_eq!(app.route, Route::Pairing);
     }
 
     #[test]

@@ -746,12 +746,21 @@ impl Drawing {
     }
 
     /// An icon, as wide as it is tall, with its top left corner at `x`, `y`.
-    pub fn glyph(&mut self, (x, y): (i32, i32), glyph: Glyph, size: i32, rgb: [u8; 3]) {
+    pub fn glyph(&mut self, at: (i32, i32), glyph: Glyph, size: i32, rgb: [u8; 3]) {
+        self.draw_mark(at, &vector::shapes(glyph), size, rgb);
+    }
+
+    /// A large app mark, with the ordinary glyph as fallback.
+    pub fn app_icon(&mut self, at: (i32, i32), glyph: Glyph, size: i32, rgb: [u8; 3]) {
+        self.draw_mark(at, &vector::icon(glyph), size, rgb);
+    }
+
+    fn draw_mark(&mut self, (x, y): (i32, i32), paths: &[vector::Shape], size: i32, rgb: [u8; 3]) {
         let across = self.pixels(size);
         if across <= 0 {
             return;
         }
-        let coverage = vector::render(&vector::shapes(glyph), across);
+        let coverage = vector::render(paths, across);
         let (left, top) = (self.pixels(x), self.pixels(y));
         for row in 0..across {
             for column in 0..across {

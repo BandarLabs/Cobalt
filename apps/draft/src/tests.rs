@@ -1771,3 +1771,21 @@ fn interrupted_temporary_files_never_replace_the_last_saved_text_or_list() {
     r.restart();
     assert_eq!(r.stored("d0.0").as_deref(), Some("Café noir. \n"));
 }
+
+#[test]
+fn home_counts_words_and_links_to_the_draft_without_exposing_the_title() {
+    let mut app = Draft {
+        view: View::Drafts,
+        ..Draft::default()
+    };
+    let id = app.shelf.add(1);
+    app.shelf.describe(id, "Private opening line".into(), 51, 2);
+    app.keys.insert(piece_key(id, 0));
+    app.keys.insert(piece_key(id, 1));
+    let display = app.home_display().unwrap();
+    assert_eq!(display.value, "51 words");
+    assert_eq!(display.place(), format!("draft-{id}"));
+    assert!(!String::from_utf8_lossy(&display.encode()).contains("Private"));
+    app.on_open_place(&mut Context::default(), display.place());
+    assert!(matches!(app.view, View::Opening | View::Page));
+}

@@ -1567,29 +1567,35 @@ that they cannot be another application's bytes, is the runtime's problem.
 ### A display on Home
 
 An app can offer a snapshot without running in the background. Implement
-\`home_display\` in your \`KoboApp\` implementation. No manifest flag is required.
+`home_display` in your `KoboApp` implementation. No manifest flag is required.
 
-\`\`\`rust
+```rust
 fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
     let left = self.items.iter().filter(|task| !task.done).count();
     Some(kobo_sdk::HomeDisplay::new("Tasks", format!("{left} open"),
         format!("{} completed", self.items.len() - left)))
 }
-\`\`\`
+```
 
 The SDK asks when your app leaves the foreground. It saves a changed snapshot
-under the reserved key \`home-display-v1\` in your app's store. The launcher can
+under the reserved key `home-display-v1` in your app's store. The launcher can
 read this record for an installed app. Treat it as public even before someone
 pins it. Leave out private text and credentials. Each of the three lines holds
-up to 96 characters. Return \`None\` while loading to keep the previous display.
+up to 96 characters. Return `None` while loading to keep the previous display.
 When data is removed, publish an empty state such as “No tasks”.
 
-For a diagram or position, call \`.illustrated(|page| { ... })\` on the display
-and draw into a 320 × 320 greyscale square with \`Drawing\`. Include the time of
+For a diagram or position, call `.illustrated(|page| { ... })` on the display
+and draw into a 320 × 320 greyscale square with `Drawing`. Include the time of
 a sensor reading in the detail. Home does not poll, run timers or wake Wi-Fi.
-A tap opens the provider at \`on_open_place(context, "home-display")\`. Handle
-both cold and warm launches. Lichess waits for its offline puzzle list before
-opening the board and leaves a live game alone.
+A tap opens the publishing app through `on_open_place` with `"home-display"`
+by default. Use `.at("grid-42")` to link to an existing screen for a specific
+item. A place contains 1–32 lowercase ASCII letters, digits or hyphens. The
+place is public too. Use an opaque identifier and leave private content out.
+
+On cold start, keep the requested place until saved state arrives. On a warm
+launch, check that it still matches. Lichess uses the puzzle ID and move
+number to resume the same position, opens the puzzle list for a stale link
+and leaves an active game alone.
 
 Run the app, return to **Home → Add display**, choose the app and preview
 the snapshot. Only **Add to Home** pins it. **Change display → Remove display**

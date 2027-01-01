@@ -105,15 +105,10 @@ pub const DISPLAY_PREFIX: &str = "display-of-";
 
 #[must_use]
 pub fn display_key(id: &str) -> Option<String> {
-    (!id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
-    .then(|| format!("{DISPLAY_PREFIX}{id}"))
+    HomeDisplay::valid_place(id).then(|| format!("{DISPLAY_PREFIX}{id}"))
 }
 
-/// A static, tappable snapshot. Home supplies the app identity and tap target.
+/// A static snapshot. Only its publishing app can receive the tap.
 /// No executable content, markup, file names or arbitrary launch arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HomeDisplay {
@@ -121,6 +116,7 @@ pub struct HomeDisplay {
     pub value: String,
     pub detail: String,
     pub grey: Vec<u8>,
+    place: Option<String>,
 }
 
 impl HomeDisplay {
@@ -133,7 +129,29 @@ impl HomeDisplay {
             value: line(value.as_ref()),
             detail: line(detail.as_ref()),
             grey: Vec::new(),
+            place: None,
         }
+    }
+
+    /// Link to an existing place in the publishing app. Use the same
+    /// alphabet and length as `Context::launch_at`. Old snapshots omit it.
+    #[must_use]
+    pub fn at(mut self, place: impl Into<String>) -> Self {
+        let place = place.into();
+        self.place = Self::valid_place(&place).then_some(place);
+        self
+    }
+
+    fn valid_place(place: &str) -> bool {
+        (1..=32).contains(&place.len())
+            && place
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }
+
+    #[must_use]
+    pub fn place(&self) -> &str {
+        self.place.as_deref().unwrap_or("home-display")
     }
 
     /// Optional square of ink for a diagram, photograph or chart.
@@ -157,6 +175,10 @@ impl HomeDisplay {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut data = format!("{}\n{}\n{}\n", self.title, self.value, self.detail).into_bytes();
+        if let Some(place) = &self.place {
+            data.extend_from_slice(place.as_bytes());
+            data.push(b'\n');
+        }
         data.extend_from_slice(&self.grey);
         data
     }
@@ -170,7 +192,18 @@ impl HomeDisplay {
                 .then_some(line)
         };
         let mut display = Self::new(next()?, next()?, next()?);
-        let pixels = fields.next()?;
+        let rest = fields.next()?;
+        let pixels = if matches!(rest.len(), 0 | 102_400) {
+            rest
+        } else {
+            let mut parts = rest.splitn(2, |&byte| byte == b'\n');
+            let place = std::str::from_utf8(parts.next()?).ok()?;
+            if !Self::valid_place(place) {
+                return None;
+            }
+            display.place = Some(place.into());
+            parts.next()?
+        };
         if display.title.trim().is_empty() || !matches!(pixels.len(), 0 | 102_400) {
             return None;
         }
@@ -186,11 +219,11 @@ pub const SUGGESTIONS: [(&str, &str); 10] = [
     ("todo", "Open tasks"),
     ("habits", "Daily progress"),
     ("rss", "Unread articles"),
-    ("sudoku", "Sudoku progress"),
+    ("sudoku", "Sudoku grid"),
     ("nonograms", "Puzzles solved"),
-    ("draft", "Draft count"),
+    ("draft", "Continue writing"),
     ("deck", "Control pages"),
-    ("frame", "Photo collection"),
+    ("frame", "A favourite photo"),
 ];
 
 /// A file's name as words, for a book with no title of its own.
@@ -369,6 +402,29 @@ mod tests {
         assert_eq!(HomeDisplay::decode(&d.encode()), Some(d));
         assert!(HomeDisplay::decode(b"ok\nx\n\nshort").is_none());
         assert!(HomeDisplay::decode(b"ok\nx\n").is_none());
+    }
+
+    #[test]
+    fn only_a_page_in_the_publishing_app_can_be_named() {
+        for bad in [
+            "",
+            "#other",
+            "other#open",
+            "https://example.org",
+            "a_b",
+            "a\nb",
+            "123456789012345678901234567890123",
+        ] {
+            let d = HomeDisplay::new("Tasks", "", "").at(bad);
+            assert_eq!(d.place(), "home-display");
+            assert!(HomeDisplay::decode(format!("Tasks\n\n\n{bad}\n").as_bytes()).is_none());
+        }
+        let d = HomeDisplay::new("Tasks", "3 open", "").at("task-17");
+        assert_eq!(HomeDisplay::decode(&d.encode()), Some(d.clone()));
+        let board = d.illustrated(|_| {});
+        assert_eq!(HomeDisplay::decode(&board.encode()), Some(board));
+        let old = HomeDisplay::decode(b"Chess\nWhite\n\n").unwrap();
+        assert_eq!(old.place(), "home-display");
     }
 
     fn book() -> OnHome {

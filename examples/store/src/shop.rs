@@ -671,19 +671,31 @@ impl Store {
         }
     }
 
-    /// A photograph already distributed by Frame, and the tools for a desk.
+    /// Projects you can try with the apps available on this reader.
     /// All actions still go through the catalog's compatibility and consent checks.
     fn desk(&self, look: &mut Look, room: Room) -> bool {
         let Some(photo) = self.entry_of("frame") else {
             return false;
         };
         let items: Vec<_> = [
-            ("deck", "Control your computer with a tap."),
-            ("homepanel", "View sensors and switch on lights."),
-            ("paperterm", "Share a terminal with your computer."),
+            (
+                "homepanel",
+                "Wall thermostat",
+                "Set the temperature with Home Panel.",
+            ),
+            (
+                "deck",
+                "Shortcut pad",
+                "Run a build on your computer with Deck.",
+            ),
+            (
+                "paperterm",
+                "Server monitor",
+                "Watch a log file in Paperterm.",
+            ),
         ]
         .into_iter()
-        .filter_map(|(id, detail)| Some((self.entry_of(id)?, detail)))
+        .filter_map(|(id, title, detail)| Some((self.entry_of(id)?, title, detail)))
         .collect();
         let available = room.down() - look.y - PAGER - SECTION;
         if items.is_empty() || available < 520 {
@@ -691,22 +703,25 @@ impl Store {
         }
         let photo_height = (available * 44 / 100).clamp(346, 472);
         let mut featured = self.cell(photo, None);
-        featured.fact = "Wake your Kobo on a schedule to show your photos.".into();
+        featured.name = "A photo a day".into();
+        featured.fact =
+            "Frame changes the photo daily while your Kobo sleeps between updates.".into();
         look.put(photo_height, Piece::Frame(featured));
         look.put(
             SECTION,
             Piece::Section {
-                words: "For your desk".into(),
+                words: "Projects to try".into(),
                 more: Some(("All apps  ›".into(), Filter::Every.action().into())),
                 offer: None,
             },
         );
         let height = ((available - photo_height) / 3).clamp(124, 184);
-        for (entry, detail) in items {
+        for (entry, title, detail) in items {
             if look.y + height > room.down() - PAGER {
                 break;
             }
             let mut cell = self.cell(entry, None);
+            cell.name = title.into();
             cell.fact = detail.into();
             look.put(height, Piece::Desk(cell));
         }
@@ -1897,7 +1912,7 @@ fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links
             let x = EDGE + 124;
             let right = part.width - EDGE;
             page.rule((EDGE, y), right - EDGE);
-            page.glyph(
+            page.app_icon(
                 (EDGE + 16, y + (part.height - 72) / 2),
                 cell.glyph,
                 72,
@@ -1989,7 +2004,7 @@ fn feature(page: &mut Drawing, part: Part, cell: &Cell, art: &mut Pictures, link
     }
     let x = EDGE + area.width + 40;
     let room = part.width - EDGE - x;
-    page.words((x, top), &cell.name, Letters::Title, 54, BLACK);
+    page.words((x, top), &cell.name, Letters::Title, 48, BLACK);
     page.lines(
         (x, top + 77),
         &cell.fact,

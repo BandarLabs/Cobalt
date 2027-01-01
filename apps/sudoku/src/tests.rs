@@ -1053,3 +1053,17 @@ fn shown_mistakes_strike_every_wrong_answer_on_the_board_until_it_changes() {
 fn puzzle_solution(r: &AppRunner<Sudoku>, cell: usize) -> u8 {
     r.app().puzzles[r.app().game.puzzle].solution[cell]
 }
+
+#[test]
+fn home_shows_the_saved_grid_and_resumes_it_in_play() {
+    let mut runner = ready();
+    let grid = runner.app().home_display().unwrap();
+    assert_eq!(grid.value, "53 squares left");
+    assert_eq!(grid.place(), "grid-0");
+    assert_eq!(grid.grey.len(), 320 * 320);
+    runner
+        .app_mut()
+        .on_open_place(&mut Context::default(), grid.place());
+    assert!(matches!(runner.app().view, View::Play));
+    assert_eq!(runner.app().home_display(), Some(grid));
+}

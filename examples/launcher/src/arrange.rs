@@ -18,6 +18,7 @@ pub const SELECTED: &str = "selected-display";
 #[derive(Default)]
 pub(super) struct Layout {
     pins: Option<Vec<String>>,
+    moving: Option<String>,
     selected: String,
     pending_preview: Option<String>,
     snapshots: BTreeMap<String, HomeDisplay>,
@@ -33,6 +34,7 @@ type Row = (String, String, String, Glyph);
 enum Editor {
     Apps,
     Pins,
+    QuickMove,
     Displays,
     Recent,
     Preview(String),
@@ -41,6 +43,7 @@ enum Editor {
 impl Layout {
     pub fn reset(&mut self) {
         self.editor = None;
+        self.moving = None;
         self.sheet = 0;
         self.tab = 0;
         self.query.clear();
@@ -206,12 +209,7 @@ impl Launcher {
             .installed
             .iter()
             .find(|a| a.id == self.layout.selected)
-            .and_then(|a| {
-                Some((
-                    format!("{}  ›", a.title),
-                    self.layout.snapshots.get(&a.id)?.clone(),
-                ))
-            });
+            .and_then(|a| Some((a.title.clone(), self.layout.snapshots.get(&a.id)?.clone())));
         let status = if self.books_first {
             Some(("Start with Home".into(), "start-apps".into()))
         } else {
@@ -428,57 +426,177 @@ impl Launcher {
                     .top_bar_action("done-edit", "Done");
                 self.choices()
             }
-            Editor::Pins => {
-                let all = self.available();
-                let pins = self.pins(&all);
-                screen = screen
-                    .top_bar("Edit Home")
-                    .top_bar_action("done-edit", "Done")
-                    .section("Open Cobalt at")
-                    .segmented(
-                        if self.books_first {
-                            1
-                        } else if self.last_first {
-                            2
-                        } else {
-                            0
-                        },
-                        [
-                            ("first-home", "Home"),
-                            ("first-library", "Library"),
-                            ("first-last", "Last app"),
-                        ],
-                    )
-                    .button("choose-display", "Home display")
-                    .section("Pinned apps");
-                Self::pin_rows(&all, &pins)
-            }
+            Editor::Pins | Editor::QuickMove => return self.edit_pins(context, screen),
         };
         let place = matches!(editor, Editor::Apps).then_some(Place::Apps);
         self.arranged(context, screen, &rows, place)
     }
 
-    fn pin_rows(all: &[Tile], pins: &[Tile]) -> Vec<Row> {
-        let mut rows = Vec::new();
-        for app in all {
-            let detail = pins.iter().position(|p| p.name == app.name).map_or_else(
-                || {
-                    if pins.len() == 8 {
-                        "Unpin an app to make room".into()
+    fn destination_grid(
+        context: &mut Context,
+        screen: ScreenBuilder,
+        pins: &[Tile],
+        moving: &str,
+    ) -> Option<Screen> {
+        let mut room = context.page_room(true, false);
+        room.across -= 96;
+        room.width = u32::try_from(room.across).ok()?;
+        room.height = if pins.len() <= 4 { 200 } else { 400 };
+        let mut drawing = kobo_sdk::Drawing::new(room, false)?;
+        let places = landing::destinations(&mut drawing, pins, moving);
+        let picture = context.put_picture_shown(
+            PictureHandle(52),
+            room.width,
+            room.height,
+            drawing.finish()?.into_planes().0,
+            None,
+        )?;
+        Some(
+            screen
+                .unframed_picture(picture, 58)
+                .picture_links(landing::links(room, &places))
+                .build(),
+        )
+    }
+
+    fn edit_pins(&mut self, context: &mut Context, mut screen: ScreenBuilder) -> Option<Screen> {
+        let all = self.available();
+        let pins = self.pins(&all);
+        let moving = self
+            .layout
+            .moving
+            .as_ref()
+            .and_then(|id| all.iter().find(|app| app.name == *id));
+        if let Some(app) = moving {
+            let replacing = !pins.iter().any(|pin| pin.name == app.name);
+            screen = screen
+                .top_bar(if replacing {
+                    "Replace a pin"
+                } else {
+                    "Move a pin"
+                })
+                .top_bar_action("cancel-move", "Cancel")
+                .heading(if replacing {
+                    format!("Choose an app to replace with {}", app.label)
+                } else {
+                    format!("Choose a spot for {}", app.label)
+                });
+            if context.draws_pages() && !pins.is_empty() {
+                self.layout.pages = 1;
+                return Self::destination_grid(context, screen, &pins, &app.name);
+            }
+        } else {
+            screen = screen
+                .top_bar("Edit Home")
+                .top_bar_action("done-edit", "Done")
+                .section("Open Cobalt at")
+                .segmented(
+                    if self.books_first {
+                        1
+                    } else if self.last_first {
+                        2
                     } else {
-                        "Pin first on Home".into()
-                    }
-                },
-                |i| format!("Pinned · {} · Tap to unpin", i + 1),
-            );
+                        0
+                    },
+                    [
+                        ("first-home", "Home"),
+                        ("first-library", "Library"),
+                        ("first-last", "Last app"),
+                    ],
+                )
+                .button("choose-display", "Home display")
+                .section(if pins.is_empty() {
+                    "Add apps"
+                } else {
+                    "Tap a pinned app to move it"
+                });
+        }
+        let mut rows = Vec::new();
+        for (i, app) in pins.iter().enumerate() {
             rows.push((
-                format!("pin-{}", app.name),
-                app.label.clone(),
-                detail,
-                app.glyph,
+                app,
+                format!("{}.   {}", i + 1, app.label),
+                if moving.is_some() { "" } else { "Unpin" },
             ));
         }
-        rows
+        if moving.is_none() {
+            for app in all
+                .iter()
+                .filter(|app| !pins.iter().any(|pin| pin.name == app.name))
+            {
+                rows.push((
+                    app,
+                    app.label.clone(),
+                    if pins.len() == 8 { "Replace…" } else { "Pin" },
+                ));
+            }
+        }
+        self.pin_rows(context, screen, &rows, pins.len(), moving.is_some())
+    }
+
+    fn pin_rows(
+        &mut self,
+        context: &Context,
+        mut screen: ScreenBuilder,
+        rows: &[(&Tile, String, &str)],
+        pinned: usize,
+        moving: bool,
+    ) -> Option<Screen> {
+        let measured: Vec<_> = rows
+            .iter()
+            .map(|(_, title, button)| {
+                let edge = kobo_ui::RowEdge::new();
+                (
+                    title.as_str(),
+                    "",
+                    if button.is_empty() {
+                        edge
+                    } else {
+                        edge.with_button(button)
+                    },
+                )
+            })
+            .collect();
+        let pages = context.paginate_rows_with_edges_under(
+            &measured,
+            false,
+            Position::AtTheFoot,
+            &screen.clone().build(),
+        );
+        self.layout.pages = pages.len();
+        self.layout.sheet = self.layout.sheet.min(pages.len().saturating_sub(1));
+        let indices = pages.get(self.layout.sheet)?;
+        let action = |i: usize| {
+            let id = &rows[i].0.name;
+            if moving {
+                format!("position-{id}")
+            } else if i < pinned {
+                format!("move-{id}")
+            } else {
+                format!("pin-{id}")
+            }
+        };
+        screen = screen.rows(
+            indices
+                .iter()
+                .map(|&i| (action(i), rows[i].1.clone(), "", rows[i].0.glyph)),
+        );
+        for &i in indices {
+            if !rows[i].2.is_empty() {
+                screen = screen.row_button(action(i), format!("pin-{}", rows[i].0.name), rows[i].2);
+            }
+        }
+        self.turns(screen).map(ScreenBuilder::build)
+    }
+
+    fn turns(&self, mut screen: ScreenBuilder) -> Option<ScreenBuilder> {
+        if self.layout.pages > 1 {
+            screen = screen.page_turns("previous", "next").page_position(
+                u16::try_from(self.layout.sheet + 1).ok()?,
+                u16::try_from(self.layout.pages).ok()?,
+            );
+        }
+        Some(screen)
     }
 
     fn preview(
@@ -489,19 +607,48 @@ impl Launcher {
     ) -> Option<Screen> {
         let item = self.layout.snapshots.get(id)?;
         let app = self.installed.iter().find(|a| a.id == id)?;
-        screen = screen.top_bar(&app.title).heading(&item.title);
-        if !item.grey.is_empty() {
-            if let Some(pic) =
-                context.put_picture_shown(PictureHandle(51), 320, 320, item.grey.clone(), None)
-            {
-                screen = screen.picture(pic, 48);
+        screen = screen.top_bar("Home display");
+        if context.draws_pages() {
+            let height = landing::display_height(item);
+            let mut room = context.page_room(true, false);
+            room.across -= 96;
+            room.width = u32::try_from(room.across).ok()?;
+            room.height = u32::try_from(height).ok()?;
+            let mut drawing = kobo_sdk::Drawing::new(room, false)?;
+            landing::display(
+                &mut drawing,
+                kobo_sdk::Part::new(0, 0, room.across, height),
+                &app.title,
+                item,
+            );
+            let picture = context.put_picture_shown(
+                PictureHandle(51),
+                room.width,
+                room.height,
+                drawing.finish()?.into_planes().0,
+                None,
+            )?;
+            let link = kobo_sdk::Drawing::link(
+                room,
+                kobo_sdk::Part::new(0, 0, room.across, height),
+                action_id("try-display"),
+            );
+            screen = screen
+                .unframed_picture(picture, 52)
+                .picture_links(vec![link]);
+        } else {
+            screen = screen.heading(&item.title).text(&item.value);
+            if !item.detail.is_empty() {
+                screen = screen.secondary(&item.detail);
             }
+            screen = screen.button("try-display", format!("Open {}", app.title));
         }
         Some(
             screen
-                .text(&item.value)
-                .secondary(&item.detail)
-                .secondary("Updated when you use the app. Tap the display to open it.")
+                .secondary(format!(
+                    "Opens {}. Updates when you leave the app.",
+                    app.title
+                ))
                 .bottom_action(
                     "pin-display",
                     if self.layout.selected.is_empty() {
@@ -547,12 +694,7 @@ impl Launcher {
                     .map(|&i| rows[i].clone()),
             );
         }
-        if pages.len() > 1 {
-            screen = screen.page_turns("previous", "next").page_position(
-                u16::try_from(self.layout.sheet + 1).ok()?,
-                u16::try_from(pages.len()).ok()?,
-            );
-        }
+        screen = self.turns(screen)?;
         if let Some(place) = place {
             screen = screen.places(place);
             return Some(self.with_notes(context, screen));
@@ -655,8 +797,68 @@ impl Launcher {
         if let Some(index) = (0..self.entry_count()).find(|&i| self.entry_name(i) == id) {
             self.view = View::Starting(index);
             self.show(cx);
-            cx.launch_at(id, "home-display");
+            let place = self
+                .layout
+                .snapshots
+                .get(id)
+                .map_or("home-display", HomeDisplay::place);
+            cx.launch_at(id, place);
         }
+    }
+
+    pub(super) fn can_move(&self, id: &str) -> bool {
+        let pins = self.pins(&self.available());
+        pins.len() > 1 && pins.iter().any(|pin| pin.name == id)
+    }
+
+    pub(super) fn move_held(&mut self, id: String) {
+        self.layout.editor = Some(Editor::QuickMove);
+        self.layout.moving = Some(id);
+        self.layout.sheet = 0;
+    }
+
+    fn finish_move(&mut self) {
+        self.layout.moving = None;
+        if matches!(self.layout.editor, Some(Editor::QuickMove)) {
+            self.layout.editor = None;
+        }
+    }
+
+    fn change_pin(&mut self, cx: &mut Context, action: ActionId) {
+        let all = self.available();
+        let mut pins: Vec<_> = self.pins(&all).into_iter().map(|app| app.name).collect();
+        let tapped = |kind: &str, name: &str| action == action_id(&format!("{kind}-{name}"));
+        if let Some(id) = self.layout.moving.as_ref() {
+            let Some(to) = pins.iter().position(|name| tapped("position", name)) else {
+                return;
+            };
+            if let Some(from) = pins.iter().position(|name| name == id) {
+                let app = pins.remove(from);
+                pins.insert(to, app);
+            } else if all.iter().any(|app| app.name == *id) {
+                pins[to].clone_from(id);
+            }
+            self.finish_move();
+        } else if let Some(app) = all
+            .iter()
+            .find(|app| tapped("pin", &app.name) || tapped("move", &app.name))
+        {
+            if tapped("move", &app.name) || (pins.len() == 8 && !pins.contains(&app.name)) {
+                self.layout.moving = Some(app.name.clone());
+                self.layout.sheet = 0;
+                return;
+            }
+            if let Some(i) = pins.iter().position(|id| *id == app.name) {
+                pins.remove(i);
+            } else {
+                pins.insert(0, app.name.clone());
+            }
+        } else {
+            return;
+        }
+        self.layout.sheet = 0;
+        cx.store().save(PINS, pins.join("\n"));
+        self.layout.pins = Some(pins);
     }
 
     fn edit_action(&mut self, cx: &mut Context, a: ActionId) {
@@ -671,6 +873,11 @@ impl Launcher {
         }
         if a == ActionId::BACK && matches!(self.layout.editor, Some(Editor::Preview(_))) {
             self.layout.editor = Some(Editor::Displays);
+            return;
+        }
+        if self.layout.moving.is_some() && (tap("cancel-move") || a == ActionId::BACK) {
+            self.finish_move();
+            self.layout.sheet = 0;
             return;
         }
         if tap("done-edit") || a == ActionId::BACK {
@@ -693,20 +900,12 @@ impl Launcher {
             );
             return;
         }
-        if matches!(self.layout.editor, Some(Editor::Pins)) {
-            let all = self.available();
-            let mut pins: Vec<_> = self.pins(&all).into_iter().map(|t| t.name).collect();
-            if let Some(app) = all.iter().find(|app| tap(&format!("pin-{}", app.name))) {
-                if let Some(i) = pins.iter().position(|id| *id == app.name) {
-                    pins.remove(i);
-                } else if pins.len() < 8 {
-                    // Put a new pin in sight even when a display occupies the second row.
-                    pins.insert(0, app.name.clone());
-                } else {
-                    return;
-                }
-                cx.store().save(PINS, pins.join("\n"));
-                self.layout.pins = Some(pins);
+        if matches!(self.layout.editor, Some(Editor::Pins | Editor::QuickMove)) {
+            self.change_pin(cx, a);
+        } else if tap("try-display") {
+            if let Some(Editor::Preview(id)) = self.layout.editor.take() {
+                self.layout.pending_preview = Some(id.clone());
+                self.open_display(cx, &id);
             }
         } else if tap("remove-display") || tap("pin-display") {
             self.layout.selected = match &self.layout.editor {

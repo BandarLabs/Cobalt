@@ -4,7 +4,9 @@
 wait-for kitchen · on
 # Readings from another day say which day, and the line over the tiles says
 # why they are not newer rather than "Updated" over a banner saying it.
-wait-for No account for Home Assistant yet. Readings from 1 Sep at 06:40.
+# The year is included once the reader clock passes 2026.
+wait-for No account for Home Assistant yet. Readings from 1 Sep
+expect at 06:40.
 expect-missing Updated
 expect living room · 20.5°
 expect humidity · 48 %

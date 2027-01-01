@@ -3608,7 +3608,8 @@ pub trait KoboApp {
     /// A public snapshot offered for pinning on Home. Called on leaving
     /// the app. Return None while loading. Never include credentials or private
     /// text. The SDK saves changed values only and consumes their replies.
-    /// A tap opens this app at the place "home-display".
+    /// A tap opens this app at the place set by `HomeDisplay::at`, or
+    /// "home-display" when the snapshot has no specific destination.
     fn home_display(&self) -> Option<HomeDisplay> {
         None
     }

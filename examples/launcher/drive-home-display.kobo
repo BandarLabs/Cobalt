@@ -19,14 +19,36 @@ tap Back
 tap Back
 tap Back
 wait-for-id pin-display
-expect White to move
+expect Opens Lichess
 shot preview-display
+# Explore the app before committing a display to Home.
+tap-id try-display
+wait-for-id skip-puzzle
+tap Back
+tap Back
+tap Back
+wait-for-id pin-display
+expect Add to Home
 tap-id pin-display
 wait-for-id open-display
 shot home-puzzle
 tap-id open-display
 wait-for-id skip-puzzle
 shot same-puzzle
+tap-id square-e2
+tap-id square-e8
+wait-for White · Opponent replied Rxe8
+tap Back
+tap Back
+tap Back
+wait-for-id open-display
+wait-idle
+shot after-reply
+tap-id open-display
+wait-for-id skip-puzzle
+tap-id square-e1
+tap-id square-e8
+wait-for Solved
 tap Back
 tap Back
 tap Back

@@ -7,6 +7,7 @@
 use crate::{action_id, ActionId, Context, Glyph, Launcher, ScreenBuilder, View, ENTRIES, STORE};
 
 const OPEN: &str = "held-open";
+const MOVE: &str = "held-move";
 const ABOUT: &str = "held-about";
 const REMOVE: &str = "held-remove";
 
@@ -41,6 +42,9 @@ impl Launcher {
         };
         let entry = self.entry(index);
         let mut items = vec![(OPEN, "Open", entry.glyph)];
+        if self.can_move(&entry.name) {
+            items.push((MOVE, "Move on Home", Glyph::Grid));
+        }
         if entry.name != ENTRIES[STORE].name {
             items.push((ABOUT, "App info", Glyph::Download));
         }
@@ -77,6 +81,8 @@ impl Launcher {
             self.view = View::Starting(index);
             self.show(context);
             context.launch(name);
+        } else if action == action_id(MOVE) && self.can_move(&name) {
+            self.move_held(name);
         } else if action == action_id(ABOUT) {
             self.about(context, &name);
         } else if removable && action == action_id(REMOVE) {

@@ -67,6 +67,21 @@ fn the_count_of_openings_reads_back_as_it_was_written() {
 }
 
 #[test]
+fn holding_a_pin_can_move_it_without_opening_the_settings_list() {
+    let mut reader = settled(&[(crate::arrange::PINS, "sudoku\nrss")]);
+    reader.tap(&held::holding("rss"));
+    assert!(reader.words().contains("Move on Home"));
+    reader.tap("held-move");
+    reader.tap("position-sudoku");
+    let app = reader.launcher();
+    let (_, pages) = app.landing_pages(&Context::default());
+    let Page::Home(home) = &pages[0] else {
+        panic!()
+    };
+    assert_eq!(home.pins[0].name, "rss");
+}
+
+#[test]
 fn holding_an_app_sends_removal_to_the_store_for_confirmation() {
     let mut reader = settled(&[(RECENT, "rss")]);
     reader.tap(&held::holding("sudoku"));
@@ -149,7 +164,11 @@ fn a_display_can_be_previewed_pinned_opened_and_removed() {
         &key,
         kobo_sdk::StoreResult::Loaded {
             key: key.clone(),
-            value: Some(kobo_sdk::HomeDisplay::new("Sensor", "24", "Last reading").encode()),
+            value: Some(
+                kobo_sdk::HomeDisplay::new("Sensor", "24", "Last reading")
+                    .at("sensor-4")
+                    .encode(),
+            ),
         },
     );
     for a in ["choose-display", "display-novel", "pin-display"] {
@@ -161,7 +180,7 @@ fn a_display_can_be_previewed_pinned_opened_and_removed() {
     assert!(cx
         .take_commands()
         .iter()
-        .any(|c| matches!(c,Command::Launch(id) if id=="novel#home-display")));
+        .any(|c| matches!(c,Command::Launch(id) if id=="novel#sensor-4")));
     home.on_background(&mut cx);
     let installed = std::mem::take(&mut home.installed);
     assert!(!visible(&home, &cx));
@@ -253,4 +272,63 @@ fn search_from_home_opens_filtered_apps_and_back_clears_the_filter() {
         panic!()
     };
     assert!(tiles.iter().any(|tile| tile.name == "lichess"));
+}
+
+#[test]
+fn moving_or_replacing_a_pin_changes_only_the_chosen_slot_and_keeps_the_others_in_order() {
+    let ids = [
+        "rss",
+        "sudoku",
+        "lichess",
+        "todo",
+        "draft",
+        "habits",
+        "deck",
+        "frame",
+        "nonograms",
+    ];
+    let mut home = Launcher {
+        installed: ids.iter().map(|id| info(id, id, true)).collect(),
+        ..Launcher::default()
+    };
+    let mut cx = Context::default();
+    let key = crate::arrange::PINS;
+    home.on_load(
+        &mut cx,
+        key,
+        kobo_sdk::StoreResult::Loaded {
+            key: key.to_owned(),
+            value: Some(ids[..8].join("\n").into_bytes()),
+        },
+    );
+    let mut edit = |actions: &[&str]| {
+        for name in actions {
+            home.on_action(&mut cx, action_id(name));
+        }
+        let (_, pages) = home.landing_pages(&cx);
+        let Page::Home(page) = &pages[0] else {
+            panic!()
+        };
+        page.pins
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        edit(&["edit-home", "move-lichess", "cancel-move", "done-edit"]),
+        ids[..8].join(" ")
+    );
+    assert_eq!(
+        edit(&["edit-home", "move-lichess", "position-rss", "done-edit"]),
+        "lichess rss sudoku todo draft habits deck frame"
+    );
+    assert_eq!(
+        edit(&["edit-home", "move-lichess", "position-sudoku", "done-edit"]),
+        ids[..8].join(" ")
+    );
+    assert_eq!(
+        edit(&["edit-home", "pin-nonograms", "position-sudoku", "done-edit"]),
+        "rss nonograms lichess todo draft habits deck frame"
+    );
 }
