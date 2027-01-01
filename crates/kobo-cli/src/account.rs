@@ -252,9 +252,16 @@ impl Account {
         if let Some(fixed) = self.fixed_server {
             return Ok(fixed.to_owned());
         }
-        let typed = kobo_protocol::home::server_address(typed.trim().trim_end_matches('/'));
-        // Letters hold what somebody wrote by hand, and are kept to https.
-        let plain = self.app == "post" && typed.starts_with("http://");
+        // Letters hold what somebody wrote by hand, and are kept to https,
+        // which is also what an address without a scheme means there.
+        let letters = self.app == "post";
+        let typed = typed.trim().trim_end_matches('/');
+        let typed = if letters && !typed.is_empty() && !typed.contains("://") {
+            format!("https://{typed}")
+        } else {
+            kobo_protocol::home::server_address(typed)
+        };
+        let plain = letters && typed.starts_with("http://");
         if plain || !kobo_policy::credentials::servers::valid_server(&typed) || typed.contains('%')
         {
             return Err(format!(
@@ -963,6 +970,20 @@ mod tests {
         assert!(
             error.contains("rss-miniflux") && error.contains("readlater"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn letters_go_over_https_even_to_a_gateway_at_home() {
+        let post = account("post");
+        assert_eq!(
+            post.server("nas.local:8443").as_deref(),
+            Ok("https://nas.local:8443")
+        );
+        assert!(post.server("http://nas.local:8443").is_err());
+        assert_eq!(
+            account("readeck").server("nas.local:8000").as_deref(),
+            Ok("http://nas.local:8000")
         );
     }
 

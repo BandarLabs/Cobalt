@@ -792,6 +792,9 @@ impl ReadingList {
             self.trouble = Some("Zotero returned an unreadable item page.".to_owned());
             return;
         };
+        // The runtime lets this app ask for the first rows only, as many as
+        // there may be papers. Notes among them leave fewer papers, and what
+        // comes after is said to be missing rather than asked for.
         if start >= model::MAX_ITEMS {
             self.finish_snapshot(context, model::zotero_rows(bytes) != Some(0));
             return;
