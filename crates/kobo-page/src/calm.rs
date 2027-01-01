@@ -91,13 +91,16 @@ impl Calm {
         }
     }
     /// This is what the page looks like now, on glass so high that begins at
-    /// `top`.
-    pub fn saw(&mut self, scene: &Scene, top: f32, height: u32) {
+    /// `top`. Whether anything of it is new, for a program that lets a page
+    /// go on for as long as it has something to show for it.
+    pub fn saw(&mut self, scene: &Scene, top: f32, height: u32) -> bool {
         let view = Some(View::of(scene, top, height as f32));
-        if view != self.view {
+        let is_new = view != self.view;
+        if is_new {
             self.worked = Duration::ZERO;
             self.view = view;
         }
+        is_new
     }
     pub fn worked(&self) -> Duration {
         self.worked

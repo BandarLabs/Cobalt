@@ -10,7 +10,10 @@
 //! loads, waits of less than a second are skipped, since nobody would see what
 //! they are for, and the page is shown once it has come to rest. After that its
 //! clock only moves once a second, and stops altogether when nothing has been
-//! touched for a while, so a page left open costs no battery.
+//! touched for a while and the page has shown nothing new either, so a page
+//! left open costs no battery. One that shows its reader something new every
+//! so often goes on by itself: a page that counts down, one that follows a
+//! match, or a test that runs for half an hour and ends with a number.
 
 use crate::decoder::Files;
 use crate::fresh::{Fresh, Key};
@@ -99,7 +102,8 @@ const UNASKED: Duration = Duration::from_secs(5);
 /// So long after somebody has last done something, what may be wanted next is
 /// got ready.
 const QUIET: Duration = Duration::from_secs(3);
-/// How long a page keeps its clock after the last tap.
+/// How long a page keeps its clock after the last tap, and after it last
+/// showed something new by itself.
 const AWAKE: Duration = Duration::from_secs(60);
 /// Work after which a page that shows nothing new is let rest. Some keep the
 /// processor to themselves for a minute more, with nothing to be seen of it.
@@ -428,6 +432,8 @@ pub(crate) struct Scripted {
     woken: bool,
     /// When the page arrived or was last tapped.
     touched: Instant,
+    /// When what it looks like was last found to be new.
+    showed_new: Instant,
     /// When a key was last tapped on a keyboard that is open over the page.
     typed: Option<Instant>,
     /// The page wanted to do something while somebody was typing.
@@ -596,6 +602,7 @@ impl Scripted {
             naps_long: false,
             woken: false,
             touched: now,
+            showed_new: now,
             typed: None,
             held_up: false,
             settling: true,
@@ -847,7 +854,7 @@ impl Scripted {
         let is_owed = matches!(news, News::Nothing)
             && !self.settling
             && status != Status::Busy
-            && (self.live.pictures().0 || self.touched.elapsed() < AWAKE)
+            && (self.live.pictures().0 || self.is_awake())
             && self.has_changed();
         if is_owed {
             let left = UNASKED.saturating_sub(self.handed_over.elapsed());
@@ -1024,7 +1031,7 @@ impl Scripted {
     fn sleep(&mut self, context: &mut Context, status: Status) {
         let seconds = match status {
             Status::Busy => 0,
-            Status::Until(_) if self.touched.elapsed() < AWAKE => 1,
+            Status::Until(_) if self.is_awake() => 1,
             // It is shown after a while even if an answer never comes.
             _ if self.settling || self.held => 1,
             // What arrives from the network wakes the page by itself.
@@ -1135,7 +1142,22 @@ impl Scripted {
     /// This is what the page looks like now.
     fn saw(&mut self, scene: &Scene) {
         let height = self.live.page().options.height;
-        self.calm.saw(scene, self.top, height);
+        if self.calm.saw(scene, self.top, height) {
+            self.showed_new = Instant::now();
+        }
+    }
+
+    /// Whether the page's clock still moves. Somebody has touched it not long
+    /// ago, or it has shown something new by itself since: a page that gets
+    /// on with what its reader came for is not stopped because they only
+    /// watch. What a page does that nobody can see keeps it awake no longer
+    /// than it did, and that is most of what pages do when left alone.
+    fn is_awake(&self) -> bool {
+        #[cfg(not(test))]
+        let awake = AWAKE;
+        #[cfg(test)]
+        let awake = tests::AWAKE_FOR.get().unwrap_or(AWAKE);
+        self.touched.elapsed() < awake || self.showed_new.elapsed() < awake
     }
 
     /// Whether the pictures of the screen in front are there while there is
@@ -2048,6 +2070,9 @@ pub(crate) mod tests {
         pub(crate) static BREAKS_OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// The work after which a page may rest, if a test cannot wait for it.
         pub(crate) static CALM_AFTER: std::cell::Cell<Option<std::time::Duration>> =
+            const { std::cell::Cell::new(None) };
+        /// How long a page keeps its clock, if a test cannot wait a minute.
+        pub(crate) static AWAKE_FOR: std::cell::Cell<Option<std::time::Duration>> =
             const { std::cell::Cell::new(None) };
     }
 
