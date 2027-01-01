@@ -1,0 +1,263 @@
+"""One fresh desktop page process per WPT navigation, with only local WPT servers."""
+
+import asyncio
+import http.client
+import json
+import socket
+import ssl
+import struct
+from functools import lru_cache
+from urllib.parse import urlsplit, urljoin
+
+MAX = 64 << 20
+
+
+class PageError(Exception):
+    def __init__(self, status, message):
+        self.status = status
+        super().__init__(message)
+
+
+@lru_cache(maxsize=1)
+def tls(ca):
+    return ssl.create_default_context(cafile=ca)
+
+
+def fetch(ca, url, method="GET", body=None, headers=None, follow=True):
+    # Preserve the original host, port, TLS server name and origin. The only
+    # peer of this transport is the isolated wptrunner server on loopback.
+    for _ in range(12):
+        u = urlsplit(url)
+        port = u.port
+        if (
+            u.hostname is None
+            or u.username is not None
+            or not any(
+                u.hostname == host or u.hostname.endswith("." + host)
+                for host in (
+                    "web-platform.test",
+                    "not-web-platform.test",
+                    "localhost",
+                    "127.0.0.1",
+                )
+            )
+        ):
+            raise ValueError("not a local WPT origin")
+        if u.scheme == "http" and port in (8000, 8001, 8002, 8003):
+            conn = http.client.HTTPConnection(u.hostname, port, timeout=3)
+        elif u.scheme == "https" and port in (8443, 8444, 8445, 8446):
+            conn = http.client.HTTPSConnection(
+                u.hostname, port, context=tls(ca), timeout=3
+            )
+        else:
+            raise ValueError("unsupported WPT transport")
+        conn._create_connection = lambda addr, *a, **kw: socket.create_connection(
+            ("127.0.0.1", port), timeout=3
+        )
+        try:
+            conn.request(
+                method,
+                (u.path or "/") + ("?" + u.query if u.query else ""),
+                body,
+                headers or {},
+            )
+            r = conn.getresponse()
+            if (
+                follow
+                and r.status in (301, 302, 303, 307, 308)
+                and r.getheader("location")
+            ):
+                url = urljoin(url, r.getheader("location"))
+                if r.status == 303 or (method == "POST" and r.status in (301, 302)):
+                    body = None
+                    method = "GET"
+                continue
+            data = r.read(MAX + 1)
+            if len(data) > MAX:
+                raise ValueError("body exceeds page pipe limit")
+            return (r.status, url, data, [v for pair in r.getheaders() for v in pair])
+        finally:
+            conn.close()
+    raise ValueError("redirect limit")
+
+
+def pack(field):
+    b = field if isinstance(field, bytes) else str(field).encode()
+    return struct.pack(">I", len(b)) + b
+
+
+class Page:
+    def __init__(self, proc, ca):
+        self.proc = proc
+        self.ca = ca
+        self.pending = set()
+        self.serial = 0
+
+    def send(self, cmd, *fields):
+        msg = cmd.encode() + bytes(4) + b"".join(map(pack, fields))
+        if len(msg) > MAX * 2:
+            raise ValueError("command too large")
+        self.proc.stdin.write(pack(msg))
+
+    async def resource(self, f):
+        try:
+            method, url = f[1].decode(), f[2].decode()
+            start = 16 + 2 * int(f[15])
+            headers = {
+                k.decode(): v.decode("latin1")
+                for k, v in zip(f[start::2], f[start + 1 :: 2])
+                if k.lower()
+                not in (
+                    b"host",
+                    b"connection",
+                    b"content-length",
+                    b"accept-encoding",
+                    b"transfer-encoding",
+                )
+            }
+            status, final, body, pairs = await asyncio.to_thread(
+                fetch, self.ca, url, method, f[3] or None, headers, f[6][:1] == b"1"
+            )
+            self.send("H", f[0], status, final, body, *pairs)
+        except (OSError, ValueError, IndexError, http.client.HTTPException) as exc:
+            self.send("X", f[0], str(exc)[:200])
+
+    async def request(self, cmd, *args):
+        self.serial += 1
+        self.send(cmd, self.serial, *args)
+        read = self.proc.stdout.readexactly
+        while True:
+            size = int.from_bytes(await read(4), "big")
+            if not 5 <= size <= MAX * 2:
+                raise PageError("ERROR", "Invalid desktop packet size")
+            packet = await read(size)
+            kind = packet[:1]
+            if kind == b"Q":
+                self.send("l", 0)
+                continue
+            if kind not in (b"E", b"R"):
+                continue
+            fields = []
+            pos = 5
+            while pos < len(packet):
+                n = int.from_bytes(packet[pos : pos + 4], "big")
+                pos += 4
+                if pos + n > size:
+                    raise PageError("ERROR", "Invalid desktop field size")
+                fields.append(packet[pos : pos + n])
+                pos += n
+            if kind == b"R":
+                if len(self.pending) >= 128:
+                    raise PageError("ERROR", "Too many concurrent requests")
+                task = asyncio.create_task(self.resource(fields))
+                self.pending.add(task)
+                task.add_done_callback(self.pending.discard)
+            elif fields[0] == str(self.serial).encode():
+                return fields[1:]
+
+    async def js(self, code):
+        result = await self.request("e", code)
+        if len(result) != 1:
+            raise PageError("ERROR", "No script result")
+        return result[0].decode()
+
+    async def action(self, action):
+        command = action["action"]
+        params = action["params"]
+        if command not in ("click", "send_keys") or params.get("context"):
+            raise PageError("ERROR", "Unsupported testdriver action: " + command)
+        selectors = json.dumps(params["selectors"])
+        point = await self.js(
+            """(()=>{let e=document;for(const s of %s)e=(e.shadowRoot||e).querySelector(s);
+            e.scrollIntoView({block:'nearest'}); const b=e.getBoundingClientRect();
+            return JSON.stringify([b.x+b.width/2,b.y+b.height/2])})()"""
+            % selectors
+        )
+        x, y = json.loads(point)
+        self.send("d", x, y, 0, 0)
+        self.send("u", x, y, 0, 0)
+        if command == "send_keys":
+            for ch in params["keys"]:
+                if ord(ch) >= 0xE000 and ord(ch) <= 0xF8FF:
+                    raise PageError("ERROR", "Special key unsupported")
+                self.send("t", ch)
+        reply = dict(
+            cmd_id=action["id"],
+            type="testdriver-complete",
+            status="success",
+            message='{"result":null}',
+        )
+        await self.js("window.postMessage(" + json.dumps(reply) + ", '*')")
+
+    async def run(self, url, path, mode, script):
+        status, url, data, headers = await asyncio.to_thread(fetch, self.ca, url)
+        if not 200 <= status < 300:
+            raise PageError("ERROR", f"Navigation HTTP {status}")
+        self.send("I", 800, 600, 1, url, status, data, "", *headers)
+        self.send("h", 0)
+        # Wait for navigation before installing upstream's callback.
+        delay = 0.001
+        while await self.js("document.readyState") != "complete":
+            await asyncio.sleep(delay)
+            delay = min(0.04, delay * 2)
+        while True:
+            code = (
+                "window.__smaltWpt=null;(function(){\n"
+                + script
+                + "\n})("
+                + json.dumps(path)
+                + ",m=>{window.__smaltWpt=JSON.stringify(m)});'started'"
+            )
+            if await self.js(code) != "started":
+                raise PageError("ERROR", "WPT callback unavailable")
+            delay = 0.002
+            while True:
+                await asyncio.sleep(delay)
+                value = await self.js("window.__smaltWpt||''")
+                if value:
+                    break
+                delay = min(0.05, delay * 1.6)
+            name, event, payload = json.loads(value)
+            if name != path:
+                raise PageError("ERROR", "Wrong test URL")
+            if event == "complete":
+                break
+            if event != "action":
+                raise PageError("ERROR", "Unknown driver event")
+            await self.action(payload)
+        if mode == "harness":
+            return payload
+        if mode == "test-wait":
+            return
+        for _ in range(4):
+            frame = await self.request("v", 0, 600)
+            if (
+                len(frame) == 3
+                and frame[:2] == [b"800", b"600"]
+                and len(frame[2]) == 800 * 600 * 3
+            ):
+                return frame[2]
+            await asyncio.sleep(0.025)
+        raise PageError("ERROR", "No 800x600 frame after WPT readiness")
+
+
+async def visit(binary, ca, url, path, mode, script):
+    process = await asyncio.create_subprocess_exec(
+        binary, "page", stdin=-1, stdout=-1, stderr=-3, env={}
+    )
+    page = Page(process, ca)
+    try:
+        return await page.run(url, path, mode, script)
+    except (BrokenPipeError, ConnectionResetError, asyncio.IncompleteReadError) as exc:
+        raise PageError("CRASH", "Page process exited") from exc
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
+        raise PageError("ERROR", str(exc)) from exc
+    finally:
+        for task in page.pending:
+            task.cancel()
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await process.wait()

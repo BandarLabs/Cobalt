@@ -1,0 +1,134 @@
+import gzip
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import results
+import status
+from smalt_page import fetch, pack
+
+
+class Reports(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        plan = patch.object(
+            results, "PLAN", {"testharness": 1, "test262": 1, "reftest": 1}
+        )
+        plan.start()
+        self.addCleanup(plan.stop)
+        self.folder = self.make("20270101T000000Z")
+
+    def make(self, stamp):
+        folder = self.root / stamp
+        folder.mkdir()
+        (folder / "commit").write_text("beta-sha")
+        (folder / "inputs.json").write_text('{"conditions":{}}')
+        (folder / "runner").write_text("runner")
+        urls = {
+            "testharness": [
+                "/infrastructure/assumptions/html-elements.html",
+                "/infrastructure/expected-fail/failing-test.html",
+            ],
+            "test262": [
+                "/infrastructure/test262/basic.test262.html",
+                "/infrastructure/test262/basic-failure.test262.html",
+            ],
+            "reftest": ["/test.html", "/skip.html"],
+            "aamtest": ["/a"],
+            "manual": ["/manual"],
+        }
+        with gzip.open(folder / "inventory.json.gz", "wt") as f:
+            json.dump(urls, f)
+        for index, kind in enumerate(results.PLAN):
+            d = folder / (kind + "-1")
+            d.mkdir()
+            rows = [
+                dict(test=url, status="OK", subtests=[dict(name="one", status=state)])
+                for url, state in zip(urls[kind], ("PASS", "FAIL"))
+            ]
+            if kind == "reftest":
+                for row, state in zip(rows, ("PASS", "SKIP")):
+                    row.update(status=state, subtests=[])
+            report = dict(
+                run_info=dict(product="smalt", browser_version="beta-sha"),
+                time_start=index,
+                time_end=index + 2,
+                subsuites={},
+                results=rows,
+            )
+            with gzip.open(d / "report.json.gz", "wt") as f:
+                json.dump(report, f)
+        return folder
+
+    def change(self, folder, kind, edit):
+        path = folder / (kind + "-1") / "report.json.gz"
+        with gzip.open(path) as f:
+            data = json.load(f)
+        edit(data)
+        with gzip.open(path, "wt") as f:
+            json.dump(data, f)
+
+    def test_complete_report(self):
+        results.publish(self.folder)
+        info = json.loads((self.folder / "summary.json").read_text())
+        self.assertEqual((info["reported"], info["attempted"]), (6, 5))
+        self.assertEqual(info["scores"]["testharness"]["FAIL"], 1)
+        with gzip.open(self.folder / "wptreport.json.gz") as f:
+            report = json.load(f)
+        self.assertEqual((report["time_start"], report["time_end"]), (0, 4))
+        self.assertEqual(len(report["results"]), 6)
+        self.assertEqual(report["results"][3]["subtests"][0]["status"], "FAIL")
+        self.assertEqual(
+            results.verdict("testharness", dict(status="OK", subtests=[])), "EMPTY"
+        )
+
+    def test_reject_incomplete_or_mixed(self):
+        for n, edit in enumerate(
+            (
+                lambda d: d["results"].pop(),
+                lambda d: d["results"].append(d["results"][0]),
+                lambda d: d["run_info"].update(product="other"),
+                lambda d: d["run_info"].update(browser_version="other"),
+                lambda d: d["run_info"].update(os="other"),
+                lambda d: d["results"][1]["subtests"][0].update(status="PASS"),
+            )
+        ):
+            folder = self.make(str(n))
+            self.change(folder, "test262", edit)
+            with self.assertRaises(ValueError):
+                results.publish(folder)
+            self.assertFalse((self.root / "latest").exists())
+
+    def test_comparison(self):
+        results.publish(self.folder)
+        b = self.make("20270102T000000Z")
+        self.assertEqual(results.baseline(b), self.folder)
+        (b / "runner").write_text("changed")
+        self.assertIsNone(results.baseline(b))
+        (b / "runner").write_text("runner")
+        self.change(b, "reftest", lambda d: d["results"].reverse())
+        results.publish(b)
+        self.assertEqual((b / "changes.tsv").read_text().count("\n"), 1)
+
+    def test_partial(self):
+        (self.folder / "reftest-1/report.json.gz").unlink()
+        with patch.object(status, "PLAN", results.PLAN):
+            self.assertIn("4 of 7", status.status(self.folder))
+        with self.assertRaises(FileNotFoundError):
+            results.publish(self.folder)
+        self.assertFalse((self.root / "latest").exists())
+
+    def test_transport(self):
+        self.assertEqual(pack("λ"), b"\x00\x00\x00\x02" + "λ".encode())
+        for url in [
+            "http://example.com:8000",
+            "file:///tmp/page",
+            "http://web-platform.test:22",
+            "http://web-platform.test.example.org:8000",
+        ]:
+            with self.assertRaises(ValueError):
+                fetch(None, url)
