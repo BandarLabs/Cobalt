@@ -102,7 +102,7 @@ final class WireTests: XCTestCase {
         XCTAssertEqual(Search.duckduckgo.url(for: "e ink & paper"), "https://duckduckgo.com/?q=e%20ink%20%26%20paper")
         XCTAssertNil(address(from: "  "))
         for words in ["3.14", "what is node.js", "me@example.com", "javascript:alert(1)", "e.g."] {
-            XCTAssertTrue(address(from: words)?.hasPrefix(Search.chosen.start) == true, words)
+            XCTAssertEqual(address(from: words), Search.chosen.url(for: words))
         }
     }
 }

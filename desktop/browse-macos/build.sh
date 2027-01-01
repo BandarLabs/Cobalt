@@ -30,9 +30,12 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # The two halves have nothing to do with each other until they are packed.
 (cd "$here/engine" && cargo build --profile "$profile" --locked --target-dir "$here/engine/target") &
 engine=$!
+# What this window shares with others is a part of it.
+(cd "$here/.." && cargo build --profile "$profile" --locked -p smalt-c --target-dir "$here/../target")
 # The compiler alone will do, and it is there also where only Apple's command
 # line tools are installed.
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
+    -I "$here/Sources/SmaltC" -L "$here/../target/$profile" -Xlinker -dead_strip \
     -o "$app/Contents/MacOS/Smalt" "$here"/Sources/Smalt/*.swift
 # Reads PDFs, in a process that can reach nothing else.
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \

@@ -1,0 +1,4 @@
+module SmaltC {
+    header "smalt.h"
+    link "smalt_c"
+}
