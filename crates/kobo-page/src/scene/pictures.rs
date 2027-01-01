@@ -1416,6 +1416,35 @@ mod tests {
     }
 
     #[test]
+    fn an_offscreen_window_decodes_pictures_at_its_own_scale() {
+        use crate::render::{Painter, Window};
+        let options = crate::Options {
+            width: 64,
+            height: 32,
+            scale: 1.0,
+            book: Some(Rc::new(kobo_paint::FontBook::new())),
+            ..crate::Options::default()
+        };
+        let mut page = crate::LivePage::new("https://a.test/", options, Box::<Shelf>::default());
+        page.set_decoder(Box::new(Numbers));
+        page.read("<!DOCTYPE html><body style='margin:0'><img src=/1 width=24 height=12>");
+        page.end();
+        page.run(std::time::Duration::from_secs(3));
+        let window = Window {
+            width: 128,
+            height: 64,
+            top: 0.0,
+            scale: 2.0,
+            fixed: true,
+            stuck: true,
+            color: true,
+        };
+        page.paint_window(&mut Painter::new(), window, 128 * 64 * 3)
+            .unwrap();
+        assert!(pictures(&mut page.vm).made.keys().any(|k| k.1 == [48, 24]));
+    }
+
+    #[test]
     fn pictures_that_are_not_seen_go_when_memory_is_short_and_come_back_when_they_are() {
         let options = crate::Options {
             width: 536,

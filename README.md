@@ -472,6 +472,7 @@ with your model, firmware and whether you can run attended tests. See
 | `crates/kobo-sdk` | The application SDK |
 | `crates/kobod` | The runtime on the reader |
 | `crates/kobo-ui` | Layout and e-ink rendering |
+| [`crates/kobo-page`](crates/kobo-page/README.md) | Embed the Browse and Smalt engine and render HTML to a buffer |
 | `crates/kobo-sim` | The simulator |
 | `crates/kobo-app-store` | Signed package and catalog formats |
 | `crates/kobo-cli` | The `kobo` command: setup, build, simulation, packaging and release |

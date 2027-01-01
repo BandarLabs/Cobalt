@@ -5,6 +5,8 @@
 //! looks like after. Everything a script sees is described by the tables in the
 //! other modules, one [`idl::Interface`] for each interface of the standards.
 //!
+//! See [`LivePage::paint_window`] to render into a buffer without a shell.
+//!
 //! [`page::Page`] holds the state and lives inside the engine, where native
 //! functions reach it with [`page::page`].
 
@@ -219,6 +221,7 @@ pub mod pointer_lock;
 pub mod popover;
 mod preload;
 pub mod refresh;
+pub mod render;
 pub mod rendered;
 pub mod rest;
 pub mod reveal;
