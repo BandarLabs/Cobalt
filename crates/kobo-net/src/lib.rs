@@ -514,6 +514,10 @@ pub fn split_response(response: &[u8], max_bytes: u32) -> Result<Response<'_>, T
         // there were no poems matching their search. The reader was blamed for
         // the query, and the one thing worth doing about it, trying again
         // later, is what Unreachable already says.
+        //
+        // A 408 is the host giving up on a request that was slow to reach it,
+        // and says nothing about what was asked for.
+        408 => Err(TaskError::TimedOut),
         400..=499 => Err(TaskError::NotFound),
         // 5xx lands here with everything else this runtime does not recognise,
         // which is what Unreachable is for: the host did not answer usefully.
@@ -4646,6 +4650,12 @@ pub(crate) mod tests {
                 "{status}"
             );
         }
+        // Nor is a 408, which is only about how long the request took. Read as
+        // an answer, it made Digest drop a change that was waiting to be sent.
+        assert_eq!(
+            split_response(b"HTTP/1.1 408 Request Timeout\r\n\r\nslow", CEILING),
+            Err(TaskError::TimedOut)
+        );
         // A 4xx is still the host answering, and still worth telling apart.
         for status in ["400 Bad Request", "404 Not Found", "410 Gone"] {
             let response = format!("HTTP/1.1 {status}\r\n\r\ngone").into_bytes();
