@@ -397,36 +397,21 @@ fn the_count_of_openings_reads_back_as_it_was_written() {
 }
 
 #[test]
-fn an_app_held_is_removed_only_once_that_has_been_agreed_to() {
+fn holding_an_app_sends_removal_to_the_store_for_confirmation() {
     let mut reader = settled(&[(RECENT, "rss")]);
     reader.tap(&held::holding("sudoku"));
     for word in ["Open", "App info", "Remove"] {
         assert!(reader.words().contains(word), "{}", reader.words());
     }
-    reader.tap("held-remove");
-    assert!(reader.words().contains("Remove sudoku?"));
-    assert!(removed(&reader).is_empty());
-    reader.tap("held-keep");
-    assert!(removed(&reader).is_empty());
+    reader.press(kobo_sdk::ActionId::BACK);
     assert!(!reader.words().contains("Remove"));
     reader.tap(&held::holding("sudoku"));
     reader.tap("held-remove");
-    reader.tap("held-confirm");
-    assert_eq!(removed(&reader), ["sudoku"]);
-}
-
-#[test]
-fn the_cross_on_an_apps_menu_and_on_the_question_after_it_puts_them_away() {
-    for open in [&[][..], &["held-remove"][..]] {
-        let mut reader = settled(&[(RECENT, "rss")]);
-        reader.tap(&held::holding("sudoku"));
-        for tap in open {
-            reader.tap(tap);
-        }
-        assert!(reader.words().contains("Remove"));
-        reader.press(kobo_sdk::ActionId::BACK);
-        assert!(!reader.words().contains("Remove"), "{}", reader.words());
-    }
+    assert!(removed(&reader).is_empty());
+    assert!(reader
+        .commands
+        .iter()
+        .any(|command| matches!(command, Command::Launch(app) if app == "store#remove-sudoku")));
 }
 
 #[test]

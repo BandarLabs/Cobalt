@@ -9,16 +9,12 @@ use crate::{action_id, ActionId, Context, Glyph, Launcher, ScreenBuilder, View, 
 const OPEN: &str = "held-open";
 const ABOUT: &str = "held-about";
 const REMOVE: &str = "held-remove";
-const CONFIRM: &str = "held-confirm";
-const KEEP: &str = "held-keep";
 
-/// The menu, and the removal that may come of it.
+/// The app whose menu is open.
 #[derive(Debug, Default)]
 pub struct Held {
     /// Which app it is about, by name.
     name: Option<String>,
-    /// Whether it has got as far as asking about a removal.
-    asking: bool,
 }
 
 impl Held {
@@ -44,14 +40,6 @@ impl Launcher {
             return screen;
         };
         let entry = self.entry(index);
-        if self.held.asking {
-            return screen.confirm(
-                format!("Remove {}?", entry.title),
-                "Your data stays on this reader in case you install it again.",
-                (CONFIRM, "Remove"),
-                (KEEP, "Keep"),
-            );
-        }
         let mut items = vec![(OPEN, "Open", entry.glyph)];
         if entry.name != ENTRIES[STORE].name {
             items.push((ABOUT, "App info", Glyph::Download));
@@ -75,21 +63,14 @@ impl Launcher {
             return false;
         }
         if let Some(name) = self.app_held(context, action) {
-            self.held = Held {
-                name: Some(name),
-                asking: false,
-            };
+            self.held = Held { name: Some(name) };
             self.show(context);
             return true;
         }
         let Some(index) = self.held_index() else {
             return false;
         };
-        if action == action_id(REMOVE) {
-            self.held.asking = true;
-            self.show(context);
-            return true;
-        }
+        let removable = ENTRIES.get(index).is_none();
         let name = self.entry_name(index).to_owned();
         self.held = Held::default();
         if action == action_id(OPEN) {
@@ -98,8 +79,9 @@ impl Launcher {
             context.launch(name);
         } else if action == action_id(ABOUT) {
             self.about(context, &name);
-        } else if action == action_id(CONFIRM) {
-            context.applications().uninstall(name);
+        } else if removable && action == action_id(REMOVE) {
+            // Only the Store can uninstall. Let it ask, over the named app.
+            self.store_page(context, &format!("remove-{name}"));
         }
         // Anything else puts the menu away, as a tap beside it does.
         self.show(context);
@@ -108,9 +90,13 @@ impl Launcher {
 
     /// The app's own page in the Store.
     pub(crate) fn about(&mut self, context: &mut Context, name: &str) {
+        self.store_page(context, &format!("app-{name}"));
+    }
+
+    fn store_page(&mut self, context: &mut Context, place: &str) {
         self.view = View::Starting(STORE);
         self.show(context);
-        context.launch_at(ENTRIES[STORE].name, &format!("app-{name}"));
+        context.launch_at(ENTRIES[STORE].name, place);
     }
 
     /// The app a finger is held on, on the drawn page or on the grid.

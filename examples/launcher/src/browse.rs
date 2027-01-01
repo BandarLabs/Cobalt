@@ -15,12 +15,7 @@ impl Launcher {
         if !self.asks_for_browse {
             return screen;
         }
-        screen.confirm(
-            "Get Browse?",
-            "Browse opens websites on your Kobo. It is free, and needs Wi-Fi to download.",
-            (GET, "Get"),
-            (LATER, "Not now"),
-        )
+        kobo_sdk::places::browse_question(screen)
     }
 
     /// Goes to Browse, or asks about it when it is not on this reader.

@@ -767,7 +767,19 @@ fn join_chunks(body: &mut [u8]) -> Result<usize, TaskError> {
 /// past the ceiling is [`TaskError::TooLarge`], and a refusal by the server is
 /// [`TaskError::NotFound`].
 pub fn fetch(url: &str, max_bytes: u32) -> Result<Vec<u8>, TaskError> {
-    let cancel = AtomicBool::new(false);
+    fetch_controlled(url, max_bytes, &AtomicBool::new(false))
+}
+
+/// Fetches a whole response, observing the caller's cancellation flag.
+///
+/// # Errors
+///
+/// As for [`fetch`], with cancellation reported as [`TaskError::TimedOut`].
+pub fn fetch_controlled(
+    url: &str,
+    max_bytes: u32,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, TaskError> {
     get(
         url,
         None,
@@ -776,7 +788,7 @@ pub fn fetch(url: &str, max_bytes: u32) -> Result<Vec<u8>, TaskError> {
         &[],
         RequestOptions::default(),
         FetchMode::Normal,
-        &cancel,
+        cancel,
     )
     .map(|fetched| fetched.body)
 }

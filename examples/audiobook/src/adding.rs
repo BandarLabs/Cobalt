@@ -243,6 +243,11 @@ impl Audiobook {
             return self.back_from_adding(context);
         }
         match self.stage {
+            Stage::Add if action == action_id(super::COMPOSE) => {
+                self.stage = Stage::Compose;
+                self.show(context);
+                return true;
+            }
             Stage::Add => {
                 let offered = self.offered_classics();
                 if let Some(nth) = offered
@@ -842,6 +847,17 @@ impl Audiobook {
         }
     }
 
+    fn studio(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        screen.top_bar_action(
+            super::COMPOSE,
+            if self.checkpoint.is_some() {
+                "Resume"
+            } else {
+                "Studio"
+            },
+        )
+    }
+
     fn drawn_add(&mut self, context: &mut Context) -> Option<Screen> {
         let size = context.page_room(true, true);
         let colour = context.panel_shows_colour();
@@ -886,8 +902,7 @@ impl Audiobook {
         links.push(Drawing::link(size, field_part(size), action_id(FIELD)));
         links.extend(turn_links(size, turned));
         Some(
-            ScreenBuilder::new("audiobook-add")
-                .top_bar("Add audiobooks")
+            self.studio(ScreenBuilder::new("audiobook-add").top_bar("Add audiobooks"))
                 .owns_back(true)
                 .places(Place::Library)
                 .full_bleed_picture(picture, 500)
@@ -1132,6 +1147,11 @@ impl Audiobook {
                 .text_entry(&self.adding.entry, "Title or author", "Search")
                 .build();
         }
+        let screen = if self.stage == Stage::Add {
+            self.studio(screen)
+        } else {
+            screen
+        };
         let screen = screen.places(Place::Library);
         let row = |action: String, words: (String, String)| {
             (

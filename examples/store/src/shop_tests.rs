@@ -805,3 +805,82 @@ fn asked_for_from_home_browse_is_got_at_once_and_opens_when_it_is_here() {
     assert_eq!(reader.store().view, View::Detail("browser".to_owned()));
     assert_eq!(reader.installs(), ["browser"]);
 }
+
+#[test]
+fn a_removal_from_home_still_needs_confirmation_in_the_store() {
+    let mut reader = Reader::with(&ships);
+    let commands = reader.runner.open_document("place:remove-todo".into());
+    reader.take(commands);
+    assert_eq!(reader.store().view, View::ConfirmUninstall("todo".into()));
+    assert!(!reader
+        .commands
+        .iter()
+        .any(|command| matches!(command, Command::Device(DeviceRequest::UninstallApp { .. }))));
+    reader.tap(CONFIRM_REMOVE);
+    let removes = |command: &Command| {
+        matches!(command,
+        Command::Device(DeviceRequest::UninstallApp { id }) if id == "todo")
+    };
+    assert!(reader.commands.iter().any(removes));
+    reader.answer(DeviceResult::Failed(DeviceError::Backend));
+    assert!(reader.store().notice.is_some());
+    assert!(reader.offers(&open_action("todo")));
+}
+
+#[test]
+fn search_returns_to_the_page_the_app_was_on() {
+    let mut reader = Reader::with(&ships);
+    reader.tap("store-search");
+    let commands = reader.runner.type_text("a");
+    reader.take(commands);
+    reader.tap(NEXT);
+    assert_eq!(reader.store().bundle_page, 1);
+    let id = reader
+        .store()
+        .entries
+        .iter()
+        .find(|e| reader.offers(&app_action(&e.id)))
+        .unwrap()
+        .id
+        .clone();
+    reader.tap(&app_action(&id));
+    reader.tap("store-leave");
+    assert_eq!(reader.store().view, View::Search);
+    assert_eq!(reader.store().bundle_page, 1);
+    assert!(reader.offers(&app_action(&id)));
+}
+
+#[test]
+fn get_browse_installs_and_opens_at_every_size_and_orientation() {
+    for scale in kobo_ui::TextScale::STEPS {
+        for sideways in [false, true] {
+            let mut m = panels()[0];
+            m.text_scale = scale;
+            if sideways {
+                std::mem::swap(&mut m.width, &mut m.height);
+            }
+            let mut reader = Reader::on(m, &catalog(&ships));
+            let commands = reader.runner.open_document("place:get-browser".into());
+            reader.take(commands);
+            assert_eq!(reader.installs(), ["browser"]);
+            reader.answer(DeviceResult::Done);
+            assert!(reader
+                .commands
+                .contains(&Command::Launch("browser#start".into())));
+        }
+    }
+}
+
+#[test]
+fn stopping_browse_prevents_a_late_success_from_opening_it() {
+    let mut reader = Reader::with(&ships);
+    let commands = reader.runner.open_document("place:get-browser".into());
+    reader.take(commands);
+    reader.tap("stop-browser");
+    assert!(reader.stops());
+    reader.answer(DeviceResult::Done);
+    assert!(!reader
+        .commands
+        .iter()
+        .any(|command| matches!(command, Command::Launch(_))));
+}

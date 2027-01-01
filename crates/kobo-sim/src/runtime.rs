@@ -424,6 +424,16 @@ fn launch(
         Some(opened) => Ok(opened),
         None => open(apps, wanted),
     };
+    if !web && opened.is_err() && navigation::ask_here(&name, target, place.as_deref()) {
+        send(
+            apps,
+            front,
+            Message::OpenDocument {
+                id: "place:ask-browser".to_owned(),
+            },
+        )?;
+        return Ok(front);
+    }
     let instead = (!web && opened.is_err())
         .then(|| navigation::instead(target, place.as_deref()))
         .flatten();

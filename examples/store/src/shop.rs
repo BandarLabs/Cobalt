@@ -85,7 +85,7 @@ pub fn group_action(group: &str) -> String {
     format!("group-{group}")
 }
 
-fn stop_action(id: &str) -> String {
+pub(super) fn stop_action(id: &str) -> String {
     format!("stop-{id}")
 }
 
@@ -114,7 +114,7 @@ pub struct Shop {
     /// The apps left out, while a group is being chosen from.
     pub leaving: Option<BTreeSet<String>>,
     /// Where the pages opened one from another lead back to.
-    trail: Vec<View>,
+    trail: Vec<(View, usize)>,
     pub entry: kobo_sdk::keyboard::TextEntry,
     pub typed: String,
     /// The version of every app when the catalog was last read, once the
@@ -356,7 +356,7 @@ impl Store {
         self.gets = None;
         if here {
             Self::open_asked_for(context, &id);
-        } else if offered && self.draws(context) {
+        } else if offered {
             self.opens = Some(id.clone());
             self.get(context, vec![id]);
         }
@@ -1214,7 +1214,7 @@ impl Store {
     /// Opens a page over the one that is up, which Back then leads to.
     fn go(&mut self, context: &mut Context, view: View) {
         let from = std::mem::replace(&mut self.view, view);
-        self.shop.trail.push(from);
+        self.shop.trail.push((from, self.bundle_page));
         self.notice = None;
         self.bundle_page = 0;
         self.show(context);
@@ -1227,6 +1227,15 @@ impl Store {
             return true;
         }
         if !self.draws(context) {
+            if self
+                .shop
+                .busy
+                .as_ref()
+                .is_some_and(|busy| action == action_id(&stop_action(&busy.id)))
+            {
+                self.stop_download(context);
+                return true;
+            }
             return false;
         }
         if self.shop.entry.is_open() {
@@ -1297,7 +1306,7 @@ impl Store {
         if let View::ConfirmUninstall(id) = &self.view {
             self.view = View::Detail(id.clone());
         } else if self.shop.leaving.take().is_none() {
-            let Some(behind) = self.shop.trail.pop() else {
+            let Some((behind, page)) = self.shop.trail.pop() else {
                 if self.view == View::Catalog || self.sent {
                     return false;
                 }
@@ -1306,6 +1315,7 @@ impl Store {
                 return true;
             };
             self.view = behind;
+            self.bundle_page = page;
         }
         self.notice = None;
         self.show(context);
@@ -1343,6 +1353,7 @@ impl Store {
         }
         if action == action_id(STOP_ALL) {
             self.shop.waiting.clear();
+            self.opens = None;
             self.stop_download(context);
             return true;
         }
@@ -1414,8 +1425,11 @@ impl Store {
             let waited = self.shop.waiting.len();
             self.shop.waiting.retain(|waiting| *waiting != id);
             if waited == self.shop.waiting.len() {
-                self.stop_download(context);
+                if self.downloading(&id) {
+                    self.stop_download(context);
+                }
             } else {
+                self.opens.take_if(|opens| *opens == id);
                 self.show(context);
             }
         } else if self.is_silent_here(entry) && !entry.is_installed() {
@@ -1466,9 +1480,15 @@ impl Store {
         self.download_beat.start(context);
     }
 
+    pub(super) fn downloading(&self, id: &str) -> bool {
+        self.shop.busy.as_ref().is_some_and(|busy| busy.id == id)
+    }
+
     fn stop_download(&mut self, context: &mut Context) {
-        if let Some(busy) = &mut self.shop.busy {
+        if let Some(busy) = self.shop.busy.as_mut().filter(|busy| !busy.stopping) {
             busy.stopping = true;
+            // A completed write may still report success. Never open it after Stop.
+            self.opens.take_if(|id| *id == busy.id);
             context.applications().stop_install();
         }
         self.show(context);
@@ -1675,11 +1695,21 @@ impl Pictures {
 
 /// The square of an app, or its mark where it came with no picture.
 fn square(page: &mut Drawing, part: Part, cell: &Cell, art: &mut Pictures) {
-    if !art.set(page, part, &cell.id, 0) {
+    // Text from a browser page or a saved article is illegible at tile size.
+    if matches!(cell.id.as_str(), BROWSER | "stash") || !art.set(page, part, &cell.id, 0) {
         page.fill(part, [238; 3]);
         let size = part.width / 2;
         let at = (part.x + size / 2, part.y + size / 2);
-        page.glyph(at, cell.glyph, size, BLACK);
+        page.glyph(
+            at,
+            if cell.id == BROWSER {
+                Glyph::Globe
+            } else {
+                cell.glyph
+            },
+            size,
+            accent(page.shows_colour()),
+        );
     }
     // A board or a page is as white as what it stands on.
     page.frame(part, 2, EDGES);

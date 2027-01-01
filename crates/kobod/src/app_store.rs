@@ -361,7 +361,7 @@ fn installed_with_key(
 pub fn install(root: &Path, id: &str, channel: UpdateChannel) -> Result<(), DeviceError> {
     let _counted = Counted::begin();
     install_channel_with(root, id, channel, &public_key()?, |url, size| {
-        in_pieces(size, |offset, most| {
+        let parts = in_pieces(size, |offset, most| {
             kobo_net::fetch_from_controlled(
                 url,
                 offset,
@@ -371,18 +371,27 @@ pub fn install(root: &Path, id: &str, channel: UpdateChannel) -> Result<(), Devi
                 kobo_net::RequestOptions::default(),
                 &STOPPED,
             )
-        })
-        .or_else(|error| {
-            // A server or something on the way that will not send a part may
-            // still send the whole.
-            if STOPPED.load(Ordering::SeqCst) {
-                Err(error)
-            } else {
-                kobo_net::fetch(url, size)
-            }
-        })
-        .map_err(network_error)
+        });
+        finish_download(parts, || kobo_net::fetch_controlled(url, size, &STOPPED))
+            .map_err(network_error)
     })
+}
+
+// A server may only support whole files. Stop applies to both transports,
+// including a successful last read racing the cancellation.
+fn finish_download(
+    parts: Result<Vec<u8>, kobo_protocol::TaskError>,
+    whole: impl FnOnce() -> Result<Vec<u8>, kobo_protocol::TaskError>,
+) -> Result<Vec<u8>, kobo_protocol::TaskError> {
+    let result = match parts {
+        Err(_) if !STOPPED.load(Ordering::SeqCst) => whole(),
+        other => other,
+    };
+    if STOPPED.load(Ordering::SeqCst) {
+        Err(kobo_protocol::TaskError::TimedOut)
+    } else {
+        result
+    }
 }
 
 /// What has arrived of the application an owner is installing, and how large
@@ -3688,5 +3697,12 @@ mod tests {
         assert!(in_pieces(size, |_, _| Ok(Vec::new())).is_err());
         let small = in_pieces(5, |_, most| Ok(vec![1; most as usize]));
         assert_eq!(small, Ok(vec![1; 5]), "a stop is not kept for the next");
+        let refused = Err(kobo_protocol::TaskError::Unreachable);
+        let cancelled = finish_download(refused, || {
+            stop_install();
+            Ok(vec![1; 5])
+        });
+        assert_eq!(cancelled, Err(kobo_protocol::TaskError::TimedOut));
+        assert!(finish_download(Ok(vec![1]), || panic!("no retry")).is_err());
     }
 }

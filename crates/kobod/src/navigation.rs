@@ -131,6 +131,13 @@ pub fn comes_back(opened: &str, page: Option<&str>) -> bool {
     place_action(opened, page).is_none()
 }
 
+/// Ask over the place that requested Browse, preserving the page on dismissal.
+/// Other callers, including older apps, keep the fallback through Home.
+#[must_use]
+pub fn ask_here(sender: &str, app: &str, page: Option<&str>) -> bool {
+    (is_place(sender) || sender == "store") && app == "browser" && page.map(bare) == Some("start")
+}
+
 /// The page to open instead when `app` could not be opened at `page`.
 ///
 /// Browse has a place on the bar and the audiobooks one in Library, and both
@@ -335,6 +342,11 @@ mod tests {
             instead("audiobook", Some("place:shelf-audio")),
             Some(("store", "place:app-audiobook"))
         );
+        for sender in ["books", "audiobook", "store", "settings"] {
+            assert!(ask_here(sender, "browser", Some("place:start")));
+            assert!(!ask_here(sender, "browser", None));
+        }
+        assert!(!ask_here("launcher", "browser", Some("place:start")));
         // Any other application that is missing is only missing.
         assert_eq!(instead("browser", None), None);
         assert_eq!(instead("sudoku", None), None);

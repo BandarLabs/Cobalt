@@ -736,6 +736,7 @@ enum Detail {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct Settings {
+    browse_prompt: kobo_sdk::places::BrowsePrompt,
     storage: storage::Storage,
     view: View,
     sleep_picture: sleep_picture::Picker,
@@ -953,11 +954,11 @@ impl Settings {
             View::Leaving => Self::leaving(),
         };
         let passing = self.sent && self.view == View::Update;
-        context.set_screen(if passing {
+        context.set_screen(self.browse_prompt.over(if passing {
             screen.with_own_back(false)
         } else {
             screen
-        });
+        }));
     }
 
     fn leaving() -> Screen {
@@ -3602,6 +3603,10 @@ impl KoboApp for Settings {
 
     /// Home sends the owner to where a newer Cobalt is installed from.
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if self.browse_prompt.ask(place) {
+            self.show(context);
+            return;
+        }
         if place != UPDATE || self.preview.is_some() {
             return;
         }
@@ -3663,6 +3668,13 @@ impl KoboApp for Settings {
         reason = "one explicit dispatch table for every screen"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(get) = self.browse_prompt.answer(action) {
+            self.show(context);
+            if get {
+                context.launch_at("store", kobo_sdk::places::GET_BROWSER);
+            }
+            return;
+        }
         if let Some(welcome) = &mut self.preview {
             use kobo_bundles::welcome::Outcome;
             match welcome.act(context, action) {

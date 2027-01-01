@@ -106,14 +106,15 @@ fn answers(app: &mut Audiobook, context: &mut Context) -> Vec<ActionId> {
 }
 
 #[test]
-fn the_plus_sign_leads_to_more_audiobooks_and_never_to_the_studio() {
+fn the_plus_sign_leads_to_free_books_with_the_studio_one_step_further() {
     let (mut context, mut app) = started(CLARA_BW_METRICS);
     tap(&mut app, &mut context, NEW);
     assert_eq!(app.stage, Stage::Add);
     let found = answers(&mut app, &mut context);
     assert!(found.contains(&action_id(FIELD)));
     let studio = action_id(super::super::COMPOSE);
-    assert!(!found.contains(&studio));
+    assert!(found.contains(&studio));
+    assert!(!format!("{:?}", app.library_screen(None)).contains("Studio"));
     let laid_out = format!(
         "{:?}{:?}",
         app.library_screen(None),

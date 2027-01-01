@@ -188,6 +188,7 @@ fn refresh_failure(error: DeviceError) -> String {
     reason = "each says one thing about the screen that is showing, and none decides another"
 )]
 struct Store {
+    browse_prompt: kobo_sdk::places::BrowsePrompt,
     entries: Vec<AppInfo>,
     view: View,
     filter: Filter,
@@ -228,7 +229,7 @@ struct Store {
     from_bundle: Option<&'static str>,
     /// The app another application asked for the page of, until the catalog
     /// that has it is here.
-    asked_for: Option<String>,
+    asked_for: Option<View>,
     /// The app that is to be got as soon as the catalog has it, because the
     /// owner said so on Home, and the one to open once it is here.
     gets: Option<String>,
@@ -248,6 +249,7 @@ struct Store {
 impl Default for Store {
     fn default() -> Self {
         Self {
+            browse_prompt: kobo_sdk::places::BrowsePrompt::default(),
             entries: Vec::new(),
             view: View::Catalog,
             filter: Filter::All,
@@ -288,12 +290,13 @@ impl Default for Store {
 impl Store {
     fn show(&mut self, context: &mut Context) {
         if let Some(screen) = self.drawn(context) {
-            context.set_screen(screen);
+            context.set_screen(self.browse_prompt.over(screen));
             return;
         }
         let screen = match self.view.clone() {
             View::Catalog | View::Search => self.catalog_led(context),
             View::Bundle(id) => self.bundle(context, id),
+            View::Detail(id) if self.downloading(&id) => self.working(&id, "Installing"),
             View::Detail(id) => self.detail_for(context, &id),
             View::ConfirmUninstall(id) => self.confirm_uninstall_for(context, &id),
             View::Working { id, action, .. } => self.working(&id, action),
@@ -302,11 +305,11 @@ impl Store {
         // Somebody sent here from Home to read about one app goes back there,
         // and not to a list they never opened.
         let passing = self.sent && matches!(self.view, View::Detail(_));
-        context.set_screen(if passing {
+        context.set_screen(self.browse_prompt.over(if passing {
             screen.with_own_back(false)
         } else {
             screen
-        });
+        }));
     }
 
     /// The apps the current filter lists, in the order an owner wants them.
@@ -1063,11 +1066,15 @@ impl Store {
         };
         // Back leaves the install under way and returns to the page it was
         // asked for on. Unclaimed, it closed the Store in the middle of one.
-        ScreenBuilder::new("store-working")
+        let screen = ScreenBuilder::new("store-working")
             .top_bar("Store")
             .owns_back(true)
-            .splash(Some(Glyph::Download), format!("{action} {title}"), detail)
-            .build()
+            .splash(Some(Glyph::Download), format!("{action} {title}"), detail);
+        if self.downloading(id) {
+            screen.button(shop::stop_action(id), "Stop").build()
+        } else {
+            screen.build()
+        }
     }
 
     /// Whether an app is of no use here because it only plays sound, which
@@ -1289,12 +1296,21 @@ impl Store {
     /// Turns to the page that was asked for, once the catalog has it. Never
     /// away from an app being installed or removed.
     fn show_asked_for(&mut self) {
-        let Some(id) = &self.asked_for else {
+        let Some(view @ (View::Detail(id) | View::ConfirmUninstall(id))) = &self.asked_for else {
             return;
         };
         let busy = matches!(self.view, View::Working { .. } | View::ConfirmUninstall(_));
-        if !busy && self.entries.iter().any(|entry| entry.id == *id) {
-            self.view = View::Detail(id.clone());
+        if busy {
+            return;
+        }
+        if let Some(entry) = self.entries.iter().find(|entry| entry.id == *id) {
+            self.view = if matches!(view, View::ConfirmUninstall(_))
+                && (!entry.is_installed() || is_system_app(id))
+            {
+                View::Detail(id.clone())
+            } else {
+                view.clone()
+            };
             self.asked_for = None;
         }
     }
@@ -1375,6 +1391,27 @@ impl Store {
         self.show(context);
         true
     }
+
+    fn link_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id(APP_LINK) {
+            self.view = View::AppLink;
+            self.notice = None;
+            self.show(context);
+            context.store().read_link();
+            return true;
+        }
+        if action == action_id(BEGIN_LINK) {
+            self.link_request_pending = true;
+            context.store().begin_link();
+            return true;
+        }
+        if action == action_id(DISCONNECT_LINK) {
+            self.link_request_pending = true;
+            context.store().disconnect_link();
+            return true;
+        }
+        false
+    }
 }
 
 impl KoboApp for Store {
@@ -1395,14 +1432,27 @@ impl KoboApp for Store {
         context.store().load(shop::SEEN);
     }
 
-    /// Home names an app here: `app-` and its identifier.
+    /// Home can request an app page or the Store’s own removal confirmation.
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if self.browse_prompt.ask(place) {
+            self.show(context);
+            return;
+        }
         let gets = place == GET_BROWSER;
-        let Some(id) = place.strip_prefix("app-").or(gets.then_some(BROWSER)) else {
+        let remove = place.strip_prefix("remove-");
+        let Some(id) = place
+            .strip_prefix("app-")
+            .or(remove)
+            .or(gets.then_some(BROWSER))
+        else {
             return;
         };
         self.gets = gets.then(|| id.to_owned());
-        self.asked_for = Some(id.to_owned());
+        self.asked_for = Some(if remove.is_some() {
+            View::ConfirmUninstall(id.to_owned())
+        } else {
+            View::Detail(id.to_owned())
+        });
         self.sent = true;
         self.from_bundle = None;
         self.forget_trail();
@@ -1418,7 +1468,14 @@ impl KoboApp for Store {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
-        if self.shop_action(context, action) {
+        if let Some(get) = self.browse_prompt.answer(action) {
+            self.show(context);
+            if get {
+                self.on_open_place(context, GET_BROWSER);
+            }
+            return;
+        }
+        if self.shop_action(context, action) || self.link_action(context, action) {
             return;
         }
         if action == ActionId::BACK || action == action_id(CANCEL_REMOVE) {
@@ -1441,23 +1498,6 @@ impl KoboApp for Store {
             if let View::ConfirmUninstall(id) = self.view.clone() {
                 self.request_uninstall(context, id);
             }
-            return;
-        }
-        if action == action_id(APP_LINK) {
-            self.view = View::AppLink;
-            self.notice = None;
-            self.show(context);
-            context.store().read_link();
-            return;
-        }
-        if action == action_id(BEGIN_LINK) {
-            self.link_request_pending = true;
-            context.store().begin_link();
-            return;
-        }
-        if action == action_id(DISCONNECT_LINK) {
-            self.link_request_pending = true;
-            context.store().disconnect_link();
             return;
         }
         if action == action_id(REFRESH) {
@@ -1657,7 +1697,9 @@ impl KoboApp for Store {
         self.lead = None;
         self.turn += 1;
         // Nor is one app what the Store opens on for whoever comes next.
-        if std::mem::take(&mut self.sent) && matches!(self.view, View::Detail(_)) {
+        if std::mem::take(&mut self.sent)
+            && matches!(self.view, View::Detail(_) | View::ConfirmUninstall(_))
+        {
             self.asked_for = None;
             self.gets = None;
             self.opens = None;

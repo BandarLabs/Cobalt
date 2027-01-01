@@ -23,6 +23,47 @@ pub const BROWSER: &str = kobo_protocol::WEB_BROWSER;
 /// What Home is asked for by when somebody taps Browse and it is not here yet.
 pub const GET_BROWSER: &str = "get-browser";
 
+/// The install question shared by Home and the other places.
+#[must_use]
+pub fn browse_question(screen: ScreenBuilder) -> ScreenBuilder {
+    screen.confirm(
+        "Get Browse?",
+        "Read websites on your Kobo. Download Browse for free over Wi-Fi.",
+        ("browse-get", "Get Browse"),
+        ("browse-later", "Not now"),
+    )
+}
+
+/// The host sends the question back to the current place when Browse is absent.
+/// Keep the page live underneath, including any background progress updates.
+#[derive(Debug, Default)]
+pub struct BrowsePrompt(bool);
+
+impl BrowsePrompt {
+    /// Handles the host's fallback without opening a different page.
+    pub fn ask(&mut self, place: &str) -> bool {
+        self.0 = place == "ask-browser";
+        self.0
+    }
+
+    /// While the question is up, only its affirmative answer opens the Store.
+    pub fn answer(&mut self, action: ActionId) -> Option<bool> {
+        std::mem::take(&mut self.0).then(|| action == action_id("browse-get"))
+    }
+
+    /// Attach the question to an already built page.
+    #[must_use]
+    pub fn over(&self, mut screen: crate::Screen) -> crate::Screen {
+        if self.0 {
+            let mut builder = ScreenBuilder::new("browse-question");
+            // Keep the dialog's IDs separate from the page's low, sequential IDs.
+            builder.next_node = 1 << 30;
+            screen.overlay = browse_question(builder).build().overlay;
+        }
+        screen
+    }
+}
+
 /// What Browse calls the page it opens on from the bar.
 pub const BROWSER_START: &str = "start";
 

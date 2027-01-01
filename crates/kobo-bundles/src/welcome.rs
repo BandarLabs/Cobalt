@@ -122,6 +122,10 @@ enum Source {
     Poem(usize),
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "playback support and screen layout are independent of download state"
+)]
 pub struct Welcome {
     pub step: Step,
     /// What to return to, and which recommendations to review. A direct
@@ -151,6 +155,7 @@ pub struct Welcome {
     cuts: Cuts,
     /// Whether screens are always laid out, for a test that reads the words.
     laid_out: bool,
+    silent: bool,
 }
 
 /// A page drawn whole, kept for as long as it says the same.
@@ -183,6 +188,7 @@ impl Default for Welcome {
             drawn: None,
             cuts: Cuts::default(),
             laid_out: false,
+            silent: false,
         }
     }
 }
@@ -440,7 +446,18 @@ impl Welcome {
         matches!(self.source, Source::Group(_))
     }
 
+    fn title_for(&self, bundle: &Bundle) -> &'static str {
+        if self.silent && bundle.id == "books" {
+            "Books"
+        } else {
+            bundle.title
+        }
+    }
+
     fn includes(&self, bundle: &Bundle, chosen: bool, pick: &Pick) -> bool {
+        if self.silent && pick.id == "audiobook" {
+            return false;
+        }
         // Offer the News bundle's Browse pick with every interest, without
         // changing the bundles in the Store.
         let browse = pick.id == "browser";
@@ -640,6 +657,7 @@ impl Welcome {
 
     /// The screen for where the owner is.
     pub fn screen(&mut self, context: &mut Context) -> Screen {
+        self.silent = !context.plays_audio();
         if let Some(screen) = self.drawn_screen(context) {
             return screen;
         }
@@ -825,12 +843,12 @@ impl Welcome {
             let names: Vec<&str> = bundle
                 .picks
                 .iter()
-                .filter(|pick| pick.ticked)
+                .filter(|pick| pick.ticked && (!self.silent || pick.id != "audiobook"))
                 .map(|pick| pick.name)
                 .collect();
             Choice {
                 action: choice(bundle),
-                title: bundle.title.to_owned(),
+                title: self.title_for(bundle).to_owned(),
                 about: listed(&names),
                 ticked,
             }
@@ -908,7 +926,9 @@ impl Welcome {
 
     fn review_title(&self) -> &'static str {
         match self.source {
-            Source::Group(id) => crate::bundle(id).map_or(REVIEW_TITLE, |bundle| bundle.title),
+            Source::Group(id) => {
+                crate::bundle(id).map_or(REVIEW_TITLE, |bundle| self.title_for(bundle))
+            }
             Source::Poem(_) => "Verses",
             Source::Interests => REVIEW_TITLE,
         }
@@ -1123,7 +1143,7 @@ impl Welcome {
                             }
                             None => slot,
                         };
-                        slot.checked_rows([(name, bundle.title, "", Glyph::App, state)])
+                        slot.checked_rows([(name, self.title_for(bundle), "", Glyph::App, state)])
                     })
                 }),
             );
@@ -1148,7 +1168,7 @@ impl Welcome {
                 .checked_rows(BUNDLES[from..to].iter().enumerate().map(|(at, bundle)| {
                     (
                         choice(bundle),
-                        bundle.title,
+                        self.title_for(bundle),
                         "",
                         Glyph::App,
                         ticked_state(self.chosen[from + at]),

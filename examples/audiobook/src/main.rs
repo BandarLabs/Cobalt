@@ -4,7 +4,7 @@
 //! a search of `LibriVox` finds.
 //!
 //! There is also a studio that makes a book from a topic, on the owner's own
-//! paid accounts. See [`COMPOSE`] for why nothing on the panel leads to it.
+//! paid accounts. It is a secondary action on Add audiobooks.
 
 mod adding;
 mod classics;
@@ -33,17 +33,7 @@ const AGAIN: &str = "again";
 const CANCEL: &str = "cancel";
 /// The plus sign in the library: more audiobooks to have here.
 const NEW: &str = "new";
-/// Opens the studio, which writes a book on a topic and has it read aloud.
-///
-/// Nothing draws this. The plus sign used to lead there, and what somebody
-/// who taps a plus sign over their audiobooks wants is another audiobook, not
-/// three accounts to pay for. The studio works, and has books on readers that
-/// it made and may have been stopped in the middle of, so it is kept whole and
-/// tested, and one control that raises this brings it back.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the studio has no door just now")
-)]
+/// Review an unfinished project before resuming any paid narration.
 const COMPOSE: &str = "compose";
 /// Asks the runtime again which keys are installed, after the owner has run
 /// the commands the keys screen named.
@@ -247,6 +237,7 @@ enum Keeping {
     reason = "independent facts about the library and the work in flight, not alternate states"
 )]
 struct Audiobook {
+    browse_prompt: kobo_sdk::places::BrowsePrompt,
     stage: Stage,
     /// The tabs of Library, which these books are one of.
     tabs: LibraryTabs,
@@ -347,7 +338,7 @@ impl Audiobook {
             .or_else(|| self.drawn_adding(context))
             .or_else(|| self.drawn_player(context))
         {
-            context.set_screen(drawn);
+            context.set_screen(self.browse_prompt.over(drawn));
             return;
         }
         self.put_away_library(context);
@@ -356,11 +347,11 @@ impl Audiobook {
         } else {
             self.screen(context)
         };
-        context.set_screen(if self.stage == Stage::Player {
+        context.set_screen(self.browse_prompt.over(if self.stage == Stage::Player {
             screen.with_own_back(!self.sent)
         } else {
             screen
-        });
+        }));
     }
 
     fn screen(&self, context: &Context) -> Screen {
@@ -1571,6 +1562,34 @@ impl Audiobook {
         }
     }
 
+    fn topic_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
+        if self.stage == Stage::Compose && self.entry.is_open() {
+            // Back from the keyboard puts it away and keeps the composer.
+            if action == kobo_sdk::ActionId::BACK {
+                self.entry.close();
+                self.show(context);
+                return true;
+            }
+            if let Some(typing) = self.entry.handle(action) {
+                if let Typing::Submitted(topic) = typing {
+                    self.topic = topic;
+                    self.begin(context);
+                } else {
+                    self.show(context);
+                }
+                return true;
+            }
+        }
+        if self.stage == Stage::Compose
+            && (action == kobo_sdk::ActionId::BACK || action == action_id(SHELF))
+        {
+            // Navigation does not discard an unsubmitted topic or language.
+            self.open_library(context);
+            return true;
+        }
+        false
+    }
+
     /// A tap on the library: the book playing, a book, the sample, more books
     /// or a page turn.
     fn on_library_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) {
@@ -1836,6 +1855,10 @@ impl KoboApp for Audiobook {
     }
 
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if self.browse_prompt.ask(place) {
+            self.show(context);
+            return;
+        }
         self.go_to(context, place);
     }
 
@@ -1852,31 +1875,14 @@ impl KoboApp for Audiobook {
     }
 
     fn on_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) {
-        if self.stage == Stage::Compose && self.entry.is_open() {
-            // Back from the keyboard puts it away and keeps the composer.
-            if action == kobo_sdk::ActionId::BACK {
-                self.entry.close();
-                self.show(context);
-                return;
+        if let Some(get) = self.browse_prompt.answer(action) {
+            self.show(context);
+            if get {
+                context.launch_at("store", kobo_sdk::places::GET_BROWSER);
             }
-            if let Some(typing) = self.entry.handle(action) {
-                if let Typing::Submitted(topic) = typing {
-                    self.topic = topic;
-                    self.begin(context);
-                } else {
-                    self.show(context);
-                }
-                return;
-            }
-        }
-        if self.stage == Stage::Compose
-            && (action == kobo_sdk::ActionId::BACK || action == action_id(SHELF))
-        {
-            // Navigation does not discard an unsubmitted topic or language.
-            self.open_library(context);
             return;
         }
-        if self.on_this_book(context, action) {
+        if self.topic_action(context, action) || self.on_this_book(context, action) {
             return;
         }
         if self.stage == Stage::Player
@@ -2138,7 +2144,7 @@ impl KoboApp for Audiobook {
             }
             StoreResult::Loaded { key, value } if key == CHECKPOINT_KEY => {
                 self.checkpoint = value.as_deref().and_then(read_checkpoint);
-                if self.stage == Stage::Compose {
+                if matches!(self.stage, Stage::Compose | Stage::Add) {
                     self.show(context);
                 }
             }

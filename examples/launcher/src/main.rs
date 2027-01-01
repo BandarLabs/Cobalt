@@ -1454,11 +1454,6 @@ impl KoboApp for Launcher {
             let outcome = welcome.answered(context, &request, &result);
             self.welcomed(context, outcome);
         }
-        if matches!(request, DeviceRequest::UninstallApp { .. }) {
-            context.applications().installed();
-            context.applications().cached_catalog();
-            return;
-        }
         if request == DeviceRequest::ListInstalledApps {
             if let Some(startup) = &mut self.startup {
                 startup.catalogue = true;

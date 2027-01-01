@@ -1542,6 +1542,7 @@ name = "kobo-books"
 version = "0.3.99"
 dependencies = [
  "kobo-bookview",
+ "kobo-bundles",
  "kobo-dial",
  "kobo-doc",
  "kobo-image",

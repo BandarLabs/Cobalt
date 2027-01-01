@@ -8208,6 +8208,21 @@ fn host_applications(
                                     front,
                                 ),
                             };
+                            if !web && opening.is_err() {
+                                // Opening can evict a background app and move the sender.
+                                if let Some(origin) = apps.iter_mut().find(|app| app.id == id) {
+                                    if kobod::navigation::ask_here(
+                                        &origin.name,
+                                        &target,
+                                        place.as_deref(),
+                                    ) {
+                                        origin.send(Message::OpenDocument {
+                                            id: "place:ask-browser".to_owned(),
+                                        })?;
+                                        continue;
+                                    }
+                                }
+                            }
                             let instead = (!web && opening.is_err())
                                 .then(|| kobod::navigation::instead(&target, place.as_deref()))
                                 .flatten();

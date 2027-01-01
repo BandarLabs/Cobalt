@@ -289,6 +289,102 @@ impl Books {
         }
     }
 
+    /// Keep the Library tabs and the bar when there are no covers to draw.
+    pub(crate) fn drawn_empty(&mut self, context: &mut Context) -> Option<Screen> {
+        use kobo_bundles::Art as Engraving;
+        let size = shelf_room(context);
+        let colour = context.panel_shows_colour();
+        let tabs = self.tabs(context).all();
+        let key = format!("empty{size:?}{colour}{tabs:?}{}", self.library_failed);
+        if self.pages.drawn.as_ref().is_none_or(|page| page.key != key) {
+            let mut page = Drawing::new(size, colour)?;
+            let mut places: Vec<_> = page
+                .headed("Library", &[], &tabs, 0)
+                .into_iter()
+                .map(|(part, name)| (part, Target::Action(name)))
+                .collect();
+            let w = page.across();
+            let (print, width, title, lines, action, label) = if self.library_failed {
+                (
+                    Engraving::Rabbit,
+                    504,
+                    "Couldn’t load your library",
+                    &["Cobalt couldn’t read the list of books."][..],
+                    crate::RELIST,
+                    "Try again",
+                )
+            } else {
+                (
+                    Engraving::Armchair,
+                    402,
+                    "No books yet",
+                    &[
+                        "Choose Send to Kobo in the Cobalt app on your",
+                        "computer, or copy books to your Kobo over USB.",
+                    ][..],
+                    crate::CLASSICS,
+                    "Get free classics",
+                )
+            };
+            let height = (page.height() - 785).clamp(200, 490);
+            let top = (page.height() - height - 290) / 2;
+            if top < HEADER {
+                return None;
+            }
+            let area = Part::new((w - width) / 2, top, width, height);
+            let (x, y) = page.pixels_of(area);
+            let cut = print.cut(x, y, colour)?;
+            page.art(
+                area,
+                Art {
+                    width: x,
+                    height: y,
+                    grey: &cut.grey,
+                    colour: cut.colour.as_deref(),
+                },
+            );
+            let base = top + height + 44;
+            let mut center = |text: &str, y, face, scale, ink| {
+                let left = (w - page.width(text, face, scale)) / 2;
+                if left < EDGE {
+                    return None;
+                }
+                page.words((left, y), text, face, scale, ink);
+                Some(())
+            };
+            center(title, base, Letters::Title, 54, BLACK)?;
+            for (y, line) in [base + 93, base + 143].into_iter().zip(lines) {
+                center(line, y, Letters::Plain, 35, QUIET)?;
+            }
+            let button = Part::new((w - 504) / 2, base + 244, 504, 104);
+            page.button(
+                button,
+                label,
+                36,
+                Some(if colour {
+                    Accent::Cobalt.shades().strong
+                } else {
+                    BLACK
+                }),
+            );
+            places.push((button, Target::Action(action)));
+            self.pages.drawn = Some(Drawn {
+                key: key.clone(),
+                turning: page.turning(),
+                picture: Thumb::from_picture(page.finish()?),
+                places,
+            });
+        }
+        let picture = self.set_down(context, &key)?;
+        Some(
+            ScreenBuilder::new("books-shelf")
+                .places(Place::Library)
+                .full_bleed_picture(picture, 500)
+                .picture_links(self.links(size, (0, 1)))
+                .build(),
+        )
+    }
+
     /// One page of the Library, Kobo reader or Recent.
     pub(crate) fn drawn_shelf(
         &mut self,
@@ -379,10 +475,14 @@ impl Books {
             at: usize::from(pile == Shelf::Archive),
             aside: articles_word(&self.members(pile), |index| self.is_unread(index)),
             tabs,
-            marks: vec![
-                (crate::magazine::PAGES, Glyph::Grid),
-                (SYNC, Glyph::Refresh),
-            ],
+            marks: if pile == Shelf::Archive {
+                vec![(SYNC, Glyph::Refresh)]
+            } else {
+                vec![
+                    (crate::magazine::PAGES, Glyph::Grid),
+                    (SYNC, Glyph::Refresh),
+                ]
+            },
             arranged: None,
             place: Place::Articles,
             books,

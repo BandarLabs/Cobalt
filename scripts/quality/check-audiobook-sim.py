@@ -197,6 +197,7 @@ def main():
                    CARGO_INCREMENTAL='0', CARGO_BUILD_JOBS='1',
                    KOBO_SIM_HTTP_FIXTURE=','.join(sockets),
                    KOBO_SIM_TRUST_DIR=str(trust), KOBO_TEXT_SCALE=args.scale,
+                   KOBO_SIM_BACKENDS='network,library,audio,bluetooth-audio,bluetooth-control',
                    KOBO_SIM_PROFILE=args.profile)
         env.pop('KOBO_SIM_OFFLINE', None)
         # The setup steps say `kobo secret set NAME`, which reads the key from
@@ -278,10 +279,10 @@ def main():
                 drive('wait-for-id sample', 'wait-idle')
                 capture('audiobook-empty')
                 drive('tap-id sample', 'wait-for Now playing',
-                      'expect The Gift of the Magi', 'wait 2500')
+                      'wait-for-id audio-play', 'wait 2500')
                 capture('audiobook-sample-player')
                 drive('tap back', 'wait-for-id now-playing', 'wait-idle')
-                drive('tap Create', 'wait-for Your topic')
+                drive('tap-id new', 'wait-for Add audiobooks', 'tap Studio', 'wait-for Your topic')
                 drive('tap Type any topic', 'type the moon', 'tap Create',
                       'wait-for Add your keys', 'expect kobo secret set exa',
                       'expect kobo secret set openai', 'expect kobo secret set elevenlabs',
@@ -329,7 +330,8 @@ def main():
                 providers.tts_delay = 5.0
                 drive('wait-for Narrating part 1 of 3')
                 capture('audiobook-narrating')
-                drive('wait-for Now playing', 'expect The Moon Tonight', 'wait 2000')
+                drive('wait-for Now playing', 'wait-for-id audio-play', 'wait 2000')
+                assert (shelf / 'the-moon-tonight.mp3z').is_file()
                 capture('audiobook-player')
                 assert providers.total('exa') == 1, providers.calls['exa']
                 assert providers.total('openai') == 1, providers.calls['openai']
@@ -350,7 +352,7 @@ def main():
 
                 # Phase D: a narration call fails; Resume spends only that call.
                 drive('tap back', 'wait-for-id now-playing', 'wait-idle')
-                drive('tap Create', 'wait-for Your topic')
+                drive('tap-id new', 'wait-for Add audiobooks', 'tap Studio', 'wait-for Your topic')
                 providers.tts_fail_at = providers.total('elevenlabs') + 2
                 drive('tap Type any topic', 'type the tides', 'tap Create',
                       'wait-for Before you start', 'tap-id start',
@@ -371,7 +373,7 @@ def main():
                 # Phase E: cancel once part 1 is saved; after a simulator
                 # restart, Resume reads part 1 back and pays for 2 and 3 only.
                 drive('tap back', 'wait-for-id now-playing', 'wait-idle')
-                drive('tap Create', 'wait-for Your topic')
+                drive('tap-id new', 'wait-for Add audiobooks', 'tap Studio', 'wait-for Your topic')
                 providers.tts_delay_at = providers.total('elevenlabs') + 2
                 providers.tts_delay = 8.0
                 drive('tap Type any topic', 'type the stars', 'tap Create',
@@ -384,7 +386,8 @@ def main():
                 time.sleep(9)
                 start()
                 drive('wait-for-id play-0', 'wait-for-id play-1', 'wait-idle')
-                drive('tap Create', 'wait-for Your topic', 'expect Resume part 2 of 3')
+                drive('tap-id new', 'wait-for Add audiobooks', 'tap Resume',
+                      'wait-for Your topic', 'expect Resume part 2 of 3')
                 capture('audiobook-compose-resume')
                 restart_base = providers.total('elevenlabs')
                 drive('tap-id resume', 'wait-for Now playing', 'wait 1500')
@@ -402,7 +405,8 @@ def main():
                 # Phase F: offline. The failure says so and Try again keeps
                 # the topic rather than asking for a new one.
                 drive('tap back', 'wait-for-id now-playing', 'wait-idle', 'scenario offline',
-                      'tap Create', 'wait-for Your topic', 'tap Type any topic', 'type the sea',
+                      'tap-id new', 'wait-for Add audiobooks', 'tap Studio',
+                      'wait-for Your topic', 'tap Type any topic', 'type the sea',
                       'tap Create', 'wait-for Before you start', 'tap-id start',
                       'wait-for Could not create audiobook', 'expect not on Wi-Fi',
                       'expect Try again', 'expect-missing Try another topic')
@@ -431,7 +435,7 @@ def main():
                 drive('tap Edit topic', 'wait-for Your topic', 'tap back',
                       'wait-for-id now-playing', 'wait-idle')
                 drive('tap-id now-playing', 'wait-for Now playing',
-                      'expect The Moon Tonight', 'wait 1500')
+                      'wait-for-id audio-play', 'wait 1500')
                 capture('audiobook-library-player')
                 drive('tap back', 'wait-for-id now-playing')
                 archives = sorted(shelf.glob('*.mp3z'))

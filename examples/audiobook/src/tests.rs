@@ -779,6 +779,28 @@ fn moon_checkpoint(saved: usize) -> Checkpoint {
     }
 }
 
+#[test]
+fn an_interrupted_book_can_be_reviewed_from_add_before_spending() {
+    let mut app = Audiobook {
+        stage: Stage::Library,
+        checkpoint: Some(moon_checkpoint(1)),
+        ..Audiobook::default()
+    };
+    let mut context = Context::default();
+    app.on_action(&mut context, action_id(super::NEW));
+    assert_eq!(app.stage, Stage::Add);
+    let add = app.adding_screen(&context);
+    assert!(add
+        .top_bar
+        .unwrap()
+        .actions
+        .iter()
+        .any(|a| a.label == "Resume"));
+    app.on_action(&mut context, action_id(super::COMPOSE));
+    assert_eq!(app.stage, Stage::Compose);
+    assert!(speech_requests(&context.take_commands()).is_empty());
+}
+
 /// After a restart the parts already narrated are read back off the
 /// shelf, and only the part after them is paid for. This used to start
 /// again from part one and pay for every part a second time.

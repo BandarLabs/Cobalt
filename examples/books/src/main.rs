@@ -536,6 +536,7 @@ enum View {
     reason = "separate facts about the shelf, not states of one thing"
 )]
 struct Books {
+    browse_prompt: kobo_sdk::places::BrowsePrompt,
     view: View,
     stats_export: Option<kobo_sdk::exports::Export>,
     /// Where Back from a book, or from a note about one, returns to.
@@ -686,6 +687,7 @@ impl Books {
 
     fn empty() -> Self {
         Self {
+            browse_prompt: kobo_sdk::places::BrowsePrompt::default(),
             asked_to_open: None,
             printed: printed::State::default(),
             view: View::Home,
@@ -861,7 +863,7 @@ impl Books {
                 },
                 kobo_sdk::exports::Export::screen,
             ),
-            View::Shelf(pile @ (Shelf::Library | Shelf::KoboReader))
+            View::Shelf(pile @ (Shelf::Library | Shelf::KoboReader | Shelf::Recent))
                 if self.library.search.is_open() =>
             {
                 ScreenBuilder::new("books-search")
@@ -914,7 +916,7 @@ impl Books {
         // Local cache reads arrive separately. Keep the previous page up
         // until every visible hit is resolved. Never wait on EPUB reads.
         if !matches!(self.view, View::Home | View::Shelf(_)) || !self.waiting_for_covers() {
-            context.set_screen(screen);
+            context.set_screen(self.browse_prompt.over(screen));
         }
         self.read_next(context);
     }
@@ -1101,8 +1103,21 @@ impl Books {
     }
 
     /// The splash for a library that could not be listed or is empty.
-    fn nothing_to_show(&self, screen: ScreenBuilder) -> Option<Screen> {
-        if self.library_failed && self.documents.is_empty() {
+    fn nothing_to_show(&mut self, context: &mut Context, screen: ScreenBuilder) -> Option<Screen> {
+        // Paired readers keep the Articles and Sync controls even before
+        // anything arrives. Printed documents also have their own shelf.
+        if !self.documents.is_empty()
+            || (!self.library_failed
+                && (self.articles.computer.is_some() || self.printed.count() > 0))
+        {
+            return None;
+        }
+        if self.may_draw(context) {
+            if let Some(page) = self.drawn_empty(context) {
+                return Some(page);
+            }
+        }
+        if self.library_failed {
             return Some(
                 screen
                     .splash(
@@ -1114,24 +1129,16 @@ impl Books {
                     .build(),
             );
         }
-        // A paired reader keeps its Articles shelf, and Sync on it, even
-        // before anything else is on the card.
-        if self.documents.is_empty()
-            && self.articles.computer.is_none()
-            && self.printed.count() == 0
-        {
-            return Some(
-                screen
-                    .splash(
-                        Some(Glyph::Book),
-                        "No books yet",
-                        "Open the Cobalt app on your computer, choose Send to Kobo and drop in your books. They arrive over Wi-Fi.",
-                    )
-                    .button(CLASSICS, "Get free classics")
-                    .build(),
-            );
-        }
-        None
+        Some(
+            screen
+                .splash(
+                    Some(Glyph::Book),
+                    "No books yet",
+                    "On your computer, choose Send to Kobo in the Cobalt app, or copy books to your Kobo over USB.",
+                )
+                .button(CLASSICS, "Get free classics")
+                .build(),
+        )
     }
 
     /// The book being read, large, and the library as piles under it.
@@ -1139,7 +1146,7 @@ impl Books {
         let screen = ScreenBuilder::new("books")
             .top_bar(Shelf::Library.title())
             .places(kobo_sdk::Place::Library);
-        if let Some(splash) = self.nothing_to_show(screen.clone()) {
+        if let Some(splash) = self.nothing_to_show(context, screen.clone()) {
             return splash;
         }
         let mut screen = self.notices(screen.top_bar_glyph("stats", "Reading stats", Glyph::Chart));
@@ -1294,9 +1301,14 @@ impl Books {
         if pile.lists_articles() {
             return self.article_shelf(context, pile);
         }
+        // The bar opens this shelf directly. Keep the same retry, first
+        // book, printed documents and paired reader paths as a direct launch.
+        if pile == Shelf::Library && self.documents.is_empty() {
+            return self.home(context);
+        }
         let members = self.standing_on(pile);
         if members.is_empty() {
-            let screen = self.shelf_prefix(pile, 0);
+            let screen = self.shelf_prefix(context, pile, 0);
             let filtered = matches!(pile, Shelf::Library | Shelf::KoboReader)
                 && self.library.filter != Filter::All;
             let screen = if filtered {
@@ -1327,7 +1339,7 @@ impl Books {
             };
             return self.under_held(self.shelf_menu(screen, pile)).build();
         }
-        let mut screen = self.shelf_prefix(pile, members.len());
+        let mut screen = self.shelf_prefix(context, pile, members.len());
         let pages = self.pages(context, pile, members.len());
         self.page = self.page.min(pages.len().saturating_sub(1));
         let page: Vec<usize> = pages
@@ -1368,8 +1380,13 @@ impl Books {
     }
 
     // Measure just the persistent row. Opening a menu must not repaginate the shelf.
-    fn shelf_prefix(&self, pile: Shelf, count: usize) -> ScreenBuilder {
+    fn shelf_prefix(&self, context: &Context, pile: Shelf, count: usize) -> ScreenBuilder {
         let screen = ScreenBuilder::new("books-shelf").owns_back(true);
+        let screen = if pile == Shelf::Library {
+            screen.places(kobo_sdk::Place::Library)
+        } else {
+            screen
+        };
         if !matches!(pile, Shelf::Library | Shelf::KoboReader) {
             return self.notices(screen.top_bar(pile.title()));
         }
@@ -1380,7 +1397,7 @@ impl Books {
                     .top_bar_glyph(SEARCH, "Search", Glyph::Search);
             // Another application's shelf, so it stands with the ways off
             // this one rather than among the controls that arrange it.
-            if pile == Shelf::Library {
+            if pile == Shelf::Library && context.plays_audio() {
                 screen.top_bar_glyph(AUDIOBOOKS, "Audiobooks", Glyph::Headphones)
             } else {
                 screen
@@ -2154,7 +2171,7 @@ impl Books {
         }
         // Measured under the banners, so a notice with its action line takes
         // room from the grid's page rather than squeezing every tile.
-        let placed = self.shelf_prefix(pile, count).build();
+        let placed = self.shelf_prefix(context, pile, count).build();
         let pages = context.paginate_tiles_under(count, TileShape::Portrait, false, &placed);
         if pages.is_empty() {
             vec![Vec::new()]
@@ -3173,7 +3190,9 @@ impl Books {
 
     /// Search, filter and sort on the two book shelves.
     fn library_action(&mut self, context: &mut Context, action: ActionId) -> bool {
-        let View::Shelf(pile @ (Shelf::Library | Shelf::KoboReader)) = self.view else {
+        // Recent's magnifier searches all books. Stay on Recent if dismissed.
+        let View::Shelf(pile @ (Shelf::Library | Shelf::KoboReader | Shelf::Recent)) = self.view
+        else {
             return false;
         };
         if self.library.menu.take().is_some()
@@ -3208,6 +3227,10 @@ impl Books {
         }
         match self.library.search.handle(action) {
             Some(Typing::Submitted(words)) => {
+                if pile == Shelf::Recent {
+                    self.view = View::Shelf(Shelf::Library);
+                    self.library.filter = Filter::All;
+                }
                 self.library.query = words;
                 self.page = 0;
                 self.show(context);
@@ -3523,7 +3546,7 @@ impl Books {
 /// What opens another app, or an app's page in the Store. The Store opens the
 /// app itself where it is already installed.
 fn goes_elsewhere(context: &mut Context, action: ActionId, tabs: LibraryTabs) -> bool {
-    if action == action_id(AUDIOBOOKS) {
+    if action == action_id(AUDIOBOOKS) && tabs.audiobooks {
         tabs.open_audiobooks(context);
     } else if action == action_id(BROWSE) {
         context.launch_at("store", "app-browser");
@@ -3533,6 +3556,29 @@ fn goes_elsewhere(context: &mut Context, action: ActionId, tabs: LibraryTabs) ->
         return false;
     }
     true
+}
+
+impl Books {
+    fn shelf_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if let Some(shelf) = Shelf::ALL
+            .into_iter()
+            .find(|shelf| action == action_id(shelf.name()))
+        {
+            self.page = 0;
+            self.library.query.clear();
+            self.library.menu = None;
+            self.held = held::State::default();
+            self.library.filter = Filter::All;
+            // Keep the startup store queue free for reading positions and covers.
+            if shelf == Shelf::KoboReader && self.library.kobo_order.is_none() {
+                context.store().load(KOBO_ORDER);
+            }
+            self.view = View::Shelf(shelf);
+            self.show(context);
+            return true;
+        }
+        false
+    }
 }
 
 impl KoboApp for Books {
@@ -3559,6 +3605,10 @@ impl KoboApp for Books {
 
     /// Another application's way into one of Books' own places.
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if self.browse_prompt.ask(place) {
+            self.show(context);
+            return;
+        }
         if self.pdf.is_some() || self.book.is_open() {
             self.leave_reader(context);
         }
@@ -3862,6 +3912,13 @@ impl KoboApp for Books {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(get) = self.browse_prompt.answer(action) {
+            self.show(context);
+            if get {
+                context.launch_at("store", kobo_sdk::places::GET_BROWSER);
+            }
+            return;
+        }
         self.just_arrived = false;
         if matches!(self.view, View::Home | View::Shelf(_) | View::Stats) {
             self.sent = false;
@@ -3876,6 +3933,7 @@ impl KoboApp for Books {
             || self.held_action(context, action)
             || self.article_action(context, action)
             || self.library_action(context, action)
+            || self.shelf_action(context, action)
         {
             return;
         }
@@ -3893,23 +3951,6 @@ impl KoboApp for Books {
             if let Some(index) = self.current() {
                 self.open_document(context, index);
             }
-            return;
-        }
-        if let Some(shelf) = Shelf::ALL
-            .into_iter()
-            .find(|shelf| action == action_id(shelf.name()))
-        {
-            self.page = 0;
-            self.library.query.clear();
-            self.library.menu = None;
-            self.held = held::State::default();
-            self.library.filter = Filter::All;
-            // Keep the startup store queue free for reading positions and covers.
-            if shelf == Shelf::KoboReader && self.library.kobo_order.is_none() {
-                context.store().load(KOBO_ORDER);
-            }
-            self.view = View::Shelf(shelf);
-            self.show(context);
             return;
         }
         if let View::Unreadable(index) = self.view {
@@ -4300,6 +4341,106 @@ mod tests {
         TaskOutcome, CLARA_BW_METRICS,
     };
     use kobo_ui::{Chrome, LayoutKind, Tile, TileShape};
+
+    fn has_link(screen: &Screen, name: &str) -> bool {
+        screen.nodes.iter().any(|node| {
+            matches!(node, kobo_ui::Node::Picture { links, .. }
+                if links.iter().any(|link| link.action == action_id(name)))
+        })
+    }
+
+    #[test]
+    fn the_library_tab_keeps_empty_and_failed_listings_distinct() {
+        for failed in [false, true] {
+            for audio in [false, true] {
+                let mut books = Books::empty();
+                books.pages.drawn_in_tests = true;
+                let mut runner = AppRunner::new(books).playing_audio(audio);
+                runner.start();
+                answer_start(&mut runner, None, None, None);
+                let initial = shown(if failed {
+                    runner.device_result(DeviceResult::Failed(DeviceError::Backend))
+                } else {
+                    nothing_listed(&mut runner)
+                });
+                runner.forget_displayed();
+                let screen = shown(runner.open_document("place:shelf-library".into()));
+                assert_eq!(screen, initial);
+                assert!(screen.nav_bar.is_some());
+                assert_eq!(has_link(&screen, super::RELIST), failed);
+                assert_eq!(has_link(&screen, super::CLASSICS), !failed);
+                assert_eq!(has_link(&screen, super::AUDIOBOOKS), audio);
+                if failed {
+                    assert!(runner
+                        .action(action_id(super::RELIST))
+                        .iter()
+                        .any(|c| matches!(c, Command::Device(DeviceRequest::ListLibrary))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_laid_out_library_respects_sound_support_and_keeps_the_bar() {
+        for audio in [false, true] {
+            let mut runner = AppRunner::new(Books::seeded()).playing_audio(audio);
+            runner.start();
+            let screen = shown(runner.open_document("place:shelf-library".into()));
+            assert!(screen.nav_bar.is_some());
+            assert_eq!(
+                screen
+                    .top_bar
+                    .expect("Library")
+                    .actions
+                    .iter()
+                    .any(|a| a.action == action_id(super::AUDIOBOOKS)),
+                audio
+            );
+        }
+    }
+
+    #[test]
+    fn recent_searches_all_books_and_dismissing_browse_keeps_recent() {
+        let mut books = Books::seeded();
+        books.pages.drawn_in_tests = true;
+        books.recent = vec![super::Recent {
+            id: books.documents[0].id.clone(),
+            page: 1,
+            pages: 10,
+        }];
+        books.view = View::Shelf(Shelf::Recent);
+        let mut runner = AppRunner::new(books);
+        let start = runner.start();
+        let screen = turn_the_pages(&mut runner, start, true);
+        assert!(has_link(&screen, super::SEARCH));
+        let question = shown(runner.open_document("place:ask-browser".into()));
+        assert!(question.overlay.is_some());
+        assert_eq!(question.nodes, screen.nodes);
+        assert_eq!(shown(runner.action(action_id("browse-later"))), screen);
+        runner.action(action_id(super::SEARCH));
+        assert!(runner.app().library.search.is_open());
+        runner.type_text("River");
+        assert_eq!(runner.app().view, View::Shelf(Shelf::Library));
+        assert_eq!(runner.app().library.query, "River");
+    }
+
+    #[test]
+    fn archived_articles_only_offer_the_views_they_support() {
+        let mut books = with_articles();
+        books.pages.drawn_in_tests = true;
+        books.view = View::Shelf(Shelf::Archive);
+        books
+            .articles
+            .kept
+            .get_mut("0/Articles/old.epub")
+            .unwrap()
+            .archived = true;
+        let mut runner = AppRunner::new(books);
+        let start = runner.start();
+        let screen = turn_the_pages(&mut runner, start, true);
+        assert!(!has_link(&screen, magazine::PAGES));
+        assert!(has_link(&screen, super::SYNC));
+    }
 
     fn shown(commands: Vec<Command>) -> Screen {
         commands
