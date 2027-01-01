@@ -711,6 +711,37 @@ fn an_app_another_one_asked_for_leads_back_to_it() {
 }
 
 #[test]
+fn first_install_leads_to_categories_and_disappears_after_a_download() {
+    for panel in panels() {
+        let mut reader = Reader::on(panel, &catalog(&|_| false));
+        reader.tap(Filter::Installed.action());
+        assert!(reader.offers("app-settings") && reader.offers("app-terminal"));
+        reader.tap("store-explore");
+        assert_eq!(reader.store().filter, Filter::Categories);
+        reader.tap("group-puzzles");
+        assert!(reader.offers("app-sudoku"));
+
+        let mut reader = Reader::on(panel, &catalog(&|id| id == "sudoku"));
+        reader.tap(Filter::Installed.action());
+        assert!(reader.offers("app-sudoku"));
+        assert!(!reader.shows("store-explore"));
+    }
+}
+
+#[test]
+fn no_search_results_keeps_the_query_editable() {
+    let mut reader = Reader::with(&ships);
+    reader.tap("store-search");
+    let commands = reader.runner.type_text("zzyyxx");
+    reader.take(commands);
+    assert_eq!(reader.store().view, View::Search);
+    reader.tap("store-search");
+    let commands = reader.runner.type_text("sudoku");
+    reader.take(commands);
+    assert!(reader.offers("app-sudoku"));
+}
+
+#[test]
 fn search_finds_an_app_by_what_it_is_for_and_its_name_comes_first() {
     let mut reader = Reader::with(&ships);
     reader.tap("store-search");

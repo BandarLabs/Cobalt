@@ -36,6 +36,7 @@ pub const WITHOUT_SOUND: &str = "Cobalt can\u{2019}t play sound on this Kobo.";
 
 /// The apps nobody has yet, newest first, as a page of their own.
 pub const NEWEST: &str = "new";
+const EXPLORE: &str = "store-explore";
 const FIELD: &str = "store-search";
 const CLEAR: &str = "store-clear";
 const CHOOSE: &str = "store-choose";
@@ -224,7 +225,12 @@ enum Piece {
         side: i32,
         ruled: bool,
     },
-    Line(String, bool),
+    Empty {
+        icon: Option<Glyph>,
+        title: &'static str,
+        action: Option<(&'static str, &'static str)>,
+    },
+    Line(String),
     App(Box<Whole>),
     Screens(String, usize),
     Others(Vec<Cell>),
@@ -503,7 +509,7 @@ impl Store {
 
     fn say_notice(&self, look: &mut Look) {
         if let Some(notice) = &self.notice {
-            look.put(LINE, Piece::Line(notice.text.clone(), true));
+            look.put(LINE, Piece::Line(notice.text.clone()));
         }
     }
 
@@ -756,8 +762,12 @@ impl Store {
             .collect();
         if rows.is_empty() {
             look.put(
-                SECTION,
-                Piece::Line("No categories available.".into(), false),
+                room.down() - look.y,
+                Piece::Empty {
+                    icon: Some(Glyph::Download),
+                    title: "No categories available",
+                    action: (!self.refreshing).then_some(("Refresh catalog", REFRESH)),
+                },
             );
             return look;
         }
@@ -847,6 +857,21 @@ impl Store {
         look
     }
 
+    fn empty_updates(&self) -> Piece {
+        let (icon, title) = if self.refreshing {
+            (Glyph::Refresh, "Checking for updates")
+        } else if self.shop.unchecked {
+            (Glyph::Wifi, "Updates not checked")
+        } else {
+            (Glyph::Check, "No updates available")
+        };
+        Piece::Empty {
+            icon: Some(icon),
+            title,
+            action: None,
+        }
+    }
+
     /// Every app by name, the ones that are here, or the ones that have an
     /// update.
     fn mine(&mut self, room: Room) -> Look {
@@ -859,18 +884,28 @@ impl Store {
             .collect();
         let side = if updates { LARGE } else { SMALL };
         let mut look = self.list_head();
+        let first_install = self.filter == Filter::Installed
+            && every.iter().all(|app| facts::comes_with_cobalt(&app.id));
+        if first_install && !every.is_empty() {
+            look.put(
+                SECTION,
+                Piece::Section {
+                    words: "Included with Cobalt".into(),
+                    more: None,
+                    offer: None,
+                },
+            );
+        }
         let top = look.y + if updates { SECTION + 20 } else { 14 };
         let foot = if updates { FOOT } else { 0 };
         let (most, pages) = paged(every.len(), room.down() - top - foot, row_of(side));
         self.page = self.page.min(pages - 1);
         look.turned(room.down() - foot, self.page, pages);
-        if updates {
+        if updates && every.is_empty() {
+            look.put(room.down() - foot - look.y, self.empty_updates());
+        } else if updates {
             look.y += 10;
             let words = match every.len() {
-                0 if self.refreshing => "Looking for updates".to_owned(),
-                // The line above says why, and what to do about it.
-                0 if self.shop.unchecked => "Updates not checked".to_owned(),
-                0 => "Every app is up to date".to_owned(),
                 1 => "1 update".to_owned(),
                 count => format!("{count} updates"),
             };
@@ -899,6 +934,21 @@ impl Store {
                     cell: self.cell(entry, None),
                     side,
                     ruled: nth > 0,
+                },
+            );
+        }
+        if first_install && room.down() - look.y >= 220 {
+            let available = self.entries.iter().any(|app| self.offered(app));
+            look.put(
+                room.down() - look.y,
+                Piece::Empty {
+                    icon: None,
+                    title: "No downloaded apps yet",
+                    action: if available {
+                        Some(("Browse categories", EXPLORE))
+                    } else {
+                        (!self.refreshing).then_some(("Refresh catalog", REFRESH))
+                    },
                 },
             );
         }
@@ -1026,7 +1076,7 @@ impl Store {
             );
             look.put(
                 LINE,
-                Piece::Line("This app is no longer in the Store.".to_owned(), true),
+                Piece::Line("This app is no longer in the Store.".to_owned()),
             );
             return look;
         };
@@ -1191,15 +1241,21 @@ impl Store {
                 found: true,
             },
         );
-        let words = if found.is_empty() {
-            "No app matches that".to_owned()
-        } else {
-            apps(found.len())
-        };
+        if found.is_empty() {
+            look.put(
+                room.down() - look.y,
+                Piece::Empty {
+                    icon: Some(Glyph::Search),
+                    title: "No matching apps",
+                    action: Some(("Edit search", FIELD)),
+                },
+            );
+            return look;
+        }
         look.put(
             SECTION,
             Piece::Section {
-                words,
+                words: apps(found.len()),
                 more: None,
                 offer: None,
             },
@@ -1380,6 +1436,12 @@ impl Store {
                 }
             }
             return true;
+        }
+        if action == action_id(EXPLORE)
+            && self.view == View::Catalog
+            && self.filter == Filter::Installed
+        {
+            return self.take_filter(context, action_id(Filter::Categories.action()));
         }
         if action == action_id(FIELD) {
             let typed = if self.view == View::Search {
@@ -1969,6 +2031,37 @@ fn category(page: &mut Drawing, part: Part, group: &str, examples: &str, count: 
     page.rule((x, part.y + part.height - 1), right - x);
 }
 
+fn empty(
+    page: &mut Drawing,
+    part: Part,
+    icon: Option<Glyph>,
+    title: &str,
+    action: Option<(&str, &str)>,
+    links: &mut Links,
+) {
+    let center = part.width / 2;
+    let above = if icon.is_some() { 128 } else { 0 };
+    let below = if action.is_some() { 140 } else { 0 };
+    let top = part.y + (part.height - above - 60 - below).max(0) / 3;
+    if let Some(icon) = icon {
+        page.glyph((center - 44, top), icon, 88, QUIET);
+    }
+    let text = page.shortened(title, Letters::Title, 46, part.width - 2 * EDGE);
+    let width = page.width(&text, Letters::Title, 46);
+    page.words(
+        (center - width / 2, top + above),
+        &text,
+        Letters::Title,
+        46,
+        BLACK,
+    );
+    if let Some((label, action)) = action {
+        let button = Part::new(center - 216, top + above + 106, 432, 94);
+        page.button(button, label, 34, None);
+        links.push((button, action.to_owned()));
+    }
+}
+
 fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links: &mut Links) {
     let inner = part.width - 2 * EDGE;
     let y = part.y;
@@ -2042,10 +2135,14 @@ fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links
         } => section(page, part, words, more.as_ref(), get.as_ref(), links),
         Piece::Cells(cells) => squares(page, part, cells, art, links),
         Piece::Row { cell, side, ruled } => row(page, part, cell, *side, *ruled, art, links),
-        Piece::Line(words, matters) => {
-            let ink = if *matters { BLACK } else { QUIET };
+        Piece::Empty {
+            icon,
+            title,
+            action,
+        } => empty(page, part, *icon, title, *action, links),
+        Piece::Line(words) => {
             let words = line(page, words, 28, inner);
-            page.words((EDGE, y + 16), &words, Letters::Plain, 28, ink);
+            page.words((EDGE, y + 16), &words, Letters::Plain, 28, BLACK);
         }
         Piece::App(whole) => app(page, part, whole, art, links),
         Piece::Screens(id, count) => {

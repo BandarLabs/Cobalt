@@ -498,7 +498,11 @@ pub fn run(
         let Some(index) = apps.iter().position(|app| app.id == front) else {
             return Err(io::Error::other("foreground app lost"));
         };
-        server.try_serve_one(&apps[index].session)?;
+        // Back can close a detail app between ticks. Leave the next request
+        // queued for its caller instead of serving a disconnected screen.
+        if apps[index].session.writer.connected() {
+            server.try_serve_one(&apps[index].session)?;
+        }
         admit_power_fault(&apps[index].session, &mut power)?;
         power.step(&mut apps, front)?;
         if power.awake() {

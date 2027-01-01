@@ -24,6 +24,18 @@ tap-id setup-save
 wait-for-id send-guide
 wait-idle
 shot blank
+tap-id place-apps
+wait-for-id open-store
+wait-idle
+shot apps
+tap-id apps-recent
+wait-for-id apps-all
+wait-idle
+shot recent
+tap-id apps-all
+wait-for-id open-store
+tap-id place-home
+wait-for-id send-guide
 tap-id send-guide
 wait-for Send to Kobo
 expect-state /simulation#/navigation/app "settings"
@@ -55,11 +67,32 @@ expect-missing kobo clip install
 shot articles
 tap-id browser-help
 wait-for Done
+expect kobo clip install
 tap Done
 wait-for-id browser-help
+tap-id browse-for-articles
+wait-for-id install-browser
+expect-state /simulation#/navigation/app "store"
+tap-id store-leave
+wait-for-id browser-help
+expect-state /simulation#/navigation/app "books"
 tap-id place-home
 wait-for-id open-store
 tap-id open-store
 wait-for-id app-frame
 expect-state /simulation#/navigation/app "store"
 shot discover
+tap-id filter-installed
+wait-for-id app-settings
+wait-for-id store-explore
+shot installed
+tap-id store-explore
+wait-for-id group-puzzles
+tap-id group-puzzles
+wait-for-id app-sudoku
+tap-id store-leave
+wait-for-id group-puzzles
+tap-id filter-updates
+wait-for-id refresh
+wait-idle
+shot updates

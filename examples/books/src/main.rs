@@ -1788,9 +1788,9 @@ impl Books {
         if self.says_what_to_run(pile) {
             return screen.secondary("No articles yet.").build();
         }
-        let screen = screen.heading("No articles yet");
         if self.browser_help {
             return screen
+                .heading("Browser shortcut")
                 .text("To share from a browser, run this once on your computer:")
                 .command("kobo clip install --all")
                 .text("Then right-click a page in your computer's browser and choose Send to Kobo.")
@@ -1798,11 +1798,13 @@ impl Books {
                 .build();
         }
         screen
-            .text("On your computer, paste a link into Send to Kobo in the Cobalt app.")
+            .splash(
+                Some(Glyph::News),
+                "No articles yet",
+                "In Browse, choose Save article. On a computer, paste a link into Send to Kobo in the Cobalt app.",
+            )
+            .outlined_button(BROWSE, "View Browse in Store")
             .button("browser-help", "Set up a browser shortcut")
-            .section("On this Kobo")
-            .text("Open a page in Browse and choose Save article to read it offline.")
-            .button(BROWSE, "View Browse in Store")
             .build()
     }
 
