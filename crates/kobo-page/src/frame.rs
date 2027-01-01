@@ -2182,19 +2182,23 @@ fn run_address(
     url: &str,
     (from, (by, link)): (Option<Origin>, (RealmId, Option<NodeId>)),
 ) {
-    let allowed = {
+    let (turn, target, source) = {
         let p = page(vm);
-        let f = frame(p, n);
+        let Some(f) = frame(p, n) else { return };
         let from = from.as_ref().or(origin_at(p, n));
-        f.is_some_and(|f| from.is_some_and(|o| o.may_look(&f.origin)) && f.scripting)
+        if !f.scripting || !from.is_some_and(|o| o.may_look(&f.origin)) {
+            return;
+        }
+        let Some(source) = p.doc_of(by) else { return };
+        (f.turn, f.doc, source)
     };
-    if !allowed {
-        return;
-    }
-    let turn = frame(page(vm), n).map_or(0, |f| f.turn);
+    // Keep the documents themselves alive until dispatch. A window and even
+    // its first realm can survive the replacement of its document.
+    let target_node = wrap(vm, target);
+    let source_node = wrap(vm, source);
     let url = vm.in_realm(by, |vm| crate::location::admit(vm, url, link));
     // A policy of the page is a script, which may have taken the frame away.
-    if frame(page(vm), n).is_none_or(|f| f.turn != turn) {
+    if !address_current(page(vm), n, turn, by, source, target) {
         return;
     }
     let Ok(Some(url)) = url else { return };
@@ -2202,27 +2206,70 @@ fn run_address(
     in_realm_of(vm, n, |vm| {
         let node = wrap(vm, n);
         let url = vm.new_str(&url);
-        let job = vec![node, Value::from_u32(turn), url, Value::from_u32(by.into())];
+        let job = vec![
+            node,
+            Value::from_u32(turn),
+            url,
+            Value::from_u32(by.into()),
+            target_node,
+            source_node,
+        ];
         let job = vm.new_array(job);
         crate::task::queue(vm, address_due, job.into());
     });
 }
+fn address_current(
+    p: &Page,
+    n: NodeId,
+    turn: u32,
+    by: RealmId,
+    source: NodeId,
+    target: NodeId,
+) -> bool {
+    let Some(f) = frame(p, n) else { return false };
+    f.turn == turn
+        && f.doc == target
+        && f.scripting
+        && p.doc_of(by) == Some(source)
+        && p.origin_of(by)
+            .is_some_and(|origin| origin.may_look(&f.origin))
+}
+
 fn address_due(vm: &mut Vm, job: Value) -> Res<()> {
     let v = vm.collect(job)?;
     let n = conv::node(vm, v[0])?;
     let address = vm.to_text(v[2])?;
-    let turn = frame(page(vm), n).map(|f| f64::from(f.turn));
-    if turn != v[1].as_num() {
-        return Ok(());
-    }
-    let Some(r) = ensure(vm, n) else {
+    let Some(turn) = v[1].as_num() else {
         return Ok(());
     };
-    let by = v[3].as_num().map_or(r, |by| by as RealmId);
+    let Some(by) = v[3].as_num() else {
+        return Ok(());
+    };
+    let by = by as RealmId;
+    let target = conv::node(vm, v[4])?;
+    let source = conv::node(vm, v[5])?;
+    let current = |p: &Page| address_current(p, n, turn as u32, by, source, target);
+    let realm = if current(page(vm)) {
+        ensure(vm, n)
+    } else {
+        None
+    };
+    let Some(r) = realm.filter(|&r| {
+        let p = page(vm);
+        current(p) && p.doc_of(r) == Some(target)
+    }) else {
+        // Only release the wait belonging to this document.
+        if frame(page(vm), n)
+            .is_some_and(|f| f64::from(f.turn) == turn && f.doc == target && !f.goes)
+        {
+            release(vm, n);
+        }
+        return Ok(());
+    };
     let given = vm.in_realm(r, |vm| crate::location::run_address(vm, &address, by))?;
     // Setting an address gives that address as text. Where it leads counts, and
     // not the text.
-    let has_gone = |f: &Frame| f.goes && Some(f64::from(f.turn)) != turn;
+    let has_gone = |f: &Frame| f.doc != target || (f.goes && f64::from(f.turn) != turn);
     if frame(page(vm), n).is_some_and(has_gone) {
         return Ok(());
     }
@@ -3224,4 +3271,30 @@ pub fn install(vm: &mut Vm) {
         let proto = crate::idl::install(vm, i);
         crate::idl::more_members(vm, proto, &[], FRAME_METHODS);
     }
+}
+
+#[test]
+fn a_queued_address_requires_both_original_documents_and_permission() {
+    let (mut live, _) = crate::frame_tests::shown_with(
+        crate::Options {
+            frames: crate::live::Frames::SameOrigin,
+            ..Default::default()
+        },
+        "<iframe src=/child></iframe>",
+        "<p>Child</p>",
+    );
+    let vm = &mut live.vm;
+    let (&n, f) = frames(vm).of.iter().next().unwrap();
+    let (turn, child) = (f.turn, f.doc);
+    let parent = page(vm).main_doc();
+    assert!(address_current(page(vm), n, turn, MAIN, parent, child));
+    assert!(!address_current(page(vm), n, turn, MAIN, parent, parent));
+    assert!(!address_current(page(vm), n, turn, MAIN, child, child));
+    assert!(!address_current(page(vm), n, turn + 1, MAIN, parent, child));
+    frames(vm).of.get_mut(&n).unwrap().scripting = false;
+    assert!(!address_current(page(vm), n, turn, MAIN, parent, child));
+    let f = frames(vm).of.get_mut(&n).unwrap();
+    f.scripting = true;
+    f.origin = Origin::known("https://other.example".into());
+    assert!(!address_current(page(vm), n, turn, MAIN, parent, child));
 }
