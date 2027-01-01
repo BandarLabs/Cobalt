@@ -108,6 +108,10 @@ enum Awaiting {
     Full(u64),
     /// The change at the head of the queue.
     Change(u64, Change),
+    /// Whether the article is starred now, for a Miniflux that can only flip it.
+    StarState(u64, Change),
+    /// The same change put the other way this Miniflux takes it.
+    Instead(u64, Change),
     /// Where a chosen feed can be filed.
     Categories(usize),
     /// Following a chosen feed.
@@ -197,7 +201,7 @@ impl Reader {
     }
 
     fn configured(&self) -> bool {
-        self.server.starts_with("https://") && !self.credential.is_empty()
+        kobo_sdk::is_server_address(&self.server) && !self.credential.is_empty()
     }
 
     fn open_snapshot(&mut self, context: &mut Context) {
@@ -614,7 +618,7 @@ impl Reader {
         let view = self.view.unwrap_or(View::Shelf);
         if let Some(setting) = self.editing {
             let prompt = match setting {
-                Setting::Server => "Miniflux HTTPS server",
+                Setting::Server => "Miniflux server",
             };
             context.set_screen(
                 ScreenBuilder::new("rss-miniflux")
@@ -1064,11 +1068,7 @@ impl KoboApp for Reader {
             self.view = Some(View::Settings);
         } else if action == action_id("server") {
             self.address = TextEntry::new().address();
-            self.address.open_with(if self.server.is_empty() {
-                "https://"
-            } else {
-                &self.server
-            });
+            self.address.open_with(&self.server);
             self.editing = Some(Setting::Server);
         } else if action == action_id("check-again") {
             self.notice = None;
@@ -1146,6 +1146,8 @@ impl KoboApp for Reader {
         match awaiting {
             Awaiting::Sync(at) => self.synced(context, at, outcome),
             Awaiting::Change(id, change) => self.changed(context, id, change, &outcome),
+            Awaiting::StarState(id, change) => self.star_seen(context, id, change, &outcome),
+            Awaiting::Instead(id, change) => self.instead(context, id, change, &outcome),
             Awaiting::Full(id) => self.fetched(context, id, &outcome),
             Awaiting::Categories(index) => self.categorised(context, index, &outcome),
             Awaiting::Subscribe(index) => self.subscribed(index, &outcome),
@@ -1181,7 +1183,7 @@ impl Reader {
                 }
                 if !value.is_empty() {
                     match setting {
-                        Setting::Server => self.server = value,
+                        Setting::Server => self.server = kobo_sdk::server_address(&value),
                     }
                     // An address typed here was never checked against a
                     // key, so its first sync waits for Sync.
@@ -1339,6 +1341,7 @@ impl Reader {
     /// saved copy of every article the missing lists would have carried.
     fn keep_partial_batch(&mut self, context: &mut Context) {
         let mut arrived = std::mem::take(&mut self.arriving);
+        self.keep_archived(&mut arrived);
         for article in &self.articles {
             if article.status != Status::Unread && !arrived.iter().any(|held| held.id == article.id)
             {
@@ -1350,9 +1353,28 @@ impl Reader {
         self.keep_articles(context);
     }
 
+    /// Keeps what was archived here out of the tabs.
+    ///
+    /// Miniflux 2.3 has no archived state, so it hands an article archived on
+    /// this reader back as one that has been read.
+    fn keep_archived(&self, arrived: &mut [Article]) {
+        for article in arrived {
+            if article.status == Status::Read
+                && self
+                    .articles
+                    .iter()
+                    .any(|held| held.id == article.id && held.status == Status::Removed)
+            {
+                article.status = Status::Removed;
+            }
+        }
+    }
+
     /// Publishes the merged batch once all three lists have arrived.
     fn batch_arrived(&mut self, context: &mut Context) {
-        self.articles = std::mem::take(&mut self.arriving);
+        let mut arrived = std::mem::take(&mut self.arriving);
+        self.keep_archived(&mut arrived);
+        self.articles = arrived;
         self.page = 0;
         self.notice = Some((
             BannerLevel::Success,
@@ -1366,30 +1388,107 @@ impl Reader {
 
     fn changed(&mut self, context: &mut Context, id: u64, change: Change, outcome: &TaskOutcome) {
         match outcome {
-            TaskOutcome::Completed(_) => {
-                self.changes.applied(context);
-                self.unreachable = false;
-                if let Some(article) = self.articles.iter_mut().find(|a| a.id == id) {
-                    match change {
-                        Change::Read => article.status = Status::Read,
-                        Change::Unread => article.status = Status::Unread,
-                        Change::Archive => article.status = Status::Removed,
-                        Change::Star => article.starred = true,
-                        Change::Unstar => article.starred = false,
+            TaskOutcome::Completed(_) => self.settled(context, id, change),
+            TaskOutcome::Failed(kobo_sdk::TaskError::NotFound) => {
+                // An answer, and the answer is no. Archiving was taken out in
+                // Miniflux 2.3.0 and setting a star outright arrived in
+                // 2.3.2, so each is asked for again in the other version's
+                // words before it is given up.
+                let (server, credential) = (&self.server, &self.credential);
+                let (task, next) = match change {
+                    Change::Archive => (
+                        miniflux::set_status(server, credential, id, Status::Read),
+                        Awaiting::Instead(id, change),
+                    ),
+                    Change::Star | Change::Unstar => (
+                        miniflux::entry(server, credential, id),
+                        Awaiting::StarState(id, change),
+                    ),
+                    Change::Read | Change::Unread => {
+                        self.refused(context);
+                        return;
+                    }
+                };
+                if !self.spawn(context, task, next) {
+                    self.changes.unresolved();
+                }
+            }
+            TaskOutcome::Failed(_) | TaskOutcome::Cancelled => self.unanswered(outcome),
+        }
+    }
+
+    /// Flips the star only if it is not already as the reader left it.
+    fn star_seen(&mut self, context: &mut Context, id: u64, change: Change, outcome: &TaskOutcome) {
+        match outcome {
+            TaskOutcome::Completed(bytes) => match miniflux::parse_starred(bytes) {
+                Some(starred) if starred == (change == Change::Star) => {
+                    self.settled(context, id, change);
+                }
+                Some(_) => {
+                    let task = miniflux::toggle_star(&self.server, &self.credential, id);
+                    if !self.spawn(context, task, Awaiting::Instead(id, change)) {
+                        self.changes.unresolved();
                     }
                 }
-                self.keep_articles(context);
-                self.notice = None;
-                self.flush_changes(context);
+                None => self.refused(context),
+            },
+            // An older Cobalt does not let Digest flip a star, and will say
+            // so every time, which is as final as Miniflux saying it.
+            TaskOutcome::Failed(kobo_sdk::TaskError::NotFound | kobo_sdk::TaskError::Denied) => {
+                self.refused(context);
             }
-            TaskOutcome::Cancelled => self.changes.unresolved(),
-            TaskOutcome::Failed(_) => {
-                self.changes.unresolved();
-                // Said by the count of waiting changes rather than here, so
-                // the shelf carries one sentence about them instead of two.
-                self.unreachable = true;
-                self.notice = None;
+            TaskOutcome::Failed(_) | TaskOutcome::Cancelled => self.unanswered(outcome),
+        }
+    }
+
+    fn instead(&mut self, context: &mut Context, id: u64, change: Change, outcome: &TaskOutcome) {
+        match outcome {
+            TaskOutcome::Completed(_) => self.settled(context, id, change),
+            // An older Cobalt does not let Digest flip a star, and will say
+            // so every time, which is as final as Miniflux saying it.
+            TaskOutcome::Failed(kobo_sdk::TaskError::NotFound | kobo_sdk::TaskError::Denied) => {
+                self.refused(context);
             }
+            TaskOutcome::Failed(_) | TaskOutcome::Cancelled => self.unanswered(outcome),
+        }
+    }
+
+    /// Miniflux has the change: the saved article says so too, and the next
+    /// one goes out.
+    fn settled(&mut self, context: &mut Context, id: u64, change: Change) {
+        self.changes.applied(context);
+        self.unreachable = false;
+        if let Some(article) = self.articles.iter_mut().find(|a| a.id == id) {
+            match change {
+                Change::Read => article.status = Status::Read,
+                Change::Unread => article.status = Status::Unread,
+                Change::Archive => article.status = Status::Removed,
+                Change::Star => article.starred = true,
+                Change::Unstar => article.starred = false,
+            }
+        }
+        self.keep_articles(context);
+        self.notice = None;
+        self.flush_changes(context);
+    }
+
+    fn refused(&mut self, context: &mut Context) {
+        self.changes.refused(context);
+        self.unreachable = false;
+        self.flush_changes(context);
+        self.notice = Some((
+            BannerLevel::Attention,
+            "Miniflux did not accept one change. Sync to see what it has.".into(),
+        ));
+    }
+
+    fn unanswered(&mut self, outcome: &TaskOutcome) {
+        self.changes.unresolved();
+        if matches!(outcome, TaskOutcome::Failed(_)) {
+            // Said by the count of waiting changes rather than here, so
+            // the shelf carries one sentence about them instead of two.
+            self.unreachable = true;
+            self.notice = None;
         }
     }
 
@@ -2199,6 +2298,104 @@ mod tests {
         );
         answer(&mut runner, b"{}");
         assert_eq!(runner.app().changes.len(), 0);
+    }
+
+    /// What the runtime reports for any answer in the 400s.
+    const REFUSED: TaskOutcome = TaskOutcome::Failed(kobo_sdk::TaskError::NotFound);
+
+    fn refuse(runner: &mut AppRunner<Reader>) -> Vec<Command> {
+        let (task, _) = runner.app().task.expect("something was sent");
+        runner.task_outcome(task, REFUSED)
+    }
+
+    /// Miniflux 2.3.0 took the archived state out and answers it with a 400.
+    #[test]
+    fn archiving_on_a_miniflux_without_an_archive_marks_read_and_stays_archived_here() {
+        let mut runner = connected();
+        opened(&mut runner);
+        synced(&mut runner, SAVED_ARTICLE);
+        runner.action(action_id("article-menu-0"));
+        runner.action(action_id("archive"));
+        let instead = refuse(&mut runner);
+        assert!(
+            matches!(sent(&instead), Some(Task::Update { body, .. })
+                if body == r#"{"entry_ids":[7],"status":"read"}"#),
+            "{instead:?}"
+        );
+        let writes = answer(&mut runner, b"");
+        // The store answers in the order it was asked: the queued change, the
+        // articles, the queue emptied, and then where the articles are.
+        let (name, bytes) = written(&writes).expect("the articles are saved");
+        let key = runner.app().snapshot.as_ref().unwrap().key.clone();
+        let queue = || StoreResult::Saved {
+            key: pending::KEY.into(),
+        };
+        runner.store_result(queue());
+        runner.store_result(StoreResult::ShelfWritten {
+            name,
+            size: u32::try_from(bytes.len()).unwrap(),
+        });
+        runner.store_result(queue());
+        runner.store_result(StoreResult::Saved { key });
+        assert_eq!(runner.app().changes.len(), 0);
+        assert_eq!(runner.app().articles[0].status, Status::Removed);
+        assert!(runner.app().notice.is_none());
+
+        // The server only knows it as read, and says so on the next sync.
+        let read = String::from_utf8(SAVED_ARTICLE.to_vec())
+            .unwrap()
+            .replace(r#""status":"unread""#, r#""status":"read""#);
+        synced(&mut runner, read.as_bytes());
+        assert_eq!(runner.app().articles[0].status, Status::Removed);
+    }
+
+    /// Miniflux before 2.3.2 can only flip a star, so it is looked at first.
+    #[test]
+    fn a_star_on_an_older_miniflux_is_flipped_only_when_it_differs() {
+        for (held, flips) in [("true", true), ("false", false)] {
+            let mut runner = connected();
+            opened(&mut runner);
+            synced(&mut runner, SAVED_ARTICLE);
+            runner.action(action_id("article-menu-0"));
+            runner.action(action_id("unstar"));
+            let look = refuse(&mut runner);
+            assert!(
+                matches!(sent(&look), Some(Task::Fetch { url, .. }) if url.ends_with("/v1/entries/7")),
+                "{look:?}"
+            );
+            let next = answer(
+                &mut runner,
+                format!(r#"{{"id":7,"starred":{held}}}"#).as_bytes(),
+            );
+            assert_eq!(
+                matches!(sent(&next), Some(Task::Update { url, .. }) if url.ends_with("/v1/entries/7/bookmark")),
+                flips,
+                "{next:?}"
+            );
+            if flips {
+                answer(&mut runner, b"");
+            }
+            assert_eq!(runner.app().changes.len(), 0);
+            assert!(!runner.app().articles[0].starred);
+        }
+    }
+
+    #[test]
+    fn a_change_miniflux_will_never_take_is_given_up_and_said_so() {
+        let mut runner = connected();
+        opened(&mut runner);
+        synced(&mut runner, SAVED_ARTICLE);
+        runner.action(action_id("article-menu-0"));
+        runner.action(action_id("archive"));
+        refuse(&mut runner);
+        refuse(&mut runner);
+        assert_eq!(runner.app().changes.len(), 0, "the queue is still blocked");
+        assert!(runner
+            .app()
+            .notice()
+            .unwrap()
+            .1
+            .contains("did not accept one change"));
     }
 
     #[test]

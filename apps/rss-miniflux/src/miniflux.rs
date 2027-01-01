@@ -149,6 +149,35 @@ pub fn set_starred(server: &str, credential: &str, id: u64, starred: bool) -> Ta
         format!("{{\"entry_ids\":[{id}],\"starred\":{starred}}}"),
     )
 }
+
+/// One article as Miniflux holds it now, asked for before a toggle.
+pub fn entry(server: &str, credential: &str, id: u64) -> Task {
+    fetch(server, credential, &format!("entries/{id}"))
+}
+
+/// Flips one article's star.
+///
+/// Miniflux before 2.3.2 has no other way to set a star and refuses
+/// [`set_starred`]. It is only ever sent after [`entry`] has shown that the
+/// star is not yet what the reader asked for, so a lost reply is answered by
+/// looking again rather than by flipping it back.
+pub fn toggle_star(server: &str, credential: &str, id: u64) -> Task {
+    Task::Update {
+        method: UpdateMethod::Put,
+        url: endpoint(server, &format!("entries/{id}/bookmark")),
+        body: String::new(),
+        content_type: "application/json".into(),
+        credential: Some(token(credential)),
+        headers: Vec::new(),
+        max_bytes: 16 * 1024,
+    }
+}
+
+/// Whether the article [`entry`] answered with is starred.
+pub fn parse_starred(bytes: &[u8]) -> Option<bool> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    kobo_json::parse(text).ok()?.get("starred")?.as_bool()
+}
 pub const MAX_RESPONSE: usize = 768 * 1024;
 pub const MAX_ARTICLES: usize = 100;
 pub const MAX_BODY: usize = 256 * 1024;

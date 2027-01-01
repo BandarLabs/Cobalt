@@ -82,6 +82,10 @@ class Account:
         return {'total': len(entries), 'entries': [
             {k: v for k, v in e.items() if k != 'published_at'} for e in entries[:limit]]}
 
+    def refuses(self, body):
+        """Miniflux 2.3 no longer takes 'removed' from a client."""
+        return body.get('status') not in (None, 'read', 'unread')
+
     def updates(self, body):
         for id in body['entry_ids']:
             entry = self.entries[id]
@@ -156,6 +160,9 @@ def handler_for(account):
                 return
             if self.path != '/v1/entries':
                 self.send_error(404)
+                return
+            if account.refuses(body):
+                self.send_error(400)
                 return
             account.updates(body)
             if account.drop_next_update:

@@ -169,6 +169,14 @@ impl Pending {
         self.flush(context);
     }
 
+    /// The server answered and said no, and will say no again.
+    ///
+    /// The change is given up, because one the server will never take would
+    /// otherwise hold every later one behind it for good.
+    pub fn refused(&mut self, context: &mut Context) {
+        self.applied(context);
+    }
+
     /// The reply never arrived, so the change stays at the head of the queue.
     ///
     /// It may already have been applied. Because it is an assignment, that
@@ -313,6 +321,17 @@ mod tests {
         );
         pending.applied(&mut context);
         assert_eq!(pending.next_change(), Some((8, Change::Star)));
+    }
+
+    #[test]
+    fn a_refused_change_lets_the_ones_behind_it_through() {
+        let mut context = Context::default();
+        let mut pending = loaded(None);
+        pending.push(&mut context, 7, Change::Archive);
+        pending.push(&mut context, 8, Change::Read);
+        pending.begin();
+        pending.refused(&mut context);
+        assert_eq!(pending.next_change(), Some((8, Change::Read)));
     }
 
     #[test]
