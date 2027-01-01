@@ -31,11 +31,78 @@ const RENDERBUFFER: u32 = 0x8D41;
 const COLOR: u32 = 0x8CE0;
 const SCISSOR: u32 = 0x0C11;
 const DISCARD: u32 = 0x8C89;
+const INVALID_ENUM: u32 = 0x500;
 const INVALID_OPERATION: u32 = 0x502;
 const INVALID_VALUE: u32 = 0x501;
 const OUT_OF_MEMORY: u32 = 0x505;
 /// Points of a canvas along one side.
 const SIDE: i32 = 8192;
+
+/// The VALUE reply has 16 words. Only ask the driver for WebGL state of
+/// known size. Format lists vary by driver and are handled by kobo-page.
+fn value_width(kind: u32, what: u32) -> Option<usize> {
+    let capability = matches!(
+        what,
+        0x0BE2 | 0x0B44 | 0x0B71 | 0x0BD0 | 0x8037 | 0x809E | 0x80A0 | SCISSOR | 0x0B90 | DISCARD
+    );
+    match (kind, what) {
+        (1 | 3, _) if capability => Some(1),
+        (0, 0x0B73 | 0x0B21 | 0x8038 | 0x2A00 | 0x80AA | 0x84FD | 0x84FF) => Some(1),
+        (0, 0x0B12 | 0x0B70) | (1, 0x0D3A) => Some(2),
+        (0, 0x8005 | 0x0C22) | (1, 0x0C23 | 0x0C10 | 0x0BA2) => Some(4),
+        (2, 0x8A29 | 0x8A2A | 0x8C84 | 0x8C85) => Some(1),
+        // Depth, stencil, blend, sample, draw buffer and transform feedback state.
+        (
+            1,
+            0x0B45
+            | 0x0B46
+            | 0x0B72
+            | 0x0B74
+            | 0x0B91..=0x0B98
+            | 0x8800..=0x8803
+            | 0x8CA3..=0x8CA5
+            | 0x8009
+            | 0x883D
+            | 0x80C8..=0x80CB
+            | 0x80AB
+            | 0x0C02
+            | 0x8825..=0x8834
+            | 0x8E23
+            | 0x8E24
+            | 0x8B8B,
+        ) => Some(1),
+        // Limits.
+        (
+            1,
+            0x0D33
+            | 0x8073
+            | 0x80E8
+            | 0x80E9
+            | 0x84E8
+            | 0x851C
+            | 0x8824
+            | 0x8869
+            | 0x8872
+            | 0x88FF
+            | 0x8904
+            | 0x8905
+            | 0x8A2B
+            | 0x8A2D..=0x8A31
+            | 0x8A33
+            | 0x8A34
+            | 0x8B49..=0x8B4D
+            | 0x8C80
+            | 0x8C8A
+            | 0x8C8B
+            | 0x8CDF
+            | 0x8D57
+            | 0x8DFB..=0x8DFD
+            | 0x9122
+            | 0x9125,
+        ) => Some(1),
+        _ => None,
+    }
+}
 
 pub fn run() {
     let (mut from, mut to) = (std::io::stdin().lock(), std::io::stdout().lock());
@@ -875,11 +942,15 @@ impl Drawing {
                 more::VALUE => {
                     let (kind, what, at) = (r.u(), r.u(), r.u());
                     let (mut f, mut i) = ([0f32; 16], [0i32; 16]);
-                    match kind {
-                        0 => glGetFloatv(what, f.as_mut_ptr()),
-                        1 => glGetIntegerv(what, i.as_mut_ptr()),
-                        2 => glGetIntegeri_v(what, at, i.as_mut_ptr()),
-                        _ => i[0] = glIsEnabled(what).into(),
+                    if value_width(kind, what).is_some_and(|width| width <= i.len()) {
+                        match kind {
+                            0 => glGetFloatv(what, f.as_mut_ptr()),
+                            1 => glGetIntegerv(what, i.as_mut_ptr()),
+                            2 => glGetIntegeri_v(what, at, i.as_mut_ptr()),
+                            _ => i[0] = glIsEnabled(what).into(),
+                        }
+                    } else {
+                        self.fails(INVALID_ENUM);
                     }
                     for n in 0..16 {
                         out.u(if kind == 0 {
@@ -1265,6 +1336,21 @@ fn program(p: u32, out: &mut Words) {
 mod tests {
     use super::*;
     use Simple::*;
+
+    #[test]
+    fn only_fixed_size_webgl_state_goes_to_the_driver() {
+        assert_eq!(value_width(1, 0x0BA2), Some(4));
+        assert_eq!(value_width(0, 0x0B70), Some(2));
+        assert_eq!(value_width(2, 0x8A29), Some(1));
+        assert_eq!(value_width(3, SCISSOR), Some(1));
+        for kind in 0..=3 {
+            for name in [0x86A3, 0x87FF, 0x8DF8, u32::MAX] {
+                assert_eq!(value_width(kind, name), None);
+            }
+        }
+        assert_eq!(value_width(2, 0x0BA2), None);
+        assert_eq!(value_width(4, SCISSOR), None);
+    }
 
     fn told(write: impl FnOnce(&mut Words)) -> Vec<u8> {
         let mut w = Words::default();
