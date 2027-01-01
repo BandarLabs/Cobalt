@@ -1295,13 +1295,17 @@ const WRITES: &str = "<!doctype html><title>Report</title>\
       p.textContent = 'Written';\
     };</script>";
 
-/// The kept files of a reader by the names they are shown under.
+/// The kept files of a reader by the names they are shown under, in the order
+/// of those names: where a file lies on the shelf follows from its address,
+/// and the address of a file that a page wrote is different every time.
 fn kept(reader: &Reader) -> Vec<(String, Vec<u8>)> {
     let shelf = &reader.store.as_ref().expect("a shelf").shelf;
     let files = shelf.iter().filter(|(key, _)| key.starts_with("download-"));
-    files
+    let mut files: Vec<_> = files
         .map(|(key, bytes)| (downloads::download_name(key), bytes.clone()))
-        .collect()
+        .collect();
+    files.sort();
+    files
 }
 
 /// What stands over the bar of the screen that was shown last, with the word
