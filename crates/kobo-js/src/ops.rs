@@ -261,20 +261,19 @@ impl Vm {
     /// Ordinary objects can only have keys the heap already knows. A proxy,
     /// host object or lazy prototype can observe even a previously unseen key.
     #[inline(always)]
-    pub(crate) fn read_key(&mut self, o: Obj, key: Value, own: bool) -> Res<Option<Atom>> {
+    pub(crate) fn read_key(&mut self, o: Obj, key: Value, own: bool) -> Res<Atom> {
         if let Some(s) = key.as_string() {
-            if let Some(atom) = self.heap.known_key(s) {
-                return Ok(Some(atom));
+            let name = self.heap.known_key(s);
+            if !name.is_none() || self.ordinary_keys(o, own) {
+                return Ok(name);
             }
-            if self.ordinary_keys(o, own) {
-                return Ok(None);
-            }
+            return Ok(self.heap.str_atom(s));
         }
-        self.to_key(key).map(Some)
+        self.to_key(key)
     }
 
     #[inline(never)]
-    fn ordinary_keys(&self, mut o: Obj, own: bool) -> bool {
+    pub(crate) fn ordinary_keys(&self, mut o: Obj, own: bool) -> bool {
         // Bound this extra walk on unusual prototype chains.
         for _ in 0..8 {
             let ob = self.heap.obj(o);
@@ -297,9 +296,10 @@ impl Vm {
                 "Cannot use 'in' operator to search for {k} in {t}"
             )));
         };
-        let Some(key) = self.read_key(o, key, false)? else {
+        let key = self.read_key(o, key, false)?;
+        if key.is_none() {
             return Ok(false);
-        };
+        }
         self.has(o, key)
     }
 
@@ -648,9 +648,10 @@ impl Vm {
             )));
         }
         if let Some(o) = v.as_object() {
-            let Some(key) = self.read_key(o, key, false)? else {
+            let key = self.read_key(o, key, false)?;
+            if key.is_none() {
                 return Ok(Value::UNDEFINED);
-            };
+            }
             return self.lookup(o, key, v);
         }
         let key = self.to_key(key)?;
