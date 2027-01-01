@@ -427,7 +427,7 @@ Compare the recorded and replayed control counts in the last three columns.
 
 Develop all engine changes on branches based on `beta` and send a single
 pull request there. Build each consumer from the same checkout. The macOS
-and Ubuntu shells use the same Rust worker. Kobo and embedded hosts use
+and Linux shells use the same Rust worker. Kobo and embedded hosts use
 the page crate directly. Keep browser behavior and optimizations in the
 shared crates. Put host facilities such as windowing and permissions in
 the shells. Use features and runtime budgets for optional resource costs.

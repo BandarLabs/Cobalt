@@ -3,7 +3,9 @@
 # is one of its own.
 [workspace]
 resolver = "2"
-members = ["smalt-c", "smalt-host"]
+members = ["browse-linux", "smalt-c", "smalt-host"]
+# The window for Linux needs GTK, which other systems seldom have.
+default-members = ["smalt-c", "smalt-host"]
 exclude = ["browse-macos/engine"]
 
 [workspace.package]

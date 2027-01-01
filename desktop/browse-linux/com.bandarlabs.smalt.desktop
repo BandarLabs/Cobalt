@@ -1,0 +1,18 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Smalt
+GenericName=Web Browser
+Comment=Read and use the web
+Exec=smalt %U
+Icon=com.bandarlabs.smalt
+Terminal=false
+StartupNotify=true
+Categories=GNOME;GTK;Network;WebBrowser;
+Keywords=web;browser;internet;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+Actions=new-private-window;
+
+[Desktop Action new-private-window]
+Name=New Private Window
+Exec=smalt --private

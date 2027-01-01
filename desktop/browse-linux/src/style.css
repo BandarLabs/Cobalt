@@ -1,0 +1,10 @@
+.smalt-address { min-height: 32px; }
+.smalt-hint {
+  background: @window_bg_color; color: @window_fg_color;
+  padding: 3px 8px; border-top-right-radius: 6px; font-size: 0.85em;
+}
+.smalt-page scrollbar { background: none; border: none; }
+.smalt-page scrollbar slider { min-width: 7px; margin: 2px; }
+.smalt-private headerbar, .smalt-private tabbar .box { background: #3b3054; color: #ffffff; }
+.smalt-private headerbar entry { background: alpha(#ffffff, 0.12); color: #ffffff; }
+.smalt-found { min-width: 6em; }
