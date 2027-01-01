@@ -219,6 +219,11 @@ jobs:
           # The list is one word per package, split on purpose.
           # shellcheck disable=SC2086
           cargo test --locked $TEST_ARGS --all-targets --all-features
+      # With debug assertions, the JS interpreter returns to the dispatch
+      # loop after every instruction. Exercise the chained release path too.
+      - name: Test the release JavaScript interpreter
+        if: contains(needs.plan.outputs.test_args, 'kobo-js') || contains(needs.plan.outputs.test_args, '--workspace')
+        run: cargo test --locked --release -p kobo-js --lib
       - name: Check Browse safety, endurance and benchmark accounting
         if: contains(needs.plan.outputs.test_args, 'kobo-browser') || contains(needs.plan.outputs.test_args, '--workspace')
         run: |
