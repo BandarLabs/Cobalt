@@ -76,6 +76,7 @@ enum Filter {
     /// Every app in the order of its name. Only the drawn Store has this one:
     /// where the page is laid out instead, All is already in that order.
     Every,
+    Categories,
     Installed,
     Updates,
     Available,
@@ -88,6 +89,7 @@ impl Filter {
         match self {
             Self::All => "filter-all",
             Self::Every => "filter-every",
+            Self::Categories => "store-categories",
             Self::Installed => "filter-installed",
             Self::Updates => "filter-updates",
             Self::Available => "filter-available",
@@ -96,7 +98,7 @@ impl Filter {
 
     fn admits(self, entry: &AppInfo) -> bool {
         match self {
-            Self::All | Self::Every => true,
+            Self::All | Self::Every | Self::Categories => true,
             Self::Installed => entry.is_installed() || is_system_app(&entry.id),
             Self::Updates => has_compatible_update(entry),
             Self::Available => !entry.is_installed() && !is_system_app(&entry.id),
@@ -368,8 +370,8 @@ impl Store {
                 .map(|(filter, label)| (filter.action(), label)),
         );
         let title = match (self.filter, self.refreshing) {
-            (Filter::All | Filter::Every, false) => "Apps",
-            (Filter::All | Filter::Every, true) => "Apps · refreshing",
+            (Filter::All | Filter::Every | Filter::Categories, false) => "Apps",
+            (Filter::All | Filter::Every | Filter::Categories, true) => "Apps · refreshing",
             (Filter::Installed, _) => "Installed",
             (Filter::Updates, _) => "Updates",
             (Filter::Available, _) => "Available to install",
@@ -568,7 +570,7 @@ impl Store {
         let mut screen = self.page_head(&metrics, page, pages, compact);
         if listed.is_empty() {
             screen = screen.text(match self.filter {
-                Filter::All | Filter::Every => "No apps are in the catalog.",
+                Filter::All | Filter::Every | Filter::Categories => "No apps are in the catalog.",
                 Filter::Installed => {
                     "No apps are installed yet. Choose All to see what you can install."
                 }
@@ -1377,7 +1379,7 @@ impl Store {
     fn take_filter(&mut self, context: &mut Context, action: ActionId) -> bool {
         let Some(filter) = Filter::ALL
             .into_iter()
-            .chain([Filter::Every])
+            .chain([Filter::Every, Filter::Categories])
             .find(|filter| action == action_id(filter.action()))
         else {
             return false;

@@ -358,6 +358,9 @@ fn walk(metrics: DisplayMetrics, colour: bool, each: &mut dyn FnMut(&Reader, &st
     each(&reader, "not-looked");
     reader.tap(Filter::All.action());
     reader.tap("store-categories");
+    each(&reader, "categories");
+    reader.tap(Filter::All.action());
+    reader.tap(NEXT);
     reader.tap(&shop::group_action(NEWEST));
     each(&reader, "new");
     reader.press(ActionId::BACK);
@@ -497,12 +500,13 @@ fn every_place_answers_on_an_elipsa() {
 #[test]
 fn new_is_the_three_newest_that_are_not_here_and_fills_up_as_they_are_got() {
     let mut reader = Reader::with(&ships);
-    reader.tap("store-categories");
+    reader.tap(NEXT);
     for id in ["mirror", "stash", "browser"] {
         assert!(reader.offers(&app_action(id)), "{id} is new");
     }
     reader.runner.app_mut().lead = Some("puzzles");
-    reader.tap("store-categories");
+    reader.tap(Filter::All.action());
+    reader.tap(NEXT);
     assert!(!reader.offers(&app_action("linkwarden")));
     // Stash asks for nothing, and one tap gets it.
     reader.tap(&install_action("stash"));
@@ -531,7 +535,7 @@ fn each_project_opens_the_right_app_before_installing_anything() {
 #[test]
 fn an_app_that_asks_for_something_is_read_about_before_it_is_got() {
     let mut reader = Reader::with(&ships);
-    reader.tap("store-categories");
+    reader.tap(NEXT);
     assert!(!reader.offers(&install_action("browser")));
     let get = reader
         .places()
@@ -548,7 +552,7 @@ fn an_app_that_asks_for_something_is_read_about_before_it_is_got() {
 #[test]
 fn somebody_with_every_app_sees_what_changed_last() {
     let mut reader = Reader::with(&|_| true);
-    reader.tap("store-categories");
+    reader.tap(NEXT);
     assert!(reader.offers(&open_action("mirror")), "the newest, to open");
     assert!(
         !reader.offers(&open_action("books")),
@@ -583,7 +587,7 @@ fn somebody_with_every_app_sees_what_changed_last() {
 fn a_whole_group_is_got_in_turn_and_one_can_be_left_out() {
     let mut reader = Reader::with(&ships);
     reader.runner.app_mut().lead = Some("puzzles");
-    reader.tap("store-categories");
+    reader.tap(NEXT);
     reader.tap("store-choose-puzzles");
     reader.tap("tick-inkling");
     reader.tap("store-get-chosen");
@@ -618,7 +622,7 @@ fn an_app_that_needs_setting_up_is_not_ticked_for_you() {
 #[test]
 fn a_download_says_how_far_it_is_and_stopping_it_says_nothing_more() {
     let mut reader = Reader::with(&ships);
-    reader.tap("store-categories");
+    reader.tap(NEXT);
     reader.tap(&app_action("stash"));
     reader.tap(&install_action("stash"));
     let redrawn = |reader: &Reader| {
@@ -644,7 +648,7 @@ fn a_download_says_how_far_it_is_and_stopping_it_says_nothing_more() {
 #[test]
 fn an_install_that_fails_says_why_and_what_waited_is_let_go() {
     let mut reader = Reader::with(&ships);
-    reader.tap("store-categories");
+    reader.tap(NEXT);
     reader.tap(&app_action("stash"));
     reader.tap(&install_action("stash"));
     reader.runner.app_mut().shop.waiting = vec!["sudoku".to_owned()];
@@ -658,9 +662,24 @@ fn an_install_that_fails_says_why_and_what_waited_is_let_go() {
 }
 
 #[test]
+fn categories_go_straight_to_each_group_and_back_to_the_index() {
+    for installed in [false, true] {
+        let mut reader = Reader::with(&|_| installed);
+        reader.tap("store-categories");
+        for group in kobo_bundles::groups::GROUPS {
+            assert!(!reader.offers("app-frame"));
+            reader.tap(&shop::group_action(group));
+            assert_eq!(reader.store().view, View::Bundle(group));
+            reader.tap("store-leave");
+            assert_eq!(reader.store().filter, Filter::Categories);
+        }
+    }
+}
+
+#[test]
 fn back_goes_the_way_that_was_come_and_leaves_from_the_front() {
     let mut reader = Reader::with(&ships);
-    reader.tap("store-categories");
+    reader.tap(NEXT);
     reader.press(action_id(NEXT));
     reader.tap(&app_action("sudoku"));
     reader.tap(&app_action("crossword"));
@@ -778,11 +797,11 @@ fn all_apps_are_in_one_list_by_name_and_none_is_left_out() {
 #[test]
 fn a_download_goes_on_under_another_page() {
     let mut reader = Reader::with(&ships);
-    reader.tap("store-categories");
+    reader.tap(NEXT);
     reader.tap(&install_action("stash"));
     reader.tap(Filter::Installed.action());
     reader.tap(Filter::All.action());
-    reader.tap("store-categories");
+    reader.tap(NEXT);
     assert!(reader.offers("stop-stash"));
     reader.tap(&shop::group_action(NEWEST));
     assert!(reader.offers("stop-stash"));

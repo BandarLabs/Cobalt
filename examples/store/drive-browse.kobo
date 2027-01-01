@@ -16,6 +16,27 @@ tap-id previous
 wait-for-id app-frame
 tap-id store-categories
 wait-for-id group-puzzles
+shot store-categories
+tap-id group-books
+wait-for-id app-gutenbird
+tap-id store-leave
+wait-for-id group-puzzles
+tap-id group-news
+wait-for-id app-rss
+tap-id store-leave
+wait-for-id group-puzzles
+tap-id group-habits
+wait-for-id app-todo
+tap-id store-leave
+wait-for-id group-puzzles
+tap-id group-games
+wait-for-id app-lichess
+tap-id store-leave
+wait-for-id group-puzzles
+tap-id group-tools
+wait-for-id app-deck
+tap-id store-leave
+wait-for-id group-puzzles
 tap-id group-puzzles
 wait-for-id app-crossword
 wait-idle
@@ -49,6 +70,8 @@ wait-for-id filter-installed
 tap-id filter-all
 wait-for-id app-frame
 tap-id store-categories
+wait-for-id group-puzzles
+tap-id group-puzzles
 wait-for-id app-sudoku
 scenario storage-full
 tap-id app-sudoku
@@ -65,6 +88,8 @@ shot store-install-not-allowed
 scenario normal
 tap-id install-sudoku
 wait-for-id open-sudoku
+tap-id store-leave
+wait-for-id app-sudoku
 tap-id store-leave
 wait-for-id filter-updates
 tap-id filter-updates

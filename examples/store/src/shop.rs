@@ -192,6 +192,11 @@ struct Whole {
 /// One thing on a page, from the top of it down.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Piece {
+    Category {
+        group: &'static str,
+        examples: String,
+        count: usize,
+    },
     Frame(Cell),
     Desk(Cell),
     Store {
@@ -518,12 +523,13 @@ impl Store {
             .iter()
             .filter(|entry| has_compatible_update(entry))
             .count();
-        let chosen = match self.filter {
-            Filter::All if self.page > 0 => Filter::Available,
-            Filter::Available => Filter::All,
-            filter => filter,
-        };
-        look.put(TABS, Piece::Tabs { chosen, updates });
+        look.put(
+            TABS,
+            Piece::Tabs {
+                chosen: self.filter,
+                updates,
+            },
+        );
         self.say_notice(&mut look);
         look
     }
@@ -724,6 +730,47 @@ impl Store {
             look.put(height, Piece::Desk(cell));
         }
         true
+    }
+
+    /// A stable index, independent of the featured apps and the owner's installs.
+    fn categories(&mut self, room: Room) -> Look {
+        let mut look = self.list_head();
+        let rows: Vec<_> = GROUPS
+            .into_iter()
+            .filter_map(|group| {
+                let apps = self.of_group(group);
+                if apps.is_empty() {
+                    return None;
+                }
+                Some(Piece::Category {
+                    group,
+                    examples: apps
+                        .iter()
+                        .take(3)
+                        .map(|app| app.title.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    count: apps.len(),
+                })
+            })
+            .collect();
+        if rows.is_empty() {
+            look.put(
+                SECTION,
+                Piece::Line("No categories available.".into(), false),
+            );
+            return look;
+        }
+        let space = room.down() - look.y;
+        let (most, pages) = paged(rows.len(), space, 132);
+        self.page = self.page.min(pages - 1);
+        let available = if pages > 1 { space - PAGER } else { space };
+        let height = (available / i32::try_from(most.min(rows.len())).unwrap_or(1)).min(184);
+        for row in rows.into_iter().skip(self.page * most).take(most) {
+            look.put(height, row);
+        }
+        look.turned(room.down(), self.page, pages);
+        look
     }
 
     /// Every app by kind, a page at a time, for the pages after the first.
@@ -1195,9 +1242,8 @@ impl Store {
         let colour = context.panel_shows_colour();
         let view = self.view.clone();
         let look = match &view {
-            View::Catalog if !matches!(self.filter, Filter::All | Filter::Available) => {
-                self.mine(room)
-            }
+            View::Catalog if self.filter == Filter::Categories => self.categories(room),
+            View::Catalog if self.filter != Filter::All => self.mine(room),
             View::Catalog => self.all_apps(room),
             View::Bundle(group) => self.one_group(room, group),
             View::Search => self.results(room),
@@ -1291,14 +1337,12 @@ impl Store {
 
     /// Takes a tap on a drawn page. Says whether it was one.
     pub(super) fn shop_action(&mut self, context: &mut Context, action: ActionId) -> bool {
-        if action == action_id(Place::Store.action())
-            || (action == action_id("store-categories") && self.draws(context))
-        {
+        if action == action_id(Place::Store.action()) {
             self.view = View::Catalog;
             self.filter = Filter::All;
             self.shop.trail.clear();
             self.shop.entry.close();
-            self.page = usize::from(action == action_id("store-categories"));
+            self.page = 0;
             self.show(context);
             return true;
         }
@@ -1894,10 +1938,49 @@ fn coming(page: &mut Drawing, (x, y): (i32, i32), room: i32, end: &End) -> bool 
     }
 }
 
+fn category(page: &mut Drawing, part: Part, group: &str, examples: &str, count: usize) {
+    let glyph = match group {
+        "books" => Glyph::Books,
+        "puzzles" => Glyph::Grid,
+        "games" => Glyph::ChessWhiteKnight,
+        "news" => Glyph::News,
+        "habits" => Glyph::Checklist,
+        _ => Glyph::Terminal,
+    };
+    let middle = part.y + part.height / 2;
+    let x = EDGE + 118;
+    let right = part.width - EDGE;
+    page.glyph((EDGE + 10, middle - 36), glyph, 72, BLACK);
+    let width = right - x - 124;
+    let title = page.shortened(groups::title(group), Letters::Title, 36, width);
+    page.words((x, middle - 50), &title, Letters::Title, 36, BLACK);
+    let samples = page.shortened(examples, Letters::Plain, 29, width);
+    page.words((x, middle + 5), &samples, Letters::Plain, 29, QUIET);
+    let number = count.to_string();
+    let size = page.width(&number, Letters::Plain, 31);
+    page.words(
+        (right - 62 - size, middle - 21),
+        &number,
+        Letters::Plain,
+        31,
+        QUIET,
+    );
+    page.glyph((right - 40, middle - 20), Glyph::Next, 40, QUIET);
+    page.rule((x, part.y + part.height - 1), right - x);
+}
+
 fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links: &mut Links) {
     let inner = part.width - 2 * EDGE;
     let y = part.y;
     match piece {
+        Piece::Category {
+            group,
+            examples,
+            count,
+        } => {
+            category(page, part, group, examples, *count);
+            links.push((part, group_action(group)));
+        }
         Piece::Frame(cell) => feature(page, part, cell, art, links),
         Piece::Desk(cell) => {
             let x = EDGE + 124;
@@ -2242,7 +2325,7 @@ fn tabs(page: &mut Drawing, y: i32, chosen: Filter, updates: usize, links: &mut 
     };
     let tabs = [
         (Filter::All, "Discover".to_owned()),
-        (Filter::Available, "Categories".to_owned()),
+        (Filter::Categories, "Categories".to_owned()),
         (Filter::Every, "All apps".to_owned()),
         (Filter::Installed, "Installed".to_owned()),
         (Filter::Updates, updates),
@@ -2270,14 +2353,7 @@ fn tabs(page: &mut Drawing, y: i32, chosen: Filter, updates: usize, links: &mut 
             );
         }
         let reach = Part::new(x - gap / 2, y - 6, wide + gap, TABS + 12);
-        links.push((
-            reach,
-            if filter == Filter::Available {
-                "store-categories".into()
-            } else {
-                filter.action().to_owned()
-            },
-        ));
+        links.push((reach, filter.action().to_owned()));
         x += wide + gap;
     }
 }

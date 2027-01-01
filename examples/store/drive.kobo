@@ -12,6 +12,8 @@ wait-for-id store-search
 wait-idle
 shot store-front
 tap-id store-categories
+wait-for-id group-puzzles
+tap-id group-puzzles
 wait-for-id app-sudoku
 scenario offline
 tap-id app-sudoku
@@ -43,12 +45,14 @@ wait-idle
 shot store-uninstalled
 # Get on a row installs from the list, without the app's page.
 tap-id store-leave
-wait-for-id filter-every
+wait-for-id app-sudoku
 tap-id install-sudoku
 wait-idle 1500
 shot store-installed-from-row
 tap-id app-sudoku
 wait-for-id open-sudoku
+tap-id store-leave
+wait-for-id app-sudoku
 tap-id store-leave
 wait-for-id filter-updates
 tap-id filter-updates
