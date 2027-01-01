@@ -47,7 +47,7 @@ if inputs['commit']!=(out/'commit').read_text().strip() or not os.environ['W'].e
 PY
 # Never resume a partial report with a different product or process count.
 jobs=${SMALT_WPT_JOBS:-6}
-fingerprint=$(cd "$kit";sha256sum launch.py smalt.py smalt_page.py visual_evidence.py run.sh;echo "$jobs workers")
+fingerprint=$(cd "$kit";sha256sum codecs.txt launch.py smalt.py smalt_page.py visual_evidence.py run.sh;echo "$jobs workers")
 if test -e "$out/runner";then test "$(cat "$out/runner")" = "$fingerprint";fi
 echo "$fingerprint" >"$out/runner"
 printf '%s\n' "$out" >last-attempt
@@ -55,9 +55,9 @@ exec >>"$out/batch.log" 2>&1
 if [[ $(readlink -f history/latest) == "$out" ]]; then exit 0; fi
 bash "$kit/register.sh"
 python3 -B "$kit/results.py" expire "$R/history"
-if [[ -f history/latest/runner && "$(cat history/latest/runner)" == "$fingerprint" && "$(readlink -e history/latest)" != "$out" ]];then
-    export SMALT_PRIOR_PASSES=$R/history/latest/passed-reftests.txt
-fi
+unset SMALT_PRIOR_PASSES
+prior=$(python3 -B "$kit/results.py" prior "$out")
+if [[ -n "$prior" ]];then export SMALT_PRIOR_PASSES="$prior";fi
 sensor=$(grep -l '^k10temp$' /sys/class/hwmon/hwmon*/name|head -1)
 sensor=${sensor%/*}/temp1_input
 test -r "$sensor"

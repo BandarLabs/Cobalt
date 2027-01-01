@@ -324,6 +324,10 @@ if __name__ == "__main__":
         )
     elif sys.argv[1] == "expire":
         expire(Path(sys.argv[2]))
+    elif sys.argv[1] == "prior":
+        prev = baseline(Path(sys.argv[2]))
+        if prev:
+            print(prev / "passed-reftests.txt")
     elif sys.argv[1] == "publish":
         publish(Path(sys.argv[2]))
     else:

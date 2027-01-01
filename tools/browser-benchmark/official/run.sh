@@ -5,7 +5,7 @@ umask 077
 : "${W:?WPT checkout}" "${B:?Smalt engine}" "${R:?WPT runtime}"
 kit=$(cd "$(dirname "$0")" && pwd)
 ip link set dev lo up
-export PYTHONPATH="$kit:$R/registration:$R/deps:$W:$W/tools:$W/tools/wptrunner:$W/../vendor"
+export PYTHONPATH="$kit:$R/registration:$R/codecs:$R/deps:$W:$W/tools:$W/tools/wptrunner:$W/../vendor"
 export PYTHONDONTWRITEBYTECODE=1 TZ=UTC LC_ALL=C.UTF-8
 python3 "$kit/launch.py" --product smalt --headless --enable-webtransport-h3 --enable-websocket-h3 --binary "$B" --tests "$W" --metadata "$W" \
   --manifest "$W/MANIFEST.json" --no-manifest-download --no-manifest-update \

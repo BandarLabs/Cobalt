@@ -22,7 +22,14 @@ if ! test -d "$R/deps";then
     python3 -m pip install --no-cache-dir --no-compile --target "$tmp" -r "$wpt/tools/wptrunner/requirements.txt"
     mv "$tmp" "$R/deps"
 fi
-install -m600 *.py batch.sh register.sh run.sh "$R/runner/"
+if ! cmp -s codecs.txt "$R/codecs/versions";then
+    tmp=$(mktemp -d "$R/codecs-XXXXXXXX")
+    python3 -m pip install --no-cache-dir --no-compile --only-binary=:all: --target "$tmp" -r codecs.txt
+    cp codecs.txt "$tmp/versions"
+    if test -d "$R/codecs";then mv "$R/codecs" "$tmp.previous";fi
+    mv "$tmp" "$R/codecs"
+fi
+install -m600 codecs.txt *.py batch.sh register.sh run.sh "$R/runner/"
 install -m600 smalt-wpt.service "$units/"
 install -m600 official.conf "$units/smalt-nightly.service.d/"
 systemd-analyze --user verify smalt-wpt.service smalt-nightly.service

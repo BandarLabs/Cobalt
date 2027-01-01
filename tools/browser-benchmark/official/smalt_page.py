@@ -7,7 +7,8 @@ import json
 import socket
 import ssl
 import struct
-from threading import Event
+import zlib
+from threading import Event, Lock
 from functools import lru_cache
 from urllib.parse import urlsplit, urljoin
 
@@ -25,6 +26,34 @@ def tls(ca):
     return ssl.create_default_context(cafile=ca)
 
 
+class Transfers(Event):
+    """Interrupt blocking header reads as well as response bodies on teardown."""
+
+    def __init__(self):
+        super().__init__()
+        self.lock = Lock()
+        self.sockets = set()
+
+    def add(self, sock):
+        with self.lock:
+            if self.is_set():
+                raise OSError("Page closed")
+            self.sockets.add(sock)
+
+    def discard(self, sock):
+        with self.lock:
+            self.sockets.discard(sock)
+
+    def close(self):
+        with self.lock:
+            self.set()
+            for sock in self.sockets:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # Already closed by the worker.
+
+
 def read_response(response, closed):
     # A server can keep the socket alive indefinitely by sending a trickle of
     # bytes. Cancelling to_thread does not stop a blocking read in that thread.
@@ -39,10 +68,54 @@ def read_response(response, closed):
     raise OSError("Page closed")
 
 
+def decoded(data, encoding):
+    # The desktop pipe receives expanded bytes and the original wire headers.
+    coding = (encoding or "identity").strip().lower()
+    if coding == "identity":
+        return data
+    if coding in ("gzip", "x-gzip"):
+        try:
+            stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            body = stream.decompress(data, MAX + 1)
+            if not stream.eof:
+                raise ValueError("incomplete or oversized gzip body")
+        except zlib.error as exc:
+            raise ValueError("invalid gzip body") from exc
+    elif coding == "br":
+        import brotli
+
+        try:
+            stream = brotli.Decompressor()
+            body = stream.process(data, output_buffer_limit=MAX + 1)
+            if not stream.is_finished():
+                raise ValueError("incomplete or oversized Brotli body")
+        except brotli.error as exc:
+            raise ValueError("invalid Brotli body") from exc
+    elif coding == "zstd":
+        import zstandard
+
+        try:
+            # max_output_size is ignored when the frame declares its size.
+            if zstandard.frame_content_size(data) > MAX:
+                raise ValueError("oversized Zstandard frame")
+            body = zstandard.ZstdDecompressor().decompress(
+                data, max_output_size=MAX + 1, allow_extra_data=False
+            )
+        except zstandard.ZstdError as exc:
+            raise ValueError("invalid Zstandard body") from exc
+    else:
+        raise ValueError("unsupported content encoding")
+    if len(body) > MAX:
+        raise ValueError("decoded body exceeds page pipe limit")
+    return body
+
+
 def fetch(ca, url, method="GET", body=None, headers=None, follow=True, closed=None):
     # Preserve the original host, port, TLS server name and origin. The only
     # peer of this transport is the isolated wptrunner server on loopback.
     for _ in range(12):
+        if closed is not None and closed.is_set():
+            raise OSError("Page closed")
         u = urlsplit(url)
         port = u.port
         if (
@@ -70,7 +143,12 @@ def fetch(ca, url, method="GET", body=None, headers=None, follow=True, closed=No
         conn._create_connection = lambda addr, *a, **kw: socket.create_connection(
             ("127.0.0.1", port), timeout=3
         )
+        sock = None
         try:
+            if closed is not None:
+                conn.connect()
+                sock = conn.sock
+                closed.add(sock)
             conn.request(
                 method,
                 (u.path or "/") + ("?" + u.query if u.query else ""),
@@ -91,8 +169,12 @@ def fetch(ca, url, method="GET", body=None, headers=None, follow=True, closed=No
             data = r.read(MAX + 1) if closed is None else read_response(r, closed)
             if len(data) > MAX:
                 raise ValueError("body exceeds page pipe limit")
+            if method != "HEAD" and r.status not in (204, 205, 304):
+                data = decoded(data, r.getheader("Content-Encoding"))
             return (r.status, url, data, [v for pair in r.getheaders() for v in pair])
         finally:
+            if sock is not None:
+                closed.discard(sock)
             conn.close()
     raise ValueError("redirect limit")
 
@@ -107,7 +189,7 @@ class Page:
         self.proc = proc
         self.ca = ca
         self.pending = set()
-        self.closed = Event()
+        self.closed = Transfers()
         self.serial = 0
 
     def send(self, cmd, *fields):
@@ -279,7 +361,7 @@ async def visit(binary, ca, url, path, mode, script):
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
         raise PageError("ERROR", str(exc)) from exc
     finally:
-        page.closed.set()
+        page.closed.close()
         for task in page.pending:
             task.cancel()
         await stop_page(process)

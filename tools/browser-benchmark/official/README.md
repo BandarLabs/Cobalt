@@ -23,13 +23,13 @@ report does not imply publication on wpt.fyi or parity with other products.
 
 After configuring the parent nightly, run the following as the same user with
 Python 3.10+, pip, user namespaces, iproute2, util-linux and systemd 249+.
-The installer puts requirements in the benchmark directory. It does not change
+The installer puts requirements, including the pinned Brotli and Zstandard decoders, in the benchmark directory. It does not change
 the system Python packages. Use a dedicated, trusted test host.
 
 ```sh
 cd tools/browser-benchmark/official
-python3 -B -m unittest discover
 bash install.sh
+PYTHONPATH="$HOME/.local/share/smalt-nightly/official/codecs" python3 -B -m unittest discover
 systemctl --user show smalt-nightly.service -p OnSuccess
 systemctl --user list-timers smalt-nightly.timer
 ```

@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import sys
 import gzip
 import json
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 import results
 import status
-from smalt_page import fetch, pack, stop_page, read_response
+from smalt_page import Transfers, decoded, fetch, pack, stop_page, read_response
 from threading import Event
 import io
 
@@ -111,6 +112,13 @@ class Reports(unittest.TestCase):
         results.publish(self.folder)
         b = self.make("20270102T000000Z")
         self.assertEqual(results.baseline(b), self.folder)
+        (b / "inputs.json").write_text('{"conditions":{"viewport":"changed"}}')
+        self.assertIsNone(results.baseline(b))
+        (b / "inputs.json").write_text('{"conditions":{}}')
+        original = (b / "inventory.json.gz").read_bytes()
+        (b / "inventory.json.gz").write_bytes(gzip.compress(b"{}"))
+        self.assertIsNone(results.baseline(b))
+        (b / "inventory.json.gz").write_bytes(original)
         (b / "runner").write_text("changed")
         self.assertIsNone(results.baseline(b))
         (b / "runner").write_text("runner")
@@ -142,6 +150,39 @@ class Reports(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "Page closed"):
             read_response(Trickle(), closed)
 
+    def check_codec(self, encoding, packed, original):
+        self.assertEqual(decoded(packed, encoding), original)
+        with self.assertRaises(ValueError):
+            decoded(packed[:-1], encoding)
+        with patch("smalt_page.MAX", len(original) - 1), self.assertRaises(ValueError):
+            decoded(packed, encoding)
+
+    def test_gzip(self):
+        data = b"foo" * 500
+        self.check_codec("GZip", gzip.compress(data), data)
+        self.assertIs(decoded(data, None), data)
+        with self.assertRaises(ValueError):
+            decoded(data, "unknown")
+
+    def test_installed_codecs(self):
+        try:
+            import brotli
+            import zstandard
+        except ImportError:
+            self.skipTest("install the runner codecs to test Brotli and Zstandard")
+        data = b"foo" * 500
+        self.check_codec("br", brotli.compress(data), data)
+        for size in (True, False):
+            packed = zstandard.ZstdCompressor(write_content_size=size).compress(data)
+            self.check_codec("zstd", packed, data)
+
+    def test_closed_page_rejects_late_connections(self):
+        transfers = Transfers()
+        with socket.socket() as sock:
+            transfers.close()
+            with self.assertRaises(OSError):
+                transfers.add(sock)
+
     def test_transport(self):
         self.assertEqual(pack("λ"), b"\x00\x00\x00\x02" + "λ".encode())
         for url in [
@@ -155,6 +196,23 @@ class Reports(unittest.TestCase):
 
 
 class Cleanup(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_during_response_headers(self):
+        client, server = socket.socketpair()
+        closed = Transfers()
+        with client, server, patch(
+            "http.client.HTTPConnection.connect", lambda conn: setattr(conn, "sock", client)
+        ):
+            server.settimeout(2)
+            task = asyncio.create_task(
+                asyncio.to_thread(fetch, None, "http://localhost:8000/", closed=closed)
+            )
+            request = await asyncio.to_thread(server.recv, 4096)
+            self.assertIn(b"GET / ", request)
+            server.sendall(b"HTTP/1.1 200")
+            closed.close()
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1)
+            self.assertFalse(closed.sockets)
+
     async def test_cancel_with_pending_frame(self):
         # A large frame can fill the pipe before navigation times out.
         p = await asyncio.create_subprocess_exec(
