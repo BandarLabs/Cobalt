@@ -55,7 +55,8 @@ const CHANGED: &str =
     e.type === 'hidden' ? false : \
     e.type === 'checkbox' || e.type === 'radio' ? e.checked !== e.defaultChecked : \
     e.options ? Array.from(e.options).some(o => o.selected !== o.defaultSelected) && \
-        (e.multiple || e.selectedIndex > 0) : \
+        (e.multiple || e.selectedIndex > 0 || \
+        Array.from(e.options).some(o => o.defaultSelected)) : \
     e.value !== e.defaultValue)";
 
 impl View {
@@ -869,5 +870,33 @@ mod tests {
         let middle = (h / 2 * w + w / 2) as usize * 4;
         assert_eq!(rgba[middle..middle + 4], [255, 102, 0, 255]);
         assert!(icon_from(b"<html>no such page</html>").is_none());
+    }
+    #[test]
+    fn what_was_changed_in_a_field_is_told_from_how_it_came() {
+        use kobo_page::live::{LivePage, Options};
+        let net = Box::new(kobo_page::net::Offline::new());
+        let mut p = LivePage::new("https://front.example/", Options::default(), net);
+        p.read(
+            "<!doctype html><input id=w value=a><input id=b type=checkbox checked>\
+            <input type=hidden id=h><select id=plain><option>1<option>2</select>\
+            <select id=chosen><option>1<option selected>2</select>",
+        );
+        p.end();
+        p.run(Duration::from_secs(1));
+        let mut is_changed = |by: &str| {
+            p.eval(by).unwrap();
+            p.eval(CHANGED).unwrap() == "true"
+        };
+        assert!(!is_changed("h.value='set by the page'"));
+        for (there, back) in [
+            ("w.value='b'", "w.value='a'"),
+            ("b.checked=false", "b.checked=true"),
+            ("plain.selectedIndex=1", "plain.selectedIndex=0"),
+            // The first one is not how this one came.
+            ("chosen.selectedIndex=0", "chosen.selectedIndex=1"),
+        ] {
+            assert!(is_changed(there), "{there}");
+            assert!(!is_changed(back), "{back}");
+        }
     }
 }

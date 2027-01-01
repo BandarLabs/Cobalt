@@ -72,6 +72,12 @@ pub fn leaves_something(m: &Msg) -> bool {
     }
 }
 
+/// Whether the page stands still with this until somebody answers. The question
+/// is in the window then, and would be about a page that is gone.
+pub fn waits_for_answer(m: &Msg) -> bool {
+    m.kind == b'A' && matches!(&*m.text(0), "confirm" | "prompt")
+}
+
 impl Broker {
     /// Ends the pages that can sleep by now, and asks those first that may have
     /// something to lose.
@@ -89,7 +95,8 @@ impl Broker {
                 self.falls_asleep(tab);
                 continue;
             }
-            // A box may have been ticked, which only the page knows.
+            // A box may have been ticked, by hand or with a key, which only the
+            // page knows.
             let _ = p.to.send(Msg::new(KIND, tab));
             if let Some(t) = self.tabs.get_mut(&tab) {
                 t.rest.asked = Some(now);
@@ -212,6 +219,23 @@ mod tests {
         b.page(1, Msg::new(KIND, 1).num(1));
         assert!(b.tabs[&1].page.is_some());
         b.page(1, Msg::new(KIND, 1).num(0));
+        assert!(b.tabs[&1].page.is_none());
+
+        // A key that writes nothing may still have ticked a box.
+        let (mut b, hears) = tired();
+        b.window(Msg::new(b'k', 1).with(" ").with(""));
+        b.looks_for_tired_ones();
+        assert!(hears.try_iter().any(|m| m.kind == KIND));
+        assert!(b.tabs[&1].page.is_some());
+
+        // It has asked something, and nobody has answered yet.
+        let (mut b, _hears) = tired();
+        b.page(1, Msg::new(b'A', 1).with("confirm").with("Leave?"));
+        b.looks_for_tired_ones();
+        assert!(b.tabs[&1].page.is_some());
+        let (mut b, _hears) = tired();
+        b.page(1, Msg::new(b'A', 1).with("alert").with("Hello"));
+        b.looks_for_tired_ones();
         assert!(b.tabs[&1].page.is_none());
 
         // Somebody has come back before the page could answer.

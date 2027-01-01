@@ -200,7 +200,8 @@ struct Page {
     reads: HashSet<String>,
     /// It has something that loading it again would not bring back.
     stays: bool,
-    /// Somebody has clicked in it, which may have changed something of it.
+    /// Somebody has clicked in it or pressed a key, which may have changed
+    /// something of it.
     is_clicked: bool,
     lent: lend::Lent,
 }
@@ -705,7 +706,7 @@ fn protected(url: &str) -> Option<Url> {
 impl Broker {
     fn window(&mut self, m: Msg) {
         let tab = m.tab;
-        let (stays, is_click) = (sleep::leaves_something(&m), m.kind == b'd');
+        let (stays, is_click) = (sleep::leaves_something(&m), matches!(m.kind, b'd' | b'k'));
         if stays || is_click {
             let page = self.tabs.get(&tab).and_then(|t| t.page);
             if let Some((_, p)) = page.and_then(|p| self.pages.get_mut(&p)) {
@@ -1631,6 +1632,11 @@ impl Broker {
     }
 
     fn page(&mut self, page: u64, m: Msg) {
+        if sleep::waits_for_answer(&m) {
+            if let Some((_, p)) = self.pages.get_mut(&page) {
+                p.stays = true;
+            }
+        }
         let Some((tab, p)) = self.pages.get(&page) else {
             return;
         };
