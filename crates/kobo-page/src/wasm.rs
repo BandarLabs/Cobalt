@@ -283,7 +283,7 @@ fn from_wasm(vm: &mut Vm, v: &Val, group: Group) -> Res<Value> {
         Val::F64(n) => Value::num(f64::from(*n)),
         Val::V128(_) => return Err(vm.type_error("A script has no value of the type v128")),
         Val::FuncRef(f) => match f.func().copied() {
-            Some(f) => function(vm, f, group).into(),
+            Some(f) => function(vm, f, group, None).into(),
             None => Value::NULL,
         },
         Val::ExternRef(r) => {
@@ -312,7 +312,7 @@ fn known(vm: &mut Vm, key: &str, group: Group) -> Option<Obj> {
     Some(o)
 }
 /// What scripts see of a function of a module, the same each time.
-fn function(vm: &mut Vm, f: Func, group: Group) -> Obj {
+fn function(vm: &mut Vm, f: Func, group: Group, index: Option<u32>) -> Obj {
     let key = format!("{f:?}");
     if let Some(o) = known(vm, &key, group) {
         return o;
@@ -331,6 +331,12 @@ fn function(vm: &mut Vm, f: Func, group: Group) -> Obj {
     };
     let o = vm.new_closure(native, vec![Value::from_usize(n)]);
     vm.root(o.into());
+    // An exported function is named for its module index, including imports.
+    // Aliases and re-exports keep the object first returned above.
+    if let Some(index) = index {
+        let name = vm.index_key(f64::from(index));
+        vm.set_fn_name(o, name, None);
+    }
     let w = wasm(vm);
     w.funcs.push(Some((f, o, group)));
     w.func_of.insert(o, n);
@@ -513,6 +519,7 @@ struct Module {
     order: Option<Rc<[u32]>>,
     module: wasmi::Module,
     exports: Rc<Vec<String>>,
+    function_indices: Rc<[u32]>,
     starts: bool,
     bytes: usize,
 }
@@ -538,7 +545,9 @@ impl HostData for Module {
         self
     }
     fn weigh(&self) -> usize {
-        self.bytes * 2 + self.order.as_ref().map_or(0, |o| o.len() * 4)
+        self.bytes * 2
+            + self.function_indices.len() * 4
+            + self.order.as_ref().map_or(0, |o| o.len() * 4)
     }
 }
 fn bytes_of(vm: &mut Vm, v: Value) -> Res<Vec<u8>> {
@@ -568,6 +577,7 @@ fn compile(vm: &mut Vm, bytes: &[u8]) -> Res<Module> {
                 order,
                 module,
                 exports: Rc::new(read.exports),
+                function_indices: read.function_indices.into(),
                 starts: read.starts,
                 bytes: bytes.len(),
             })
@@ -792,6 +802,7 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
     let Module {
         module,
         exports: names,
+        function_indices,
         starts,
         ..
     } = module;
@@ -805,13 +816,14 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
     };
     let exports = vm.new_with(Obj::NONE, Kind::PLAIN);
     vm.root(exports.into());
+    let mut indices = function_indices.iter().copied();
     for name in names.iter() {
         let store = wasm(vm).store();
         let Some(x) = made.get_export(&*store, name) else {
             continue;
         };
         let o = match x {
-            Extern::Func(f) => function(vm, f, group),
+            Extern::Func(f) => function(vm, f, group, indices.next()),
             Extern::Memory(m) => memory::object(vm, m, group),
             Extern::Table(t) => objects::table(vm, t, group),
             Extern::Global(g) => objects::global(vm, g, group),

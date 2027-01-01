@@ -39,6 +39,20 @@ fn said(p: &mut LivePage, code: &str) -> String {
 }
 
 #[test]
+fn exported_functions_have_the_module_index_as_their_name() {
+    let mut p = page();
+    // Three imported functions and an unexported start precede add1.
+    // Its table entry must keep both the name and the object identity.
+    let r = said(
+        &mut p,
+        "let d = Object.getOwnPropertyDescriptor(x.add1, 'name');
+         [d.value,d.writable,d.enumerable,d.configurable,x.add1.length,
+          x.add1===x.table.get(0),x.both.name,x.again.name].join()",
+    );
+    assert_eq!(r, "4,false,false,true,1,true,5,0");
+}
+
+#[test]
 fn a_module_and_a_script_call_each_other() {
     let mut p = page();
     let r = said(
