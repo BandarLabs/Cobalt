@@ -16,8 +16,13 @@ const LOCAL: [u8; 4] = *b"PK\x03\x04";
 const CENTRAL: [u8; 4] = *b"PK\x01\x02";
 const END: [u8; 4] = *b"PK\x05\x06";
 const LOCAL_LENGTH: usize = 30;
+const CENTRAL_LENGTH: usize = 46;
+const END_LENGTH: usize = 22;
+/// What a page's name takes, such as `0001.jpg`.
+const NAME_LENGTH: usize = 8;
 const TOO_LARGE: &str =
     "This volume is too large to keep on this reader. Panels keeps volumes up to 32 MB.";
+const TOO_MANY: &str = "This volume has more than 2048 pages, which is more than Panels can open.";
 
 /// The pages that are in `archive` already, as the file is being built.
 struct Entry {
@@ -88,15 +93,22 @@ pub fn add(
 ) -> Result<bool, &'static str> {
     let held = pages_in(archive)
         .ok_or("This download could not be continued. Remove it and try again.")?;
+    let count = usize::try_from(stream.count).unwrap_or(usize::MAX);
+    if count > kobo_comic::MAX_ENTRIES {
+        return Err(TOO_MANY);
+    }
     let left = stream.count.saturating_sub(held).max(1);
-    let room = limit.saturating_sub(archive.len()) / usize::try_from(left).unwrap_or(usize::MAX);
-    let (page, kind) = fitted(page, room)?;
-    let name = format!("{:04}.{kind}", held + 1);
-    // What is written for a page besides the page: its name twice, and two
-    // headers. Left out of `room`, where it is lost in the rounding.
-    if archive.len() + page.len() + 2 * (LOCAL_LENGTH + name.len() + 46) > limit {
+    let left = usize::try_from(left).unwrap_or(usize::MAX);
+    // The directory written behind the last page names every one of them, so
+    // room for it is kept from the first.
+    let directory = count * (CENTRAL_LENGTH + NAME_LENGTH) + END_LENGTH;
+    let headers = LOCAL_LENGTH + NAME_LENGTH;
+    let free = limit.saturating_sub(archive.len() + directory);
+    let (page, kind) = fitted(page, (free / left).saturating_sub(headers))?;
+    if page.len() + headers > free {
         return Err(TOO_LARGE);
     }
+    let name = format!("{:04}.{kind}", held + 1);
     let length = u32::try_from(page.len()).map_err(|_| TOO_LARGE)?;
     archive.reserve(LOCAL_LENGTH + name.len() + page.len());
     archive.extend_from_slice(&LOCAL);
@@ -241,6 +253,33 @@ mod tests {
             add(&mut Vec::new(), &large, &stream(2), 10_000),
             Err(TOO_LARGE)
         );
+    }
+
+    /// Every page is named again behind the last one, which for a long volume
+    /// is more than the limit has to spare by then.
+    #[test]
+    fn a_volume_that_fills_its_room_still_fits_with_the_directory_behind_it() {
+        let limit = 20_000;
+        let mut archive = Vec::new();
+        let mut whole = false;
+        let mut picture = page(90, 40, 40);
+        // As large as it may be: what a picture ends with is not looked at.
+        picture.resize((limit - 22) / 100 - 92, 0);
+        for _ in 0..100 {
+            whole = add(&mut archive, &picture, &stream(100), limit).unwrap();
+        }
+        assert!(whole);
+        assert!(archive.len() <= limit, "{}", archive.len());
+        assert!(archive.len() > limit - 200, "{}", archive.len());
+        assert_eq!(kobo_comic::inspect(&archive).unwrap().pages.len(), 100);
+    }
+
+    #[test]
+    fn a_volume_of_more_pages_than_a_comic_may_have_stops_at_the_first() {
+        let longest = u32::try_from(kobo_comic::MAX_ENTRIES).unwrap();
+        let first = |count| add(&mut Vec::new(), &page(9, 4, 4), &stream(count), 32 << 20);
+        assert_eq!(first(longest), Ok(false));
+        assert_eq!(first(longest + 1), Err(TOO_MANY));
     }
 
     #[test]
