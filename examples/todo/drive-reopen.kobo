@@ -1,0 +1,31 @@
+# sweep: --bare
+# A finished task keeps its date across an undo, an edit and a restart.
+wait-for Nothing to do
+tap Add a task
+wait-for New task
+type buy milk
+tap Add
+wait-for Added
+tap Back
+wait-for buy milk
+tap-id edit-list
+wait-for Edit list
+tap buy milk
+wait-for When it is due
+tap Tomorrow
+wait-for due tomorrow
+tap Back
+wait-for Edit list
+tap Back
+wait-for due tomorrow
+tap buy milk
+wait-for Tap to reopen
+tap Clear finished
+wait-for Undo clear
+tap Undo clear
+wait-for buy milk
+wait-for Tap to reopen
+restart
+wait-for buy milk
+tap buy milk
+wait-for due tomorrow

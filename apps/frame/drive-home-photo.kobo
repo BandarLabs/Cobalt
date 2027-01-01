@@ -1,0 +1,12 @@
+# Only the selected photograph should be offered for a Home display.
+wait-for-id next
+tap-at 536,724
+wait-for Use on Home
+expect sample-photo.jpg
+tap-id home-photo
+wait-for Clear preview
+shot chosen
+tap-id home-photo
+wait-for Use on Home
+expect Photo removed from Home
+shot cleared
