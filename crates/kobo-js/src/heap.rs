@@ -1509,28 +1509,27 @@ impl Heap {
     fn join(&mut self, s: Str) {
         let len = self.str_len(s);
         // A doubled string may represent millions of identical leaves.
-        // Materialize the repeated unit once, then copy directly to the result.
+        // Copy one unit into the final buffer, even when the unit itself is
+        // a rope. Joining it separately would keep a second buffer alive.
         let mut unit = s;
+        let mut doublings = 0;
         while let Text::Rope(a, b) = self.strings[unit.0 as usize].text {
             if a != b {
                 break;
             }
             unit = a;
+            doublings += 1;
         }
-        if unit != s {
-            let copies = len / self.str_len(unit);
-            let (text, bytes) = match self.view(unit) {
-                View::Latin1(v) => (Text::Latin1(v.repeat(copies).into_boxed_slice()), len),
-                View::Wide(v) => (Text::Wide(v.repeat(copies).into_boxed_slice()), len * 2),
-            };
-            self.charge(bytes);
-            self.strings[s.0 as usize].text = text;
-            return;
+        fn finish<T: Copy>(mut out: Vec<T>, doublings: usize) -> Box<[T]> {
+            for _ in 0..doublings {
+                out.extend_from_within(..);
+            }
+            out.into_boxed_slice()
         }
         // Pieces are taken from the right, because strings mostly grow there
         // and the stack then stays short.
         let mut wide = false;
-        let mut stack = vec![s];
+        let mut stack = vec![unit];
         let mut leaves = Vec::new();
         while let Some(at) = stack.pop() {
             if let Text::Rope(a, b) = self.strings[at.0 as usize].text {
@@ -1549,7 +1548,7 @@ impl Heap {
                     View::Wide(v) => out.extend_from_slice(v),
                 }
             }
-            Text::Wide(out.into_boxed_slice())
+            Text::Wide(finish(out, doublings))
         } else {
             let mut out: Vec<u8> = Vec::with_capacity(len);
             for &leaf in leaves.iter().rev() {
@@ -1557,7 +1556,7 @@ impl Heap {
                     out.extend_from_slice(v);
                 }
             }
-            Text::Latin1(out.into_boxed_slice())
+            Text::Latin1(finish(out, doublings))
         };
         self.charge(if wide { len * 2 } else { len });
         self.strings[s.0 as usize].text = text;

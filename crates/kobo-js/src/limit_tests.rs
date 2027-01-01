@@ -307,3 +307,27 @@ fn pieces_preserve_utf16_units_and_order_when_joined() {
         Ok("λ,55357,56832,aλ😀,16384".into())
     );
 }
+
+#[test]
+fn joining_repeated_pieces_only_charges_the_result() {
+    for wide in [false, true] {
+        let mut vm = Vm::new(Limits::default());
+        let heap = &mut vm.heap;
+        let a = heap.raw_latin1(vec![b'a'; 4096]);
+        let b = if wide {
+            heap.raw_units(vec![0x3bb; 4096])
+        } else {
+            heap.raw_latin1(vec![b'b'; 4096])
+        };
+        let pair = heap.raw_concat(a, b);
+        let twice = heap.raw_concat(pair, pair);
+        let four = heap.raw_concat(twice, twice);
+        let before = heap.bytes;
+        let text = heap.view(four);
+        for n in 0..4 {
+            assert_eq!(text.at(n * 8192), 97);
+            assert_eq!(text.at(n * 8192 + 8191), if wide { 0x3bb } else { 98 });
+        }
+        assert_eq!(heap.bytes - before, if wide { 65536 } else { 32768 });
+    }
+}
