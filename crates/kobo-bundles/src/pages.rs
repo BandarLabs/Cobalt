@@ -100,10 +100,13 @@ pub enum Page {
 /// A part of the page and what tapping it does.
 type Place = (Part, String);
 
-/// Figures already cut, so that ticking one row does not cut every other
-/// row's again.
+/// Keep the six interest illustrations while reviewing apps. Recutting all
+/// six on Back can exceed the shell’s two-second grace period on a Clara.
 #[derive(Debug, Default)]
-pub struct Cuts(Vec<Kept>);
+pub struct Cuts {
+    interests: Vec<Kept>,
+    current: Vec<Kept>,
+}
 
 /// A cut and what it was made for.
 type Kept = ((Stand, Part, (u32, u32)), Cut);
@@ -250,7 +253,12 @@ pub fn figure_of(bundle: &str) -> Figure {
 impl Page {
     /// Draws the page and gives back what can be tapped on it.
     pub fn draw(&self, on: &mut Drawing, cuts: &mut Cuts, native_back: bool) -> Vec<Place> {
-        let mut held = std::mem::take(&mut cuts.0);
+        let cache = if matches!(self, Self::Choose { .. }) {
+            &mut cuts.interests
+        } else {
+            &mut cuts.current
+        };
+        let mut held = std::mem::take(cache);
         let mut pen = Pen {
             on,
             native_back,
@@ -265,7 +273,7 @@ impl Page {
             Self::Review { .. } => pen.review(self),
             Self::Poem { lines, buttons } => pen.poem(lines, buttons),
         }
-        cuts.0 = pen.used;
+        *cache = pen.used;
         pen.places
     }
 }
