@@ -15,9 +15,10 @@ loopback-only network namespace. No changes are needed in WPT or on Kobo.
 
 This measures the page process. Native window behavior, persistent storage,
 multi-window interaction, cookies and network transports differ from a
-production browser. Only simple clicks and text input are implemented in
-testdriver. Other actions and missing frames can produce errors. A generated
-report does not imply publication on wpt.fyi or parity with other products.
+production browser. Testdriver supports simple clicks, text, and common editing
+and navigation keys in the top document. Held modifiers, action sequences and
+other browsing contexts remain unsupported. A generated report does not imply
+publication on wpt.fyi or parity with other products.
 
 ## Install on the existing Ubuntu benchmark host
 

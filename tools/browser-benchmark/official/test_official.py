@@ -6,11 +6,20 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import results
 import status
-from smalt_page import Transfers, decoded, fetch, pack, stop_page, read_response
+from smalt_page import (
+    Page,
+    PageError,
+    Transfers,
+    decoded,
+    fetch,
+    pack,
+    stop_page,
+    read_response,
+)
 from threading import Event
 import io
 
@@ -195,12 +204,61 @@ class Reports(unittest.TestCase):
                 fetch(None, url)
 
 
+class Input(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.page = Page(None, None)
+        self.page.js = AsyncMock(return_value="true")
+        self.page.send = Mock()
+
+    def keys(self, text):
+        return self.page.action(
+            dict(id=3, action="send_keys", params=dict(selectors=["input"], keys=text))
+        )
+
+    async def test_key_presses_without_clicking(self):
+        await self.keys("a\ue003\ue004\ue00c\ue012\ue007")
+        self.assertEqual(
+            [c.args for c in self.page.send.call_args_list],
+            [
+                ("k", k)
+                for k in ("a", "Backspace", "Tab", "Escape", "ArrowLeft", "Enter")
+            ],
+        )
+        self.assertIn("testdriver-complete", self.page.js.call_args.args[0])
+
+    async def test_no_partial_sequence_for_unsupported_modifier(self):
+        with self.assertRaises(PageError):
+            await self.keys("a\ue008b")
+        self.page.js.assert_not_called()
+        self.page.send.assert_not_called()
+
+    async def test_missing_focus_gets_no_keys_or_success(self):
+        self.page.js.return_value = "false"
+        with self.assertRaises(PageError):
+            await self.keys("a")
+        self.page.send.assert_not_called()
+        self.assertEqual(self.page.js.call_count, 1)
+
+    async def test_click_still_uses_the_pointer(self):
+        self.page.js.return_value = "[5,8]"
+        await self.page.action(dict(id=4, action="click", params=dict(selectors=["a"])))
+        self.assertEqual(
+            [c.args for c in self.page.send.call_args_list],
+            [("d", 5, 8, 0, 0), ("u", 5, 8, 0, 0)],
+        )
+
+
 class Cleanup(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_during_response_headers(self):
         client, server = socket.socketpair()
         closed = Transfers()
-        with client, server, patch(
-            "http.client.HTTPConnection.connect", lambda conn: setattr(conn, "sock", client)
+        with (
+            client,
+            server,
+            patch(
+                "http.client.HTTPConnection.connect",
+                lambda conn: setattr(conn, "sock", client),
+            ),
         ):
             server.settimeout(2)
             task = asyncio.create_task(

@@ -184,6 +184,28 @@ def pack(field):
     return struct.pack(">I", len(b)) + b
 
 
+# WebDriver normalized key values supported by the desktop key packet.
+# Held modifiers and keypad locations need separate down and up events.
+KEYS = {
+    "\ue003": "Backspace",
+    "\ue004": "Tab",
+    "\ue006": "Enter",
+    "\ue007": "Enter",
+    "\ue00c": "Escape",
+    "\ue00d": " ",
+    "\ue00e": "PageUp",
+    "\ue00f": "PageDown",
+    "\ue010": "End",
+    "\ue011": "Home",
+    "\ue012": "ArrowLeft",
+    "\ue013": "ArrowUp",
+    "\ue014": "ArrowRight",
+    "\ue015": "ArrowDown",
+    "\ue016": "Insert",
+    "\ue017": "Delete",
+}
+
+
 class Page:
     def __init__(self, proc, ca):
         self.proc = proc
@@ -273,20 +295,38 @@ class Page:
         if command not in ("click", "send_keys") or params.get("context"):
             raise PageError("ERROR", "Unsupported testdriver action: " + command)
         selectors = json.dumps(params["selectors"])
-        point = await self.js(
+        find = (
             """(()=>{let e=document;for(const s of %s)e=(e.shadowRoot||e).querySelector(s);
-            e.scrollIntoView({block:'nearest'}); const b=e.getBoundingClientRect();
-            return JSON.stringify([b.x+b.width/2,b.y+b.height/2])})()"""
+            """
             % selectors
         )
-        x, y = json.loads(point)
-        self.send("d", x, y, 0, 0)
-        self.send("u", x, y, 0, 0)
-        if command == "send_keys":
-            for ch in params["keys"]:
-                if ord(ch) >= 0xE000 and ord(ch) <= 0xF8FF:
-                    raise PageError("ERROR", "Special key unsupported")
-                self.send("t", ch)
+        if command == "click":
+            point = await self.js(
+                find
+                + """e.scrollIntoView({block:'nearest'}); const b=e.getBoundingClientRect();
+                return JSON.stringify([b.x+b.width/2,b.y+b.height/2])})()"""
+            )
+            x, y = json.loads(point)
+            self.send("d", x, y, 0, 0)
+            self.send("u", x, y, 0, 0)
+        else:
+            keys = params["keys"]
+            if any("\ue000" <= ch <= "\uf8ff" and ch not in KEYS for ch in keys):
+                raise PageError("ERROR", "Special key unsupported")
+            # A click would move an editing selection, dismiss a dialog or
+            # steal focus from the control meant to receive a document key.
+            ready = await self.js(
+                find
+                + """if(!e)return false;
+                if(e===document.body||e===document.documentElement)return true;
+                const root=e.getRootNode();
+                if(root.activeElement!==e)e.focus();
+                return root.activeElement===e})()"""
+            )
+            if ready != "true":
+                raise PageError("ERROR", "Cannot focus keyboard target")
+            for ch in keys:
+                self.send("k", KEYS.get(ch, ch))
         reply = dict(
             cmd_id=action["id"],
             type="testdriver-complete",
