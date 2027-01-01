@@ -1,0 +1,24 @@
+# sweep: --bare new-reader
+# Interrupt the launcher before it can receive the first install reply.
+wait-for-id welcome-next
+tap-id welcome-next
+tap-id welcome-apps
+tap-id welcome-bundle-puzzles
+tap-id welcome-next
+wait-for-id welcome-install
+scenario install-pending
+tap-id welcome-install
+wait-for-id welcome-stop
+shot pending
+scenario normal
+restart
+wait-for-id welcome-next
+tap-id welcome-next
+tap-id welcome-apps
+tap-id welcome-bundle-puzzles
+tap-id welcome-next
+wait-for-id welcome-app-sudoku
+tap-id welcome-install
+wait-for-id open-sudoku
+restart
+wait-for-id open-sudoku

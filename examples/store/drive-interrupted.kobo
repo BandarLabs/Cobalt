@@ -1,0 +1,21 @@
+# sweep: --bare
+# Interrupt Store while the request is still outstanding. The app must
+# still offer Get after restart. Only a completed install can offer Open.
+wait-for-id store-categories
+tap-id store-categories
+tap-id group-puzzles
+tap-id app-sudoku
+wait-for-id install-sudoku
+scenario install-pending
+tap-id install-sudoku
+wait-for-id stop-sudoku
+shot pending
+scenario normal
+restart
+wait-for-id store-categories
+tap-id store-categories
+tap-id group-puzzles
+tap-id app-sudoku
+wait-for-id install-sudoku
+tap-id install-sudoku
+wait-for-id open-sudoku

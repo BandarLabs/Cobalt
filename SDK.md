@@ -2104,6 +2104,10 @@ Failure handling is still code that has to run. Select a deterministic scenario
 in the inspector, or with a `scenario` step in a drive script, to exercise the
 `offline`, `host-down`, `low-battery`, `permission-denied`, `missing-secret`,
 `network-timeout`, `storage-full` and `cache-pressure` paths.
+For a restart during an install, use \`scenario install-pending\` before tapping
+Install in setup or Store. The simulator leaves that request unanswered without
+changing the catalog. Wait for the Stop control, then use \`scenario normal\`
+and \`restart\`. Changing scenarios alone does not finish the pending request.
 The foreground and background buttons deliver real SDK lifecycle messages.
 `KOBO_SIM_OFFLINE=1` remains available for headless or scripted development.
 `KOBO_SIM_NEW_READER=1` starts with no app from the Store installed, and

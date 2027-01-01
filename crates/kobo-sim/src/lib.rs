@@ -312,6 +312,8 @@ enum Scenario {
     MissingSecret,
     NetworkTimeout,
     StorageFull,
+    /// Lose the reply before an app install commits. Restart ends the request.
+    InstallPending,
     CachePressure,
 }
 
@@ -331,7 +333,7 @@ impl Scenario {
         }
     }
 
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Normal,
         Self::Offline,
         Self::HostDown,
@@ -340,6 +342,7 @@ impl Scenario {
         Self::MissingSecret,
         Self::NetworkTimeout,
         Self::StorageFull,
+        Self::InstallPending,
         Self::CachePressure,
     ];
 
@@ -353,6 +356,7 @@ impl Scenario {
             Self::MissingSecret => "missing-secret",
             Self::NetworkTimeout => "network-timeout",
             Self::StorageFull => "storage-full",
+            Self::InstallPending => "install-pending",
             Self::CachePressure => "cache-pressure",
         }
     }
@@ -4799,6 +4803,15 @@ fn read_app_messages(
             }
             Message::DeviceRequest(request) => {
                 let scenario = current_scenario(state);
+                // Keep the message loop running so the app can paint its
+                // in-flight controls and the driver can interrupt it. Never
+                // touch the catalog or send a late success to a new session.
+                if scenario == Scenario::InstallPending
+                    && matches!(name, "launcher" | "store")
+                    && matches!(request, kobo_protocol::DeviceRequest::InstallApp { .. })
+                {
+                    continue;
+                }
                 let result = if let Some(result) =
                     simulated_app_request(state, name, scenario, &request)?
                 {

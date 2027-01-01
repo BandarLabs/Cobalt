@@ -1,15 +1,32 @@
 # sweep: skip
 # Start with an empty TMPDIR, without books, deliveries or downloaded apps.
-# TMPDIR="$(mktemp -d)" KOBO_SIM_NEW_READER=1 kobo dev --runtime 127.0.0.1:8989 --apps launcher,books,store,settings
+# export TMPDIR="$(mktemp -d)"
+# cp -R examples/settings/fixtures/storage/cobalt-sim-state "$TMPDIR/"
+# KOBO_SIM_NEW_READER=1 kobo dev --runtime 127.0.0.1:8989 --apps launcher,books,store,settings
 # kobo drive --address 127.0.0.1:8989 --ideal --shots target/first-use --script examples/launcher/drive-first-use.kobo
 wait-for-id welcome-skip
 shot welcome
+# Full storage must keep the decision available across a visit to Settings.
+scenario storage-full
 tap-id welcome-skip
+wait-for-id setup-settings
+tap-id setup-settings
+wait-for Settings
+expect-state /simulation#/navigation/app "settings"
+tap-paged Storage
+wait-for Apps by size
+tap Back
+tap-id place-home
+wait-for-id setup-save
+expect-state /simulation#/navigation/app "launcher"
+scenario normal
+tap-id setup-save
 wait-for-id send-guide
 wait-idle
 shot blank
 tap-id send-guide
 wait-for Send to Kobo
+expect-state /simulation#/navigation/app "settings"
 wait-for-id wifi
 shot guide
 tap-id wifi
@@ -21,6 +38,7 @@ tap Back
 wait-for-id send-guide
 tap-id place-library
 wait-for-id free-classics
+expect-state /simulation#/navigation/app "books"
 wait-idle
 shot library
 tap-id send-guide
@@ -43,4 +61,5 @@ tap-id place-home
 wait-for-id open-store
 tap-id open-store
 wait-for-id app-frame
+expect-state /simulation#/navigation/app "store"
 shot discover

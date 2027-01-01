@@ -1,0 +1,26 @@
+# sweep: --bare new-reader
+# An install and then the completion write both fail. Freeing space and
+# retrying the save must never silently restart the skipped install.
+wait-for-id welcome-next
+tap-id welcome-next
+tap-id welcome-apps
+tap-id welcome-bundle-puzzles
+tap-id welcome-next
+wait-for-id welcome-install
+scenario storage-full
+tap-id welcome-install
+wait-for-id welcome-done
+tap-id welcome-done
+wait-for-id setup-settings
+wait-for-id setup-once
+wait-for-id setup-save
+shot unsaved
+tap-id setup-save
+wait-for-id setup-save
+scenario normal
+tap-id setup-save
+wait-for-id place-apps
+restart
+wait-for-id place-apps
+tap-id place-apps
+wait-for-id apps-pinned

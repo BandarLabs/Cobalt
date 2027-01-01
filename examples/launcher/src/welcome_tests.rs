@@ -141,7 +141,17 @@ impl Reader {
         reader
     }
 
-    fn take(&mut self, commands: Vec<Command>) {
+    fn take(&mut self, mut commands: Vec<Command>) {
+        let mut next = 0;
+        while next < commands.len() {
+            if let Command::Store(StoreRequest::Save { key, .. }) = &commands[next] {
+                commands.extend(
+                    self.runner
+                        .store_result(StoreResult::Saved { key: key.clone() }),
+                );
+            }
+            next += 1;
+        }
         for command in &commands {
             match command {
                 Command::PutPicture {
@@ -493,6 +503,12 @@ fn every_answer_is_whole_and_reachable_on_this_panel() {
             let mut context = runner.context();
             kobo_ui::with_text_scale(scale, || {
                 let on = format!("{id} {scale:?} sideways {sideways}");
+                let retry = super::unsaved_setup();
+                assert!(whole(&retry, &metrics), "{on}, unsaved setup");
+                let buttons = reachable(&retry, &metrics);
+                for name in [super::ONCE, super::SAVE_SETTINGS, super::RETRY_SAVE] {
+                    assert!(buttons.contains(&tap(name)), "{on}, {name}");
+                }
                 screens += walk(&mut context, &on, false);
                 // A drawn page is the same at every size of text it is used for.
                 if scale == TextScale::Default && context.draws_pages() {
@@ -871,6 +887,44 @@ fn a_store_that_cannot_be_read_shows_the_grid() {
     }
     assert!(reader.at_home());
     assert!(!reader.words().contains("Welcome to Cobalt"));
+}
+
+#[test]
+fn a_failed_save_keeps_the_chosen_destination_and_retries_only_the_missing_write() {
+    let mut reader = Reader::new_owner(&SHIPPED);
+    reader.tap(NEXT);
+    reader.tap(super::welcome::BOOKS);
+    // Drive the replies by hand so a second tap can arrive before each one.
+    let runner = &mut reader.runner;
+    let saves = |commands: &[Command], wanted: &str| {
+        assert!(commands.iter().any(|c| matches!(c,
+            Command::Store(StoreRequest::Save { key, .. }) if key == wanted)));
+        assert!(!commands.iter().any(|c| matches!(
+            c,
+            Command::Launch(_) | Command::Device(DeviceRequest::InstallApp { .. })
+        )));
+    };
+    let full = || StoreResult::Denied(kobo_sdk::StoreError::NoRoom);
+    saves(&runner.action(tap(SKIP)), super::START_PAGE);
+    assert!(runner.action(tap(SKIP)).is_empty());
+    runner.store_result(full());
+    assert!(runner.app().finishing.as_ref().unwrap().failed);
+    saves(&runner.action(tap(super::RETRY_SAVE)), super::START_PAGE);
+    assert!(runner.action(tap(super::RETRY_SAVE)).is_empty());
+    let commands = runner.store_result(StoreResult::Saved {
+        key: super::START_PAGE.into(),
+    });
+    saves(&commands, WELCOMED);
+    runner.store_result(full());
+    assert!(runner
+        .action(tap(super::SAVE_SETTINGS))
+        .contains(&Command::Launch("settings".into())));
+    saves(&runner.action(tap(super::RETRY_SAVE)), WELCOMED);
+    let done = runner.store_result(StoreResult::Saved {
+        key: WELCOMED.into(),
+    });
+    assert!(done.contains(&Command::Launch("books".into())));
+    assert!(runner.app().finishing.is_none());
 }
 
 #[test]

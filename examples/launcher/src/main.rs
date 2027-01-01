@@ -168,7 +168,27 @@ struct Startup {
 
 /// The key that says the welcome has been seen or skipped.
 const WELCOMED: &str = "welcome";
+const RETRY_SAVE: &str = "setup-save";
+const SAVE_SETTINGS: &str = "setup-settings";
+const ONCE: &str = "setup-once";
+
+/// Keep the result until the reader has confirmed both the opening preference
+/// and the completion marker. Retrying a write never repeats an install.
+struct Finishing {
+    installed: Vec<String>,
+    key: &'static str,
+    failed: bool,
+}
+
 const START_PAGE: &str = "start-page";
+
+fn unsaved_setup() -> kobo_sdk::Screen {
+    ScreenBuilder::new("setup-unsaved")
+        .splash(None, "Setup wasn’t saved", "Check free space in Settings, then try again. If you continue without saving, setup may appear next time.")
+        .outlined_button(SAVE_SETTINGS, "Open Settings")
+        .action_bar([(ONCE, "Use once"), (RETRY_SAVE, "Try again")])
+        .build()
+}
 
 /// Working out whether this is somebody's first look at Cobalt.
 ///
@@ -292,6 +312,7 @@ struct Launcher {
     drawn_in_tests: bool,
     /// The welcome, while it is showing.
     welcome: Option<Box<welcome::Welcome>>,
+    finishing: Option<Finishing>,
 }
 
 impl Launcher {
@@ -328,6 +349,9 @@ impl Launcher {
         let screen = match self.view {
             View::Home => self.home(context),
             View::Starting(index) => self.starting(index),
+            View::Welcome if self.finishing.as_ref().is_some_and(|save| save.failed) => {
+                unsaved_setup()
+            }
             View::Welcome => match &mut self.welcome {
                 Some(welcome) => {
                     #[cfg(test)]
@@ -798,6 +822,24 @@ impl KoboApp for Launcher {
         self.show(context);
     }
 
+    fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        let Some(save) = &mut self.finishing else {
+            return;
+        };
+        if save.failed || save.key != key {
+            return;
+        }
+        if !matches!(result, StoreResult::Saved { .. }) {
+            save.failed = true;
+            self.show(context);
+        } else if key == START_PAGE {
+            save.key = WELCOMED;
+            self.save_setup(context);
+        } else {
+            self.finish_setup(context, true);
+        }
+    }
+
     /// The store's answer to what was last put away.
     ///
     /// A key never written is the answer on a reader that has just been
@@ -992,6 +1034,18 @@ impl KoboApp for Launcher {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(save) = &self.finishing {
+            if save.failed {
+                if action == action_id(RETRY_SAVE) {
+                    self.save_setup(context);
+                } else if action == action_id(SAVE_SETTINGS) {
+                    context.launch(ENTRIES[SETTINGS].name);
+                } else if action == action_id(ONCE) {
+                    self.finish_setup(context, false);
+                }
+            }
+            return;
+        }
         if let Some(welcome) = &mut self.welcome {
             let outcome = welcome.act(context, action);
             self.welcomed(context, outcome);
@@ -1191,46 +1245,72 @@ impl Launcher {
             }
             welcome::Outcome::Finished(installed) => {
                 let first = self.welcome.as_ref().map(|w| w.opening);
-                self.books_first = first == Some(welcome::BOOKS);
-                self.last_first = first == Some(welcome::LAST);
-                if self.books_first || self.last_first {
-                    context
-                        .store()
-                        .save(START_PAGE, if self.books_first { "books" } else { "last" });
-                }
-                self.finish_setup(context, installed);
-                if self.books_first {
-                    self.open_books(context);
-                } else {
-                    self.show(context);
-                }
+                let books = first == Some(welcome::BOOKS);
+                let last = first == Some(welcome::LAST);
+                let changed = (books, last) != (self.books_first, self.last_first);
+                self.books_first = books;
+                self.last_first = last;
+                self.finishing = Some(Finishing {
+                    installed,
+                    key: if changed { START_PAGE } else { WELCOMED },
+                    failed: false,
+                });
+                self.save_setup(context);
             }
         }
     }
 
-    fn finish_setup(&mut self, context: &mut Context, installed: Vec<String>) {
+    fn save_setup(&mut self, context: &mut Context) {
+        let Some(save) = &mut self.finishing else {
+            return;
+        };
+        save.failed = false;
+        let value = if save.key == WELCOMED {
+            "done"
+        } else if self.books_first {
+            "books"
+        } else if self.last_first {
+            "last"
+        } else {
+            "apps"
+        };
+        context.store().save(save.key, value);
+    }
+
+    fn finish_setup(&mut self, context: &mut Context, saved: bool) {
+        let Some(Finishing { installed, .. }) = self.finishing.take() else {
+            return;
+        };
         self.welcome = None;
-        context.store().save(WELCOMED, "done");
         // The notes tell somebody what changed since they last
         // looked. Everything here is new to a new owner.
         self.unseen = None;
-        if let Some(notes) = self.release.notes() {
-            context.store().save(whats_new::SEEN, notes.version.clone());
+        if saved {
+            if let Some(notes) = self.release.notes() {
+                context.store().save(whats_new::SEEN, notes.version.clone());
+            }
         }
         // What was just chosen is what they will look for first.
         if !installed.is_empty() {
             self.recent = installed;
             self.recent.truncate(RECENT_KEPT);
-            context.store().save(RECENT, self.recent.join("\n"));
             // Here and not opened yet, which is not the same as no record.
             for name in &self.recent {
                 self.counts.entry(name.clone()).or_default();
             }
-            context.store().save(OPENED, counts_record(&self.counts));
+            if saved {
+                context.store().save(RECENT, self.recent.join("\n"));
+                context.store().save(OPENED, counts_record(&self.counts));
+            }
         }
         self.view = View::Home;
         self.page = 0;
         context.applications().installed();
+        if self.books_first {
+            self.open_books(context);
+        } else {
+            self.show(context);
+        }
     }
 
     /// Puts the sheet away for good. Returns whether `action` was its own.
