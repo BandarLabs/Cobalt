@@ -16,7 +16,7 @@ kobo-dom = { path = "../../../crates/kobo-dom" }
 kobo-flow = { path = "../../../crates/kobo-flow" }
 kobo-js = { path = "../../../crates/kobo-js" }
 kobo-net = { path = "../../../crates/kobo-net" }
-kobo-page = { path = "../../../crates/kobo-page", features = ["locked", "helpers", "movement", "wasm", "large", "gl", "offline"] }
+kobo-page = { path = "../../../crates/kobo-page", features = ["locked", "helpers", "movement", "wasm", "large", "gl", "offline", "sound"] }
 kobo-paint = { path = "../../../crates/kobo-paint", features = ["drawings", "files", "large", "aside"] }
 kobo-protocol = { path = "../../../crates/kobo-protocol" }
 kobo-web-document = { path = "../../../crates/kobo-web-document" }

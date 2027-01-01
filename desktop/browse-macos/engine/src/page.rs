@@ -479,6 +479,8 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         moves: headers.iter().all(|h| h.0 != crate::broker::STILL),
         glides: headers.iter().all(|h| h.0 != crate::broker::STILL),
         preloads: true,
+        // Neither desktop host pulls samples from the page process yet.
+        offline_audio_only: true,
         keeps_scripts: true,
         headers: headers.clone(),
         ..Options::default()

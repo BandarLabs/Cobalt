@@ -125,6 +125,9 @@ pub struct Options {
     /// when the page waits to hear that it is there: early files gain little on
     /// a slow panel, and some are never used.
     pub preloads: bool,
+    /// Render Web Audio buffers without advertising a live output device.
+    #[cfg(feature = "sound")]
+    pub offline_audio_only: bool,
     /// How long after `DOMContentLoaded` the `load` event waits for pictures
     /// and for scripts that other scripts have added, or for ever as the
     /// standard has it. Many a page takes its curtain away at `load`. On a slow
@@ -210,6 +213,8 @@ impl Default for Options {
             moves: false,
             glides: false,
             preloads: false,
+            #[cfg(feature = "sound")]
+            offline_audio_only: false,
             load_waits: None,
             ahead: 0,
             fits_formulas: false,
