@@ -463,6 +463,15 @@ Stable when that commit is promoted. See
 with your model, firmware and whether you can run attended tests. See
 [device testing](CONTRIBUTING.md#device-testing).
 
+## Browser engine
+
+Develop the browser on `beta`. [Kobo Browse](apps/browser/README.md),
+[Smalt for macOS](desktop/browse-macos/README.md),
+[Smalt for Ubuntu](desktop/browse-ubuntu/README.md) and
+[embedded Rust hosts](crates/kobo-page/README.md) use the same local engine
+crates. Send shared fixes in one pull request to `beta`.
+[Check engine dependencies and run benchmarks](tools/browser-benchmark/README.md#verify-the-shared-engine-in-browse-and-smalt).
+
 ## Repository layout
 
 | Path | Purpose |
