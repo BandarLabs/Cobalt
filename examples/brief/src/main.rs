@@ -427,6 +427,12 @@ fn mid_sentence(said: &str) -> String {
     said.to_owned()
 }
 
+/// Words a publisher chose, as a screen can draw them: a headline may hold an
+/// emoji that no face here has, and it is kept as it came.
+fn legible(text: &str) -> String {
+    kobo_sdk::drawable(text).into_owned()
+}
+
 fn clean(text: &str) -> String {
     text.replace(['\t', '\n', '\r'], " ")
 }
@@ -585,7 +591,7 @@ impl Brief {
         let rows: Vec<(String, String)> = self
             .stories
             .iter()
-            .map(|story| (story.title.clone(), self.row_detail(story)))
+            .map(|story| (legible(&story.title), self.row_detail(story)))
             .collect();
         let borrowed: Vec<(&str, &str)> = rows
             .iter()
@@ -611,7 +617,7 @@ impl Brief {
             let title = self
                 .reading
                 .and_then(|index| self.stories.get(index))
-                .map_or_else(String::new, |story| story.title.clone());
+                .map_or_else(String::new, |story| legible(&story.title));
             return self.book.screen(&title).unwrap_or_else(|| {
                 ScreenBuilder::new("brief-reading")
                     .top_bar(title)
@@ -628,7 +634,7 @@ impl Brief {
             let title = self
                 .reading
                 .and_then(|index| self.stories.get(index))
-                .map_or_else(String::new, |story| story.title.clone());
+                .map_or_else(String::new, |story| legible(&story.title));
             return ScreenBuilder::new("brief-opening")
                 .top_bar(title)
                 .owns_back(true)
@@ -678,7 +684,7 @@ impl Brief {
             screen = screen.rows(shown.iter().map(|&index| {
                 (
                     format!("story-{index}"),
-                    self.stories[index].title.clone(),
+                    legible(&self.stories[index].title),
                     self.row_detail(&self.stories[index]),
                     u16::try_from(index + 1).unwrap_or(u16::MAX),
                 )
@@ -794,7 +800,7 @@ impl Brief {
         let rows: Vec<(String, String, bool)> = self
             .sources
             .iter()
-            .map(|(source, _)| (source.label().to_owned(), source.detail(), source.is_own()))
+            .map(|(source, _)| (legible(source.label()), source.detail(), source.is_own()))
             .collect();
         let edged: Vec<(&str, &str, RowEdge<'_>)> = rows
             .iter()
@@ -825,7 +831,7 @@ impl Brief {
             let (source, on) = all[at];
             (
                 format!("source-{at}"),
-                source.label().to_owned(),
+                legible(source.label()),
                 source.detail(),
                 Glyph::News,
                 Sources::state(on),
@@ -1046,6 +1052,7 @@ impl Brief {
         } else {
             story.site.clone()
         };
+        let place = legible(&place);
         if unsaved {
             format!("Not saved offline · {place}")
         } else {
@@ -1623,8 +1630,8 @@ impl Brief {
                 .unwrap_or_default(),
         };
         if found.is_empty() {
-            self.missed_why = Some(format!("{} sent nothing to read.", source.label()));
-            self.missed.push(source.label().to_owned());
+            self.missed_why = Some(format!("{} sent nothing to read.", legible(source.label())));
+            self.missed.push(legible(source.label()));
         }
         self.offered.push(found);
         self.ask_next(context);
@@ -1639,7 +1646,7 @@ impl Brief {
             return;
         }
         if let Some(source) = self.asked.get(self.offered.len()) {
-            self.missed.push(source.label().to_owned());
+            self.missed.push(legible(source.label()));
             self.missed_why = Some(why.to_owned());
         }
         self.offered.push(Vec::new());
@@ -2556,6 +2563,32 @@ mod tests {
                 "Global Voices, NASA Science and The Tide Letter did not answer, \
                  so they are not in this brief."
             )
+        );
+    }
+
+    /// One such headline on the live front page stopped the application.
+    #[test]
+    fn a_headline_with_a_character_no_face_has_is_still_listed() {
+        kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("the bundled faces load");
+        let mut context = Context::default();
+        let mut brief = ready();
+        brief
+            .sources
+            .add("Tide \u{1f30a}", "https://tide.example/feed");
+        brief.stories = vec![Story {
+            title: "Prompting \u{1f7f0} thinking".to_owned(),
+            site: "Tide \u{1f30a}".to_owned(),
+            ..Story::default()
+        }];
+        // Setting a screen with an undrawable character on it panics here.
+        brief.show(&mut context);
+        brief.view = View::Sources;
+        brief.show(&mut context);
+        let drawn = format!("{:?}", context.take_commands());
+        assert!(drawn.contains("Prompting \u{25a1} thinking"), "{drawn}");
+        assert!(
+            brief.stories[0].title.contains('\u{1f7f0}'),
+            "kept as it came"
         );
     }
 
