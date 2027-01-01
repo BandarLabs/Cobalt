@@ -22,8 +22,9 @@ pub trait Canvas<P> {
 
 /// More than this no page gets, in bytes, whatever it says.
 const ROOM: usize = 400 << 20;
-/// Tiles that wait for their plan.
+/// Tiles that wait for their plan, and how many bytes they may have together.
 const WAITING: usize = 2000;
+const AHEAD: usize = 200 << 20;
 /// Newer parts that lie on a tile before they are made one with it.
 const PATCHES: usize = 12;
 /// For so long a page that somebody went back to may take to be as long again
@@ -161,9 +162,13 @@ impl<P: Picture> Frame<P> {
         let is_now = self.plan.as_ref().is_some_and(|p| p.number == t.plan);
         if is_now && !self.is_past {
             self.put(t);
-        } else if self.next.len() < WAITING {
+        } else if self.next.len() < WAITING && self.ahead() + t.pixels.len() <= AHEAD {
             self.next.push(t);
         }
+    }
+    /// How much waits for its plan, in bytes.
+    fn ahead(&self) -> usize {
+        self.next.iter().map(|t| t.pixels.len()).sum()
     }
     pub fn takes_plan(&mut self, p: Plan) {
         if self.is_past {
@@ -586,6 +591,12 @@ mod tests {
             takes(&mut f, [2, 3, 0, 0, 0, 1, 1], "rgb", &[9; 3]);
         }
         assert_eq!(f.next.len(), WAITING);
+        // Nor for what waits, however few tiles it is.
+        f.next.truncate(1);
+        f.next[0].pixels = vec![0; AHEAD - 3];
+        takes(&mut f, [2, 3, 0, 0, 0, 1, 1], "rgb", &[9; 3]);
+        takes(&mut f, [2, 3, 0, 0, 0, 1, 1], "rgb", &[9; 3]);
+        assert_eq!(f.next.len(), 2);
     }
     #[test]
     fn a_hand_that_scrolls_has_a_speed_until_it_rests() {

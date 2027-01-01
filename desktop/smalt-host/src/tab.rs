@@ -316,7 +316,9 @@ impl<P: Picture> Tab<P> {
         m.fields.extend(files.into_iter().flatten());
         self.say(m);
     }
-    pub fn saves(&self, url: &str, how: &str) {
+    /// Somebody has chosen it in a menu, which may have been open for long.
+    pub fn saves(&mut self, url: &str, how: &str) {
+        self.is_touched();
         self.say(self.msg(b'S').with(url).with("").with(how));
     }
     pub fn closes_over(&self) {
@@ -888,6 +890,11 @@ mod tests {
         assert!(held_back(
             c.hears(b'W', &["https://a.example/x", "", "", "", "save"])
         ));
+        // Who chooses it in a menu has just done something, however long the
+        // menu was open.
+        c.tab.saves("https://a.example/x", "save");
+        let deeds = c.hears(b'W', &["https://a.example/x", "", "", "", "save"]);
+        assert!(matches!(&deeds[..], [Deed::Fetch { .. }]));
         c.tab.presses(true, (1.0, 1.0), 1, 0, "");
         let deed = Deed::Open {
             url: "https://b.example/".into(),

@@ -55,6 +55,10 @@ pub struct Library {
 }
 impl Library {
     pub fn at(folder: PathBuf) -> Library {
+        // Once it is written down here, the old one says nothing any more, even
+        // if all of it has been deleted since.
+        let is_new = |name| !folder.join(name).with_extension("json").exists();
+        let (takes_history, takes_bookmarks) = (is_new("History"), is_new("Bookmarks"));
         let mut l = Library {
             history: read(&folder, "History"),
             bookmarks: read(&folder, "Bookmarks"),
@@ -62,18 +66,18 @@ impl Library {
             windows: read(&folder, "Windows"),
             ..Library::default()
         };
-        l.takes_over(&folder.join("library.json"));
+        l.takes_over(&folder.join("library.json"), takes_history, takes_bookmarks);
         l.folder = Some(folder);
         l
     }
     /// What the first window for Linux has written, which knew no times.
-    fn takes_over(&mut self, old: &Path) {
+    fn takes_over(&mut self, old: &Path, takes_history: bool, takes_bookmarks: bool) {
         #[derive(Deserialize)]
         struct Old {
             bookmarks: serde_json::Map<String, serde_json::Value>,
             history: serde_json::Map<String, serde_json::Value>,
         }
-        if !self.history.is_empty() || !self.bookmarks.is_empty() {
+        if !takes_history && !takes_bookmarks {
             return;
         }
         let text = fs::read(old).ok();
@@ -89,13 +93,18 @@ impl Library {
             });
             all.collect::<Vec<_>>()
         };
-        (self.bookmarks, self.history) = (taken(old.bookmarks), taken(old.history));
-        self.history.reverse();
+        if takes_bookmarks {
+            self.bookmarks = taken(old.bookmarks);
+        }
+        if takes_history {
+            self.history = taken(old.history);
+            self.history.reverse();
+        }
         self.is_changed = true;
     }
     /// Writes down what is new. To be called now and then, and at the end.
     pub fn keep(&mut self) -> io::Result<()> {
-        if !std::mem::take(&mut self.is_changed) {
+        if !self.is_changed {
             return Ok(());
         }
         let Some(folder) = &self.folder else {
@@ -104,7 +113,10 @@ impl Library {
         write(folder, "History", &self.history)?;
         write(folder, "Bookmarks", &self.bookmarks)?;
         write(folder, "Zoom", &self.zooms)?;
-        write(folder, "Windows", &self.windows)
+        write(folder, "Windows", &self.windows)?;
+        // Only now. What could not be written is tried again the next time.
+        self.is_changed = false;
+        Ok(())
     }
     /// Whether there is something to write down.
     pub fn is_changed(&self) -> bool {
@@ -474,8 +486,24 @@ mod tests {
         assert!(l.is_marked("https://a.example/"));
         assert_eq!(l.history[0].url, "https://b.example/");
         l.mark("https://a.example/", "");
+        l.forgets();
         l.keep().unwrap();
-        assert!(Library::at(folder.0.clone()).bookmarks.is_empty());
+        let again = Library::at(folder.0.clone());
+        assert!(again.bookmarks.is_empty() && again.history.is_empty());
+    }
+    #[test]
+    fn what_could_not_be_written_is_tried_again() {
+        let folder = Folder::new("full");
+        let mut l = Library::at(folder.0.clone());
+        l.visited("https://a.example/");
+        // Nothing can be put in the place of a folder that is not empty.
+        let taken = folder.0.join("Zoom.json");
+        fs::create_dir_all(taken.join("x")).unwrap();
+        assert!(l.keep().is_err() && l.is_changed());
+        fs::remove_dir_all(taken).unwrap();
+        l.keep().unwrap();
+        assert!(!l.is_changed());
+        assert_eq!(Library::at(folder.0.clone()).history.len(), 1);
     }
     #[test]
     fn nothing_of_a_private_window_is_written_down() {

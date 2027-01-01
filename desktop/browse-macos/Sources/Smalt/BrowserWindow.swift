@@ -871,10 +871,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         let url = about.text(1), hidden = engine.isPrivate || i.tag == 2
         BrowserWindow.show(url, beside: i.tag == 0 ? window : nil, behind: i.tag == 0, private: hidden)
     }
-    @objc private func saveLink() { page.send("S", [about.text(1), "", "save"]) }
+    @objc private func saveLink() { page.save(about.text(1)) }
     @objc private func copyLink() { copy(about.text(1)) }
     @objc private func openImage() { BrowserWindow.show(about.text(3), beside: window, private: engine.isPrivate) }
-    @objc private func saveImage() { page.send("S", [about.text(3), "", "save"]) }
+    @objc private func saveImage() { page.save(about.text(3)) }
     @objc private func copyImageAddress() { copy(about.text(3)) }
     @objc private func copyImage() {
         page.send("S", [about.text(3), "", "copy"])

@@ -101,7 +101,7 @@ final class PageView: NSView, NSTextInputClient {
             CATransaction.setDisableActions(true)
             put(t)
             CATransaction.commit()
-        } else if next.count < 2000 {
+        } else if next.count < 2000, next.reduce(t.bytes, { $0 + $1.bytes }) <= 200 << 20 {
             next.append(t)
         }
     }
@@ -644,6 +644,11 @@ final class PageView: NSView, NSTextInputClient {
         123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown", 126: "ArrowUp",
         122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8",
     ]
+    /// Somebody has chosen it in a menu, which may have been open for long.
+    func save(_ url: String) {
+        touchedAt = CACurrentMediaTime()
+        send("S", [url, "", "save"])
+    }
     private func key(_ name: String, _ held: String) {
         touchedAt = CACurrentMediaTime()
         send("k", [name, held])

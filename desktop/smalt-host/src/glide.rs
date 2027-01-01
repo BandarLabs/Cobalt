@@ -45,6 +45,11 @@ impl Glide {
     pub fn at(&mut self, from: f64, end: f64, now: Instant) -> Option<f64> {
         let (way, since) = self.0?;
         let t = now.saturating_duration_since(since).as_secs_f64().min(0.1);
+        // The page may have become shorter meanwhile.
+        let way = match way {
+            Way::To(to) => Way::To(to.clamp(0.0, end)),
+            way => way,
+        };
         let (to, next) = match way {
             Way::To(to) if (to - from).abs() <= NEAR => (to, None),
             Way::To(to) => (to + (from - to) * (-WHEEL * t).exp(), Some(way)),
@@ -129,5 +134,9 @@ mod tests {
         let mut g = Glide::default();
         g.turns(4990.0, 600.0, 5000.0, Instant::now());
         assert_eq!(goes(&mut g, 4990.0, 60).last(), Some(&5000.0));
+        // Not even if the page ends sooner than when the wheel was turned.
+        g.turns(4990.0, 600.0, 9000.0, Instant::now());
+        assert_eq!(goes(&mut g, 4990.0, 60).last(), Some(&5000.0));
+        assert!(!g.is_on());
     }
 }
