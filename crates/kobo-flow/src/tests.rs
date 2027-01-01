@@ -769,6 +769,40 @@ fn tables_in_tables_that_are_shares_of_their_cells_take_little_more_with_each() 
 }
 
 #[test]
+fn deep_flex_and_grid_keep_text_without_changing_shallow_siblings() {
+    for (display, limit) in [(Display::Flex, 50), (Display::Grid, 34)] {
+        for depth in [limit - 1, limit, 300] {
+            let mut p = Page::new(block());
+            let mut at = p.root;
+            for _ in 0..depth {
+                at = p.add(at, Style { display, ..block() });
+            }
+            let text = p.text(at, "hello");
+            let row = p.add(
+                p.root,
+                Style {
+                    display: Display::Flex,
+                    ..block()
+                },
+            );
+            p.add(row, sized(20.0, 8.0));
+            let right = p.add(row, sized(20.0, 8.0));
+            assert_eq!(p.lines(text), [[0.0, 0.0, 50.0, 10.0]]);
+            assert_eq!(p.at(right), [20.0, 10.0, 20.0, 8.0]);
+            assert_eq!(p.flow.take_depth_warning(), depth >= limit);
+            assert!(!p.flow.take_depth_warning());
+            assert!(!p.flow.gave_up);
+
+            // Move the last container back up to the root.
+            p.flow.set_kids(p.root, vec![at, row]);
+            assert_eq!(p.lines(text), [[0.0, 0.0, 50.0, 10.0]]);
+            assert_eq!(p.flow.layout_display(at), display);
+            assert!(!p.flow.take_depth_warning());
+        }
+    }
+}
+
+#[test]
 fn boxes_within_boxes_without_end_are_given_up() {
     for display in [
         Display::Block,

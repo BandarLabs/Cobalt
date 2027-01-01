@@ -12,7 +12,8 @@ use crate::{Ask, Done, Edges, Flow, Got, Id, Kind, Len, Room, PAGE};
 /// How often a box is laid out anew to find where it fits beside floats.
 const TRIES: u32 = 12;
 /// For how many boxes a grid counts when it is asked how deep all may go.
-const GRID: u32 = 12;
+pub(super) const GRID: u32 = 12;
+pub(super) const FLEX: u32 = 8;
 
 /// Margins that touch: the largest and the most negative of them.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -1582,13 +1583,14 @@ impl Flow {
         self.work += 1;
         self.start(id);
         let look = self.node(id).look.clone();
+        let display = self.layout_display(id);
         let got = if matches!(self.node(id).kind, Kind::Replaced(_)) {
             let got = self.replaced(id, ask);
             self.node_mut(id).place.size = got.size;
             got
-        } else if look.display.is_flex() {
-            self.deeper(8, |flow| flow.flex(id, ask, true))
-        } else if look.display.is_grid() {
+        } else if display.is_flex() {
+            self.deeper(FLEX, |flow| flow.flex(id, ask, true))
+        } else if display.is_grid() {
             self.deeper(GRID, |flow| flow.grid(id, ask, true))
         } else if look.display.is_table() {
             self.deeper(4, |flow| flow.table(id, ask))
@@ -1671,10 +1673,10 @@ impl Flow {
                 return x.1;
             }
         }
-        let display = self.node(id).look.display;
+        let display = self.layout_display(id);
         let is_core = display.is_flex() || display.is_grid();
         let got = if is_core && !matches!(self.node(id).kind, Kind::Replaced(_)) {
-            let by = if display.is_grid() { GRID } else { 8 };
+            let by = if display.is_grid() { GRID } else { FLEX };
             self.deeper(by, |flow| match display.is_grid() {
                 true => flow.grid(id, ask, false),
                 false => flow.flex(id, ask, false),
