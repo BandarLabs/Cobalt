@@ -111,14 +111,17 @@ pub fn object(vm: &mut Vm, memory: Memory, group: Group) -> Obj {
     o
 }
 /// The size that a dictionary asks for, and the most.
-pub fn sizes(vm: &mut Vm, v: Value, most: f64) -> Res<(u32, Option<u32>)> {
+pub fn sizes<T: Copy + Ord>(
+    vm: &mut Vm,
+    v: Value,
+    convert: impl Fn(&mut Vm, Value) -> Res<T>,
+) -> Res<(T, Option<T>)> {
     if !v.is_object() {
         return Err(vm.type_error("The argument is to be an object with the size"));
     }
-    let mut size = |name: &str| -> Res<Option<u32>> {
+    let mut size = |name: &str| -> Res<Option<T>> {
         let v = conv::member(vm, v, name)?;
-        v.map(|v| conv::enforce(vm, v, 0.0, most).map(|n| n as u32))
-            .transpose()
+        v.map(|v| convert(vm, v)).transpose()
     };
     let (first, least) = (size("initial")?, size("minimum")?);
     let max = size("maximum")?;
@@ -138,7 +141,9 @@ pub static MEMORY: Interface = Interface {
             return Err(vm.type_error("Constructor Memory requires 'new'"));
         }
         let v = c.arg(vm, 0);
-        let (first, most) = sizes(vm, v, PAGES)?;
+        let (first, most) = sizes(vm, v, |vm, n| {
+            conv::enforce(vm, n, 0.0, PAGES).map(|n| n as u32)
+        })?;
         if conv::member_bool(vm, v, "shared", false)? {
             return Err(vm.type_error("Memory that threads share is not there"));
         }
