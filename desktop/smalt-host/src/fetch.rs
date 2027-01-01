@@ -38,16 +38,26 @@ impl Place {
             match File::create_new(&file) {
                 Ok(_) => {
                     let part = file.with_file_name(format!("{base} {n}{end}.part"));
-                    let to = File::create(&part)?;
-                    let is_done = false;
-                    return Ok((
-                        Place {
-                            file,
-                            part,
-                            is_done,
-                        },
-                        to,
-                    ));
+                    // What lies there may be somebody's, or lead elsewhere.
+                    match File::create_new(&part) {
+                        Ok(to) => {
+                            let is_done = false;
+                            return Ok((
+                                Place {
+                                    file,
+                                    part,
+                                    is_done,
+                                },
+                                to,
+                            ));
+                        }
+                        Err(e) => {
+                            let _ = fs::remove_file(&file);
+                            if e.kind() != io::ErrorKind::AlreadyExists {
+                                return Err(e);
+                            }
+                        }
+                    }
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
@@ -131,13 +141,24 @@ fn further(url: &str, to: &str) -> Option<String> {
     let to = match to {
         t if t.starts_with("//") => format!("https:{t}"),
         t if t.starts_with('/') => format!("https://{site}{t}"),
-        t if t.contains("://") => t.to_string(),
+        t if has_way(t) => t.to_string(),
+        t if t.starts_with('?') => format!("https://{site}{}{t}", from.path()),
         t => {
             let folder = from.path().rsplit_once('/').map_or("", |p| p.0);
             format!("https://{site}{folder}/{t}")
         }
     };
     to.to_lowercase().starts_with("https://").then_some(to)
+}
+/// Whether it begins with what an address begins with. One may also be a part
+/// of another, as in `login?next=https://a.example/`.
+fn has_way(t: &str) -> bool {
+    let is_way = |w: &str| {
+        w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    };
+    t.split_once("://")
+        .is_some_and(|(w, _)| !w.is_empty() && is_way(w))
 }
 /// The name that the site gives it, or the last part of its address.
 fn named(wish: &Wish, url: &str, said: Option<&str>) -> String {
@@ -235,6 +256,14 @@ mod tests {
         let (place, _) = Place::new(&folder, "half.iso").unwrap();
         drop(place);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 4);
+        // Nor does what is not finished yet, not even through a link.
+        let other = folder.join("other");
+        fs::write(&other, "mine").unwrap();
+        std::os::unix::fs::symlink(&other, folder.join("r 1.pdf.part")).unwrap();
+        let file = keep(&folder, "r.pdf", b"new").unwrap();
+        assert_eq!(file.file_name().unwrap(), "r 2.pdf");
+        assert_eq!(fs::read(&other).unwrap(), b"mine");
+        assert!(!folder.join("r.pdf").exists());
         fs::remove_dir_all(folder).unwrap();
     }
     #[test]
@@ -267,6 +296,11 @@ mod tests {
         for (to, is) in [
             ("/x", Some("https://a.example/x")),
             ("x?y", Some("https://a.example/b/x?y")),
+            ("?x=1", Some("https://a.example/b/c?x=1")),
+            (
+                "x?next=https://b.example/",
+                Some("https://a.example/b/x?next=https://b.example/"),
+            ),
             ("//b.example/x", Some("https://b.example/x")),
             ("https://b.example/", Some("https://b.example/")),
             ("http://b.example/", None),
