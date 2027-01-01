@@ -1203,7 +1203,7 @@
       },
       {
         "name": "syncthing/conflict.png",
-        "caption": "A conflict, retried on the next sync",
+        "caption": "Files changed on both sides, kept as copies",
         "width": 1072,
         "height": 1448
       }
