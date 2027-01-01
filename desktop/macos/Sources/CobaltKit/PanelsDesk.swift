@@ -42,9 +42,19 @@ public struct PanelsDesk: Equatable, Sendable {
     public var notes = Reading<NoteShelf>()
     public var vaults: [FoundVault] = []
     public var birds = Reading<BirdsListener>()
-    public var stats = Reading<ReadingStats>()
-    /// The picture drawn from `stats`, as a PNG.
-    public var statsPicture: Data?
+    public var stats = Reading<ReadingStats>() {
+        didSet {
+            if stats.value != oldValue.value { statsPicture = nil }
+        }
+    }
+    /// The picture and its cache identity change together, even on two
+    /// refreshes within the same second.
+    public var statsPicture: Data? {
+        didSet {
+            if statsPicture != oldValue { statsPictureID = UUID() }
+        }
+    }
+    public private(set) var statsPictureID = UUID()
     public var sync = Reading<SyncState>()
     public var paperterm = Reading<PapertermState>()
     /// Set when the owner asked for a terminal while a stream was already

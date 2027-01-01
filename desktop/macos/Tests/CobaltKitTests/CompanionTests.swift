@@ -302,6 +302,17 @@ struct ReaderPlaceTests {
         #expect(asked.map(\.path) == ["/api/reader/read", "/api/reader/stats.png"])
         #expect(asked.allSatisfy { $0.query["reader"] == "Clara" })
 
+        let original = store.panels.statsPictureID
+        board["GET /api/reader/stats.png"] = .bytes(200, Data("another picture".utf8), type: "image/png")
+        await store.loadStats()
+        #expect(store.panels.statsPictureID != original)
+        #expect(store.panels.statsPicture == Data("another picture".utf8))
+        board["GET /api/reader/read"] = answer(1_798_700_001, kept: false)
+        board["GET /api/reader/stats.png"] = .json(500, #"{"error":"Unavailable","kind":"failed"}"#)
+        await store.loadStats()
+        #expect(store.panels.statsPicture == nil)
+        board["GET /api/reader/stats.png"] = .bytes(200, Data("kept".utf8), type: "image/png")
+
         // Away: the last numbers, said to be so.
         board["GET /api/reader/read"] = answer(1_798_600_000, kept: true)
         await store.loadStats()

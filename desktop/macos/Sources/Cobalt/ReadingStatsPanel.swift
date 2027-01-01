@@ -15,7 +15,7 @@ struct ReadingStatsPanel: View {
             Section {
                 status
                 if let stats, let data = store.panels.statsPicture,
-                   let image = Pictures.image(named: "stats-\(store.panels.reader)-\(stats.received)", from: data, fitting: 1350) {
+                   let image = Pictures.image(named: "stats-\(store.panels.statsPictureID)", from: data, fitting: 1350) {
                     Image(nsImage: image)
                         .resizable()
                         .interpolation(.high)

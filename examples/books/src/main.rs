@@ -629,6 +629,7 @@ struct Books {
     pages: pages::State,
     /// How much was read on each day. See [`days`].
     days: days::Log,
+    removed_read: bool,
     /// What a computer can fetch of the Reading stats. See [`stats`].
     card: stats::Card,
     /// The article being read for how many words are in it.
@@ -733,6 +734,7 @@ impl Books {
             magazine: magazine::State::default(),
             pages: pages::State::default(),
             days: days::Log::default(),
+            removed_read: false,
             card: stats::Card::default(),
             counting: None,
             library: Arranged::default(),
@@ -827,7 +829,7 @@ impl Books {
         if shelves && self.still_starting() {
             return;
         }
-        // Books is made ready before anybody opens it, and what Home shows
+        // On the first visit to Books, what Home shows
         // may be from before this version or before the last book was sent.
         if was_starting && !self.starting {
             self.leave_for_home(context);
@@ -1957,6 +1959,17 @@ impl Books {
             self.articles.changed = true;
             return;
         }
+        // Save the totals before dropping the only copy of the read marks.
+        if self.removed_read {
+            if !self.days.is_loaded() {
+                self.articles.changed = true;
+                return;
+            }
+            if let Some(record) = self.days.record_due(true) {
+                context.store().save(days::KEY, record);
+            }
+            self.removed_read = false;
+        }
         // A record too large to keep stays marked as changed, so the next
         // save tries again, rather than being dropped.
         let Some(parts) = articles::encode(&self.articles.kept, MAX_STORE_VALUE) else {
@@ -2002,6 +2015,7 @@ impl Books {
                 let here = listed.contains_key(id.as_str());
                 if !here && kept.read {
                     days.article_gone(kept.words.unwrap_or(0));
+                    self.removed_read = true;
                 }
                 here
             });
@@ -2417,8 +2431,11 @@ impl Books {
         if self.going_to_sleep {
             return;
         }
+        if matches!(self.view, View::Reading | View::Opening(_)) {
+            return;
+        }
         self.leave_for_home(context);
-        if self.describing.is_some() || matches!(self.view, View::Reading | View::Opening(_)) {
+        if self.describing.is_some() {
             return;
         }
         let largest = self.largest();
@@ -8103,6 +8120,73 @@ mod tests {
 
     /// Books with three articles and one book, every record already read, and
     /// the owner's choice of the list over the magazine.
+    #[test]
+    fn home_progress_waits_until_leaving_the_reader() {
+        let mut books = with_articles();
+        books.starting = false;
+        books.arrivals.listed = true;
+        books.arrivals.recent_read = true;
+        books.view = View::Reading;
+        let mut cx = Context::default();
+        books.read_next(&mut cx);
+        assert!(saved(&cx.take_commands(), kobo_ui::on_home::WORDS).is_none());
+        books.on_background(&mut cx);
+        assert!(saved(&cx.take_commands(), kobo_ui::on_home::WORDS).is_some());
+    }
+
+    #[test]
+    fn removing_a_read_article_keeps_its_words_before_forgetting_it() {
+        for early in [false, true] {
+            let mut books = with_articles();
+            let mut cx = Context::default();
+            let days = StoreResult::Loaded {
+                key: super::days::KEY.into(),
+                value: None,
+            };
+            if early {
+                books.days_loaded(&mut cx, &days);
+            }
+            books.arrivals.listed = true;
+            let id = "0/Articles/read.epub";
+            books.articles.kept.get_mut(id).unwrap().words = Some(501);
+            books.documents.retain(|d| d.id != id);
+            books.take_articles(false);
+            books.save_articles(&mut cx);
+            if !early {
+                assert!(cx.take_commands().is_empty());
+                books.days_loaded(&mut cx, &days);
+            }
+            let cmds = cx.take_commands();
+            assert!(
+                matches!(cmds.first(),Some(Command::Store(StoreRequest::Save{key,..})) if key==super::days::KEY)
+            );
+            assert!(saved(&cmds, super::days::KEY).unwrap().starts_with(
+                b"0	1	501
+"
+            ));
+            assert!(saved(&cmds, &super::articles::part_key(0)).is_some());
+        }
+    }
+
+    #[test]
+    fn counting_words_stops_on_sleep_and_continues_on_resume() {
+        let mut books = with_articles();
+        let mut cx = Context::default();
+        books.view = View::Stats;
+        books.wanted.clear();
+        for kept in books.articles.kept.values_mut() {
+            kept.read = true;
+            kept.words = None;
+        }
+        assert!(books.count_next(&mut cx));
+        let id = books.counting.clone().unwrap();
+        books.on_suspend(&mut cx);
+        assert!(books.counted(&mut cx, &id, None));
+        assert!(books.counting.is_none());
+        books.on_resume(&mut cx);
+        assert!(books.counting.is_some());
+    }
+
     fn with_articles() -> Books {
         let mut books = Books::empty();
         books.magazine.on = false;

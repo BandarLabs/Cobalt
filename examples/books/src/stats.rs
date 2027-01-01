@@ -169,6 +169,9 @@ impl Books {
             .map(|recent| u64::from(recent.page))
             .sum();
         self.days.loaded(value.as_deref(), pages, self.streak);
+        if self.removed_read {
+            self.save_articles(context);
+        }
         self.keep_days(context, false);
     }
 
@@ -195,7 +198,7 @@ impl Books {
     /// While the stats are up, reads the articles that were read before
     /// their words were counted, one at a time.
     pub(super) fn count_next(&mut self, context: &mut Context) -> bool {
-        if self.view != View::Stats || self.counting.is_some() {
+        if self.going_to_sleep || self.view != View::Stats || self.counting.is_some() {
             return false;
         }
         let next = self.documents.iter().find(|document| {
@@ -235,7 +238,7 @@ impl Books {
         if matches!(self.view, View::Opening(_)) || self.describing.as_deref() == Some(id) {
             return false;
         }
-        if !self.count_next(context) {
+        if !self.going_to_sleep && !self.count_next(context) {
             if self.view == View::Stats {
                 self.show(context);
             } else {
