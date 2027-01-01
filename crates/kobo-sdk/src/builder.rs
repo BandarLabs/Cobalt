@@ -1208,7 +1208,8 @@ impl ScreenBuilder {
     }
 
     /// A modal whose button named `dismiss` is its way out, with no cross in
-    /// its frame.
+    /// its frame. The runtime shades the page behind a dialog. For frequent
+    /// controls that should leave the page untouched, use [`Self::popover`].
     ///
     /// Build the button inside `build` as usual. If none of the buttons is
     /// named `dismiss`, the runtime draws the cross after all, so a dialogue

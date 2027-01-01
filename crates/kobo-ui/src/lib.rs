@@ -2163,15 +2163,10 @@ pub enum Side {
 /// rebuild the whole thing to dismiss it. Every real reader -- the stock one
 /// included -- keeps the page underneath and puts the question on top of it.
 ///
-/// # Why nothing is dimmed
-///
-/// The usual way to focus attention on an overlay is to darken everything
-/// else. On this panel that is the single most expensive thing that could be
-/// asked for: shading the whole screen changes every pixel, which forces a
-/// full refresh with its black flash, and undoing it forces a second one. So
-/// an overlay is separated by its own heavy border and by the paper it sits
-/// on, not by spoiling what is behind it -- and the panel repaints only the
-/// rectangle the overlay occupies.
+/// A dialog with its own dismissal action shades the page while the reader
+/// decides. This costs a larger refresh when it opens and closes. Menus and
+/// plain modals keep the smaller repaint, including reading tools used
+/// repeatedly on the same page.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Overlay {
     pub id: NodeId,
@@ -3901,7 +3896,7 @@ fn layout_overlay(
         }
     };
 
-    // The scrim covers the panel and draws nothing. It exists so a tap that
+    // The scrim covers the panel so a tap that
     // misses the overlay is reported as a miss rather than reaching the screen
     // underneath, which would let a reader press a control they cannot see.
     layout.nodes.push(LayoutNode {
@@ -7481,7 +7476,7 @@ pub enum LayoutKind {
     /// Everything an overlay is not covering.
     ///
     /// Emitted so a tap that misses a popover can be told apart from a tap on
-    /// what is behind it. It draws nothing: the panel is not dimmed. `dismisses`
+    /// what is behind it. Dialogs also shade the page here. `dismisses`
     /// says whether missing means "put it away" or means nothing at all.
     Scrim {
         dismisses: bool,
@@ -17916,6 +17911,34 @@ impl Surface {
         self.chroma.as_mut().expect("just created")
     }
 
+    // Map ink and paper to levels 1 and 12 of the panel's 16 greys.
+    // The dialog is painted next, at full contrast. Shade only freshly drawn
+    // rows so a clock tick cannot darken the rest of an open dialog's page.
+    fn shade_dialog_background(&mut self, clip: Rect) {
+        let bounds = Rect {
+            x: 0,
+            y: 0,
+            width: i32::try_from(self.width).unwrap_or(i32::MAX),
+            height: i32::try_from(self.height).unwrap_or(i32::MAX),
+        };
+        let Some((x, y, width, height)) = clip.intersection(bounds).and_then(region_extent) else {
+            return;
+        };
+        let shade = |row: &mut [u8]| {
+            for channel in row {
+                *channel = 17 + u8::try_from(u16::from(*channel) * 11 / 15).unwrap_or(187);
+            }
+        };
+        for line in y..y + height {
+            let start = line * self.width + x;
+            let end = start + width;
+            shade(&mut self.pixels[start..end]);
+            if let Some(rgb) = &mut self.chroma {
+                shade(&mut rgb[start * 3..end * 3]);
+            }
+        }
+    }
+
     /// Turns one pixel of both planes to its opposite.
     fn invert_at(&mut self, index: usize) {
         if let Some(pixel) = self.pixels.get_mut(index) {
@@ -19061,7 +19084,7 @@ fn tones_used(layout: &Layout) -> usize {
                 ControlState::Enabled,
                 Emphasis::Primary | Emphasis::CompactPrimary,
             ) => inverted = true,
-            // Spacers and the scrim draw nothing at all, so they spend no ink.
+            // Spacers and the runtime backdrop spend no application ink.
             // Nor does a tile's own cell: its mark, name and outline are
             // counted as what they are. Counted as a surface, every launcher
             // page past the first was warned of a fifth ink it never drew.
@@ -20885,6 +20908,10 @@ fn paint_layout(
     // heading's measured box, so multi-line titles, overlays and selective
     // repaints all use exactly the same positions as the paginator.
     let openings = book::openings(screen);
+    let shades_page = matches!(
+        screen.overlay.as_deref().map(|overlay| overlay.kind),
+        Some(OverlayKind::Dialog { .. })
+    );
     let mut browser_popup = false;
     for (index, node) in layout.nodes.into_iter().enumerate() {
         // The status row is laid out first and is done with once anything
@@ -20907,7 +20934,9 @@ fn paint_layout(
                 scheme::keep(row);
             }
         }
-        if matches!(node.kind, LayoutKind::Overlay | LayoutKind::Notice) {
+        if shades_page && node.kind == LayoutKind::Overlay && node.rect.width != metrics.width {
+            scheme::cover_rounded(node.rect, metrics.tenth_mm(15));
+        } else if matches!(node.kind, LayoutKind::Overlay | LayoutKind::Notice) {
             scheme::cover(node.rect);
         }
         if node.kind == LayoutKind::Overlay {
@@ -20949,8 +20978,10 @@ fn paint_layout(
             continue;
         }
         match node.kind {
-            // Above the page text and below the menu, with no dimming.
             LayoutKind::Scrim { .. } => {
+                if shades_page {
+                    surface.shade_dialog_background(clip);
+                }
                 if let Some(handles) = layout.selection_handles {
                     handles.draw(surface, metrics, clip, &layout.text_hits);
                 }
@@ -21220,7 +21251,13 @@ fn paint_layout(
                 );
             }
             LayoutKind::Overlay | LayoutKind::Notice => {
-                draw_sheet(surface, node.rect, metrics, clip);
+                draw_sheet(
+                    surface,
+                    node.rect,
+                    metrics,
+                    clip,
+                    shades_page && node.kind == LayoutKind::Overlay,
+                );
             }
             LayoutKind::NoticeMark(glyph) => {
                 draw_vector(
@@ -23985,15 +24022,25 @@ fn draw_back_arrow(surface: &mut Surface, rect: Rect, clip: Rect) {
     );
 }
 
-/// A thin boundary separates a sheet from the text behind it. Clear its
-/// whole rectangle first, including the corners where a page may show through.
-fn draw_sheet(surface: &mut Surface, rect: Rect, metrics: &DisplayMetrics, clip: Rect) {
-    fill_clipped(surface, rect, tone::PAPER, clip);
+/// Keep the shaded page visible right up to a dialog's curved edge.
+fn draw_sheet(
+    surface: &mut Surface,
+    rect: Rect,
+    metrics: &DisplayMetrics,
+    clip: Rect,
+    shaded: bool,
+) {
+    let radius = metrics.tenth_mm(15);
+    if shaded {
+        fill_rounded_clipped(surface, rect, radius, tone::PAPER, clip);
+    } else {
+        fill_clipped(surface, rect, tone::PAPER, clip);
+    }
     stroke_rounded_clipped(
         surface,
         rect,
-        metrics.tenth_mm(15),
-        tone::MUTED,
+        radius,
+        if shaded { tone::INK } else { tone::MUTED },
         metrics.hairline(),
         clip,
     );

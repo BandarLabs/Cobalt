@@ -76,6 +76,29 @@ pub(crate) fn cover(rect: Rect) {
     });
 }
 
+/// Leave the corners of a picture showing outside the dialog as they were.
+/// Most of the sheet is a single rectangle. Only the two ends curve.
+pub(crate) fn cover_rounded(rect: Rect, radius: i32) {
+    if !KEPT.with(|kept| {
+        kept.borrow()
+            .as_ref()
+            .is_some_and(|areas| !areas.is_empty())
+    }) {
+        return;
+    }
+    let radius = radius.min(rect.width.min(rect.height) / 2);
+    cover(Rect {
+        y: rect.y + radius,
+        height: rect.height - 2 * radius,
+        ..rect
+    });
+    for row in (0..radius).chain(rect.height - radius..rect.height) {
+        if let Some(span) = crate::rounded_row(rect, radius, row) {
+            cover(span);
+        }
+    }
+}
+
 /// The parts of `under` that `over` leaves to be seen: above it, below it,
 /// and to its left and right.
 fn beside(under: Rect, over: Rect) -> impl Iterator<Item = Rect> {
