@@ -400,11 +400,17 @@ pub fn run() {
     kobo_page::sound::has_av1(has_av1);
     let (to, from) = channel();
     let ready = to.clone();
+    crate::board::comes_from(crate::hand::taken(std::env::args().nth(3)));
     // Both have names, as those are the threads without which there is no page.
     let ear = std::thread::Builder::new().name("ear".into());
     let ear = ear.spawn(move || {
         let mut pipe = BufReader::with_capacity(1 << 20, stdin());
         while let Ok(m) = Msg::read(&mut pipe) {
+            // While the page is at work its tiles go on.
+            if m.kind == crate::board::KIND {
+                crate::board::hears(&m);
+                continue;
+            }
             if to.send(m).is_err() {
                 return;
             }

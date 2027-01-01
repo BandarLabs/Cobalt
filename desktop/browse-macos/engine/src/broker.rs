@@ -4,6 +4,8 @@
 //! processes. A page may be somebody else's by the time it writes to us, so
 //! what it says of itself is checked against what was put into it.
 
+#[path = "lend.rs"]
+mod lend;
 #[path = "sleep.rs"]
 mod sleep;
 
@@ -200,6 +202,7 @@ struct Page {
     stays: bool,
     /// Somebody has clicked in it, which may have changed something of it.
     is_clicked: bool,
+    lent: lend::Lent,
 }
 #[derive(Default)]
 struct Tab {
@@ -295,6 +298,10 @@ struct Broker {
     /// What was asked for in a new tab, until the window has made that.
     opening: VecDeque<(u64, Request)>,
     sleep: sleep::Sleep,
+    /// The window can read what its pages write in memory, and how many pieces
+    /// of that there have been.
+    lends: bool,
+    boards: u64,
 }
 
 pub fn run() {
@@ -352,6 +359,8 @@ pub fn run() {
         as_text: HashSet::new(),
         opening: VecDeque::new(),
         sleep: sleep::Sleep::default(),
+        lends: false,
+        boards: 0,
     };
     for n in heard {
         match n {
@@ -388,16 +397,22 @@ fn start(what: &str, rules: &str) -> std::io::Result<Started> {
     let (i, o) = pipes.ok_or(std::io::ErrorKind::BrokenPipe)?;
     Ok((child, i, o))
 }
-/// A page, with something to speak into for whoever draws for it.
-fn start_page() -> std::io::Result<(Started, UnixStream)> {
+/// A page, with something to speak into for whoever draws for it, and something
+/// that it is given memory over.
+fn start_page() -> std::io::Result<(Started, [UnixStream; 2])> {
     let (mouth, ear) = crate::hand::pair()?;
+    let (takes, gives) = UnixStream::pair()?;
     let mut c = program("page", PAGE_RULES)?;
     let c = c.stdin(Stdio::piped()).stdout(Stdio::piped());
     // Nobody else is started meanwhile, as one thread does all of that.
-    let mut child = crate::hand::over(&mouth, |n| c.arg(n.to_string()).spawn())?;
+    let mut child = crate::hand::over(&mouth, |mouth| {
+        crate::hand::over(&takes, |takes| {
+            c.arg(mouth.to_string()).arg(takes.to_string()).spawn()
+        })
+    })?;
     let pipes = child.stdin.take().zip(child.stdout.take());
     let (i, o) = pipes.ok_or(std::io::ErrorKind::BrokenPipe)?;
-    Ok(((child, i, o), ear))
+    Ok(((child, i, o), [ear, gives]))
 }
 fn start_drawer(ear: UnixStream) -> std::io::Result<Drawer> {
     let other = OwnedFd::from(ear.try_clone()?);
@@ -733,6 +748,7 @@ impl Broker {
                 self.pass(m);
             }
             sleep::KIND => self.sleep.hears(&m),
+            crate::board::KIND => self.window_says_of_board(&m),
             // Back from its article to the page itself.
             b'|' => self.leaves_article(tab),
             b'x' => {
@@ -1402,7 +1418,7 @@ impl Broker {
             true => self.sets_aside(tab),
             false => self.close(tab),
         }
-        let ((child, i, o), ear) = match start_page() {
+        let ((child, i, o), [ear, hand]) = match start_page() {
             Ok(all) => all,
             Err(why) => {
                 return tell(&Msg::new(b'Z', tab).with(format!("No page could be started: {why}")))
@@ -1454,6 +1470,7 @@ impl Broker {
             reads: HashSet::new(),
             stays: is_article || is_text || !(200..300).contains(&status),
             is_clicked: false,
+            lent: lend::Lent::over(hand),
         };
         self.pages.insert(page, (tab, p));
         let cookies = self.cookies_for(page);
@@ -1651,6 +1668,7 @@ impl Broker {
                 self.film(tab, page, m);
             }
             sleep::KIND => self.is_tired(tab, page, &m),
+            crate::board::KIND => self.page_asks_for_board(tab, page, &m),
             b'R' => {
                 let id: u64 = m.get(0);
                 let mut r = read_request(&m, 1);
@@ -1852,6 +1870,8 @@ impl Broker {
                 let waits = |t: &Tab| m.kind == b'L' && t.next != page;
                 if t.is_some_and(|t| !waits(t)) {
                     tell(&Msg { tab, ..m });
+                } else {
+                    self.is_not_shown(page, &m);
                 }
             }
             // It has something to be drawn, for the first time.
@@ -1998,6 +2018,7 @@ impl Broker {
         }
     }
     fn end(&mut self, page: u64) {
+        self.ends_lending(page);
         if let Some((_, mut p)) = self.pages.remove(&page) {
             let _ = p.child.kill();
             let _ = p.child.wait();
@@ -2057,6 +2078,7 @@ impl Broker {
     }
     /// A page ended by itself, which none does that is well.
     fn gone(&mut self, page: u64) {
+        self.ends_lending(page);
         let Some((tab, mut p)) = self.pages.remove(&page) else {
             return;
         };
@@ -2245,7 +2267,7 @@ fn stand_in(kind: &str, url: &str, body: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2402,6 +2424,8 @@ mod tests {
             as_text: HashSet::new(),
             opening: VecDeque::new(),
             sleep: sleep::Sleep::default(),
+            lends: false,
+            boards: 0,
         };
         for tab in [1, 2] {
             let page = u64::from(tab);
@@ -2423,6 +2447,7 @@ mod tests {
                 reads: HashSet::new(),
                 stays: false,
                 is_clicked: false,
+                lent: lend::Lent::default(),
             };
             b.pages.insert(page, (tab, p));
             b.tabs.entry(tab).or_default().page = Some(page);

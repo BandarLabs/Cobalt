@@ -753,6 +753,8 @@ impl View {
                 }
                 self.tiles.on = on;
                 self.moved |= self.shown;
+                // So that it is there when the first ones are painted.
+                self.asks_for_board();
             }
             // Where the window is by now.
             b'y' => {
@@ -783,9 +785,19 @@ impl View {
             _ => {}
         }
     }
+    /// Has memory made that its tiles fit in, unless there is some.
+    fn asks_for_board(&self) {
+        let wide = (self.size[0] as f32 * self.scale).ceil() as usize;
+        if self.tiles.on && !self.behind.is_one() {
+            if let Some(m) = crate::board::lacks(wide, HIGH as usize) {
+                say(&m);
+            }
+        }
+    }
     /// Shows what is new of the page in the window.
     pub(super) fn lays(&mut self, news: bool) {
         let before = used();
+        self.asks_for_board();
         let Some(scene) = self.scene.clone() else {
             return;
         };

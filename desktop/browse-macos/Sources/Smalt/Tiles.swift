@@ -41,13 +41,18 @@ struct Tile {
     var surfaces: [IOSurface] { [surface, spare?.surface].compactMap { $0 } }
 
     /// Not on the main thread, as there are megabytes to go through.
-    init?(_ m: Msg) {
-        guard m.fields.count == 9, let plan = Int(m.text(0)), let sheet = Int(m.text(1)), let row = Int(m.text(2)),
+    init?(_ m: Msg, _ boards: Boards? = nil) {
+        // It has its pixels with it, or they lie where the page has put them.
+        let made = m.fields.count == 10 ? boards?.read(m) { Tile(m, $0) } : m.fields.count == 9 ? Tile(m, m.fields[8]) : nil
+        guard let made else { return nil }
+        self = made
+    }
+    private init?(_ m: Msg, _ data: Data) {
+        guard let plan = Int(m.text(0)), let sheet = Int(m.text(1)), let row = Int(m.text(2)),
               (0..<100_000).contains(sheet), (0..<100_000).contains(row) else { return nil }
         let n = (3...6).compactMap { Int(m.text($0)) }
         guard n.count == 4, (0..<20_000).contains(n[0]), (row * Self.high..<(row + 1) * Self.high).contains(n[1]),
               (1...20_000).contains(n[2]), (1...Self.high).contains(n[3]) else { return nil }
-        let data = m.fields[8]
         self.plan = plan
         place = Place(sheet: sheet, row: row)
         rect = CGRect(x: n[0], y: n[1], width: n[2], height: n[3])

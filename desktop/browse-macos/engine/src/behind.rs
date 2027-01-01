@@ -28,6 +28,10 @@ impl Behind {
     pub fn rests(&self) -> bool {
         self.rests
     }
+    /// Nobody looks at it now.
+    pub fn is_one(&self) -> bool {
+        self.since.is_some()
+    }
     fn is_due(&self) -> bool {
         !self.rests && self.since.is_some_and(|s| s.elapsed() >= PASSES)
     }
@@ -56,6 +60,10 @@ impl View {
         }
         self.behind.rests = true;
         self.tiles.is_seen(false);
+        // Only who is looked at has one.
+        if let Some(m) = crate::board::goes() {
+            super::say(&m);
+        }
         self.gives_up_far_ones();
         self.photos = super::photos::Photos::default();
         self.painter = super::painter();

@@ -170,10 +170,15 @@ final class Engine {
         // Tabs can sleep, as they are woken here. When is for the engine to say,
         // unless the Mac is short of memory.
         send(Msg("&", 0, Self.isShortOfMemory ? [Self.soon] : []))
+        if Boards.canRead { send(Msg("_", 0, ["can"])) }
         tellMovement()
-        let from = o.fileHandleForReading
+        let (from, to, writing) = (o.fileHandleForReading, i.fileHandleForWriting, writing)
+        let boards = Boards { m in
+            let bytes = m.bytes
+            writing.async { try? to.write(contentsOf: bytes) }
+        }
         let reader = Thread { [weak self] in
-            Self.listen(to: from, backlog) { tab, news in self?.listeners[tab]?(news) }
+            Self.listen(to: from, backlog, boards) { tab, news in self?.listeners[tab]?(news) }
             DispatchQueue.main.async {
                 guard let self, self.process === p else { return }
                 p.terminate()
@@ -190,14 +195,18 @@ final class Engine {
     /// Has the window hear all that comes, until there is no more. A thread keeps
     /// what is autoreleased on it until it ends, and a tile is when its memory
     /// is written: without a pool for each message every tile would stay.
-    static func listen(to from: FileHandle, _ backlog: Backlog, _ hear: @escaping (UInt32, News) -> Void) {
-        while autoreleasepool(invoking: { next(from, backlog, hear) }) {}
+    static func listen(to from: FileHandle, _ backlog: Backlog, _ boards: Boards? = nil, _ hear: @escaping (UInt32, News) -> Void) {
+        while autoreleasepool(invoking: { next(from, backlog, boards, hear) }) {}
     }
-    private static func next(_ from: FileHandle, _ backlog: Backlog, _ hear: @escaping (UInt32, News) -> Void) -> Bool {
+    private static func next(_ from: FileHandle, _ backlog: Backlog, _ boards: Boards?, _ hear: @escaping (UInt32, News) -> Void) -> Bool {
         guard let (m, size) = Msg.receive(from) else { return false }
         let (news, weight): (News, Int)
+        if m.kind == "_" {
+            boards?.hears(m)
+            return true
+        }
         if m.kind == "i" {
-            guard let t = Tile(m) else { return true }
+            guard let t = Tile(m, boards) else { return true }
             (news, weight) = (.tile(t), t.bytes)
         } else {
             (news, weight) = (.says(m), size)
