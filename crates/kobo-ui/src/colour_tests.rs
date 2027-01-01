@@ -617,7 +617,9 @@ fn a_banner_keeps_its_mark_and_outline_so_colour_is_never_the_only_signal() {
         BannerLevel::Error,
         BannerLevel::Attention,
     ] {
-        let screen = Screen::new(1, vec![banner(level)]);
+        // The field behind the words belongs to an application built before
+        // notices stood on the page.
+        let screen = Screen::new(1, vec![banner(level)]).with_typography(Typography::Quiet);
         let grey = paint(&screen, Appearance::Grey);
         let colour = paint(&screen, Appearance::Colour);
         let field = Palette::new(Appearance::Colour, None).banner(level);

@@ -19,6 +19,8 @@ mod landscape;
 mod lettering;
 mod loading;
 pub mod logo;
+mod look;
+pub use look::heads_a_section;
 mod notice;
 mod now_playing;
 pub mod on_home;
@@ -3493,12 +3495,18 @@ impl Screen {
             layout.pinch = None;
             layout.context_actions.clear();
         }
+        look::rule_lists(&mut layout, metrics);
         self.stand_caret(metrics, prose, &mut layout);
         // Over even an overlay, though the runtime holds a card back while
         // one is up; and deliberately not a scrim, so it covers only itself.
         if let Some(card) = &chrome.notice {
             notice::layout(card, metrics, band, &mut layout);
         }
+        look::box_controls(
+            &mut layout,
+            self.bottom_action.as_ref().map(|bar| bar.id),
+            metrics,
+        );
         layout
     }
 
@@ -3522,12 +3530,43 @@ fn layout_overlay(
     browser: bool,
     layout: &mut Layout,
 ) {
+    let roomy = look::current()
+        && matches!(
+            overlay.kind,
+            OverlayKind::Modal | OverlayKind::Dialog { .. }
+        );
+    layout_overlay_with(
+        overlay,
+        metrics,
+        prose,
+        content,
+        reading_menu,
+        browser,
+        roomy,
+        layout,
+    );
+}
+
+/// [`layout_overlay`] with the room inside a dialog's edge decided. `roomy`
+/// gives it the air of a page; a dialog too tall for the panel that way is
+/// laid out again without, because the button at its foot is worth more.
+#[allow(clippy::too_many_arguments)]
+fn layout_overlay_with(
+    overlay: &Overlay,
+    metrics: &DisplayMetrics,
+    prose: Face,
+    content: (i32, i32),
+    reading_menu: Option<ActionId>,
+    browser: bool,
+    roomy: bool,
+    layout: &mut Layout,
+) {
     // The page-turn menu is a shelf over the bottom of the page. Keeping it
     // out of the flow preserves the current line breaks and page number.
     let docked =
         matches!(overlay.kind, OverlayKind::Popover {anchor} if Some(anchor)==reading_menu);
     let margin = metrics.screen_margin();
-    let padding = metrics.space(Space::Small);
+    let padding = look::dialog_padding(roomy, metrics);
     let gap = metrics.space(Space::Tight);
     if let OverlayKind::Popover { anchor } = overlay.kind {
         layout.popover_anchor = Some(anchor);
@@ -3577,7 +3616,7 @@ fn layout_overlay(
             let title = if overlay.title.is_empty() {
                 0
             } else {
-                measure_text(&overlay.title, FontSize::Title).0
+                look::with_title(|| measure_text(&overlay.title, FontSize::Title).0)
             };
             // A menu is measured in the face its rows are drawn in, which on a
             // reading screen is the book's, at the page's size. Measured as
@@ -3627,7 +3666,10 @@ fn layout_overlay(
     let title_lines: Vec<String> = if overlay.title.is_empty() {
         Vec::new()
     } else {
-        wrap_text_in(&overlay.title, title_width, FontSize::Title, prose)
+        // In the face it is drawn in, which is the interface's whatever the
+        // page behind is set in.
+        let face = if look::current() { Face::Text } else { prose };
+        look::with_title(|| wrap_text_in(&overlay.title, title_width, FontSize::Title, face))
             .into_iter()
             .take(match overlay.kind {
                 OverlayKind::Modal | OverlayKind::Dialog { .. } => 2,
@@ -3658,6 +3700,14 @@ fn layout_overlay(
         }
         let previous = position.checked_sub(1).map(|before| &overlay.nodes[before]);
         cursor = cursor.saturating_add(space_before(previous, node, metrics, prose));
+        // The answers stand clear of the sentence they answer.
+        if roomy
+            && matches!(node, Node::Button { .. } | Node::Band { .. })
+            && previous
+                .is_some_and(|before| !matches!(before, Node::Button { .. } | Node::Band { .. }))
+        {
+            cursor = cursor.saturating_add(gap);
+        }
         if let Node::Grid {
             id,
             square: false,
@@ -3719,10 +3769,21 @@ fn layout_overlay(
     } else {
         None
     };
-    let height = min(
-        end.map_or(cursor - gap, |end| end) + padding,
-        metrics.height - 2 * margin,
-    );
+    let wanted = end.map_or(cursor - gap, |end| end) + padding;
+    if roomy && wanted > metrics.height - 2 * margin {
+        layout_overlay_with(
+            overlay,
+            metrics,
+            prose,
+            content,
+            reading_menu,
+            browser,
+            false,
+            layout,
+        );
+        return;
+    }
+    let height = min(wanted, metrics.height - 2 * margin);
 
     let caret = metrics.space(Space::Small);
     let (x, y, side) = match overlay.kind {
@@ -4411,11 +4472,13 @@ fn bar_action_size(control: i32) -> FontSize {
 }
 
 fn with_bar_title<T>(face: Face, body: impl FnOnce() -> T) -> T {
-    if face == Face::Reading && text_scale() == TextScale::Default {
-        with_text_scale(TextScale::Smaller, body)
-    } else {
-        body()
-    }
+    look::with_title(|| {
+        if face == Face::Reading && text_scale() == TextScale::Default {
+            with_text_scale(TextScale::Smaller, body)
+        } else {
+            body()
+        }
+    })
 }
 
 /// How thick the line under the top bar is when it carries an accent, in
@@ -4813,19 +4876,22 @@ fn layout_bottom_action(bottom: &BottomAction, metrics: &DisplayMetrics, layout:
             // them the one a row of buttons keeps everywhere else.
             let gap = metrics.space(Space::Small);
             let each = max(1, (width - gap) / 2);
-            // The bar already has its own top rule. A short stroke separates
-            // its two actions without enclosing either one.
-            layout.nodes.push(LayoutNode {
-                id: bottom.id,
-                rect: Rect {
-                    x: margin + each + (gap - rule) / 2,
-                    y: y + height / 4,
-                    width: rule,
-                    height: height / 2,
-                },
-                kind: LayoutKind::RowRule,
-                text_lines: Vec::new(),
-            });
+            // Two outlined buttons need nothing between them. Drawn without
+            // outlines, for an application built before they had any, a short
+            // stroke separates the two without enclosing either.
+            if !look::current() {
+                layout.nodes.push(LayoutNode {
+                    id: bottom.id,
+                    rect: Rect {
+                        x: margin + each + (gap - rule) / 2,
+                        y: y + height / 4,
+                        width: rule,
+                        height: height / 2,
+                    },
+                    kind: LayoutKind::RowRule,
+                    text_lines: Vec::new(),
+                });
+            }
             layout_band_button(
                 bottom.id,
                 &bottom.action,
@@ -4956,6 +5022,7 @@ fn layout_nav_bar(
         text_lines: Vec::new(),
     });
 
+    let paired = nav_bar.style == BarStyle::Actions && look::pairs(visible, metrics);
     // A browser's transport row takes equal slots and draws each one as its
     // mark. Words are measured elsewhere because a bar of verbs is read; this
     // one is recognised, and five labels do not fit at reading size.
@@ -4974,6 +5041,9 @@ fn layout_nav_bar(
                 }
             })
             .collect()
+    } else if paired {
+        let half = metrics.width / 2;
+        vec![half, metrics.width - half]
     } else {
         nav_slot_widths(visible, metrics)
     };
@@ -4987,7 +5057,7 @@ fn layout_nav_bar(
         // reads as separate buttons rather than one caption. Inset top and
         // bottom so it divides the words without dividing the bar. Drawing
         // only: the verbs keep the slots they had.
-        if index > 0 && nav_bar.style == BarStyle::Actions && !legacy_typography() {
+        if index > 0 && nav_bar.style == BarStyle::Actions && !legacy_typography() && !paired {
             let inset = height / 4;
             let thickness = metrics.rule_thickness();
             layout.nodes.push(LayoutNode {
@@ -5001,6 +5071,15 @@ fn layout_nav_bar(
                 kind: LayoutKind::RowRule,
                 text_lines: Vec::new(),
             });
+        }
+        if paired {
+            let slot = Rect {
+                x,
+                y: top,
+                width,
+                height,
+            };
+            layout.boxes.push((slot, look::paired_verb(slot, metrics)));
         }
         layout.nodes.push(LayoutNode {
             id: nav_bar.id,
@@ -7917,6 +7996,9 @@ pub struct Layout {
     /// text wrapped in one face and drawn in another does not end where the
     /// wrapping said it would.
     pub prose_face: Face,
+    /// The box drawn inside a control's target, for each control that has
+    /// one: see [`Self::drawn_box`].
+    boxes: Vec<(Rect, Rect)>,
     /// Whether the quiet edition's extra room was given back to fit this
     /// screen. Painting and checking it have to be done in the same sizes it
     /// was laid out in, and a secondary line is a step smaller without the
@@ -8382,6 +8464,22 @@ impl Layout {
         } else {
             Some(*rect)
         }
+    }
+
+    /// The box drawn inside a control's target, when it is not the target
+    /// itself.
+    ///
+    /// A target is as large as a finger needs and a button's outline as large
+    /// as its words, so a press marked over the whole target spills out of the
+    /// button. Worked out once, with the page, so that what is drawn and what a
+    /// press inverts are the same box.
+    #[must_use]
+    pub fn drawn_box(&self, target: Rect) -> Option<Rect> {
+        self.boxes
+            .iter()
+            .rev()
+            .find(|(control, _)| *control == target)
+            .map(|(_, drawn)| *drawn)
     }
 
     /// The part of a drawn page that answers a tap here. Such a part has no
@@ -9751,7 +9849,15 @@ fn layout_flow_node(
     prose: Face,
     layout: &mut Layout,
 ) -> i32 {
-    let maximum = if legacy_typography() {
+    let maximum = flow_width(node, width, metrics);
+    let x = x.saturating_add(width.saturating_sub(maximum) / 2);
+    layout_node(node, x, y, maximum, bottom, depth, metrics, prose, layout)
+}
+
+/// How much of `width` a node takes: prose no more than is comfortable to read
+/// across, controls no more than is comfortable to look across.
+fn flow_width(node: &Node, width: i32, metrics: &DisplayMetrics) -> i32 {
+    if legacy_typography() {
         width
     } else {
         match node {
@@ -9795,9 +9901,7 @@ fn layout_flow_node(
             | Node::Terminal { .. } => width,
         }
     }
-    .max(0);
-    let x = x.saturating_add(width.saturating_sub(maximum) / 2);
-    layout_node(node, x, y, maximum, bottom, depth, metrics, prose, layout)
+    .max(0)
 }
 
 // The domain is already part of the metadata. Add only its tap target, using
@@ -10549,11 +10653,28 @@ fn layout_node(
                 .saturating_add(if trailing_width > 0 { gap } else { 0 })
                 .saturating_add(gap)
                 .saturating_add(metrics.tenth_mm(MIN_SECTION_RULE_TENTH_MM));
-            let title = one_line(
-                title,
-                max(0, width.saturating_sub(reserved)),
-                FontSize::Caption,
-            );
+            let heading = look::current();
+            let title = if heading {
+                let room = width - trailing_width - if trailing_width > 0 { gap } else { 0 };
+                look::section_title(title, max(0, room)).0
+            } else {
+                one_line(
+                    title,
+                    max(0, width.saturating_sub(reserved)),
+                    FontSize::Caption,
+                )
+            };
+            // A link beside the heading has a finger's height and its word in
+            // the middle of it, so the heading stands on that word's line.
+            let (rise, drop) = if heading {
+                let spare = metrics.touch_target_minimum() - line;
+                (
+                    look::section_rise(lead),
+                    if link.is_some() { max(0, spare) / 2 } else { 0 },
+                )
+            } else {
+                (0, 0)
+            };
             let mut text_lines = vec![title];
             if link.is_none() {
                 if let Some(value) = &trailing {
@@ -10569,9 +10690,9 @@ fn layout_node(
                 id: *id,
                 rect: Rect {
                     x,
-                    y: y.saturating_add(lead),
+                    y: y.saturating_add(lead + drop - rise),
                     width: section_width,
-                    height: line,
+                    height: line + rise,
                 },
                 kind: LayoutKind::Section,
                 text_lines,
@@ -10813,7 +10934,9 @@ fn layout_node(
                         height: caption,
                     },
                     kind: LayoutKind::FieldLabel,
-                    text_lines: vec![one_line(label, width, FontSize::Caption)],
+                    text_lines: vec![look::with_title(|| {
+                        one_line(label, width, FontSize::Caption)
+                    })],
                 });
                 y = y.saturating_add(caption).saturating_add(tight);
             }
@@ -10962,13 +11085,25 @@ fn layout_node(
                         .take(shown)
                         .all(|chip| chip_label_width(&chip.label) + pad * 2 <= each);
                 if fits {
+                    // The parts of one control touch, so that it reads as one.
+                    // Whether they fit is still judged with the gaps they had,
+                    // so the same choice never moves to a second row in one
+                    // edition and not in the other.
                     for (position, chip) in chips.iter().take(shown).enumerate() {
                         if layout.nodes.len() >= MAX_LAYOUT_NODES {
                             break;
                         }
-                        let segment_x = x + (each + gap) * position as i32;
                         // The last segment takes the rounding, so the row
-                        // always ends exactly at the slot's edge.
+                        // always ends exactly at the slot's edge. Parts that
+                        // touch are rounded to the nearest pixel first: left
+                        // all to the last, it came out visibly wider than the
+                        // others between two lines.
+                        let (each, gap) = if look::current() {
+                            ((width + count / 2) / count, 0)
+                        } else {
+                            (each, gap)
+                        };
+                        let segment_x = x + (each + gap) * position as i32;
                         let segment_width = if position + 1 == shown {
                             x + width - segment_x
                         } else {
@@ -11037,6 +11172,14 @@ fn layout_node(
             let rule = metrics.rule_thickness();
             let current = if *selected < shown { *selected } else { 0 };
             let each = width / shown as i32;
+            let named: Vec<i32> = tabs
+                .iter()
+                .take(shown)
+                .map(|tab| measure_text(&tab.label, FontSize::Caption).0)
+                .collect();
+            let slots = look::current()
+                .then(|| look::tab_slots(&named, (x, width), metrics))
+                .flatten();
             for (position, tab) in tabs.iter().take(shown).enumerate() {
                 if layout.nodes.len() >= MAX_LAYOUT_NODES {
                     break;
@@ -11050,6 +11193,9 @@ fn layout_node(
                 } else {
                     each
                 };
+                let (tab_x, tab_width) = slots
+                    .as_ref()
+                    .map_or((tab_x, tab_width), |slots| slots[position]);
                 layout.nodes.push(LayoutNode {
                     id: *id,
                     rect: Rect {
@@ -11100,6 +11246,14 @@ fn layout_node(
                 if layout.nodes.len() >= MAX_LAYOUT_NODES {
                     break;
                 }
+                // What is in a box begins at the edge of the box. Centred in it,
+                // as a paragraph is on a wide page, a line of text floats away
+                // from the corner it belongs to.
+                let taken = if look::current() {
+                    flow_width(child, child_width, metrics)
+                } else {
+                    child_width
+                };
                 let child_bottom = flow_node_bottom(
                     child,
                     &children[position + 1..],
@@ -11117,7 +11271,7 @@ fn layout_node(
                         child,
                         x.saturating_add(padding),
                         cursor,
-                        child_width,
+                        taken,
                         child_bottom,
                         depth + 1,
                         metrics,
@@ -11980,6 +12134,19 @@ fn layout_node(
                     .filter(|cell| matches!(cell.label.as_bytes(), [b'0'..=b'9']))
                     .count()
                     == 10;
+            // The row at the foot of the keyboard, where the space bar is the
+            // key hit most often and by the least careful thumb.
+            let foot_keys = match cells.as_slice() {
+                [layer, space, done]
+                    if look::current()
+                        && [layer, space, done].map(|key| key.action)
+                            == [keyboard::LAYER, keyboard::SPACE, keyboard::ENTER]
+                                .map(ActionId::from_name) =>
+                {
+                    Some(look::foot_keys(width, gutter))
+                }
+                _ => None,
+            };
             for (position, cell) in cells.iter().take(MAX_CELLS).enumerate() {
                 if layout.nodes.len() + if pad_deck { 4 } else { 3 } > MAX_LAYOUT_NODES {
                     break;
@@ -12030,10 +12197,15 @@ fn layout_node(
                 } else {
                     0
                 };
-                let rect = Rect {
-                    x: x.saturating_add(
+                let (left, cell_width) = match foot_keys {
+                    Some(keys) => keys[column as usize],
+                    None => (
                         row_offset + column * (cell_width + gutter) + column / 3 * block_extra,
+                        cell_width,
                     ),
+                };
+                let rect = Rect {
+                    x: x.saturating_add(left),
                     y: y.saturating_add(row * (cell_height + gutter) + row / 3 * block_extra),
                     width: cell_width,
                     height: cell_height,
@@ -12366,18 +12538,21 @@ fn layout_node(
                 // trailing rule collides with whatever the screen puts next and
                 // reads as a mistake, which it was.
                 //
-                // Inset to the text margin and drawn at the weaker hairline,
-                // because a line between two rows is not doing the same job as
-                // the line under the top bar. Run full width at full weight
-                // they came out as one more identical rule per row and the
-                // screen read as ruled paper.
+                // The width of the page, so a list has one left edge and its
+                // heading, its rows and the line over it all begin on it. An
+                // application built before that has them inset to its words,
+                // at the weaker hairline.
                 if position > 0 {
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
-                            x: text_x,
+                            x: if look::current() { x } else { text_x },
                             y: cursor,
-                            width: max(1, width - icon - padding),
+                            width: if look::current() {
+                                width
+                            } else {
+                                max(1, width - icon - padding)
+                            },
                             height: metrics.rule_thickness(),
                         },
                         kind: LayoutKind::RowRule,
@@ -13347,7 +13522,10 @@ fn layout_node(
                 LayoutNode {
                     id: *id,
                     rect: Rect {
-                        x: x.saturating_add(padding),
+                        // No field to stand in from, so the words begin where
+                        // the page's do. They keep the measure they had, which
+                        // is what the height was worked out from.
+                        x,
                         y: y.saturating_add((band - tall) / 2),
                         width: max(1, width - 2 * padding),
                         height: tall,
@@ -13376,7 +13554,7 @@ fn layout_node(
                     id: *id,
                     rect: Rect {
                         x: x.saturating_add(width)
-                            .saturating_sub(padding + button.width),
+                            .saturating_sub(button.width + if fine { 0 } else { padding }),
                         y: if button.beside {
                             y.saturating_add((plan.height - button.height) / 2)
                         } else {
@@ -13405,7 +13583,7 @@ fn layout_node(
             let gap = metrics.space(if compact { Space::Tight } else { Space::Medium });
             let mark = metrics.tenth_mm(if legacy_typography() { 140 } else { 80 });
             let text_width = max(1, if compact { width } else { width * 3 / 4 });
-            let title_lines = wrap_text(title, text_width, FontSize::Title);
+            let title_lines = look::with_title(|| wrap_text(title, text_width, FontSize::Title));
             let title_height = title_lines.len() as i32 * FontSize::Title.line_height();
             let summary_lines = if summary.is_empty() {
                 Vec::new()
@@ -15048,6 +15226,7 @@ impl Drop for SharedFactLabel {
 thread_local! {
     static READING_FONT: std::cell::Cell<Option<FontHandle>> = const { std::cell::Cell::new(None) };
     static TYPOGRAPHY: std::cell::Cell<Typography> = const { std::cell::Cell::new(Typography::CURRENT) };
+    static STRONG_TYPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CUT_SHORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ROOM_GIVEN_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BAR_ROOM_GIVEN_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -15141,6 +15320,33 @@ impl Default for Typography {
     fn default() -> Self {
         Self::CURRENT
     }
+}
+
+/// Sets the interface's type in the heavier serif while `body` runs, whatever
+/// size it asks for.
+///
+/// The weight of a line follows its size everywhere else, so that no caller
+/// can measure in one cut and draw in the other. A page's title, a dialog's
+/// question and the heading over a section are the same size as lines that are
+/// not headings, a second level heading in an article among them, and those
+/// stay the weight they are. So these few say so, here, round both the
+/// measuring and the drawing.
+pub(crate) fn with_strong_type<T>(body: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STRONG_TYPE.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(STRONG_TYPE.with(|slot| slot.replace(true)));
+    body()
+}
+
+/// Whether interface type is being set in the heavier serif at every size. For
+/// the typesetter, which picks the cut.
+#[must_use]
+pub fn strong_type() -> bool {
+    STRONG_TYPE.with(std::cell::Cell::get)
 }
 
 /// Runs layout or painting in one edition of the interface type.
@@ -19857,36 +20063,45 @@ fn validate_layout_nodes(
         } else {
             text_scale()
         };
+        // A title is measured in the weight it was cut to and is drawn in.
+        let weighed = |body: &dyn Fn() -> (bool, bool)| match node.kind {
+            LayoutKind::TopBarTitle | LayoutKind::OverlayTitle | LayoutKind::SplashTitle => {
+                look::with_title(body)
+            }
+            _ => body(),
+        };
         let (too_wide, too_tall) = with_text_scale(scale, || {
-            let too_wide = node
-                .text_lines
-                .iter()
-                .any(|line| measure_text_in(line, size, face).0 > node.rect.width);
-            // A section keeps its title and its value in `text_lines`, but draws
-            // them beside each other on one line with the hairline between. Counting
-            // them as two lines reported every `section_with_value` on every screen
-            // as text overflowing a rect it fits inside perfectly well.
-            let rows = if matches!(node.kind, LayoutKind::Section) {
-                1
-            } else {
-                i32::try_from(node.text_lines.len()).unwrap_or(i32::MAX)
-            };
-            // A lone pencil number is its glyph, not its leading: the box may
-            // clip a hair of line height the same way it clips a hairline.
-            let leading_allowance = if rows == 1
-                && matches!(
-                    node.kind,
-                    LayoutKind::PencilNumber(_)
-                        | LayoutKind::PencilEntry(_)
-                        | LayoutKind::PencilWrong(_)
-                ) {
-                (metrics.rule_thickness() * 2).max(node.rect.height / 6)
-            } else {
-                0
-            };
-            let too_tall = rows.saturating_mul(size.line_height_in(face))
-                > node.rect.height + leading_allowance;
-            (too_wide, too_tall)
+            weighed(&|| {
+                let too_wide = node
+                    .text_lines
+                    .iter()
+                    .any(|line| measure_text_in(line, size, face).0 > node.rect.width);
+                // A section keeps its title and its value in `text_lines`, but draws
+                // them beside each other on one line with the hairline between. Counting
+                // them as two lines reported every `section_with_value` on every screen
+                // as text overflowing a rect it fits inside perfectly well.
+                let rows = if matches!(node.kind, LayoutKind::Section) {
+                    1
+                } else {
+                    i32::try_from(node.text_lines.len()).unwrap_or(i32::MAX)
+                };
+                // A lone pencil number is its glyph, not its leading: the box may
+                // clip a hair of line height the same way it clips a hairline.
+                let leading_allowance = if rows == 1
+                    && matches!(
+                        node.kind,
+                        LayoutKind::PencilNumber(_)
+                            | LayoutKind::PencilEntry(_)
+                            | LayoutKind::PencilWrong(_)
+                    ) {
+                    (metrics.rule_thickness() * 2).max(node.rect.height / 6)
+                } else {
+                    0
+                };
+                let too_tall = rows.saturating_mul(size.line_height_in(face))
+                    > node.rect.height + leading_allowance;
+                (too_wide, too_tall)
+            })
         });
         if too_wide || too_tall {
             issues.push(LayoutIssue {
@@ -20771,7 +20986,7 @@ fn render_all_with_selected_font(
 #[allow(clippy::too_many_lines)]
 fn paint_layout(
     screen: &Screen,
-    layout: Layout,
+    mut layout: Layout,
     metrics: &DisplayMetrics,
     chrome: &Chrome,
     pictures: &dyn Pictures,
@@ -20868,6 +21083,47 @@ fn paint_layout(
         Some(OverlayKind::Dialog { .. })
     );
     let mut browser_popup = false;
+    // Which chips touch the one before and the one after: the parts of a
+    // control that holds one value.
+    let touches = |a: &LayoutNode, b: &LayoutNode| {
+        matches!(
+            (a.kind, b.kind),
+            (LayoutKind::Chip(..), LayoutKind::Chip(..))
+        ) && a.rect.y == b.rect.y
+            && a.rect.x + a.rect.width == b.rect.x
+    };
+    let joined: Vec<(bool, bool)> = (0..layout.nodes.len())
+        .map(|at| {
+            let node = &layout.nodes[at];
+            (
+                at > 0 && touches(&layout.nodes[at - 1], node),
+                layout
+                    .nodes
+                    .get(at + 1)
+                    .is_some_and(|next| touches(node, next)),
+            )
+        })
+        .collect();
+    // On the runtime's own typing page, the key that is done. Nowhere else: a
+    // terminal's Return is a key like the others.
+    let typing = screen.caret.is_some() && look::current();
+    let done_key = layout
+        .nodes
+        .iter()
+        .find(|node| {
+            typing
+                && matches!(node.kind, LayoutKind::Cell(action, CellStyle::Key, _)
+                    if action == ActionId::from_name(keyboard::ENTER))
+        })
+        .map(|node| node.rect);
+    let boxes = std::mem::take(&mut layout.boxes);
+    let drawn_box = |target: Rect| {
+        boxes
+            .iter()
+            .rev()
+            .find(|(control, _)| *control == target)
+            .map(|(_, drawn)| *drawn)
+    };
     for (index, node) in layout.nodes.into_iter().enumerate() {
         // The status row is laid out first and is done with once anything
         // else comes.
@@ -20890,7 +21146,7 @@ fn paint_layout(
             }
         }
         if shades_page && node.kind == LayoutKind::Overlay && node.rect.width != metrics.width {
-            scheme::cover_rounded(node.rect, metrics.tenth_mm(15));
+            scheme::cover_rounded(node.rect, metrics.tenth_mm(look::SHEET_RADIUS_TENTH_MM));
         } else if matches!(node.kind, LayoutKind::Overlay | LayoutKind::Notice) {
             scheme::cover(node.rect);
         }
@@ -20980,7 +21236,11 @@ fn paint_layout(
                     surface,
                     node.rect,
                     radius,
-                    tone::RULE,
+                    if look::current() {
+                        tone::MUTED
+                    } else {
+                        tone::RULE
+                    },
                     metrics.hairline(),
                     clip,
                 );
@@ -21021,7 +21281,16 @@ fn paint_layout(
                     ..node.rect
                 };
                 let radius = min(height / 2, pad * 2);
-                if selected {
+                if look::current() {
+                    look::draw_chip(
+                        surface,
+                        field,
+                        joined[index],
+                        selected.then(|| palette.emphasis()),
+                        metrics,
+                        clip,
+                    );
+                } else if selected {
                     fill_rounded_clipped(surface, field, radius, palette.emphasis(), clip);
                 } else {
                     stroke_rounded_clipped(
@@ -21066,12 +21335,21 @@ fn paint_layout(
                 );
                 if selected {
                     let thickness = metrics.rule_thickness() * 2;
+                    // As wide as the name, which is what it is about.
+                    let width = if look::current() {
+                        node.text_lines
+                            .first()
+                            .map_or(0, |label| measure_text(label, FontSize::Caption).0)
+                            .min(node.rect.width)
+                    } else {
+                        node.rect.width
+                    };
                     fill_clipped(
                         surface,
                         Rect {
-                            x: node.rect.x,
+                            x: node.rect.x + (node.rect.width - width) / 2,
                             y: node.rect.y + node.rect.height - thickness,
-                            width: node.rect.width,
+                            width,
                             height: thickness,
                         },
                         palette.emphasis(),
@@ -21296,26 +21574,27 @@ fn paint_layout(
             LayoutKind::OverlayCaret(side) => {
                 draw_caret(surface, node.rect, side, clip);
             }
-            LayoutKind::OverlayTitle => draw_lines(
-                surface,
-                &node.text_lines,
-                node.rect.x,
-                node.rect.y,
-                BAR_TITLE,
-                tone::INK,
-                clip,
-            ),
-            LayoutKind::Card => {
-                let radius = metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM);
-                fill_rounded_clipped(surface, node.rect, radius, tone::PAPER, clip);
-                stroke_rounded_clipped(
+            LayoutKind::OverlayTitle => look::with_title(|| {
+                draw_lines(
                     surface,
-                    node.rect,
-                    radius,
-                    tone::RULE,
-                    metrics.rule_thickness(),
+                    &node.text_lines,
+                    node.rect.x,
+                    node.rect.y,
+                    BAR_TITLE,
+                    tone::INK,
                     clip,
                 );
+            }),
+            LayoutKind::Card => {
+                let radius = metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM);
+                // The box being typed into is the one that matters on its page.
+                let (paint, border) = if typing {
+                    (palette.emphasis(), metrics.button_border())
+                } else {
+                    (Paint::Grey(tone::RULE), metrics.rule_thickness())
+                };
+                fill_rounded_clipped(surface, node.rect, radius, tone::PAPER, clip);
+                stroke_rounded_clipped(surface, node.rect, radius, paint, border, clip);
             }
             LayoutKind::Button(_, ControlState::Enabled, Emphasis::Inline) => {
                 draw_text_action(surface, &node, metrics, clip);
@@ -21368,7 +21647,16 @@ fn paint_layout(
                     .bottom_action
                     .as_ref()
                     .is_some_and(|bar| bar.id == node.id);
-                if pinned || browser_popup {
+                if let Some(field) = drawn_box(node.rect).filter(|_| !browser_popup) {
+                    look::draw_button(
+                        surface,
+                        field,
+                        &node.text_lines,
+                        ControlState::Enabled,
+                        metrics,
+                        clip,
+                    );
+                } else if browser_popup || pinned {
                     draw_centered(
                         surface,
                         &node.text_lines,
@@ -21380,6 +21668,20 @@ fn paint_layout(
                 } else {
                     draw_text_action(surface, &node, metrics, clip);
                 }
+            }
+            // The shape it has when it works, gone pale: a word on its own
+            // where a button had been read as a label for the next one.
+            LayoutKind::Button(_, ControlState::Disabled, _)
+                if !browser_popup && drawn_box(node.rect).is_some() =>
+            {
+                look::draw_button(
+                    surface,
+                    drawn_box(node.rect).unwrap_or(node.rect),
+                    &node.text_lines,
+                    ControlState::Disabled,
+                    metrics,
+                    clip,
+                );
             }
             LayoutKind::Button(_, ControlState::Disabled, _) => {
                 draw_centered(
@@ -21785,7 +22087,11 @@ fn paint_layout(
                     surface,
                     node.rect,
                     metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM),
-                    tone::SURFACE,
+                    if done_key == Some(node.rect) {
+                        palette.emphasis()
+                    } else {
+                        Paint::Grey(tone::SURFACE)
+                    },
                     clip,
                 );
                 if selected {
@@ -21966,7 +22272,12 @@ fn paint_layout(
                     key_label_style(&node)
                 };
                 with_text_scale(scale, || {
-                    draw_centered(surface, &node.text_lines, node.rect, size, tone::INK, clip);
+                    let on_ink = done_key.is_some_and(|key| {
+                        key.contains(node.rect.x, node.rect.y)
+                            && key.y + key.height >= node.rect.y + node.rect.height
+                    });
+                    let ink = if on_ink { tone::PAPER } else { tone::INK };
+                    draw_centered(surface, &node.text_lines, node.rect, size, ink, clip);
                 });
             }
             LayoutKind::ToneLabel(cell_tone, board) => {
@@ -21985,7 +22296,16 @@ fn paint_layout(
                 });
             }
             LayoutKind::Divider => fill_clipped(surface, node.rect, tone::RULE, clip),
-            LayoutKind::RowRule => fill_clipped(surface, node.rect, tone::RULE_LIGHT, clip),
+            LayoutKind::RowRule => fill_clipped(
+                surface,
+                node.rect,
+                if look::current() {
+                    tone::RULE
+                } else {
+                    tone::RULE_LIGHT
+                },
+                clip,
+            ),
             // A grey track with the done part in ink, both a millimetre tall
             // and centred in the bar's two. It was a black outline the width of
             // the page with the fill butted against it, which on the panel was
@@ -22166,6 +22486,9 @@ fn paint_layout(
             // Title, hairline, count: one node, because the three are one
             // thing and splitting them would let a repaint move the rule
             // without the words it belongs to.
+            LayoutKind::Section if look::current() => {
+                look::draw_section(surface, &node, metrics.space(Space::Tight), clip);
+            }
             LayoutKind::Section => {
                 let size = FontSize::Caption;
                 let thickness = metrics.rule_thickness();
@@ -22496,14 +22819,16 @@ fn paint_layout(
                     palette.app_mark(),
                 );
             }
-            LayoutKind::SplashTitle => draw_centered(
-                surface,
-                &node.text_lines,
-                node.rect,
-                FontSize::Title,
-                tone::INK,
-                clip,
-            ),
+            LayoutKind::SplashTitle => look::with_title(|| {
+                draw_centered(
+                    surface,
+                    &node.text_lines,
+                    node.rect,
+                    FontSize::Title,
+                    tone::INK,
+                    clip,
+                );
+            }),
             // Muted, so the name is the thing read first. On a panel with no
             // colour, weight is the only hierarchy there is.
             LayoutKind::SplashText => draw_centered(
@@ -22565,6 +22890,16 @@ fn paint_layout(
                     NavLabel::Selected,
                     glyph,
                     palette,
+                    clip,
+                );
+            }
+            LayoutKind::ActionBarEntry(..) if drawn_box(node.rect).is_some() => {
+                look::draw_button(
+                    surface,
+                    drawn_box(node.rect).unwrap_or(node.rect),
+                    &node.text_lines,
+                    ControlState::Enabled,
+                    metrics,
                     clip,
                 );
             }
@@ -22847,11 +23182,11 @@ fn paint_layout(
                 clip,
             ),
             // The two ends carry a picture and nothing else at all: no word,
-            // no outline and no field. A minus and a plus either side of a
-            // reading are already a stepper on every device ever made, and
-            // drawing a box round each of them turns a quiet line into two
-            // more things to look at. The target stays a full touch target
-            // whatever the picture inside it measures.
+            // no field. Each stands in an outline like every other button on
+            // the page, and where there is no more to take away the outline goes
+            // pale with it: a bare minus that did nothing looked the same as
+            // one that would. In a browser's small menu they stay bare. The
+            // target stays a full touch target whatever is drawn inside it.
             LayoutKind::StepperControl(_, state, glyph) => {
                 let tone = if state.is_enabled() {
                     tone::INK
@@ -22860,6 +23195,16 @@ fn paint_layout(
                 };
                 let size = if browser_popup {
                     browser_controls::mark(node.rect, metrics).width
+                } else if look::current() {
+                    stroke_rounded_clipped(
+                        surface,
+                        drawn_box(node.rect).unwrap_or(node.rect),
+                        metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM),
+                        tone,
+                        metrics.button_border(),
+                        clip,
+                    );
+                    metrics.tenth_mm(46)
                 } else {
                     FontSize::Heading.line_height()
                 };
@@ -22912,7 +23257,11 @@ fn paint_layout(
                         width: track.width.saturating_mul(min(100, i32::from(fill))) / 100,
                         ..track
                     },
-                    tone::INK,
+                    if look::current() {
+                        palette.emphasis()
+                    } else {
+                        Paint::Grey(tone::INK)
+                    },
                     clip,
                 );
             }
@@ -22979,22 +23328,10 @@ fn paint_layout(
                 let padding = metrics.space(Space::Small);
                 let line = FontSize::Body.line_height();
                 let mark = banner_mark_column(level, metrics);
-                if typography() >= Typography::Fine {
-                    // One shape for every level: the quiet surface, rounded
-                    // like the buttons beside it, with the level's mark ahead
-                    // of the words in [`LayoutKind::BannerWords`]. The levels
-                    // used to be three different objects, a black bar down
-                    // one edge, a box ruled in ink and a plain grey field,
-                    // which on one panel read as three components rather than
-                    // one speaking at three volumes.
-                    fill_rounded_clipped(
-                        surface,
-                        node.rect,
-                        metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM),
-                        palette.banner(level),
-                        clip,
-                    );
-                } else {
+                // From Fine the words stand on the page with the level's mark
+                // ahead of them in [`LayoutKind::BannerWords`], over a line: see
+                // `look::rule_lists`.
+                if typography() < Typography::Fine {
                     // As an application at an older protocol measured it: no
                     // mark column for info or attention, so attention keeps
                     // the bar down its leading edge that tells it from info.
@@ -23286,6 +23623,14 @@ fn paint_layout(
             LayoutKind::RowCheck(state) => {
                 draw_check_box(surface, node.rect, state, metrics, palette, clip);
             }
+            LayoutKind::RowButton(_) if drawn_box(node.rect).is_some() => look::draw_button(
+                surface,
+                drawn_box(node.rect).unwrap_or(node.rect),
+                &node.text_lines,
+                ControlState::Enabled,
+                metrics,
+                clip,
+            ),
             LayoutKind::RowButton(_) => draw_text_action(surface, &node, metrics, clip),
             // Reversed out of ink: the one small thing on a row that has to
             // be seen before the row is read, and small enough that inverting
@@ -23301,15 +23646,17 @@ fn paint_layout(
                     clip,
                 );
             }
-            LayoutKind::FieldLabel => draw_lines(
-                surface,
-                &node.text_lines,
-                node.rect.x,
-                node.rect.y,
-                FontSize::Caption,
-                tone::INK,
-                clip,
-            ),
+            LayoutKind::FieldLabel => look::with_title(|| {
+                draw_lines(
+                    surface,
+                    &node.text_lines,
+                    node.rect.x,
+                    node.rect.y,
+                    FontSize::Caption,
+                    tone::INK,
+                    clip,
+                );
+            }),
             // A hint is muted, an error is ink: the same line, saying
             // something the reader has to act on.
             LayoutKind::FieldNote(error) => draw_lines(
@@ -23339,6 +23686,14 @@ fn paint_layout(
                     );
                 }
             }
+            LayoutKind::BannerAction(_) if drawn_box(node.rect).is_some() => look::draw_button(
+                surface,
+                drawn_box(node.rect).unwrap_or(node.rect),
+                &node.text_lines,
+                ControlState::Enabled,
+                metrics,
+                clip,
+            ),
             LayoutKind::BannerAction(_) => draw_text_action(surface, &node, metrics, clip),
             // The quiet surface the banner uses, so the bar reads as a strip
             // of tools laid over the list rather than one more row of it.
@@ -23514,7 +23869,13 @@ fn draw_toggle_switch(
         fill_rounded_clipped(surface, knob, knob.height / 2, tone::PAPER, clip);
     } else {
         stroke_rounded_clipped(surface, track, radius, ink, border, clip);
-        fill_rounded_clipped(surface, knob, knob.height / 2, ink, clip);
+        if look::current() {
+            // Hollow, so that a switch that is off is an outline all over and
+            // one that is on is solid all over.
+            stroke_rounded_clipped(surface, knob, knob.height / 2, ink, border, clip);
+        } else {
+            fill_rounded_clipped(surface, knob, knob.height / 2, ink, clip);
+        }
     }
 }
 
@@ -23985,7 +24346,7 @@ fn draw_sheet(
     clip: Rect,
     shaded: bool,
 ) {
-    let radius = metrics.tenth_mm(15);
+    let radius = metrics.tenth_mm(look::SHEET_RADIUS_TENTH_MM);
     if shaded {
         fill_rounded_clipped(surface, rect, radius, tone::PAPER, clip);
     } else {
@@ -23995,8 +24356,8 @@ fn draw_sheet(
         surface,
         rect,
         radius,
-        if shaded { tone::INK } else { tone::MUTED },
-        metrics.hairline(),
+        tone::INK,
+        metrics.button_border(),
         clip,
     );
 }
@@ -26184,6 +26545,8 @@ mod colour_orientation_tests;
 
 #[cfg(test)]
 mod colour_tests;
+#[cfg(test)]
+mod look_tests;
 #[cfg(test)]
 mod sweep_tests;
 #[cfg(test)]
