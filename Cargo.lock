@@ -1985,6 +1985,7 @@ dependencies = [
  "kobo-json",
  "kobo-read",
  "kobo-sdk",
+ "kobo-text",
  "kobo-ui",
 ]
 
@@ -2427,6 +2428,7 @@ dependencies = [
  "kobo-opml",
  "kobo-read",
  "kobo-sdk",
+ "kobo-text",
  "kobo-ui",
  "kobo-xml",
 ]
