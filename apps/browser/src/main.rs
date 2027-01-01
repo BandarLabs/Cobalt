@@ -873,6 +873,9 @@ impl Browser {
 
     fn load(&mut self, context: &mut Context, url: &Url) {
         if let Some(html) = sample(url) {
+            // Local history entries bypass fetch, but still replace the
+            // previous page's scripts, pending work and painted frame.
+            self.begin_navigation(context);
             self.show_document(context, url, html.as_bytes());
         } else {
             let from = self.stepped_from.take();
@@ -886,6 +889,7 @@ impl Browser {
                     .filter(|index| index.url == *url)
                     .and_then(|index| index.restore(context.metrics()))
                 {
+                    self.begin_navigation(context);
                     self.show_document_noted(context, url, &source, None, initial);
                     self.previous_index = None;
                     return;

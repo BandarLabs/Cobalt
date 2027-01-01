@@ -1,18 +1,12 @@
+# sweep: --bare needs https://example.com/
 # Each network failure the simulator can stage, then a retry that works and
 # a fetch that survives a trip to the background. Uses example.com live.
 wait-for Browse is still new
 tap-id knows-new
+wait-for Search the web
+tap-id samples
 wait-for Sample pages
-scenario offline
-tap-id link-3
-wait-for No Wi-Fi
-shot failure-offline
-scenario normal
-tap-id retry
-wait-for Example Domain
-shot failure-offline-retried
-tap-id back
-wait-for Sample pages
+# Check uncached failures before a successful fetch saves an offline copy.
 scenario host-down
 tap-id link-3
 wait-for The site did not answer
@@ -32,9 +26,27 @@ expect-missing Try again
 shot failure-denied
 tap-id return
 wait-for Sample pages
+scenario offline
+tap-id link-3
+wait-for No Wi-Fi
+shot failure-offline
+scenario normal
+tap-id retry
+wait-for-id browser-zoom
+wait-idle
+expect https://example.com/
+expect-missing No Wi-Fi
+expect-missing Try again
+shot failure-offline-retried
+tap-id back
+wait-for Sample pages
 scenario normal
 tap-id link-3
 lifecycle background
 lifecycle foreground
-wait-for Example Domain
+wait-for-id browser-zoom
+wait-idle
+expect https://example.com/
+expect-missing No Wi-Fi
+expect-missing Try again
 shot failure-background-during-fetch

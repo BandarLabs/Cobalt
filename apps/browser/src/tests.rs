@@ -468,6 +468,22 @@ fn a_failed_fetch_explains_offers_retry_and_leaves_history_alone() {
 }
 
 #[test]
+fn back_to_a_local_page_retires_the_previous_painted_frame() {
+    let site = "https://example.com/";
+    let mut reader =
+        scripted_tests::Reader::new(&[(site, "<title>Web</title><p>A different page</p>")]);
+    reader.runner.app_mut().plain = false;
+    reader.act("samples");
+    reader.open(site);
+    assert!(reader.runner.app().on_glass());
+    reader.act("back");
+    assert_eq!(reader.runner.app().displayed_address(), SAMPLES);
+    assert_eq!(title(&reader.runner), "Browse: sample pages");
+    assert!(reader.runner.app().scripted.is_none());
+    assert!(!reader.runner.app().on_glass());
+}
+
+#[test]
 fn a_page_that_fails_on_back_puts_history_where_it_was() {
     let mut runner = runner(TextScale::Default);
     let web = link_to(&runner, "example.com");
