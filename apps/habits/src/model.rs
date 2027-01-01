@@ -29,8 +29,7 @@ impl Habit {
     pub fn due(&self, day: u32) -> bool {
         match self.schedule {
             Schedule::Daily => true,
-            // Unix day zero was a Thursday; shift to Monday = 0.
-            Schedule::Weekdays => (day + 3) % 7 < 5,
+            Schedule::Weekdays => weekday(day) < 5,
             Schedule::Every(n) => day % u32::from(n.max(1)) == 0,
         }
     }
@@ -106,6 +105,90 @@ impl Habit {
             Schedule::Every(days) => format!("every {days} days"),
         }
     }
+}
+
+/// A day of the calendar, from the count of days since 1970.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Date {
+    pub year: u32,
+    /// From one.
+    pub month: u32,
+    /// From one.
+    pub day: u32,
+}
+
+const WEEKDAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+impl Date {
+    /// The usual reckoning in years that begin in March, so that a leap day
+    /// is the last day of one.
+    pub const fn of(day: u32) -> Self {
+        let shifted = day + 719_468;
+        let era = shifted / 146_097;
+        let of_era = shifted % 146_097;
+        let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+        let of_year = of_era - (365 * year + year / 4 - year / 100);
+        let march = (5 * of_year + 2) / 153;
+        let month = if march < 10 { march + 3 } else { march - 9 };
+        Self {
+            year: year + era * 400 + if month <= 2 { 1 } else { 0 },
+            month,
+            day: of_year - (153 * march + 2) / 5 + 1,
+        }
+    }
+    pub fn month_name(self) -> &'static str {
+        MONTHS[self.month as usize - 1]
+    }
+}
+
+/// Monday is nought. Unix day zero was a Thursday.
+pub const fn weekday(day: u32) -> usize {
+    ((day + 3) % 7) as usize
+}
+
+pub fn weekday_name(day: u32) -> &'static str {
+    WEEKDAYS[weekday(day)]
+}
+
+/// The first day of the month that `day` is in, and how many it has.
+pub fn month_of(day: u32) -> (u32, u32) {
+    let first = day.saturating_sub(Date::of(day).day - 1);
+    let mut last = first + 27;
+    while Date::of(last + 1).day != 1 {
+        last += 1;
+    }
+    (first, last - first + 1)
+}
+
+/// How many of the active habits were due on `day`, and how many were done.
+pub fn day_summary(habits: &[Habit], day: u32) -> (usize, usize) {
+    let due = habits.iter().filter(|h| !h.archived && h.due(day));
+    (
+        due.clone().count(),
+        due.filter(|h| has_day(&h.done, day)).count(),
+    )
 }
 
 /// The last seven days across the active habits: due days, how many of

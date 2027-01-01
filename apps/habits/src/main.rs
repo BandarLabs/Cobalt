@@ -4,8 +4,8 @@ use kobo_sdk::exports::{Export, Format as ExportFormat};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::ShelfDownload;
 use kobo_sdk::{
-    action_id, ActionId, BannerLevel, Context, Glyph, KoboApp, Screen, ScreenBuilder, StoreError,
-    StoreResult,
+    action_id, ActionId, BannerLevel, CellTone, Chrome, Context, DisplayMetrics, Glyph, KoboApp,
+    Screen, ScreenBuilder, StoreError, StoreResult, CLARA_BW_METRICS,
 };
 #[cfg(test)]
 use model::decode;
@@ -31,8 +31,8 @@ const SCHEDULES: [(&str, &str, Schedule); 3] = [
     ("sched-weekdays", "Weekdays", Schedule::Weekdays),
     ("sched-every-2", "Every 2 days", Schedule::Every(2)),
 ];
-const SHOW_TODAY: &str = "show-today";
-const SHOW_YESTERDAY: &str = "show-yesterday";
+/// How many days the strip on Track goes back, today counted.
+const STRIP: u8 = 7;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EntryMode {
     Add,
@@ -43,6 +43,7 @@ enum EntryMode {
 enum Page {
     Today,
     Streaks,
+    Month,
     Manage,
     Edit,
     Stats,
@@ -52,7 +53,7 @@ impl Page {
     fn index(self) -> usize {
         match self {
             Self::Today => 0,
-            Self::Streaks => 1,
+            Self::Streaks | Self::Month => 1,
             Self::Manage => 2,
             Self::Stats => 3,
             Self::Edit | Self::Settings => 4,
@@ -76,10 +77,14 @@ struct Habits {
     items: Vec<Habit>,
     loaded: bool,
     page: Page,
-    /// How many days back the Today list is marking: none, or one for
-    /// yesterday. A habit done late at night, or forgotten until the
-    /// morning, used to be a broken streak with no way to say otherwise.
+    /// How many days back the Track list is marking, less than [`STRIP`]. A
+    /// habit done late at night, or forgotten until the morning, used to be a
+    /// broken streak with no way to say otherwise.
     days_back: u8,
+    /// The habit whose month is open from Streaks, and a day in that month.
+    month: (usize, u32),
+    /// The panel the month is fitted to.
+    metrics: DisplayMetrics,
     today_page: usize,
     manage_page: usize,
     import_page: usize,
@@ -112,6 +117,8 @@ impl Default for Habits {
             loaded: false,
             page: Page::Today,
             days_back: 0,
+            month: (0, 0),
+            metrics: CLARA_BW_METRICS,
             today_page: 0,
             manage_page: 0,
             import_page: 0,
@@ -135,6 +142,176 @@ impl Default for Habits {
     }
 }
 impl Habits {
+    /// The last seven days, oldest first, with the day being marked in black
+    /// and each day on which everything was done in grey.
+    fn week_strip(&self, s: ScreenBuilder) -> ScreenBuilder {
+        let today = Self::day();
+        let marking = self.marking_day();
+        let (due, done) = model::day_summary(&self.items, marking);
+        let named = match self.days_back {
+            0 => "Today".to_owned(),
+            1 => "Yesterday".to_owned(),
+            _ => {
+                let date = model::Date::of(marking);
+                format!(
+                    "{} {} {}",
+                    model::weekday_name(marking),
+                    date.day,
+                    date.month_name()
+                )
+            }
+        };
+        s.board_with_tones(
+            STRIP,
+            (0..STRIP).rev().map(|back| {
+                let day = today.saturating_sub(u32::from(back));
+                let (due, done) = model::day_summary(&self.items, day);
+                (
+                    format!("day-{back}"),
+                    &model::weekday_name(day)[..3],
+                    if back == self.days_back {
+                        CellTone::Solid
+                    } else if due > 0 && done == due {
+                        CellTone::Shaded
+                    } else {
+                        CellTone::Plain
+                    },
+                )
+            }),
+        )
+        .section_with_value(
+            named,
+            if due == 0 {
+                String::new()
+            } else {
+                format!("{done} of {due} done")
+            },
+        )
+    }
+
+    /// One habit's month, a square to a day. Six weeks at the largest text on
+    /// a small panel leave no room for the line of explanation, or even for
+    /// the row of weekdays, and the days matter more than either.
+    fn month_page(&self, s: &ScreenBuilder) -> ScreenBuilder {
+        let page = |(weekdays, explained)| self.month_with(s.clone(), weekdays, explained);
+        [(true, true), (true, false)]
+            .into_iter()
+            .map(page)
+            .find(|page| self.fits(&page.clone().build()))
+            .unwrap_or_else(|| page((false, false)))
+    }
+
+    fn month_with(&self, s: ScreenBuilder, weekdays: bool, explained: bool) -> ScreenBuilder {
+        let (index, shown) = self.month;
+        let Some(habit) = self.items.get(index) else {
+            return s;
+        };
+        let today = Self::day();
+        let (first, days) = model::month_of(shown);
+        let date = model::Date::of(first);
+        let blanks = u32::try_from(model::weekday(first)).unwrap_or(0);
+        // Day four of 1970 was a Monday.
+        let header = (4..if weekdays { 11 } else { 4 }).map(|day| {
+            let letter = model::weekday_name(day)[..1].to_owned();
+            (format!("weekday-{day}"), letter, CellTone::Faded)
+        });
+        let before = (0..blanks).map(|i| (format!("blank-{i}"), String::new(), CellTone::Faded));
+        let month = (first..first + days).map(|day| {
+            let tone = if habit.done.contains(&day) {
+                CellTone::Solid
+            } else if habit.skipped.contains(&day) {
+                CellTone::Shaded
+            } else if day > today || !habit.due(day) {
+                CellTone::Faded
+            } else {
+                CellTone::Plain
+            };
+            (
+                format!("month-day-{day}"),
+                (day - first + 1).to_string(),
+                tone,
+            )
+        });
+        let s = s
+            .section_with_value(
+                format!("{} {}", date.month_name(), date.year),
+                format!(
+                    "{} current, {} best",
+                    habit.current_streak(today),
+                    habit.best_streak(today)
+                ),
+            )
+            .board_with_tones(7, header.chain(before).chain(month));
+        let s = if explained {
+            s.secondary("Black is done, grey is skipped. Tap a day to change it.")
+        } else {
+            s
+        };
+        if first + days > today {
+            s.bottom_action("month-earlier", "Previous month")
+        } else {
+            s.action_bar([
+                ("month-earlier", "Previous month"),
+                ("month-later", "Next month"),
+            ])
+        }
+    }
+
+    fn handle_day(&mut self, cx: &mut Context, a: ActionId) -> bool {
+        let Some(back) = (0..STRIP).find(|back| a == action_id(&format!("day-{back}"))) else {
+            return false;
+        };
+        self.days_back = back;
+        self.today_page = 0;
+        self.show(cx);
+        true
+    }
+
+    fn handle_month(&mut self, cx: &mut Context, a: ActionId) -> bool {
+        let today = Self::day();
+        if self.page == Page::Streaks {
+            let active = (0..self.items.len()).filter(|i| !self.items[*i].archived);
+            let Some(index) = active
+                .enumerate()
+                .find(|(row, _)| a == action_id(&format!("streak-{row}")))
+                .map(|(_, index)| index)
+            else {
+                return false;
+            };
+            self.month = (index, today);
+            self.page = Page::Month;
+            self.show(cx);
+            return true;
+        }
+        if self.page != Page::Month {
+            return false;
+        }
+        let (index, shown) = self.month;
+        let (first, days) = model::month_of(shown);
+        if a == action_id("month-earlier") {
+            self.month.1 = first.saturating_sub(1);
+        } else if a == action_id("month-later") {
+            self.month.1 = (first + days).min(today);
+        } else if let Some(day) = (first..first + days)
+            .filter(|day| *day <= today)
+            .find(|day| a == action_id(&format!("month-day-{day}")))
+        {
+            let Some(habit) = self.items.get_mut(index) else {
+                return true;
+            };
+            if habit.skipped.contains(&day) {
+                habit.unskip(day);
+            } else {
+                habit.toggle_complete(day);
+            }
+            self.save(cx);
+        } else {
+            return false;
+        }
+        self.show(cx);
+        true
+    }
+
     /// Today on the reader's own calendar. Counted in UTC, a habit ticked
     /// off at nine in the evening in California landed on tomorrow.
     fn day() -> u32 {
@@ -145,7 +322,7 @@ impl Habits {
             .and_then(|day| u32::try_from(day).ok())
             .unwrap_or(0)
     }
-    /// The day the Today list is marking: today, or yesterday when asked.
+    /// The day the Track list is marking.
     fn marking_day(&self) -> u32 {
         Self::day().saturating_sub(u32::from(self.days_back))
     }
@@ -237,6 +414,7 @@ impl Habits {
     fn back_target(&self) -> Option<Page> {
         match self.page {
             Page::Today => None,
+            Page::Month => Some(Page::Streaks),
             Page::Edit => Some(Page::Manage),
             Page::Settings => Some(Page::Stats),
             Page::Streaks | Page::Manage | Page::Stats => Some(Page::Today),
@@ -262,11 +440,27 @@ impl Habits {
         }
     }
     fn show(&mut self, cx: &mut Context) {
+        self.metrics = cx.metrics();
         self.normalize_pages();
         cx.set_screen(self.screen().with_own_back(self.owns_back()));
     }
-    #[allow(clippy::too_many_lines)]
+    fn fits(&self, screen: &Screen) -> bool {
+        screen
+            .diagnostics(&self.metrics, &Chrome::measuring(true))
+            .issues
+            .is_empty()
+    }
+    /// The page, without the line that says what a tap does when the largest
+    /// text on the smallest panel leaves no room for it above three habits.
     fn screen(&self) -> Screen {
+        let screen = self.screen_with(true);
+        if self.page == Page::Today && !self.fits(&screen) {
+            return self.screen_with(false);
+        }
+        screen
+    }
+    #[allow(clippy::too_many_lines)]
+    fn screen_with(&self, explained: bool) -> Screen {
         if let Some(export) = &self.export {
             return export.screen();
         }
@@ -294,12 +488,16 @@ impl Habits {
         let mut s = ScreenBuilder::new(match self.page {
             Page::Today => "hb-today",
             Page::Streaks => "hb-streaks",
+            Page::Month => "hb-month",
             Page::Manage => "hb-manage",
             Page::Edit => "hb-edit",
             Page::Stats => "hb-stats",
             Page::Settings => "hb-settings",
         })
-        .top_bar("Habits");
+        .top_bar(match (self.page, self.items.get(self.month.0)) {
+            (Page::Month, Some(habit)) => Self::display_name(&habit.name),
+            _ => "Habits".to_owned(),
+        });
         if matches!(
             self.page,
             Page::Today | Page::Streaks | Page::Manage | Page::Stats
@@ -324,16 +522,13 @@ impl Habits {
                     .filter(|(_, h)| !h.archived && h.due(day))
                     .collect();
                 if !self.items.is_empty() {
-                    s = s.segmented(
-                        usize::from(self.days_back),
-                        [(SHOW_TODAY, "Today"), (SHOW_YESTERDAY, "Yesterday")],
-                    );
+                    s = self.week_strip(s);
                 }
-                if due.is_empty() && self.days_back == 1 {
+                if due.is_empty() && self.days_back > 0 {
                     s = s.splash(
                         Some(Glyph::Check),
-                        "Nothing was due yesterday",
-                        "Tap Today to mark today's habits.",
+                        "Nothing was due",
+                        "Tap the last day above to mark today's habits.",
                     );
                 } else if due.is_empty() {
                     s = s
@@ -356,28 +551,29 @@ impl Habits {
                         .filter(|(_, h)| !h.done.contains(&day) && !h.skipped.contains(&day))
                         .map(|(i, _)| *i)
                         .collect();
-                    s = s
-                        .secondary(if self.days_back == 1 {
-                            "Tap a habit you did yesterday."
-                        } else {
+                    if explained {
+                        s = s.secondary(if self.days_back == 0 {
                             "Tap a habit when it is done."
-                        })
-                        .checklist(visible.iter().map(|(i, h)| {
-                            let done = h.done.contains(&day);
-                            let skipped = h.skipped.contains(&day);
-                            (
-                                format!("done-{i}"),
-                                Self::display_name(&h.name),
-                                if done {
-                                    "Done".to_owned()
-                                } else if skipped {
-                                    "Skipped".to_owned()
-                                } else {
-                                    h.schedule_label()
-                                },
-                                done,
-                            )
-                        }));
+                        } else {
+                            "Tap a habit you did that day."
+                        });
+                    }
+                    s = s.checklist(visible.iter().map(|(i, h)| {
+                        let done = h.done.contains(&day);
+                        let skipped = h.skipped.contains(&day);
+                        (
+                            format!("done-{i}"),
+                            Self::display_name(&h.name),
+                            if done {
+                                "Done".to_owned()
+                            } else if skipped {
+                                "Skipped".to_owned()
+                            } else {
+                                h.schedule_label()
+                            },
+                            done,
+                        )
+                    }));
                     for i in &open {
                         s = s.row_menu(format!("done-{i}"), format!("menu-{i}"));
                     }
@@ -387,10 +583,10 @@ impl Habits {
                             true,
                             [(
                                 format!("skip-{i}"),
-                                if self.days_back == 1 {
-                                    "Skip yesterday"
-                                } else {
+                                if self.days_back == 0 {
                                     "Skip today"
+                                } else {
+                                    "Skip that day"
                                 },
                                 Glyph::Next,
                             )],
@@ -427,6 +623,7 @@ impl Habits {
                     s = Self::paged(s, page, pages, "streaks-prev", "streaks-next");
                 }
             }
+            Page::Month => s = self.month_page(&s),
             Page::Manage => {
                 s = s.top_bar_action("add", "Add");
                 if self.items.is_empty() {
@@ -935,10 +1132,7 @@ impl KoboApp for Habits {
             self.show(cx);
             return;
         }
-        if a == action_id(SHOW_TODAY) || a == action_id(SHOW_YESTERDAY) {
-            self.days_back = u8::from(a == action_id(SHOW_YESTERDAY));
-            self.today_page = 0;
-            self.show(cx);
+        if self.handle_day(cx, a) || self.handle_month(cx, a) {
             return;
         }
         if a == action_id("add") {
@@ -1264,7 +1458,7 @@ mod tests {
             key: HABITS.to_owned(),
             value: Some(encode(&[Habit::new("Read".into())])),
         });
-        runner.action(action_id(SHOW_YESTERDAY));
+        runner.action(action_id("day-1"));
         let screen = runner.app().screen();
         assert!(screen
             .diagnostics(&CLARA_BW_METRICS, &Chrome::default())
@@ -1275,9 +1469,90 @@ mod tests {
         assert_eq!(runner.app().items[0].done, vec![today - 1]);
         assert_eq!(runner.app().items[0].current_streak(today), 1);
 
-        runner.action(action_id(SHOW_TODAY));
+        runner.action(action_id("day-0"));
         runner.action(action_id("done-0"));
         assert_eq!(runner.app().items[0].done, vec![today - 1, today]);
+    }
+
+    #[test]
+    fn a_habit_opens_from_streaks_as_a_month_whose_days_can_be_put_right() {
+        use kobo_ui::{Chrome, CLARA_BW_METRICS};
+
+        let today = Habits::day();
+        let mut old = Habit::new("Gone".into());
+        old.archived = true;
+        let mut runner = AppRunner::new(Habits::default());
+        runner.start();
+        runner.store_result(StoreResult::Loaded {
+            key: HABITS.to_owned(),
+            value: Some(encode(&[old, Habit::new("Read".into())])),
+        });
+        runner.action(action_id("streaks"));
+        runner.action(action_id("streak-0"));
+        let screen = runner.app().screen();
+        assert_eq!(screen.top_bar.as_ref().unwrap().title, "Read");
+        assert!(screen
+            .diagnostics(&CLARA_BW_METRICS, &Chrome::default())
+            .issues
+            .is_empty());
+        runner.action(action_id(&format!("month-day-{today}")));
+        assert_eq!(runner.app().items[1].done, vec![today]);
+        runner.action(action_id(&format!("month-day-{}", today + 1)));
+        assert_eq!(runner.app().items[1].done, vec![today], "a day to come");
+        runner.action(action_id("month-earlier"));
+        let (first, days) = model::month_of(runner.app().month.1);
+        assert!(first + days <= today);
+        runner.action(action_id(&format!("month-day-{first}")));
+        assert_eq!(runner.app().items[1].done, vec![first, today]);
+        runner.action(action_id("month-later"));
+        assert_eq!(runner.app().month.1, today);
+        runner.action(ActionId::BACK);
+        assert!(runner.app().page == Page::Streaks);
+    }
+
+    /// August 2026 began on a Saturday and so runs to six weeks, the most a
+    /// month can need.
+    #[test]
+    fn the_longest_month_and_the_week_fit_every_panel_at_every_text_size() {
+        use kobo_ui::{Chrome, TextScale};
+
+        let august = 20_666;
+        assert_eq!(model::month_of(august), (august, 31));
+        let mut app = Habits {
+            items: ["Read", "Walk", "Stretch"]
+                .map(|name| Habit::new(name.into()))
+                .into(),
+            loaded: true,
+            month: (0, august),
+            ..Habits::default()
+        };
+        for (width, height, dpi) in [
+            (1072, 1448, 300),
+            (1264, 1680, 300),
+            (1404, 1872, 227),
+            (1440, 1920, 300),
+            (758, 1024, 212),
+        ] {
+            for text_scale in TextScale::STEPS {
+                let metrics = kobo_ui::DisplayMetrics {
+                    width,
+                    height,
+                    pixels_per_inch: dpi,
+                    text_scale,
+                };
+                app.metrics = metrics;
+                for page in [Page::Today, Page::Month] {
+                    app.page = page;
+                    let found = app.screen().diagnostics(&metrics, &Chrome::measuring(true));
+                    assert!(
+                        found.issues.is_empty(),
+                        "{width}x{height} {text_scale:?} page {}: {:?}",
+                        page.index(),
+                        found.issues
+                    );
+                }
+            }
+        }
     }
 
     #[test]
