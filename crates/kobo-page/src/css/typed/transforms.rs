@@ -511,6 +511,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_transform_needs_all_its_required_parts() {
+        use crate::live::{LivePage, Options};
+        use crate::net::Offline;
+        let mut p = LivePage::new(
+            "https://a.test/",
+            Options::default(),
+            Box::new(Offline::new()),
+        );
+        p.read("<!DOCTYPE html><body>");
+        p.end();
+        let code = r#"[
+            () => new CSSMatrixComponent(), () => new CSSRotate(),
+            () => new CSSTranslate(CSS.px(1)), () => new CSSScale(2),
+            () => new CSSSkew(CSS.deg(1)), () => new CSSSkewX(),
+            () => new CSSSkewY(), () => new CSSPerspective()
+        ].every(make => {
+            try { make(); return false } catch (e) { return e instanceof TypeError }
+        }) && new CSSMatrixComponent(new DOMMatrix()).is2D
+           && new CSSScale(1, 2).is2D"#;
+        assert_eq!(p.eval(code).as_deref(), Ok("true"));
+    }
+
+    #[test]
     fn functions_for_one_axis_are_steps_with_the_others_at_rest() {
         let one = |s: &str| read(s).and_then(|mut all| all.pop());
         assert_eq!(one("translateX(1px)"), one("translate(1px)"));
