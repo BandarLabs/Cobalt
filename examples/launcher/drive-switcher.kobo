@@ -32,7 +32,8 @@ wait-for-id open-store
 # short wait for a quick press has run out.
 key alt+tab
 expect-state /simulation#/navigation/switcher "held"
-expect-missing Home
+# Home is always in the bar. The Store tile must still be reachable.
+wait-for-id open-store
 clock advance 200
 expect-state /simulation#/navigation/switcher "drawn"
 # The launcher in front comes first under its own name, then the others, the

@@ -8,7 +8,7 @@ wait-for Marker 1
 # A hold is a finger kept down, which the tap steps cannot do, so it is
 # replayed as the panel's own touch records: down on "move" in the first
 # paragraph, most of a second, then up.
-input touch 3 47 0;3 57 9;3 53 520;3 54 771;0 0 0
+input touch 3 47 0;3 57 9;3 53 750;3 54 638;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for Look up
@@ -35,7 +35,7 @@ wait-for Marker 1
 expect-missing No dictionary
 shot books-word-highlighted
 # Held again, the same word offers to take its highlight off, and a note.
-input touch 3 47 0;3 57 9;3 53 520;3 54 771;0 0 0
+input touch 3 47 0;3 57 9;3 53 750;3 54 638;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for Remove highlight
@@ -56,7 +56,7 @@ shot books-word-notes
 tap seen at dusk
 wait-for Marker 1
 # A tap outside the selection dismisses it and keeps the current page.
-input touch 3 47 0;3 57 9;3 53 520;3 54 771;0 0 0
+input touch 3 47 0;3 57 9;3 53 750;3 54 638;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for Edit note
@@ -85,17 +85,17 @@ expect seen at dusk
 # Hold "wooden", then slide to "bench" before lifting the same finger.
 tap seen at dusk
 wait-for Marker 1
-input touch 3 47 0;3 57 10;3 53 460;3 54 975;0 0 0
+input touch 3 47 0;3 57 10;3 53 686;3 54 885;0 0 0
 wait 700
-input touch 3 53 460;3 54 805;0 0 0
+input touch 3 53 686;3 54 743;0 0 0
 wait 120
 input touch 3 57 -1;0 0 0
 wait-for Remove highlight
 expect Marker 1
 shot books-word-sweep
 # A sweep is saved on release. Move the end handle over "faces".
-input touch 3 47 0;3 57 11;3 53 501;3 54 756;0 0 0
-input touch 3 53 501;3 54 698;0 0 0
+input touch 3 47 0;3 57 11;3 53 726;3 54 686;0 0 0
+input touch 3 53 726;3 54 626;0 0 0
 input touch 3 57 -1;0 0 0
 wait-for Remove highlight
 shot books-word-adjusted
