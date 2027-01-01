@@ -247,6 +247,104 @@ class Input(unittest.IsolatedAsyncioTestCase):
             [("d", 5, 8, 0, 0), ("u", 5, 8, 0, 0)],
         )
 
+    async def sequence(self, steps, device="pointer", **fields):
+        source = dict(type=device, actions=steps, **fields)
+        await self.page.action(
+            dict(id=5, action="action_sequence", params=dict(actions=[source]))
+        )
+
+    async def test_drag_resolves_element_origin_and_releases_at_pointer(self):
+        self.page.js.side_effect = ["[50,30]", "true"]
+        await self.sequence(
+            [
+                dict(
+                    type="pointerMove",
+                    origin=dict(selectors=["#host", "button"]),
+                    x=-5,
+                    y=2,
+                ),
+                dict(type="pointerDown", button=0),
+                dict(type="pointerMove", origin="viewport", x=70, y=40),
+                dict(type="pointerUp", button=0),
+            ]
+        )
+        self.assertEqual(
+            [c.args for c in self.page.send.call_args_list],
+            [("m", 45, 32), ("d", 45, 32, 0, 0), ("m", 70, 40), ("u", 70, 40, 0, 0)],
+        )
+        self.assertIn("getClientRects", self.page.js.call_args_list[0].args[0])
+        self.assertIn("testdriver-complete", self.page.js.call_args.args[0])
+
+    async def test_wheel_waits_for_longest_pause_each_tick(self):
+        sources = [
+            dict(
+                type="none",
+                actions=[
+                    dict(type="pause", duration=16),
+                    dict(type="pause", duration=10),
+                ],
+            ),
+            dict(
+                type="wheel",
+                actions=[
+                    dict(type="scroll", x=10, y=5, deltaX=3, deltaY=-80),
+                    dict(type="pause", duration=30),
+                ],
+            ),
+        ]
+        with patch("smalt_page.asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.page.action(
+                dict(id=6, action="action_sequence", params=dict(actions=sources))
+            )
+        self.page.send.assert_called_once_with("w", 10, 5, 3, -80)
+        self.assertEqual([c.args for c in wait.await_args_list], [(0.016,), (0.03,)])
+
+    async def test_unsupported_gestures_have_no_partial_input_or_ack(self):
+        move = dict(type="pointerMove", x=4, y=5)
+        down = dict(type="pointerDown", button=0)
+        for steps in (
+            [move, down],
+            [move, dict(move, duration=100)],
+            [move, dict(move, origin="pointer")],
+            [move, dict(down, button=1)],
+            [move, dict(move, pressure=1)],
+            [down],
+            [dict(move, x=800)],
+        ):
+            with self.subTest(steps=steps), self.assertRaises(PageError):
+                await self.sequence(steps)
+        for device in ("touch", "pen"):
+            with self.assertRaises(PageError):
+                await self.sequence([move], parameters=dict(pointerType=device))
+        with self.assertRaises(PageError):
+            await self.sequence([dict(type="keyDown", value="a")], device="key")
+        self.page.send.assert_not_called()
+        self.page.js.assert_not_called()
+
+    async def test_blank_navigation_uses_page_process(self):
+        # End the test at document readiness. The normal page loop takes over.
+        self.page.js.side_effect = asyncio.CancelledError
+        with patch("smalt_page.fetch") as fetch, self.assertRaises(
+            asyncio.CancelledError
+        ):
+            await self.page.run("about:blank", "about:blank", "reftest-wait", "")
+        fetch.assert_not_called()
+        self.assertEqual(
+            self.page.send.call_args_list[0].args,
+            (
+                "I",
+                800,
+                600,
+                1,
+                "about:blank",
+                200,
+                b"",
+                "",
+                "Content-Type",
+                "text/html",
+            ),
+        )
+
 
 class Cleanup(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_during_response_headers(self):

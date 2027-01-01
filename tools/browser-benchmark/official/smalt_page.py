@@ -206,6 +206,72 @@ KEYS = {
 }
 
 
+def lookup(target):
+    selectors = json.dumps(target["selectors"])
+    return (
+        "(()=>{let e=document;"
+        "for(const s of %s){if(!e)return null;e=(e.shadowRoot||e).querySelector(s);}"
+        % selectors
+    )
+
+
+def mouse_ticks(sources):
+    """Validate the whole gesture before pressing a button in the page."""
+    devices = [s for s in sources if s["type"] != "none"]
+    if len(devices) != 1:
+        raise PageError("ERROR", "Expected a single input source")
+    device = devices[0]
+    wheel = device["type"] == "wheel"
+    if not wheel and (
+        device["type"] != "pointer"
+        or (device.get("parameters") or {}).get("pointerType", "mouse") != "mouse"
+    ):
+        raise PageError("ERROR", "Unsupported input device")
+
+    actions = device["actions"]
+    delays = [0] * len(actions)
+    for source in sources:
+        if len(source["actions"]) != len(actions):
+            raise PageError("ERROR", "Unequal action tick counts")
+        for i, step in enumerate(source["actions"]):
+            if step["type"] == "pause":
+                delay = step.get("duration", 0)
+                if type(delay) is not int or not 0 <= delay <= 2**53 - 1:
+                    raise PageError("ERROR", "Invalid pause")
+                delays[i] = max(delays[i], delay)
+            elif source["type"] == "none":
+                raise PageError("ERROR", "Expected a pause")
+
+    movement = "scroll" if wheel else "pointerMove"
+    coords = ("x", "y", "deltaX", "deltaY") if wheel else ("x", "y")
+    positioned = pressed = False
+    for step in actions:
+        kind = step["type"]
+        if kind == "pause":
+            continue
+        if kind == movement:
+            origin = step.get("origin", "viewport")
+            if origin != "viewport" and not (
+                not wheel and isinstance(origin, dict) and origin.get("selectors")
+            ):
+                raise PageError("ERROR", "Unsupported input origin")
+            if (
+                step.get("duration", 0) != 0
+                or step.keys() - {"type", "origin", "duration", *coords}
+                or any(type(step[k]) is not int for k in coords)
+            ):
+                raise PageError("ERROR", "Unsupported move or scroll")
+            positioned = True
+            continue
+        expected = "pointerUp" if pressed else "pointerDown"
+        if wheel or not positioned or step != {"type": expected, "button": 0}:
+            raise PageError("ERROR", "Unsupported mouse gesture")
+        pressed = not pressed
+    if pressed:
+        raise PageError("ERROR", "Held mouse button unsupported")
+    return zip(actions, delays)
+
+
 class Page:
     def __init__(self, proc, ca):
         self.proc = proc
@@ -292,14 +358,60 @@ class Page:
     async def action(self, action):
         command = action["action"]
         params = action["params"]
-        if command not in ("click", "send_keys") or params.get("context"):
+        if params.get("context") or command not in (
+            "click",
+            "send_keys",
+            "action_sequence",
+        ):
             raise PageError("ERROR", "Unsupported testdriver action: " + command)
-        selectors = json.dumps(params["selectors"])
-        find = (
-            """(()=>{let e=document;for(const s of %s)e=(e.shadowRoot||e).querySelector(s);
-            """
-            % selectors
+        if command == "action_sequence":
+            await self.mouse(params["actions"])
+        else:
+            await self.element(command, params)
+        reply = dict(
+            cmd_id=action["id"],
+            type="testdriver-complete",
+            status="success",
+            message='{"result":null}',
         )
+        await self.js("window.postMessage(" + json.dumps(reply) + ", '*')")
+
+    async def mouse(self, sources):
+        # A move must establish the coordinates before any button event.
+        for step, delay in mouse_ticks(sources):
+            kind = step["type"]
+            if kind in ("pointerMove", "scroll"):
+                x, y = step["x"], step["y"]
+                origin = step.get("origin", "viewport")
+                if origin != "viewport":
+                    # WebDriver uses the in-view center of the first client
+                    # rect. Resolve it at this tick, after any previous move.
+                    center = await self.js(
+                        lookup(origin)
+                        + """const r=e&&e.getClientRects()[0]; if(!r)return null;
+                        return JSON.stringify([
+                          Math.floor((Math.max(0,r.left)+Math.min(800,r.right))/2),
+                          Math.floor((Math.max(0,r.top)+Math.min(600,r.bottom))/2)
+                        ])})()"""
+                    )
+                    point = json.loads(center)
+                    if not point:
+                        raise PageError("ERROR", "Missing mouse target")
+                    x += point[0]
+                    y += point[1]
+                if not (0 <= x < 800 and 0 <= y < 600):
+                    raise PageError("ERROR", "Mouse outside viewport")
+                if kind == "scroll":
+                    self.send("w", x, y, step["deltaX"], step["deltaY"])
+                else:
+                    self.send("m", x, y)
+            elif kind != "pause":
+                self.send("d" if kind == "pointerDown" else "u", x, y, 0, 0)
+            if delay:
+                await asyncio.sleep(delay / 1000)
+
+    async def element(self, command, params):
+        find = lookup(params)
         if command == "click":
             point = await self.js(
                 find
@@ -327,18 +439,16 @@ class Page:
                 raise PageError("ERROR", "Cannot focus keyboard target")
             for ch in keys:
                 self.send("k", KEYS.get(ch, ch))
-        reply = dict(
-            cmd_id=action["id"],
-            type="testdriver-complete",
-            status="success",
-            message='{"result":null}',
-        )
-        await self.js("window.postMessage(" + json.dumps(reply) + ", '*')")
 
     async def run(self, url, path, mode, script):
-        status, url, data, headers = await asyncio.to_thread(
-            fetch, self.ca, url, closed=self.closed
-        )
+        if url == "about:blank":
+            # Let the page process paint the empty document, including any
+            # default styling. It has no HTTP response to fetch.
+            status, data, headers = 200, b"", ["Content-Type", "text/html"]
+        else:
+            status, url, data, headers = await asyncio.to_thread(
+                fetch, self.ca, url, closed=self.closed
+            )
         if not 200 <= status < 300:
             raise PageError("ERROR", f"Navigation HTTP {status}")
         self.send("I", 800, 600, 1, url, status, data, "", *headers)
