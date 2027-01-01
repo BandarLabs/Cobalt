@@ -718,6 +718,7 @@ impl OnDevice {
             images: Vec::new(),
             acquisition,
             links: Vec::new(),
+            pages: None,
         }
     }
 }
@@ -5248,6 +5249,7 @@ mod tests {
             images: Vec::new(),
             acquisition,
             links: Vec::new(),
+            pages: None,
         }
     }
 
