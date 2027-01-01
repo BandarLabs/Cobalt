@@ -193,6 +193,23 @@ class Reports(unittest.TestCase):
             with self.assertRaises(OSError):
                 transfers.add(sock)
 
+    def test_delayed_reply_has_more_time_than_loopback_connect(self):
+        closed = Transfers()
+        with patch("smalt_page.http.client.HTTPConnection") as connection:
+            conn = connection.return_value
+            reply = conn.getresponse.return_value
+            reply.status = 204
+            reply.read1.return_value = b""
+            reply.getheaders.return_value = []
+            conn.getresponse.side_effect = lambda: self.delayed_reply(conn, reply)
+            fetch(None, "http://localhost:8000/slow", closed)
+            self.assertEqual(connection.call_args.kwargs["timeout"], 3)
+            self.assertFalse(closed.sockets)
+
+    def delayed_reply(self, conn, reply):
+        self.assertGreater(conn.sock.settimeout.call_args.args[0], 3)
+        return reply
+
     def test_http_reason_is_independent_of_status_and_headers(self):
         with patch("smalt_page.http.client.HTTPConnection") as connection:
             reply = connection.return_value.getresponse.return_value

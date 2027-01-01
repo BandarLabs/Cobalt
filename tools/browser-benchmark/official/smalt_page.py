@@ -161,6 +161,11 @@ def response(ca, url, method="GET", body=None, headers=None, follow=True, closed
                 body,
                 headers or {},
             )
+            if sock is not None:
+                # Loopback connections should be quick, but WPT intentionally
+                # delays some replies. The runner owns the page deadline and
+                # Transfers.close interrupts pending reads when it expires.
+                sock.settimeout(10)
             r = conn.getresponse()
             if (
                 follow
