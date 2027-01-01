@@ -1,0 +1,25 @@
+# What the desktop browser has beside its engine. None of it is part of a build
+# for the Kobo: the workspace above does not know of it, and the engine program
+# is one of its own.
+[workspace]
+resolver = "2"
+members = ["smalt-c", "smalt-host"]
+exclude = ["browse-macos/engine"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "AGPL-3.0-only"
+publish = false
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "debuginfo"
+
+# For trying things out: almost as fast, and built in a fraction of the time.
+[profile.quick]
+inherits = "release"
+codegen-units = 16
+lto = false
