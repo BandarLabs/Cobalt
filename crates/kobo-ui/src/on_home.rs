@@ -85,7 +85,10 @@ pub fn asked_cover(app: &str, nth: usize) -> Option<String> {
 /// Whose store holds what Home asked for under `key`, and what it is called
 /// there. `None` for a key that is Home's own.
 #[must_use]
-pub fn answered_by(key: &str) -> Option<(&'static str, String)> {
+pub fn answered_by(key: &str) -> Option<(&str, String)> {
+    if let Some(id) = key.strip_prefix(DISPLAY_PREFIX) {
+        return display_key(id).map(|_| (id, DISPLAY.to_owned()));
+    }
     SAYS.iter().find_map(|(ask, app)| {
         let rest = key.strip_prefix(ask)?;
         if rest.is_empty() {
@@ -95,6 +98,100 @@ pub fn answered_by(key: &str) -> Option<(&'static str, String)> {
         (nth < MOST).then(|| (*app, cover_key(nth)))
     })
 }
+
+/// Only this one public record in a provider's store is shared with Home.
+pub const DISPLAY: &str = "home-display-v1";
+pub const DISPLAY_PREFIX: &str = "display-of-";
+
+#[must_use]
+pub fn display_key(id: &str) -> Option<String> {
+    (!id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+    .then(|| format!("{DISPLAY_PREFIX}{id}"))
+}
+
+/// A static, tappable snapshot. Home supplies the app identity and tap target.
+/// No executable content, markup, file names or arbitrary launch arguments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HomeDisplay {
+    pub title: String,
+    pub value: String,
+    pub detail: String,
+    pub grey: Vec<u8>,
+}
+
+impl HomeDisplay {
+    pub const SIDE: u32 = 320;
+    #[must_use]
+    pub fn new(title: impl AsRef<str>, value: impl AsRef<str>, detail: impl AsRef<str>) -> Self {
+        let line = |s: &str| s.chars().filter(|c| !c.is_control()).take(96).collect();
+        Self {
+            title: line(title.as_ref()),
+            value: line(value.as_ref()),
+            detail: line(detail.as_ref()),
+            grey: Vec::new(),
+        }
+    }
+
+    /// Optional square of ink for a diagram, photograph or chart.
+    #[must_use]
+    pub fn illustrated(mut self, draw: impl FnOnce(&mut crate::Drawing)) -> Self {
+        let mut page = crate::Drawing::on(
+            crate::Room {
+                width: Self::SIDE,
+                height: Self::SIDE,
+                across: 320,
+            },
+            false,
+        );
+        draw(&mut page);
+        if let Some(image) = page.finish() {
+            self.grey = image.into_planes().0;
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut data = format!("{}\n{}\n{}\n", self.title, self.value, self.detail).into_bytes();
+        data.extend_from_slice(&self.grey);
+        data
+    }
+
+    #[must_use]
+    pub fn decode(data: &[u8]) -> Option<Self> {
+        let mut fields = data.splitn(4, |&b| b == b'\n');
+        let mut next = || {
+            let line = std::str::from_utf8(fields.next()?).ok()?;
+            (line.len() <= 384 && line.chars().count() <= 96 && !line.chars().any(char::is_control))
+                .then_some(line)
+        };
+        let mut display = Self::new(next()?, next()?, next()?);
+        let pixels = fields.next()?;
+        if display.title.trim().is_empty() || !matches!(pixels.len(), 0 | 102_400) {
+            return None;
+        }
+        display.grey = pixels.to_vec();
+        Some(display)
+    }
+}
+
+/// Suggestions for first use. Independent apps appear automatically after publishing.
+pub const SUGGESTIONS: [(&str, &str); 10] = [
+    ("lichess", "Chess puzzle"),
+    ("homepanel", "Sensor reading"),
+    ("todo", "Open tasks"),
+    ("habits", "Daily progress"),
+    ("rss", "Unread articles"),
+    ("sudoku", "Sudoku progress"),
+    ("nonograms", "Puzzles solved"),
+    ("draft", "Draft count"),
+    ("deck", "Control pages"),
+    ("frame", "Photo collection"),
+];
 
 /// A file's name as words, for a book with no title of its own.
 ///
@@ -257,6 +354,22 @@ pub fn decode_cover(id: &str, bytes: &[u8]) -> Option<Picture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn displays_are_bounded_and_only_reveal_one_fixed_record() {
+        for id in ["", "..", "../../settings", "x/key", "a.b", "a\\b"] {
+            assert_eq!(answered_by(&format!("display-of-{id}")), None);
+        }
+        assert_eq!(
+            answered_by("display-of-new-app"),
+            Some(("new-app", DISPLAY.to_owned()))
+        );
+        let d = HomeDisplay::new("Next\nmove", "White", "").illustrated(|_| {});
+        assert_eq!(d.grey.len(), 102_400);
+        assert_eq!(HomeDisplay::decode(&d.encode()), Some(d));
+        assert!(HomeDisplay::decode(b"ok\nx\n\nshort").is_none());
+        assert!(HomeDisplay::decode(b"ok\nx\n").is_none());
+    }
 
     fn book() -> OnHome {
         OnHome {

@@ -18,7 +18,7 @@ place kept. Search LibriVox for free ones to download.
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/classics.png" alt="A short story ready to play and free classics to download"><br>A reader with no audiobooks yet</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/add.png" alt="Search LibriVox, download a classic or open Studio"><br>Add audiobooks</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/add.png" alt="Search LibriVox, download a classic or create a book"><br>Add audiobooks</td>
 </tr>
 </table>
 
@@ -68,9 +68,8 @@ whose volunteers give them to the public domain. The files come from the
 
 ### Making a book
 
-Open **Library → Audiobooks → + → Studio** to make a book with your own
-paid accounts. If a book is unfinished, **Resume** takes the place of
-**Studio**. Review the saved topic and progress before continuing.
+Open **Library → Audiobooks → + → Create from a topic** to make a book with your own
+paid accounts. If a book is unfinished, **Resume creation** opens the unfinished project. Review the saved topic and progress before continuing.
 
 - Type a topic. Exa researches it, OpenAI writes an original script and
   ElevenLabs narrates it. Before anything is spent, it shows what a book

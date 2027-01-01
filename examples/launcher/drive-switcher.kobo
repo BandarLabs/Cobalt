@@ -12,7 +12,7 @@
 #   kobo drive --address 127.0.0.1:8787 --script examples/launcher/drive-switcher.kobo
 #
 # on a launcher whose What's new notes have been read.
-wait-for-id open-store
+wait-for-id place-store
 # With only the launcher running there is nothing to move to, and the keys do
 # nothing at all.
 key alt+tab
@@ -27,13 +27,13 @@ tap-id open-tictactoe
 wait-for Rules
 expect-state /simulation#/navigation/app "tictactoe"
 tap Back
-wait-for-id open-store
+wait-for-id place-store
 # Held, the modifier keeps the list waiting, and nothing is drawn until the
 # short wait for a quick press has run out.
 key alt+tab
 expect-state /simulation#/navigation/switcher "held"
 # Home is always in the bar. The Store tile must still be reachable.
-wait-for-id open-store
+wait-for-id place-store
 clock advance 200
 expect-state /simulation#/navigation/switcher "drawn"
 # The launcher in front comes first under its own name, then the others, the
@@ -74,5 +74,5 @@ expect Home
 tap Home
 expect-state /simulation#/navigation/switcher null
 expect-state /simulation#/navigation/app "launcher"
-wait-for-id open-store
+wait-for-id place-store
 release

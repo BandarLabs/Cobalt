@@ -70,7 +70,10 @@ pub enum Page {
         buttons: Vec<Button>,
     },
     /// Books or apps.
-    Start { note: &'static str },
+    Start {
+        note: &'static str,
+        opening: &'static str,
+    },
     /// One row for each bundle.
     Choose {
         rows: Vec<Choice>,
@@ -256,7 +259,7 @@ impl Page {
         };
         match self {
             Self::Plate { .. } => pen.plate(self),
-            Self::Start { note } => pen.start(note),
+            Self::Start { note, opening } => pen.start(note, opening),
             Self::Choose { rows, buttons } => pen.choose(rows, buttons),
             Self::Review { .. } => pen.review(self),
             Self::Poem { lines, buttons } => pen.poem(lines, buttons),
@@ -522,93 +525,84 @@ impl Pen<'_> {
             )
     }
 
-    fn start(&mut self, note: &str) {
-        const SIZE: i32 = 82;
+    fn start(&mut self, note: &str, opening: &str) {
+        use crate::welcome::{APPS, BOOKS, HOME, LAST, SAMPLE, SKIP};
         let wide = self.wide();
         let foot = self.on.height() - FOOT;
         self.back(INK);
-        let skip = self.on.width("Skip", Letters::Plain, 34);
-        line(
-            self.on,
-            (wide - MARGIN - skip, 63),
-            "Skip",
-            Letters::Plain,
-            34,
-            INK,
-        );
-        self.touch(Part::new(wide - 200, 0, 200, 110), crate::welcome::SKIP);
-        let mut y = 161;
-        let title = "Where would you like to start?";
-        for words in self.title(title, SIZE, wide * 7 / 10) {
-            line(
-                self.on,
-                (MARGIN - 3, y),
-                &words,
-                Letters::Reading,
-                SIZE,
+        self.on
+            .words_to((wide - MARGIN, 34), "Skip", Letters::Plain, 33, INK);
+        self.touch(Part::new(wide - 200, 0, 200, 110), SKIP);
+        let top = (foot * 46 / 100).max(400);
+        let h = top - 211;
+        let w = (h * 17 / 10).min(wide - 400);
+        let part = Part::new((wide - w) / 2, 58, w, h);
+        let (width, height) = self.on.pixels_of(part);
+        if let Some(cut) = crate::Art::Train.cut(width, height, false) {
+            self.on.art(
+                part,
+                kobo_sdk::Art {
+                    width,
+                    height,
+                    grey: &cut.grey,
+                    colour: None,
+                },
+            );
+        }
+        for (text, size, font, y) in [
+            ("Where should Cobalt open?", 55, Letters::Title, top - 135),
+            (note, 30, Letters::Plain, top - 56),
+        ] {
+            let width = self.on.width(text, font, size);
+            self.on
+                .words(((wide - width) / 2, y), text, font, size, INK);
+        }
+        let each = (foot - top) / 3;
+        for (i, (id, name, words)) in (0..).zip([
+            (
+                HOME,
+                "Home",
+                "See pinned apps, incoming files and recent work.",
+            ),
+            (
+                BOOKS,
+                "Library",
+                "Go straight to books, articles and audiobooks.",
+            ),
+            (LAST, "Last app", "Return to your most recently used app."),
+        ]) {
+            let y = top + i * each;
+            self.on.rule((MARGIN, y), wide - 2 * MARGIN);
+            self.on.glyph(
+                (MARGIN, y + each / 2 - 25),
+                if id == opening {
+                    Glyph::Check
+                } else {
+                    Glyph::Circle
+                },
+                50,
                 INK,
             );
-            y += 90;
-        }
-        let top = y - 58;
-        let half = (foot - top) / 2;
-        for (nth, (title, about, figure, scale, action)) in [
-            (
-                "Books",
-                "Go straight to your library.",
-                Figure::Chair,
-                600,
-                crate::welcome::BOOKS,
-            ),
-            (
-                "Apps",
-                "Choose apps for your Kobo.",
-                Figure::Kings,
-                860,
-                crate::welcome::APPS,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let (tone, ink) = if nth == 0 {
-                (Tone::Pale, INK)
-            } else {
-                (Tone::Dark, PAPER)
-            };
-            let y = if nth == 0 { top } else { top + half };
-            let height = if nth == 0 { half } else { foot - top - half };
-            let block = Part::new(0, y, wide, height);
-            self.scene(block, tone, stand(figure, block, 476, scale));
-            line(
-                self.on,
-                (MARGIN - 4, y + 150),
-                title,
-                Letters::Reading,
-                124,
-                ink,
+            self.on.words(
+                (MARGIN + 80, y + each / 2 - 60),
+                name,
+                Letters::Title,
+                42,
+                INK,
             );
-            let mut below = y + 216;
-            for words in self.broken(about, Letters::Plain, 34, 300) {
-                line(self.on, (MARGIN, below), &words, Letters::Plain, 34, ink);
-                below += 46;
-            }
-            self.on
-                .glyph((MARGIN - 14, y + height - 104), Glyph::Next, 64, ink);
-            self.touch(block, action);
+            self.on.words(
+                (MARGIN + 80, y + each / 2 + 10),
+                words,
+                Letters::Plain,
+                30,
+                INK,
+            );
+            self.touch(Part::new(0, y, wide, each), id);
         }
-        let poem = Part::new(wide - MARGIN - 330, foot + OVER, 330, TALL);
-        self.on.button(poem, "Try a poem", 37, None);
-        self.touch(poem, crate::welcome::SAMPLE);
-        let size = fitted(self.on, note, Letters::Plain, 32, poem.x - MARGIN - 24);
-        line(
-            self.on,
-            (MARGIN, foot + OVER + 67),
-            note,
-            Letters::Plain,
-            size,
-            INK,
-        );
+        self.foot(&[
+            Button::quiet(SAMPLE, "Try a poem"),
+            Button::main(APPS, "Continue"),
+        ]);
     }
 
     fn choose(&mut self, rows: &[Choice], buttons: &[Button]) {

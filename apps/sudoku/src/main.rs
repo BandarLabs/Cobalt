@@ -562,6 +562,12 @@ There are {each} original puzzles at each difficulty, and New game moves on to t
     }
 }
 impl KoboApp for Sudoku {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        self.loaded.then(|| {
+            kobo_sdk::HomeDisplay::new(self.title(), self.progress_label(), "Empty squares")
+        })
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(saved::KEY);
         self.show(context);

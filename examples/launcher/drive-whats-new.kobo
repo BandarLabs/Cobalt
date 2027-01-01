@@ -27,13 +27,13 @@ expect-missing Page turns:
 expect-missing Top bar:
 expect-missing Restarting:
 expect-missing Done
-wait-for-id open-store
+wait-for-id place-store
 shot whats-new-put-away
 # Putting it away was written down, so a new start does not show it again.
 restart
-wait-for-id open-store
+wait-for-id place-store
 wait-idle
 expect-missing What's new in Cobalt
 expect-missing Done
-tap-id next
-wait-for-id previous
+tap-id place-apps
+wait-for-id apps-all

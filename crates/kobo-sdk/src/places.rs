@@ -10,7 +10,9 @@ use crate::{action_id, ActionId, Context, Glyph, ScreenBuilder};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Place {
     Home,
+    Apps,
     Library,
+    Store,
     Articles,
     Browse,
     Settings,
@@ -71,9 +73,9 @@ impl Place {
     /// As they stand on the bar.
     pub const ALL: [Self; 5] = [
         Self::Home,
+        Self::Apps,
         Self::Library,
-        Self::Articles,
-        Self::Browse,
+        Self::Store,
         Self::Settings,
     ];
 
@@ -82,6 +84,8 @@ impl Place {
     pub const fn action(self) -> &'static str {
         match self {
             Self::Home => "place-home",
+            Self::Apps => "place-apps",
+            Self::Store => "place-store",
             Self::Library => "place-library",
             Self::Articles => "place-articles",
             Self::Browse => "place-browse",
@@ -93,6 +97,8 @@ impl Place {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
+            Self::Apps => "Apps",
+            Self::Store => "Store",
             Self::Library => "Library",
             Self::Articles => "Articles",
             Self::Browse => "Browse",
@@ -103,6 +109,8 @@ impl Place {
     const fn glyph(self) -> Glyph {
         match self {
             Self::Home => Glyph::House,
+            Self::Apps => Glyph::Grid,
+            Self::Store => Glyph::Download,
             Self::Library => Glyph::Books,
             Self::Articles => Glyph::News,
             Self::Browse => Glyph::Globe,
@@ -114,6 +122,8 @@ impl Place {
     const fn kept_by(self) -> (&'static str, Option<&'static str>) {
         match self {
             Self::Home => ("launcher", None),
+            Self::Apps => ("launcher", Some("apps")),
+            Self::Store => ("store", None),
             Self::Library => ("books", Some("shelf-library")),
             Self::Articles => ("books", Some("shelf-articles")),
             // Named so that it can tell this from a link sent to it, and draw
@@ -128,6 +138,7 @@ impl Place {
     pub fn tapped(action: ActionId) -> Option<Self> {
         Self::ALL
             .into_iter()
+            .chain([Self::Browse, Self::Articles])
             .find(|place| action == action_id(place.action()))
     }
 
@@ -170,8 +181,19 @@ impl LibraryTabs {
         [
             (true, ("shelf-library", "Books")),
             (self.recent, (RECENT, "Recent")),
+            (true, ("shelf-articles", "Articles")),
             (self.audiobooks, (AUDIOBOOKS, "Audiobooks")),
-            (self.kobo_reader, (KOBO_READER, "Kobo reader")),
+            (
+                self.kobo_reader,
+                (
+                    KOBO_READER,
+                    if self.printed && self.audiobooks && self.recent {
+                        "Kobo"
+                    } else {
+                        "Kobo reader"
+                    },
+                ),
+            ),
             (self.printed, (PRINTED, "Printed")),
         ]
         .into_iter()

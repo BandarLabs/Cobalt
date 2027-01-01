@@ -1382,7 +1382,7 @@ impl Store {
         else {
             return false;
         };
-        if filter != self.filter {
+        if filter != self.filter || filter == Filter::All {
             self.filter = filter;
             self.page = 0;
             self.anchor = None;

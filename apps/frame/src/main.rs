@@ -1195,6 +1195,28 @@ impl Frame {
 }
 
 impl KoboApp for Frame {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        (!matches!(self.view, View::Opening)).then(|| {
+            kobo_sdk::HomeDisplay::new(
+                "Photographs",
+                count_of(self.photos.len(), "photo", "photos"),
+                if self.photos.is_empty() {
+                    "Send photos from your computer".to_owned()
+                } else {
+                    let seconds = self.settings.interval();
+                    let interval = if seconds < 60 {
+                        format!("{seconds} sec")
+                    } else if seconds < 3600 {
+                        format!("{} min", seconds / 60)
+                    } else {
+                        count_of((seconds / 3600) as usize, "hour", "hours")
+                    };
+                    format!("Slideshow every {interval}")
+                },
+            )
+        })
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         self.panel_width = u32::try_from(context.metrics().width).unwrap_or_default();
         self.panel_height = u32::try_from(context.metrics().height).unwrap_or_default();

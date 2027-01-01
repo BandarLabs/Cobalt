@@ -11,6 +11,7 @@ pub enum Figure {
     /// The White Rabbit and his watch.
     Rabbit,
     /// Alice in the armchair.
+    #[cfg_attr(not(test), allow(dead_code))]
     Chair,
     /// Two of the chessmen.
     Kings,

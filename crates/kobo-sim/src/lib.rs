@@ -1233,9 +1233,9 @@ struct AppState {
     /// The application's first screen, kept until it is through the answers
     /// it asked for. The reader's own rules; see [`kobod::opening`].
     opening: kobod::opening::Opening<Screen>,
-    /// Whether the panel still holds the screen this application was opened
-    /// from, which is then what `screen` is too. True until it draws.
-    over: bool,
+    /// Diagnostics for the previous app's frame, retained until this app
+    /// first paints. Its picture handles belong to the previous cache.
+    held_diagnostics: Option<String>,
     /// Whether an auto-hiding top bar is currently showing.
     top_bar: kobo_ui::TopBarState,
     app_name: String,
@@ -1400,7 +1400,7 @@ impl AppState {
             wash: None,
             drawn_screen: Screen::new(0, Vec::new()),
             opening: kobod::opening::Opening::default(),
-            over: false,
+            held_diagnostics: None,
             top_bar: kobo_ui::TopBarState::Hidden,
             app_name: "app".into(),
             capture_source: CaptureSource::default(),
@@ -2439,7 +2439,7 @@ impl AppState {
         }
         self.drawn_screen = screen.clone();
         self.screen = screen;
-        self.over = false;
+        self.held_diagnostics = None;
         // The wash stays only if a finger is still drawing it and its words
         // are on the new screen; see [`kobod::sweep::Sweeper::redrawn`].
         self.wash = if self.sweeper.is_drawing() {
@@ -2465,7 +2465,7 @@ impl AppState {
             || (self.runtime_navigation && self.lifecycle == Lifecycle::Background)
             // An application that has drawn nothing leaves the panel as the
             // one before it left it.
-            || self.over
+            || self.held_diagnostics.is_some()
         {
             return;
         }
@@ -2514,6 +2514,17 @@ impl AppState {
         } else {
             &self.pictures
         }
+    }
+
+    fn panel_diagnostics(&self) -> String {
+        self.held_diagnostics.clone().unwrap_or_else(|| {
+            diagnostics_json_with_chrome(
+                &self.screen,
+                self.shown_pictures(),
+                self.orientation,
+                &self.chrome,
+            )
+        })
     }
 
     /// The pictures of whatever is on the panel: the application's own, or
@@ -2690,7 +2701,7 @@ impl AppState {
         target.input = self.input.clone();
         target.observe_hardware();
         if target.paints == 0 {
-            target.over = true;
+            target.held_diagnostics = Some(self.panel_diagnostics());
             target.drawn_screen = self.screen.clone();
             target.compose_chrome();
         }
@@ -3471,12 +3482,7 @@ impl AppSession {
                         .state
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    diagnostics_json_with_chrome(
-                        &state.screen,
-                        state.shown_pictures(),
-                        state.orientation,
-                        &state.chrome,
-                    )
+                    state.panel_diagnostics()
                 };
                 write_response(
                     &mut stream,
@@ -4229,11 +4235,20 @@ fn answer_store(
     // other's request tags.
     let fault = scenario_refuses_store(current_scenario(state), request)
         .then_some(kobo_policy::WriteFault::NoRoom);
-    let result = offered_wallpapers(request).unwrap_or_else(|| {
-        shelf
-            .handle_with_write_fault(request, fault)
-            .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
+    let trusted = state.lock().is_ok_and(|app| match request {
+        kobo_protocol::StoreRequest::Load { key } if key == kobo_ui::OfferedWallpaper::KEY => {
+            app.app_name == "settings"
+        }
+        _ => app.app_name == "launcher",
     });
+    let result = trusted
+        .then(|| offered_wallpapers(request))
+        .flatten()
+        .unwrap_or_else(|| {
+            shelf
+                .handle_with_write_fault(request, fault)
+                .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
+        });
     let outcome = match &result {
         kobo_protocol::StoreResult::Denied(error) => format!("denied {error:?}"),
         _ => "answered".to_owned(),

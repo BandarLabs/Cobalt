@@ -2,7 +2,7 @@
 //! place on a reader where there is nothing yet.
 
 use crate::landing::{Covers, Stands, Thing};
-use crate::{opening, Cover};
+use crate::Cover;
 use kobo_sdk::on_home::{self, OnHome};
 use kobo_sdk::{Context, Glyph, StoreResult};
 use kobo_ui::cover_ground;
@@ -10,16 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const BOOKS: &str = "books";
 const AUDIO: &str = "audiobook";
-/// Opens Gutenbird's own page in the Store where it is not installed.
-pub const CLASSICS: &str = "home-classics";
-/// The same for the browser, which is where an article is saved from.
-pub const SAVING: &str = "home-saving";
-/// Opens the audiobooks, at the one that comes with them.
-pub const AUDIOBOOKS: &str = "home-audiobooks";
-/// The audiobook that comes with Cobalt, and its picture.
-const SAMPLE: &str = "sample";
-const SAMPLE_COVER: &[u8] = include_bytes!("../../audiobook/assets/the-gift-of-the-magi.jpg");
-
 #[derive(Debug, Default)]
 pub struct Left {
     things: BTreeMap<&'static str, Vec<OnHome>>,
@@ -102,7 +92,6 @@ impl Left {
     fn thing(&self, app: &'static str, nth: usize) -> Option<Thing> {
         let left = self.things.get(app)?.get(nth)?;
         let cover = on_home::asked_cover(app, nth).filter(|cover| self.covers.contains_key(cover));
-        let going = left.read.is_some_and(|read| (1..1000).contains(&read));
         Some(Thing {
             cover,
             stands: match (app, nth) {
@@ -112,12 +101,6 @@ impl Left {
                 }
                 _ => Stands::Glyph(Glyph::News),
             },
-            why: match (app, going) {
-                (AUDIO, true) => "Continue listening",
-                (AUDIO, false) => "Already on your Kobo",
-                (_, true) => "Continue reading",
-                (_, false) => "In your library",
-            },
             title: on_home::readable_title(&left.title),
             author: left.author.clone(),
             state: left.state.clone(),
@@ -126,85 +109,24 @@ impl Left {
         })
     }
 
-    /// The book somebody is in the middle of.
-    pub fn going(&self) -> Option<Thing> {
-        self.thing(BOOKS, 0)
-            .filter(|book| book.read.is_some_and(|read| read < 1000))
-    }
-
-    /// Everything else there is to open, what matters most first. `here` says
-    /// whether an app is on this reader.
-    pub fn others(
-        &mut self,
-        colour: bool,
-        plays_audio: bool,
-        here: impl Fn(&str) -> bool,
-    ) -> Vec<Thing> {
-        let mut others: Vec<Thing> = (0..on_home::MOST)
-            .filter_map(|nth| self.thing(BOOKS, nth))
-            .filter(|book| book.read.is_none_or(|read| read == 1000))
-            .collect();
-        if plays_audio {
-            others.extend(
-                self.thing(AUDIO, 0)
-                    .or_else(|| self.sample(colour, here(AUDIO))),
-            );
-        }
-        let start = |title: &str, state: &str, glyph, app: &str, away: &str| Thing {
-            cover: None,
-            stands: Stands::Glyph(glyph),
-            why: "",
-            title: title.to_owned(),
-            author: String::new(),
-            state: state.to_owned(),
-            read: None,
-            action: if here(app) {
-                opening(app)
-            } else {
-                away.to_owned()
-            },
-        };
-        others.push(start(
-            "Free classics to download",
-            "Project Gutenberg",
-            Glyph::Books,
-            "gutenbird",
-            CLASSICS,
-        ));
-        others.push(start(
-            "Save articles to read later",
-            "In Browse",
-            Glyph::News,
-            "browser",
-            SAVING,
-        ));
-        others
-    }
-
-    fn sample(&mut self, colour: bool, here: bool) -> Option<Thing> {
-        if !self.covers.contains_key(SAMPLE) {
-            let picture = if colour {
-                kobo_image::decode_colour(SAMPLE_COVER)
-            } else {
-                kobo_image::decode(SAMPLE_COVER)
+    pub fn recent(&self, audio: bool) -> Vec<Thing> {
+        let mut items = Vec::new();
+        for app in [BOOKS, AUDIO] {
+            if app == AUDIO && !audio {
+                continue;
             }
-            .ok()?;
-            self.covers.insert(SAMPLE.to_owned(), Cover::from(picture));
+            if let Some(list) = self.things.get(app) {
+                for (i, book) in list.iter().enumerate() {
+                    if book.opened > 0 || book.read.is_some() {
+                        if let Some(thing) = self.thing(app, i) {
+                            items.push((book.opened, thing));
+                        }
+                    }
+                }
+            }
         }
-        Some(Thing {
-            cover: Some(SAMPLE.to_owned()),
-            stands: Stands::Glyph(Glyph::Headphones),
-            why: if here {
-                "Already on your Kobo"
-            } else {
-                "Comes with Audiobooks"
-            },
-            title: "The Gift of the Magi".to_owned(),
-            author: "O. Henry".to_owned(),
-            state: "Audiobook, 13 min".to_owned(),
-            read: None,
-            action: AUDIOBOOKS.to_owned(),
-        })
+        items.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
+        items.into_iter().map(|(_, thing)| thing).collect()
     }
 }
 

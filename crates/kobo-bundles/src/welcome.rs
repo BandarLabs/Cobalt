@@ -23,6 +23,8 @@ use kobo_sdk::{
 use std::collections::BTreeSet;
 
 pub const BOOKS: &str = "welcome-books";
+pub const HOME: &str = "welcome-home";
+pub const LAST: &str = "welcome-last";
 pub const APPS: &str = "welcome-apps";
 pub const SAMPLE: &str = "welcome-sample";
 pub const SKIP: &str = "welcome-skip";
@@ -53,7 +55,7 @@ pub(crate) const CHOOSE_TITLE: &str = "What interests you?";
 const CHOOSE_TITLE_SHORT: &str = "What do you like?";
 pub(crate) const CHOOSE_HINT: &str = "Pick one or more. You can review each app before installing.";
 const REVIEW_TITLE: &str = "Install these apps?";
-const INTRO: &str = "Add apps for reading, news and games. Your books stay on your Kobo.";
+const INTRO: &str = "Send files, read, play and run apps on your Kobo.";
 const OFFLINE_TITLE: &str = "Check your Wi-Fi";
 const OFFLINE: &str = "The apps couldn\u{2019}t be reached. Your choices are saved.";
 
@@ -97,7 +99,6 @@ pub enum Outcome {
     Stay,
     /// The welcome is over, with the apps it installed, newest last.
     Finished(Vec<String>),
-    Books,
     /// Open Settings, and come back here afterwards.
     Settings,
 }
@@ -127,6 +128,7 @@ enum Source {
     reason = "playback support and screen layout are independent of download state"
 )]
 pub struct Welcome {
+    pub opening: &'static str,
     pub step: Step,
     /// What to return to, and which recommendations to review. A direct
     /// choice never overwrites the owner's multiple selections.
@@ -169,6 +171,7 @@ struct Drawn {
 impl Default for Welcome {
     fn default() -> Self {
         Self {
+            opening: HOME,
             step: Step::Intro,
             source: Source::Interests,
             chosen: [false; BUNDLES.len()],
@@ -394,7 +397,7 @@ const fn start_note(preview: bool) -> &'static str {
     if preview {
         "Preview only. Your start page won\u{2019}t change."
     } else {
-        "Cobalt will open here each time."
+        "Change this later in Home under Edit."
     }
 }
 
@@ -458,11 +461,8 @@ impl Welcome {
         if self.silent && pick.id == "audiobook" {
             return false;
         }
-        // Offer the News bundle's Browse pick with every interest, without
-        // changing the bundles in the Store.
-        let browse = pick.id == "browser";
         match self.source {
-            Source::Interests => chosen || (browse && self.chosen.contains(&true)),
+            Source::Interests => chosen,
             Source::Group(id) => bundle.id == id,
             Source::Poem(_) => pick.id == "verses",
         }
@@ -773,6 +773,7 @@ impl Welcome {
                 ],
             },
             Step::Start => Page::Start {
+                opening: self.opening,
                 note: start_note(preview),
             },
             Step::Poem(_) => {
@@ -1013,20 +1014,25 @@ impl Welcome {
 
     fn start_page(&mut self, context: &mut Context) -> Screen {
         let preview = self.catalog == Catalog::Preview;
+        let selected = [HOME, BOOKS, LAST]
+            .iter()
+            .position(|&id| id == self.opening)
+            .unwrap_or(0);
         self.illustrated(
             context,
             "welcome-start",
-            Art::Armchair,
+            Art::Train,
             &|screen| {
                 screen
-                    .heading("Where would you like to start?")
+                    .heading("Where should Cobalt open?")
                     .secondary(start_note(preview))
-                    .rows([
-                        (BOOKS, "Books", "Go straight to your library.", Glyph::Book),
-                        (APPS, "Apps", "Choose apps for your Kobo.", Glyph::App),
-                    ])
+                    .segmented(
+                        selected,
+                        [(HOME, "Home"), (BOOKS, "Library"), (LAST, "Last app")],
+                    )
+                    .button(SAMPLE, "Try a poem")
             },
-            &|screen| screen.action_bar([(SKIP, "Skip"), (SAMPLE, "Try a poem")]),
+            &|screen| screen.action_pair((SKIP, "Skip"), (APPS, "Continue")),
         )
     }
 
@@ -1325,7 +1331,9 @@ impl Welcome {
             Step::Intro if back => return Outcome::Finished(Vec::new()),
             Step::Intro if is(action, NEXT) => self.step = Step::Start,
             Step::Start if back => self.step = Step::Intro,
-            Step::Start if is(action, BOOKS) => return Outcome::Books,
+            Step::Start if is(action, BOOKS) => self.opening = BOOKS,
+            Step::Start if is(action, HOME) => self.opening = HOME,
+            Step::Start if is(action, LAST) => self.opening = LAST,
             Step::Start if is(action, APPS) => {
                 self.source = Source::Interests;
                 self.step = Step::Choose(0);

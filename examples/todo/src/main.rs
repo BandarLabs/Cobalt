@@ -1044,6 +1044,17 @@ fn item_index(action: ActionId) -> Option<usize> {
 }
 
 impl KoboApp for Todo {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        self.loaded.then(|| {
+            let left = self.items.iter().filter(|i| !i.done).count();
+            kobo_sdk::HomeDisplay::new(
+                "Tasks",
+                format!("{left} open"),
+                format!("{} completed", self.items.len() - left),
+            )
+        })
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(ITEMS);
         self.show(context);

@@ -350,7 +350,7 @@ fn the_tabs_library_named_stay_over_the_books_and_are_kept() {
         let tabs = app.tabs.all();
         tabs.into_iter().map(|(_, label)| label).collect()
     };
-    let expected = ["Books", "Recent", "Audiobooks", "Printed"];
+    let expected = ["Books", "Recent", "Articles", "Audiobooks", "Printed"];
     assert_eq!(names(&app), expected);
     // From a book of the shelf back to it, as Back goes.
     app.stage = Stage::Classic(3);

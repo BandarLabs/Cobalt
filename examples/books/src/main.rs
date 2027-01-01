@@ -1659,7 +1659,7 @@ impl Books {
             return self.no_articles(screen, pile);
         }
         if self.draws_shelf(context, pile) {
-            let pages = Self::drawn_pages(context, pile, members.len());
+            let pages = self.drawn_pages(context, pile, members.len());
             self.page = self.page.min(pages.len().saturating_sub(1));
             let page: Vec<usize> = pages
                 .get(self.page)
@@ -1803,7 +1803,7 @@ impl Books {
         let mut screen = ScreenBuilder::new("books-articles").top_bar(pile.title());
         // The bar is the way out of a place. The archive is a page of one.
         screen = if pile == Shelf::Articles {
-            screen.places(kobo_sdk::Place::Articles)
+            screen.places(kobo_sdk::Place::Library)
         } else {
             screen.owns_back(true)
         };
@@ -2167,7 +2167,7 @@ impl Books {
 
     fn pages(&self, context: &Context, pile: Shelf, count: usize) -> Vec<Vec<usize>> {
         if self.draws_shelf(context, pile) {
-            return Self::drawn_pages(context, pile, count);
+            return self.drawn_pages(context, pile, count);
         }
         // Measured under the banners, so a notice with its action line takes
         // room from the grid's page rather than squeezing every tile.
@@ -3190,6 +3190,16 @@ impl Books {
 
     /// Search, filter and sort on the two book shelves.
     fn library_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id("add-books") || action == action_id("toggle-layout") {
+            if action == action_id("add-books") {
+                self.pages.adding = true;
+            } else {
+                self.pages.list = !self.pages.list;
+                self.page = 0;
+            }
+            self.show(context);
+            return true;
+        }
         // Recent's magnifier searches all books. Stay on Recent if dismissed.
         let View::Shelf(pile @ (Shelf::Library | Shelf::KoboReader | Shelf::Recent)) = self.view
         else {
@@ -3922,6 +3932,14 @@ impl KoboApp for Books {
         self.just_arrived = false;
         if matches!(self.view, View::Home | View::Shelf(_) | View::Stats) {
             self.sent = false;
+        }
+        if self.pages.adding {
+            self.pages.adding = false;
+            self.show(context);
+            if action == action_id(CLASSICS) {
+                context.launch_at("store", "app-gutenbird");
+            }
+            return;
         }
         if goes_elsewhere(context, action, self.tabs(context)) {
             return;
@@ -7777,11 +7795,11 @@ mod tests {
         let context = runner.context();
         for pile in [Shelf::Library, Shelf::Recent, Shelf::Articles] {
             let alone = (1..60)
-                .take_while(|count| Books::drawn_pages(&context, pile, *count).len() == 1)
+                .take_while(|count| Books::default().drawn_pages(&context, pile, *count).len() == 1)
                 .count();
             assert!(alone > 4, "{pile:?}: {alone}");
             for count in 1..60 {
-                let pages = Books::drawn_pages(&context, pile, count);
+                let pages = Books::default().drawn_pages(&context, pile, count);
                 assert_eq!(pages.concat(), (0..count).collect::<Vec<_>>(), "{pile:?}");
                 assert!(pages.iter().all(|page| page.len() <= alone), "{pile:?}");
             }

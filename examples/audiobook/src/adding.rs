@@ -12,7 +12,8 @@
 
 use super::classics::{in_item, no_place, Wanted, GET, STOP};
 use super::librivox::{self, Files, Found, Hit};
-use super::plan::{self, EDGE, GUIDE, HEAD};
+use super::plan::{self, EDGE, HEAD};
+const GUIDE: i32 = 304;
 use super::shelf::{self, BookPlan, Cover, Entry, Get, Offer, Said, BLACK, QUIET, STOPS};
 use super::{action_id, archive_name, size_on_disk, span, Audiobook, Stage, ARCHIVE_SUFFIX};
 use kobo_sdk::keyboard::{TextEntry, Typing};
@@ -43,6 +44,7 @@ const FOOT: i32 = 12;
 /// What is being added, and how far that has got.
 #[derive(Debug, Default)]
 pub struct Adding {
+    send_guide: bool,
     entry: TextEntry,
     /// What was last looked for.
     typed: String,
@@ -181,7 +183,7 @@ fn draw_field(page: &mut Drawing, typed: &str) {
     let glass = Part::new(part.x + 28, part.y + 28, 36, 36);
     page.glass(glass, 4, BLACK);
     let (words, ink) = if typed.is_empty() {
-        ("Search LibriVox by title or author", QUIET)
+        ("Search free audiobooks on LibriVox", QUIET)
     } else {
         (typed, BLACK)
     };
@@ -235,6 +237,11 @@ impl Audiobook {
     pub(super) fn on_adding(&mut self, context: &mut Context, action: ActionId) -> bool {
         if !self.stage.adds() {
             return false;
+        }
+        if self.adding.send_guide || action == action_id("send-audio") {
+            self.adding.send_guide = !self.adding.send_guide;
+            self.show(context);
+            return true;
         }
         if self.on_typing(context, action) {
             return true;
@@ -873,27 +880,56 @@ impl Audiobook {
             .collect();
         self.lend(entries.iter().map(|entry| entry.id.as_str()), colour);
         let under = if nth == 0 { GUIDE } else { 0 };
-        let from = UNDER_FIELD + HEAD;
-        let each = plan::shared(size.down() - from - under - foot(turned.1), entries.len());
+        let from = UNDER_FIELD + HEAD + under;
+        let each = plan::shared(size.down() - from - foot(turned.1), entries.len());
         let rows: Vec<Part> = plan::rows(size.across, from, entries.len(), each).collect();
-        let key = format!("add{size:?}{colour}{turned:?}{entries:?}");
+        let key = format!(
+            "add{size:?}{colour}{turned:?}{entries:?}{}",
+            self.checkpoint.is_some()
+        );
         let picture = if let Some(picture) = self.placed(&key) {
             picture
         } else {
             let mut page = Drawing::new(size, colour)?;
             draw_field(&mut page, "");
             if !rows.is_empty() {
-                shelf::head(&mut page, UNDER_FIELD, "Well-known books");
+                shelf::head(&mut page, UNDER_FIELD + under, "Free classics");
                 page.listed(UNDER_FIELD, turned.0, turned.1);
             }
             for (entry, part) in entries.iter().zip(&rows) {
                 self.row(&mut page, *part, entry, colour);
             }
             if nth == 0 {
-                let last = rows
-                    .last()
-                    .map_or(UNDER_FIELD + 24, |row| row.y + row.height);
-                shelf::guide(&mut page, last);
+                for (i, (glyph, title, detail)) in (0..).zip([
+                    (
+                        Glyph::Terminal,
+                        "Send from computer",
+                        "Use Send to Kobo in the Cobalt app.",
+                    ),
+                    (
+                        Glyph::Headphones,
+                        if self.checkpoint.is_some() {
+                            "Resume creation"
+                        } else {
+                            "Create from a topic"
+                        },
+                        "Uses paid accounts, including ElevenLabs.",
+                    ),
+                ]) {
+                    let y = UNDER_FIELD + i * GUIDE / 2;
+                    page.rule((EDGE, y), size.across - 2 * EDGE);
+                    page.glyph((EDGE + 18, y + 44), glyph, 58, BLACK);
+                    page.words((EDGE + 118, y + 22), title, Letters::Title, 37, BLACK);
+                    page.words((EDGE + 118, y + 78), detail, Letters::Plain, 29, BLACK);
+                    page.words(
+                        (size.across - EDGE - 35, y + 36),
+                        "›",
+                        Letters::Plain,
+                        48,
+                        BLACK,
+                    );
+                }
+                page.rule((EDGE, UNDER_FIELD + under), size.across - 2 * EDGE);
             }
             self.put_down(context, key, page)?
         };
@@ -901,15 +937,35 @@ impl Audiobook {
         links.extend(shelf::row_links(size, entries.iter().zip(&rows)));
         links.push(Drawing::link(size, field_part(size), action_id(FIELD)));
         links.extend(turn_links(size, turned));
-        Some(
-            self.studio(ScreenBuilder::new("audiobook-add").top_bar("Add audiobooks"))
-                .owns_back(true)
-                .places(Place::Library)
-                .full_bleed_picture(picture, 500)
-                .picture_links(links)
-                .page_turns(BACK, NEXT)
-                .build(),
-        )
+        if nth == 0 {
+            for (i, action) in (0..).zip(["send-audio", super::COMPOSE]) {
+                links.push(Drawing::link(
+                    size,
+                    Part::new(
+                        EDGE,
+                        UNDER_FIELD + i * GUIDE / 2,
+                        size.across - 2 * EDGE,
+                        GUIDE / 2,
+                    ),
+                    action_id(action),
+                ));
+            }
+        }
+        let screen = ScreenBuilder::new("audiobook-add")
+            .top_bar("Add audiobooks")
+            .owns_back(true)
+            .places(Place::Library)
+            .full_bleed_picture(picture, 500)
+            .picture_links(links)
+            .page_turns(BACK, NEXT);
+        let screen = if self.adding.send_guide {
+            screen.dialog("Send from computer", "close-guide", |s| {
+                s.text(shelf::GUIDE)
+            })
+        } else {
+            screen
+        };
+        Some(screen.build())
     }
 
     fn drawn_results(&mut self, context: &mut Context) -> Option<Screen> {

@@ -522,6 +522,7 @@ struct Lichess {
     account: AccountState,
     loaded_session: bool,
     loaded_puzzles: bool,
+    open_puzzle: bool,
     loaded_board_rate: bool,
     loaded_event_rate: bool,
     loaded_seek_rate: bool,
@@ -608,6 +609,7 @@ impl Default for Lichess {
             account: AccountState::Unknown,
             loaded_session: false,
             loaded_puzzles: false,
+            open_puzzle: false,
             loaded_board_rate: false,
             loaded_event_rate: false,
             loaded_seek_rate: false,
@@ -4796,7 +4798,88 @@ impl Lichess {
     }
 }
 
+impl Lichess {
+    fn open_home_puzzle(&mut self) {
+        if !self.open_puzzle || !self.loaded_puzzles {
+            return;
+        }
+        self.open_puzzle = false;
+        if self.game.as_ref().is_some_and(Game::active) || self.route == Route::Pairing {
+            return;
+        }
+        self.selected = None;
+        self.invalid_square = None;
+        self.board_note = None;
+        if let Some(index) = (self.current_puzzle..self.puzzles.len())
+            .find(|&i| self.puzzles[i].cursor < self.puzzles[i].solution.len())
+        {
+            self.current_puzzle = index;
+            self.route = Route::Solve;
+        } else {
+            self.route = Route::Puzzles;
+        }
+    }
+}
+
 impl KoboApp for Lichess {
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if place == "home-display" {
+            self.open_puzzle = true;
+            self.open_home_puzzle();
+            self.show(context);
+        }
+    }
+
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        if !self.loaded_puzzles {
+            return None;
+        }
+        let Some(puzzle) = self
+            .puzzles
+            .iter()
+            .skip(self.current_puzzle)
+            .find(|p| p.cursor < p.solution.len())
+        else {
+            return Some(kobo_sdk::HomeDisplay::new(
+                "Chess puzzles",
+                "No puzzles left",
+                "Open Lichess to download a set",
+            ));
+        };
+        let black = chess::side_to_move(&puzzle.fen) == Some('b');
+        Some(
+            kobo_sdk::HomeDisplay::new(
+                "Chess puzzle",
+                if black {
+                    "Black to move"
+                } else {
+                    "White to move"
+                },
+                "Find the best move",
+            )
+            .illustrated(|board| {
+                for (y, rank) in (1..=8).rev().enumerate() {
+                    for (x, file) in (b'a'..=b'h').enumerate() {
+                        let square = format!("{}{rank}", char::from(file));
+                        let pos = |n: usize| {
+                            let n = i32::try_from(n).unwrap_or(0);
+                            40 * if black { 7 - n } else { n }
+                        };
+                        let (left, top) = (pos(x), pos(y));
+                        if (x + y) % 2 == 1 {
+                            board.fill(kobo_sdk::Part::new(left, top, 40, 40), [175; 3]);
+                        }
+                        if let Some(glyph) =
+                            chess::piece_at(&puzzle.fen, &square).and_then(piece_glyph)
+                        {
+                            board.glyph((left + 1, top + 1), glyph, 38, [0; 3]);
+                        }
+                    }
+                }
+            }),
+        )
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.set_orientation(Orientation::Portrait);
         let demo = std::env::var("KOBO_LICHESS_DEMO").ok();
@@ -4886,6 +4969,7 @@ impl KoboApp for Lichess {
                 }
             }
             self.maybe_start(context);
+            self.open_home_puzzle();
             self.show(context);
         }
     }
@@ -7554,6 +7638,38 @@ mod tests {
             app.game.as_ref().expect("game").state.moves,
             ["e2e4".to_owned()]
         );
+    }
+
+    #[test]
+    fn a_home_puzzle_is_an_offline_position_without_the_solution() {
+        let mut app = Lichess::default();
+        let mut context = Context::default();
+        app.on_open_place(&mut context, "home-display");
+        assert!(app.home_display().is_none());
+        app.on_store(
+            &mut context,
+            kobo_sdk::StoreResult::Loaded {
+                key: super::PUZZLE_KEY.to_owned(),
+                value: Some(
+                    include_bytes!(
+                        "../fixtures/puzzles/cobalt-sim-state/lichess/lichess.puzzles.v1"
+                    )
+                    .to_vec(),
+                ),
+            },
+        );
+        assert_eq!(app.route, Route::Solve);
+        let snapshot = app.home_display().unwrap();
+        assert_eq!(snapshot.value, "White to move");
+        assert_eq!(snapshot.grey.len(), 320 * 320);
+        assert!(snapshot.grey.iter().any(|&p| p < 50));
+        assert!(!snapshot.detail.contains(&app.puzzles[0].solution[0]));
+        let mut runner = AppRunner::new(app);
+        let saves = |commands: Vec<Command>| {
+            commands.iter().filter(|c|matches!(c,Command::Store(kobo_sdk::StoreRequest::Save{key,..}) if key==kobo_sdk::on_home::DISPLAY)).count()
+        };
+        assert_eq!(saves(runner.lifecycle(kobo_sdk::Lifecycle::Background)), 1);
+        assert_eq!(saves(runner.lifecycle(kobo_sdk::Lifecycle::Background)), 0);
     }
 
     #[test]

@@ -4,8 +4,8 @@
   "short_label": "Frame",
   "summary": "Show photos from your computer as a slideshow, with the screen on or waking on a schedule. Needs your computer.",
   "page_description": "Turn a Kobo into a low-power photo frame. Send albums from your computer, then choose a slideshow that keeps the screen on or wakes the reader every few hours.",
-  "version": "1.4.2",
-  "release_notes": "The slideshow carries on after the reader sleeps with Frame open. It used to say that no photo could be read.",
+  "version": "1.4.3",
+  "release_notes": "Show your photo count on Home.",
   "glyph": "photo",
   "capabilities": [
     "keep-awake",

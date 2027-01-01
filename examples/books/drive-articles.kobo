@@ -8,7 +8,7 @@ tap Library
 wait-for-id shelf-sort
 wait-idle
 wait-for-id book-2
-tap Articles
+tap-id shelf-articles
 # The shelf opens as the magazine, whose bar waits for a tap at the top. The
 # rest of this route is about the list.
 wait-idle

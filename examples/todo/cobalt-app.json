@@ -3,8 +3,8 @@
   "display_name": "Todo",
   "short_label": "Todo",
   "summary": "Keep a simple to-do list that stays on your Kobo.",
-  "version": "1.0.21",
+  "version": "1.0.22",
   "glyph": "checklist",
   "capabilities": [],
-  "release_notes": "The keyboard now shows whether you are adding a new task or editing one."
+  "release_notes": "Show open and completed task counts on Home."
 }

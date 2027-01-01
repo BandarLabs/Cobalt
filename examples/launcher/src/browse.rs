@@ -1,5 +1,4 @@
-//! Browse has a place on the bar and is fetched from the Store. Tapped before
-//! it is here, its place asks whether to get it, over Home.
+//! A missing Browse opens a question over the launcher or app drawer.
 
 use kobo_sdk::places::{BROWSER, GET_BROWSER};
 use kobo_sdk::Place;

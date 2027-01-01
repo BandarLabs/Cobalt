@@ -3680,7 +3680,7 @@ impl KoboApp for Settings {
             match welcome.act(context, action) {
                 Outcome::Stay => return,
                 Outcome::Show => {}
-                Outcome::Finished(_) | Outcome::Books | Outcome::Settings => self.preview = None,
+                Outcome::Finished(_) | Outcome::Settings => self.preview = None,
             }
             self.show(context);
             return;
@@ -6838,7 +6838,7 @@ mod tests {
         let (mut settings, mut context) = about_with_developer_mode(Some("on"));
         for path in [
             &[SKIP][..],
-            &[NEXT, BOOKS],
+            &[NEXT, BOOKS, SKIP],
             &[NEXT, SAMPLE, NEXT, INSTALL],
             &[
                 NEXT,

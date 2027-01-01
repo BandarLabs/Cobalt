@@ -2513,6 +2513,23 @@ fn indexed(action: ActionId, prefix: &str, count: usize) -> Option<usize> {
 }
 
 impl KoboApp for Feeds {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        if !self.loaded {
+            return None;
+        }
+        let count: u64 = self
+            .subscriptions
+            .iter()
+            .filter_map(|feed| self.statuses.unread_of(&feed.url))
+            .map(u64::from)
+            .sum();
+        Some(kobo_sdk::HomeDisplay::new(
+            "Articles",
+            format!("{count} unread"),
+            format!("Feeds followed · {}", self.subscriptions.len()),
+        ))
+    }
+
     /// The feed icon is orange, and has been since Firefox introduced it in
     /// 2004.
     fn accent(&self) -> Option<kobo_sdk::Accent> {

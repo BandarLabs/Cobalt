@@ -63,7 +63,7 @@ pub use kobo_protocol::{Key, KeyModifiers, KeyPress, HOLD_VERSION, KEYBOARD_VERS
 pub use kobo_protocol::{Notice, NoticeList, NoticeTarget, MAX_NOTICES, NOTICES_VERSION};
 pub use kobo_protocol::{SecretTarget, TextOutcome, TEXT_ENTRY_VERSION};
 /// What Books and Audiobooks leave for Home; see [`kobo_ui::on_home`].
-pub use kobo_ui::on_home;
+pub use kobo_ui::on_home::{self, HomeDisplay};
 /// The three marks a word game prints on a tile and on its key.
 pub use kobo_ui::CellTone;
 pub use kobo_ui::QuoteRole;
@@ -635,6 +635,7 @@ pub enum Command {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Context {
     commands: Vec<Command>,
+    home_display: Option<HomeDisplay>,
     /// A standalone context uses the current SDK.
     protocol_version: Option<u8>,
     next_task: u32,
@@ -3604,6 +3605,14 @@ pub trait KoboApp {
     /// screen a hold on empty paper opens.
     fn on_text_sweep(&mut self, _context: &mut Context, _action: ActionId, _sweep: TextSweep) {}
 
+    /// A public snapshot offered for pinning on Home. Called on leaving
+    /// the app. Return None while loading. Never include credentials or private
+    /// text. The SDK saves changed values only and consumes their replies.
+    /// A tap opens this app at the place "home-display".
+    fn home_display(&self) -> Option<HomeDisplay> {
+        None
+    }
+
     fn on_resume(&mut self, _context: &mut Context) {}
 
     /// Save work before sleep. The SDK waits for the resulting acknowledgements.
@@ -3868,6 +3877,8 @@ pub struct AppRunner<A> {
     /// are answered while the install is still going, ahead of its own
     /// answer.
     pending_progress: usize,
+    /// Last snapshot sent this session. A failed save clears it for retry.
+    last_display: Option<HomeDisplay>,
     /// Store requests sent but not yet answered. Every request is answered
     /// exactly once, in request order. Save keys are retained because denied
     /// results carry no key. Payloads are never copied into this queue.
@@ -3940,6 +3951,7 @@ impl<A: KoboApp> AppRunner<A> {
             pending: VecDeque::new(),
             pending_text: 0,
             pending_progress: 0,
+            last_display: None,
             pending_stores: VecDeque::new(),
             next_task: 0,
             in_flight: 0,
@@ -3995,6 +4007,7 @@ impl<A: KoboApp> AppRunner<A> {
     #[must_use]
     pub fn context(&self) -> Context {
         Context {
+            home_display: None,
             commands: Vec::new(),
             protocol_version: Some(A::protocol_version()),
             next_task: self.next_task,
@@ -4331,7 +4344,10 @@ impl<A: KoboApp> AppRunner<A> {
                 // application builds must be sent even if it is the same one
                 // it was showing when it lost it.
                 self.displayed = None;
-                self.dispatch(KoboApp::on_background)
+                self.dispatch(|app, context| {
+                    app.on_background(context);
+                    context.home_display = app.home_display();
+                })
             }
         }
     }
@@ -4380,6 +4396,12 @@ impl<A: KoboApp> AppRunner<A> {
             .pending_stores
             .remove(place.unwrap_or(0))
             .unwrap_or(StoreReplyTarget::Other);
+        if matches!(&target, StoreReplyTarget::Save(key) if key == on_home::DISPLAY) {
+            if !matches!(result, StoreResult::Saved { .. }) {
+                self.last_display = None;
+            }
+            return self.dispatch(|_, _| {});
+        }
         self.dispatch(|app, context| match target {
             StoreReplyTarget::Load(key) => app.on_load(context, &key, result),
             StoreReplyTarget::Save(key) => app.on_save(context, &key, result),
@@ -4482,6 +4504,16 @@ impl<A: KoboApp> AppRunner<A> {
             }
             _ => true,
         });
+        if let Some(snapshot) = context
+            .home_display
+            .filter(|next| self.last_display.as_ref() != Some(next))
+        {
+            commands.push(Command::Store(StoreRequest::Save {
+                key: on_home::DISPLAY.into(),
+                value: snapshot.encode(),
+            }));
+            self.last_display = Some(snapshot);
+        }
         for command in &commands {
             match command {
                 Command::Device(DeviceRequest::TypeText { .. }) => self.pending_text += 1,
@@ -5932,6 +5964,34 @@ mod tests {
             key: "items".into(),
             value: None,
         });
+        assert_eq!(runner.outstanding_answers(), 0);
+    }
+
+    #[test]
+    fn a_failed_display_save_is_retried_without_telling_the_app_its_work_failed() {
+        struct Provider;
+        impl KoboApp for Provider {
+            fn on_start(&mut self, _: &mut super::Context) {}
+            fn on_action(&mut self, _: &mut super::Context, _: ActionId) {}
+            fn on_save(&mut self, _: &mut super::Context, key: &str, _: super::StoreResult) {
+                panic!("unexpected app save {key}");
+            }
+            fn home_display(&self) -> Option<super::HomeDisplay> {
+                Some(super::HomeDisplay::new("Tasks", "3 open", ""))
+            }
+        }
+        let mut runner = AppRunner::new(Provider);
+        runner.start();
+        let first = runner.lifecycle(Lifecycle::Background);
+        assert!(
+            matches!(first.as_slice(), [Command::Store(super::StoreRequest::Save { key, .. })] if key == super::on_home::DISPLAY)
+        );
+        runner.store_result(super::StoreResult::Denied(super::StoreError::TooFull));
+        assert_eq!(runner.lifecycle(Lifecycle::Background), first);
+        runner.store_result(super::StoreResult::Saved {
+            key: super::on_home::DISPLAY.into(),
+        });
+        assert!(runner.lifecycle(Lifecycle::Background).is_empty());
         assert_eq!(runner.outstanding_answers(), 0);
     }
 

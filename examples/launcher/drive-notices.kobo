@@ -1,8 +1,8 @@
 # A notice raised the way the clip companion raises one appears over the
 # launcher without taking it over, leaves on its own, and is kept in the
 # Notifications list behind the bell until it is cleared.
-wait-for-id open-store
-wait-for-id next
+wait-for-id place-store
+wait-for-id place-apps
 notice How the river found its way to the sea, and what the town beside it learnt
 wait-for Article arrived
 expect How the river
@@ -10,7 +10,7 @@ shot notice-one
 # About four seconds, then gone, and the bell has a one on it.
 wait 5000
 expect-missing Article arrived
-wait-for-id open-store
+wait-for-id place-store
 shot notice-gone
 # Several at once are one card, which grows rather than queues.
 notice A walk in the hills
@@ -30,7 +30,7 @@ expect Clear all
 shot notifications
 # Back on the launcher, opening the list has marked everything read.
 tap Back
-wait-for-id open-store
+wait-for-id place-store
 # Clearing asks first, and keeping changes nothing.
 tap-id notifications
 wait-for Notifications
@@ -46,4 +46,4 @@ wait-for Nothing new
 expect Articles you send from your computer show up here.
 shot notifications-empty
 tap Back
-wait-for-id open-store
+wait-for-id place-store

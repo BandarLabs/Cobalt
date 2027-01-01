@@ -757,6 +757,19 @@ impl Habits {
 }
 
 impl KoboApp for Habits {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        self.loaded.then(|| {
+            let day = Self::day();
+            let due = self.items.iter().filter(|h| !h.archived && h.due(day));
+            let done = due.clone().filter(|h| h.done.contains(&day)).count();
+            kobo_sdk::HomeDisplay::new(
+                "Daily habits",
+                format!("{done} of {}", due.count()),
+                "Completed at last check",
+            )
+        })
+    }
+
     fn on_start(&mut self, cx: &mut Context) {
         self.loading = true;
         cx.store().load(HABITS);

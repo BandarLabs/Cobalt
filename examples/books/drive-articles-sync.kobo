@@ -3,8 +3,8 @@
 # Opening Books asks it quietly, and with nothing waiting nothing is said.
 # Two articles are then clipped for later on the computer, and Sync brings
 # them over: the shelf says how many arrived and lists them.
-wait-for Articles
-tap Articles
+wait-for-id shelf-articles
+tap-id shelf-articles
 wait-for No articles yet
 expect-missing Checking your computer
 expect-missing Nothing new

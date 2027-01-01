@@ -1,21 +1,21 @@
 # Home is drawn whole, so an app on it is found by what tapping it does and
 # not by its name. The bar at its foot leads to the other four places.
 # The pages turn both ways.
-wait-for-id open-store
+wait-for-id place-store
 expect Home
 expect Library
-expect Articles
-expect Browse
+expect Apps
+expect Store
 expect Settings
 expect-missing Exit
-wait-for-id next
+wait-for-id place-apps
 shot launcher-home
-tap-id next
-wait-for-id previous
+tap-id place-apps
+wait-for-id apps-pinned
 wait-for-id open-crossword
 shot launcher-page-two
-tap-id previous
-wait-for-id open-store
+tap-id place-home
+wait-for-id place-store
 # Four millimetres of a quick finger, given in the panel's own touch
 # records, turn the page and do not open the app it began on.
 input touch 3 47 0;3 57 9;3 53 900;3 54 271;0 0 0
@@ -26,48 +26,50 @@ expect-missing Starting
 input touch 3 47 0;3 57 9;3 53 900;3 54 311;0 0 0
 input touch 3 53 905;3 54 271;0 0 0
 input touch 3 57 -1;0 0 0
-wait-for-id open-store
+wait-for-id place-store
 expect-missing Starting
 # A Store app's starting screen says what it reaches for in words.
+tap-id place-apps
+wait-for-id open-brief
 tap-id open-brief
 wait-for Starting
 expect Connects to online services
 expect-missing Uses network
 shot launcher-starting-brief
 tap Back
-wait-for-id open-store
+wait-for-id place-store
 expect-missing Starting
 # Settings on the bar leaves the page up until Settings has the panel.
 tap-id place-settings
 wait-idle
 expect-missing Starting
-wait-for-id open-store
+wait-for-id place-store
 # Opening an app and coming back: the simulator runs only the launcher, so
 # going behind and returning stands in for the app taking the panel. Home is
 # back at once, and on the page it was left at.
-tap-id next
-wait-for-id previous
+tap-id place-apps
+wait-for-id apps-pinned
 tap-id open-crossword
 wait-for Starting
 lifecycle background
 lifecycle foreground
-wait-for-id previous
+wait-for-id edit-home
 expect-missing Starting
 shot launcher-back
-# Home on the bar is the first page, where the app just used comes first.
+# Home shows recent apps without moving pinned apps.
 tap-id place-home
 wait-for-id open-crossword
-wait-for-id open-store
+wait-for-id place-store
 shot launcher-lead
-# The large place takes turns with an app that is not on the reader. Its
-# button leads to the app's own page in the Store.
-lifecycle background
-lifecycle foreground
-wait-for-id news-sudoku
-wait-idle
-shot launcher-offer
-tap-id news-sudoku
-wait-for Starting
-expect Store
-tap Back
-wait-for-id open-store
+tap-id choose-display
+wait-for Home display
+shot launcher-displays
+tap Done
+wait-for-id edit-home
+tap-id place-apps
+tap-id apps-pinned
+wait-for-id apps-all
+tap-id apps-recent
+wait-for-id open-crossword
+tap-id place-home
+wait-for-id choose-display

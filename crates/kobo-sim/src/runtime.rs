@@ -50,7 +50,7 @@ impl AppSession {
         }
         let is_back =
             matches!(message, Message::Action { action } if *action == kobo_ui::ActionId::BACK);
-        if state.over {
+        if state.held_diagnostics.is_some() {
             // Nothing of this application's is on the panel to be answered,
             // as on a reader. Only the way back is.
             if matches!(message, Message::Action { action } if kobod::opening::leaves(*action)) {
@@ -718,6 +718,26 @@ mod tests {
             writer: crate::AppWriter::spawn_for(stream, kobo_protocol::VERSION),
         };
         (session, peer)
+    }
+
+    #[test]
+    fn a_held_page_uses_the_picture_cache_that_drew_it() {
+        let mut launcher = crate::AppState::default();
+        let mut books = crate::AppState::default();
+        let handle = kobo_ui::PictureHandle(50);
+        assert!(launcher.pictures.put(handle, 4, 4, vec![0; 16]));
+        let page = kobo_sdk::ScreenBuilder::new("home")
+            .picture(kobo_ui::TilePicture::new(handle, 4, 4), 48)
+            .build();
+        launcher.set_screen(page.clone());
+        let before = launcher.panel_diagnostics();
+        assert!(!before.contains("not in the runtime cache"));
+        launcher.hand_over(&mut books);
+        assert_eq!(books.panel_diagnostics(), before);
+        books.set_screen(page);
+        assert!(books
+            .panel_diagnostics()
+            .contains("not in the runtime cache"));
     }
 
     #[test]

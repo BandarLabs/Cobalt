@@ -4,7 +4,7 @@
 # the updates and a group.
 #
 # The pages are drawn pictures, so each is known by what can be tapped on it.
-wait-for-id app-sudoku
+wait-for-id app-frame
 wait-for-id next
 wait-idle
 shot store-front
@@ -13,6 +13,8 @@ wait-for-id previous
 wait-idle
 shot store-front-page-two
 tap-id previous
+wait-for-id app-frame
+tap-id store-categories
 wait-for-id group-puzzles
 tap-id group-puzzles
 wait-for-id app-crossword
@@ -45,6 +47,8 @@ wait-for-id filter-installed
 # A reader with no room keeps the app off, and one that does not allow app
 # changes does too. The way to try again stays where Get was.
 tap-id filter-all
+wait-for-id app-frame
+tap-id store-categories
 wait-for-id app-sudoku
 scenario storage-full
 tap-id app-sudoku

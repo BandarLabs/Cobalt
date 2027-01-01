@@ -1,10 +1,10 @@
 # Library on the bar opens the reader's own library. The page stays as it is
 # until Library has the panel, with no page in between to say it is starting.
-wait-for-id open-store
+wait-for-id place-store
 wait-idle
 tap-id place-library
 wait-idle
 expect-missing Starting
 expect Library
-wait-for-id open-store
+wait-for-id place-store
 shot launcher-to-library

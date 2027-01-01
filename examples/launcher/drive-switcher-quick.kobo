@@ -7,7 +7,7 @@
 # skips both:
 #
 #   python3 scripts/quality/check-switcher-sim.py --output target/sim-check-switcher
-wait-for-id open-store
+wait-for-id place-store
 tap-id open-todo
 wait-for Add a task
 tap Back
@@ -35,5 +35,5 @@ expect-state /simulation#/navigation/app "todo"
 # Command with H goes to the launcher from anywhere.
 key cmd+h
 expect-state /simulation#/navigation/app "launcher"
-wait-for-id open-store
+wait-for-id place-store
 release

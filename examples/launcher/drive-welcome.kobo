@@ -35,9 +35,9 @@ tap-id welcome-next
 wait-for-id welcome-install
 tap-id welcome-install
 # Straight to the Apps page, with what was picked on it.
-wait-for-id open-store
+wait-for-id place-store
 wait-for-id open-gutenbird
 shot apps
 # Not asked again.
 restart
-wait-for-id open-store
+wait-for-id place-store

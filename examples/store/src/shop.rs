@@ -192,6 +192,8 @@ struct Whole {
 /// One thing on a page, from the top of it down.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Piece {
+    Frame(Cell),
+    Desk(Cell),
     Store {
         search: String,
         found: bool,
@@ -519,6 +521,7 @@ impl Store {
             .filter(|entry| has_compatible_update(entry))
             .count();
         let chosen = match self.filter {
+            Filter::All if self.page > 0 => Filter::Available,
             Filter::Available => Filter::All,
             filter => filter,
         };
@@ -668,6 +671,48 @@ impl Store {
         }
     }
 
+    /// A photograph already distributed by Frame, and the tools for a desk.
+    /// All actions still go through the catalog's compatibility and consent checks.
+    fn desk(&self, look: &mut Look, room: Room) -> bool {
+        let Some(photo) = self.entry_of("frame") else {
+            return false;
+        };
+        let items: Vec<_> = [
+            ("deck", "Control your computer with a tap."),
+            ("homepanel", "View sensors and switch on lights."),
+            ("paperterm", "Share a terminal with your computer."),
+        ]
+        .into_iter()
+        .filter_map(|(id, detail)| Some((self.entry_of(id)?, detail)))
+        .collect();
+        let available = room.down() - look.y - PAGER - SECTION;
+        if items.is_empty() || available < 520 {
+            return false;
+        }
+        let photo_height = (available * 44 / 100).clamp(346, 472);
+        let mut featured = self.cell(photo, None);
+        featured.fact = "Wake your Kobo on a schedule to show your photos.".into();
+        look.put(photo_height, Piece::Frame(featured));
+        look.put(
+            SECTION,
+            Piece::Section {
+                words: "For your desk".into(),
+                more: Some(("All apps  ›".into(), Filter::Every.action().into())),
+                offer: None,
+            },
+        );
+        let height = ((available - photo_height) / 3).clamp(124, 184);
+        for (entry, detail) in items {
+            if look.y + height > room.down() - PAGER {
+                break;
+            }
+            let mut cell = self.cell(entry, None);
+            cell.fact = detail.into();
+            look.put(height, Piece::Desk(cell));
+        }
+        true
+    }
+
     /// Every app by kind, a page at a time, for the pages after the first.
     fn by_kind(&self, room: i32) -> Vec<Vec<(&'static str, Vec<&AppInfo>)>> {
         let mut pages: Vec<Vec<(&'static str, Vec<&AppInfo>)>> = Vec::new();
@@ -701,10 +746,21 @@ impl Store {
     fn all_apps(&mut self, room: Room) -> Look {
         let mut look = self.list_head();
         let space = room.down() - look.y - PAGER;
-        let pages = self.by_kind(space).len() + 1;
+        let mut intro = Look {
+            y: look.y,
+            ..Look::default()
+        };
+        let desk = usize::from(self.desk(&mut intro, room));
+        let pages = self.by_kind(space).len() + 1 + desk;
         self.page = self.page.min(pages - 1);
         let page = self.page;
         look.turned(room.down(), page, pages);
+        if page < desk {
+            look.pieces.extend(intro.pieces);
+            look.y = intro.y;
+            return look;
+        }
+        let page = page - desk;
         if page == 0 {
             self.front(&mut look, room);
             return look;
@@ -1196,7 +1252,7 @@ impl Store {
         // The way back is drawn on the page. One that said it takes Back would
         // be given a bar over it as well.
         let mut screen = ScreenBuilder::new(name)
-            .places(Place::Home)
+            .places(Place::Store)
             .full_bleed_picture(placed.picture, 500)
             .picture_links(links)
             .page_turns(PREVIOUS, NEXT);
@@ -1222,6 +1278,17 @@ impl Store {
 
     /// Takes a tap on a drawn page. Says whether it was one.
     pub(super) fn shop_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id(Place::Store.action())
+            || (action == action_id("store-categories") && self.draws(context))
+        {
+            self.view = View::Catalog;
+            self.filter = Filter::All;
+            self.shop.trail.clear();
+            self.shop.entry.close();
+            self.page = usize::from(action == action_id("store-categories"));
+            self.show(context);
+            return true;
+        }
         if let Some(place) = Place::tapped(action) {
             place.open(context);
             return true;
@@ -1653,6 +1720,44 @@ struct Pictures {
 }
 
 impl Pictures {
+    // Keep the crop while the feature is visible, including progress redraws.
+    fn photo(&mut self, page: &mut Drawing, area: Part) -> bool {
+        let (w, h) = page.pixels_of(area);
+        let key = ("frame-photo".to_owned(), usize::MAX, w);
+        let cut = self
+            .kept
+            .remove(&key)
+            .filter(|old| old.size == (w, h))
+            .or_else(|| {
+                let photo = kobo_image::decode_for_panel(
+                    include_bytes!("../../../apps/frame/sample-photo.jpg"),
+                    false,
+                )
+                .ok()?
+                .cover(w, h)
+                .ok()?;
+                Some(Cut {
+                    size: (w, h),
+                    grey: photo.into_planes().0,
+                    colour: None,
+                })
+            });
+        let Some(cut) = cut else {
+            return false;
+        };
+        page.art(
+            area,
+            Art {
+                width: w,
+                height: h,
+                grey: &cut.grey,
+                colour: None,
+            },
+        );
+        self.used.insert(key, cut);
+        true
+    }
+
     /// Sets the picture of an app into `part`: its square for `nth` 0, and
     /// one of its screens after that. Says whether there is one.
     fn set(&mut self, page: &mut Drawing, part: Part, id: &str, nth: usize) -> bool {
@@ -1787,6 +1892,43 @@ fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links
     let inner = part.width - 2 * EDGE;
     let y = part.y;
     match piece {
+        Piece::Frame(cell) => feature(page, part, cell, art, links),
+        Piece::Desk(cell) => {
+            let x = EDGE + 124;
+            let right = part.width - EDGE;
+            page.rule((EDGE, y), right - EDGE);
+            page.glyph(
+                (EDGE + 16, y + (part.height - 72) / 2),
+                cell.glyph,
+                72,
+                BLACK,
+            );
+            page.words(
+                (x, y + part.height / 2 - 53),
+                &cell.name,
+                Letters::Title,
+                36,
+                BLACK,
+            );
+            if !coming(page, (x, y + part.height / 2), right - x - 200, &cell.end) {
+                let text = line(page, &cell.fact, 28, right - x - 190);
+                page.words(
+                    (x, y + part.height / 2 + 4),
+                    &text,
+                    Letters::Plain,
+                    28,
+                    BLACK,
+                );
+            }
+            links.push((part, app_action(&cell.id)));
+            let button = widened(
+                page,
+                Part::new(right - GET.0, y + (part.height - GET.1) / 2, GET.0, GET.1),
+                &cell.end,
+                true,
+            );
+            end(page, button, &cell.end, links);
+        }
         Piece::Store { search, found } => store_head(page, part, search, *found, links),
         Piece::Tabs { chosen, updates } => tabs(page, y, *chosen, *updates, links),
         Piece::Title {
@@ -1838,9 +1980,52 @@ fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links
 }
 
 /// The top of the Store, with what is looked for in it.
+fn feature(page: &mut Drawing, part: Part, cell: &Cell, art: &mut Pictures, links: &mut Links) {
+    let side = part.height - 66;
+    let top = part.y + 32;
+    let area = Part::new(EDGE, top, side * 6 / 5, side);
+    if art.photo(page, area) {
+        page.keep(area);
+    }
+    let x = EDGE + area.width + 40;
+    let room = part.width - EDGE - x;
+    page.words((x, top), &cell.name, Letters::Title, 54, BLACK);
+    page.lines(
+        (x, top + 77),
+        &cell.fact,
+        Letters::Plain,
+        31,
+        (room, 39),
+        3,
+        BLACK,
+    );
+    if !coming(page, (x, top + side - 130), room, &cell.end) && side >= 315 {
+        page.words(
+            (x, top + side - 138),
+            "Needs a computer",
+            Letters::Plain,
+            27,
+            QUIET,
+        );
+    }
+    links.push((part, app_action(&cell.id)));
+    let button = widened(
+        page,
+        Part::new(x, top + side - GET.1, GET.0, GET.1),
+        &cell.end,
+        false,
+    );
+    end(page, button, &cell.end, links);
+    page.rule((EDGE, part.y + part.height - 2), part.width - EDGE * 2);
+}
+
 fn store_head(page: &mut Drawing, part: Part, search: &str, found: bool, links: &mut Links) {
     let right = part.width - EDGE;
-    back(page, "Store", Letters::Title, links);
+    if found {
+        back(page, "Store", Letters::Title, links);
+    } else {
+        page.words((EDGE, 20), "Store", Letters::Title, 56, BLACK);
+    }
     let field = Part::new(right - 500, 18, 500, 80);
     page.button(field, "", 31, None);
     page.glass(Part::new(field.x + 26, field.y + 22, 36, 36), 4, BLACK);
@@ -2051,23 +2236,43 @@ fn tabs(page: &mut Drawing, y: i32, chosen: Filter, updates: usize, links: &mut 
     };
     let tabs = [
         (Filter::All, "Discover".to_owned()),
+        (Filter::Available, "Categories".to_owned()),
         (Filter::Every, "All apps".to_owned()),
-        (Filter::Installed, "On this Kobo".to_owned()),
+        (Filter::Installed, "Installed".to_owned()),
         (Filter::Updates, updates),
     ];
     let mut x = EDGE;
+    let total = tabs
+        .iter()
+        .map(|(_, words)| page.width(words, Letters::Plain, 30))
+        .sum::<i32>();
+    let gap = ((right - EDGE - total) / 4).clamp(16, 48);
     for (filter, words) in tabs {
-        let wide = page.width(&words, Letters::Plain, 32);
+        let wide = page.width(&words, Letters::Plain, 30);
         let here = filter == chosen;
-        let ink = if here { BLACK } else { QUIET };
-        page.words((x, y + 8), &words, Letters::Plain, 32, ink);
+        page.words(
+            (x, y + 8),
+            &words,
+            Letters::Plain,
+            30,
+            if here { BLACK } else { QUIET },
+        );
         if here {
-            let mark = accent(page.shows_colour());
-            page.fill(Part::new(x, y + TABS - 10, wide, 8), mark);
+            page.fill(
+                Part::new(x, y + TABS - 10, wide, 8),
+                accent(page.shows_colour()),
+            );
         }
-        let reach = Part::new(x - 22, y - 6, wide + 44, TABS + 12);
-        links.push((reach, filter.action().to_owned()));
-        x += wide + 44;
+        let reach = Part::new(x - gap / 2, y - 6, wide + gap, TABS + 12);
+        links.push((
+            reach,
+            if filter == Filter::Available {
+                "store-categories".into()
+            } else {
+                filter.action().to_owned()
+            },
+        ));
+        x += wide + gap;
     }
 }
 

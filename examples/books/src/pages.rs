@@ -36,7 +36,7 @@ const BETWEEN: i32 = 44;
 /// What stands under a cover.
 const UNDER: i32 = 60;
 /// The least a book takes of Recent.
-const ROW: i32 = 188;
+const ROW: i32 = 238;
 /// And an article of the list.
 const STORY: i32 = 156;
 
@@ -75,6 +75,8 @@ const QUIET: [u8; 3] = [85; 3];
 #[derive(Debug, Default)]
 pub struct State {
     drawn: Option<Drawn>,
+    pub(super) list: bool,
+    pub(super) adding: bool,
     /// What was last left for Home, and whose covers.
     left: Option<Vec<OnHome>>,
     left_covers: [Option<String>; on_home::MOST],
@@ -179,12 +181,20 @@ impl Books {
     }
 
     /// The shelf's books, a drawn page at a time.
-    pub(crate) fn drawn_pages(context: &Context, pile: Shelf, count: usize) -> Vec<Vec<usize>> {
+    pub(crate) fn drawn_pages(
+        &self,
+        context: &Context,
+        pile: Shelf,
+        count: usize,
+    ) -> Vec<Vec<usize>> {
         let room = shelf_room(context);
         let most = |down| {
             whole(match pile {
                 Shelf::Recent => listed(Setting::Books, down),
                 Shelf::Articles | Shelf::Archive => listed(Setting::Articles, down),
+                Shelf::Library | Shelf::KoboReader if self.pages.list => {
+                    listed(Setting::Books, down - ARRANGED)
+                }
                 Shelf::Library | Shelf::KoboReader => {
                     let (columns, rows) = shelved(room.across, down);
                     columns * rows
@@ -217,7 +227,7 @@ impl Books {
             "Too large to open here".to_owned()
         } else {
             match place {
-                None => "Not opened".to_owned(),
+                None => "Unread".to_owned(),
                 Some(place) if place.page == 0 => {
                     read = Some(0);
                     "In progress".to_owned()
@@ -407,7 +417,7 @@ impl Books {
                 .position(|(name, _)| *name == pile.name())
                 .unwrap_or(0),
             tabs,
-            setting: if pile == Shelf::Recent {
+            setting: if pile == Shelf::Recent || self.pages.list {
                 Setting::Books
             } else {
                 Setting::Covers
@@ -415,7 +425,11 @@ impl Books {
             marks: if sought {
                 vec![(CLEAR_SEARCH, Glyph::Close)]
             } else {
-                vec![(SEARCH, Glyph::Search), ("stats", Glyph::Chart)]
+                vec![
+                    (SEARCH, Glyph::Search),
+                    ("stats", Glyph::Chart),
+                    ("add-books", Glyph::Plus),
+                ]
             },
             arranged: (pile != Shelf::Recent).then(|| {
                 (
@@ -484,7 +498,7 @@ impl Books {
                 ]
             },
             arranged: None,
-            place: Place::Articles,
+            place: Place::Library,
             books,
             turned,
         };
@@ -544,6 +558,14 @@ impl Books {
             .full_bleed_picture(picture, 500)
             .picture_links(self.links(size, sheet.turned));
         let screen = self.shelf_menu(screen.page_turns(PREVIOUS, NEXT), pile);
+        let screen = if self.pages.adding {
+            screen.dialog("Add books", "close-add", |s| {
+                s.text("On your computer, choose Send to Kobo in the Cobalt app and select a book.")
+                    .button(crate::CLASSICS, "Get free classics")
+            })
+        } else {
+            screen
+        };
         Some(self.under_held(screen).build())
     }
 
@@ -637,7 +659,7 @@ impl Books {
         page.listed(HEADER, sheet.turned.0, sheet.turned.1);
         match sheet.setting {
             Setting::Books => {
-                self.draw_rows(page, down, &sheet.books, colour, &mut places);
+                self.draw_rows(page, down, sheet, colour, &mut places);
                 return places;
             }
             Setting::Articles => {
@@ -683,14 +705,19 @@ impl Books {
         &self,
         page: &mut Drawing,
         down: i32,
-        books: &[Entry],
+        sheet: &Sheet,
         colour: bool,
         places: &mut Vec<(Part, Target)>,
     ) {
-        let deep = (down - HEADER) / listed(Setting::Books, down);
+        let offset = if sheet.arranged.is_some() {
+            ARRANGED
+        } else {
+            0
+        };
+        let deep = (down - HEADER - offset) / listed(Setting::Books, down - offset);
         let (across, right) = (page.across(), page.across() - EDGE);
-        for (nth, entry) in (0..).zip(books) {
-            let top = HEADER + nth * deep;
+        for (nth, entry) in (0..).zip(&sheet.books) {
+            let top = HEADER + offset + nth * deep;
             if nth > 0 {
                 page.rule((EDGE, top), across - 2 * EDGE);
             }
@@ -699,15 +726,34 @@ impl Books {
             self.cover_on(page, cover, entry, colour);
             let x = cover.x + cover.width + 32;
             let said = said(entry);
-            let left = page.words_to((right, cover.y), &said, Letters::Plain, 29, QUIET);
-            let title = page.shortened(&entry.title, Letters::Title, 36, left - 32 - x);
-            page.words((x, cover.y - 6), &title, Letters::Title, 36, BLACK);
-            let author = page.shortened(&entry.author, Letters::Plain, 29, right - x);
-            page.words((x, cover.y + 46), &author, Letters::Plain, 29, QUIET);
-            if let Some(read) = entry.read.filter(|read| *read > 0) {
-                let line = Part::new(x, cover.y + tall - 6, right - x, 6);
-                page.bar(line, read, inks(colour));
+            let title_size = if tall >= 184 { 36 } else { 31 };
+            let y = page.lines(
+                (x, cover.y - 5),
+                &entry.title,
+                Letters::Title,
+                title_size,
+                (right - x - 36, title_size + 6),
+                2,
+                BLACK,
+            );
+            let author = page.shortened(&entry.author, Letters::Plain, 28, right - x - 36);
+            page.words((x, y + 3), &author, Letters::Plain, 28, QUIET);
+            let base = cover.y + tall - 37;
+            let left = page.words_to((right - 38, base), &said, Letters::Plain, 28, QUIET);
+            if let Some(read) = entry.read.filter(|r| *r > 0) {
+                page.bar(
+                    Part::new(x, base + 16, left - x - 30, 6),
+                    read,
+                    inks(colour),
+                );
             }
+            page.words(
+                (right - 20, top + deep / 2 - 34),
+                "›",
+                Letters::Plain,
+                42,
+                BLACK,
+            );
             places.push((
                 Part::new(0, top, across, deep),
                 Target::Open(entry.id.clone()),
@@ -824,7 +870,9 @@ impl Books {
             Place::Articles => {
                 self.on_action(context, action_id(Shelf::Articles.name()));
             }
-            Place::Home | Place::Browse | Place::Settings => place.open(context),
+            Place::Apps | Place::Store | Place::Home | Place::Browse | Place::Settings => {
+                place.open(context);
+            }
         }
         true
     }
@@ -909,11 +957,25 @@ fn said(entry: &Entry) -> String {
 
 /// The line under a cover, and how far in over it.
 fn under(page: &mut Drawing, (x, y): (i32, i32), width: i32, entry: &Entry, colour: bool) {
-    if let Some(read) = entry.read.filter(|read| *read >= 10) {
-        page.bar(Part::new(x, y + 10, width, 5), read, inks(colour));
+    if let Some(read) = entry.read.filter(|r| *r >= 10) {
+        let left = page.words_to(
+            (x + width, y + 15),
+            &format!("{}%", read / 10),
+            Letters::Plain,
+            28,
+            BLACK,
+        );
+        page.bar(Part::new(x, y + 30, left - x - 16, 6), read, inks(colour));
+    } else {
+        let words = page.shortened(&said(entry), Letters::Plain, 28, width - 32);
+        let dx = if entry.finished {
+            page.tick(Part::new(x, y + 21, 23, 23), 3, BLACK);
+            32
+        } else {
+            0
+        };
+        page.words((x + dx, y + 15), &words, Letters::Plain, 28, BLACK);
     }
-    let words = page.shortened(&said(entry), Letters::Plain, 28, width);
-    page.words((x, y + 22), &words, Letters::Plain, 28, QUIET);
 }
 
 /// The name of the page, the shelves it goes between and what arranges the
@@ -946,7 +1008,20 @@ fn draw_header(page: &mut Drawing, sheet: &Sheet) -> Vec<(Part, Target)> {
             ));
             x += width + 74;
         }
-        page.words_to((page.across() - EDGE, y), count, Letters::Plain, 28, QUIET);
+        let right = page.across() - EDGE;
+        page.words_to((right - 84, y), count, Letters::Plain, 28, QUIET);
+        if matches!(sheet.setting, Setting::Books) {
+            page.glyph((right - 42, y - 5), Glyph::App, 42, BLACK);
+        } else {
+            for i in 0..3 {
+                page.fill(Part::new(right - 42, y + 3 + i * 12, 6, 5), BLACK);
+                page.fill(Part::new(right - 31, y + 3 + i * 12, 31, 4), BLACK);
+            }
+        }
+        places.push((
+            Part::new(right - 66, y - 15, 90, 67),
+            Target::Action("toggle-layout"),
+        ));
     }
     places
 }

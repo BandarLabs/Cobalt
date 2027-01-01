@@ -5,22 +5,21 @@ back to the Kobo reader.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/home.png" alt="Home with a book in progress, reading suggestions and apps"><br>Home</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/home.png" alt="Home with pinned apps and recent activity"><br>Home</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/books.png" alt="The Library with cover art and reading progress"><br>Library</td>
 </tr>
 </table>
 
 ## First start
 
-Choose **Books** to open your library each time Cobalt starts. To change
-back, return to the launcher and tap **Start with Apps**. Choose **Apps**
-to pick what interests you. **Browse** is selected with every interest. You
-can untick any app and read what it may do before installing.
+Cobalt opens at **Home** by default. You can choose **Library** or **Last app**
+instead and change your choice under **Home → Edit**. The next step lets you
+pick interests, review individual apps and leave any of them out.
 
 <table>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/first-start.png" alt="The White Rabbit over Welcome to Cobalt"><br>The first page</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/where-to-start.png" alt="Books or Apps, each with an engraving"><br>Where to start</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/where-to-start.png" alt="Home, Library or Last app"><br>Where to start</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/interests.png" alt="Six groups of apps to choose from"><br>What interests you</td>
@@ -32,17 +31,40 @@ can untick any app and read what it may do before installing.
 
 ## Features
 
-- **Home**, **Library**, **Articles**, **Browse** and **Settings** share a
-  bar at the foot of the page. If Browse is missing, tap **Get Browse** to
-  install it or **Not now** to stay where you are.
-- Home features a book, a Store suggestion or a Cobalt update. Tap **All apps**
-  for the full list.
+- **Home**, **Apps**, **Library**, **Store** and **Settings** share the bottom bar.
+- Tap **Edit** to pin or unpin apps. A new pin goes first. Home shows up to
+  eight apps, or four with a display. **Apps → Pinned** shows the full set.
+  Open **Apps** to search or see recently used apps.
+- Tap **Add display** to see what apps can show on Home. Open an app once to
+  get its first snapshot, then preview it and choose **Add to Home**. Tap a
+  display to open the app. **Change display** lets you replace it or remove it.
+- Find saved articles in **Library**. Open **Browse** from Home or Apps. If it
+  is missing, choose **Get Browse** or **Not now**.
 - Hold an app tile to open it or see it in the Store. For downloaded apps,
   **Remove** opens the Store for confirmation.
 - Tap **Get all** on a group to review its apps before installing them.
-- The number beside **Store** counts available updates. Open **Updates**
+- Open **Store → Updates**
   to review apps that ask for new permissions.
 - **Return to the Kobo reader**, in Settings, ends the Cobalt session.
+
+<img width="260" src="screenshots/more-apps.png" alt="Apps">
+<img width="260" src="screenshots/edit.png" alt="Edit Home and change the starting screen">
+
+## Home displays
+
+Lichess shows the next saved puzzle. Tap the board to play from that position.
+Home Panel can show a sensor reading. Todo, Habits, Feeds, Sudoku, Nonograms,
+Draft, Deck and Frame also offer displays. Each app updates its display when
+you leave it. Home can show the last value offline.
+
+<img width="200" src="screenshots/display-picker.png" alt="Choose a display">
+<img width="200" src="screenshots/display-preview.png" alt="Preview the puzzle before pinning">
+<img width="200" src="screenshots/chess.png" alt="A Lichess puzzle pinned to Home">
+<img width="200" src="screenshots/puzzle.png" alt="The same position in Lichess">
+
+See the [SDK example](../../SDK.md#a-display-on-home) to add a display to an app.
+The [simulator walkthrough](drive-home-display.kobo) uses an offline puzzle
+and shows how to replace it with Todo and remove the display.
 
 The launcher is an ordinary app built with the public SDK. It has no private
 drawing path or hardware access. Its only extra permission is listing and

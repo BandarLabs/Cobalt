@@ -1307,6 +1307,12 @@ impl Draft {
 }
 
 impl KoboApp for Draft {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        (!matches!(self.view, View::Starting | View::Opening | View::Unreadable)).then(|| {
+            kobo_sdk::HomeDisplay::new("Writing", self.keys.len().to_string(), "Saved drafts")
+        })
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.listen_for_keys(true);
         context.watch_orientation(true);

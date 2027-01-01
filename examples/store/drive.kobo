@@ -4,13 +4,15 @@
 # The pages are drawn pictures with no words to look for. An app is reached by
 # its name in the catalog, and what can be tapped says which state it is in:
 # install-sudoku is Get, open-sudoku is Open, remove-sudoku is Uninstall.
-wait-for-id app-sudoku
+wait-for-id app-frame
 wait-for-id filter-every
 wait-for-id filter-installed
 wait-for-id filter-updates
 wait-for-id store-search
 wait-idle
 shot store-front
+tap-id store-categories
+wait-for-id app-sudoku
 scenario offline
 tap-id app-sudoku
 wait-for-id install-sudoku

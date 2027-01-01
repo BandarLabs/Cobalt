@@ -44,7 +44,9 @@ fn bare(page: &str) -> &str {
 #[must_use]
 pub fn place_action(app: &str, page: Option<&str>) -> Option<&'static str> {
     Some(match app {
+        "launcher" if page.map(bare) == Some("apps") => "place-apps",
         "launcher" => "place-home",
+        "store" if page.is_none() => "place-store",
         "books" if page.is_some_and(|page| page.ends_with("shelf-articles")) => "place-articles",
         // Audiobooks are a part of Library, in an application of their own.
         "books" | "audiobook" => "place-library",
@@ -319,10 +321,15 @@ mod tests {
 
     #[test]
     fn an_app_leads_back_to_the_one_that_opened_it_and_a_place_leads_home() {
-        for app in ["flashcards", "gutenbird", "store"] {
+        for app in ["flashcards", "gutenbird"] {
             assert!(comes_back(app, None), "{app}");
         }
-        for place in PLACES.into_iter().chain(["launcher"]) {
+        assert!(comes_back("store", Some("app-lichess")));
+        assert_eq!(
+            place_action("launcher", Some("place:apps")),
+            Some("place-apps")
+        );
+        for place in PLACES.into_iter().chain(["launcher", "store"]) {
             assert!(!comes_back(place, None), "{place}");
         }
         assert!(comes_back("browser", None), "a link opened in Browse");
