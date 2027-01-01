@@ -1,7 +1,7 @@
 //! Stable app positions, a searchable drawer and one optional Home display.
 use crate::{
     landing::{self, Page, Stands, Thing, Tile},
-    left, notices, opening, Launcher, View, BROWSER, SETTINGS,
+    left, notices, opening, Launcher, View, BROWSER, SETTINGS, STORE,
 };
 use kobo_sdk::{
     action_id,
@@ -245,7 +245,7 @@ impl Launcher {
                 )),
                 None if self.updates > 0 => Some((
                     format!("App updates · {}  ›", self.updates),
-                    "open-store".into(),
+                    landing::APP_UPDATES.into(),
                 )),
                 None => None,
             }
@@ -867,6 +867,11 @@ impl Launcher {
             return true;
         } else if tap(landing::RESTART) {
             cx.exit();
+            return true;
+        } else if tap(landing::APP_UPDATES) {
+            self.view = View::Starting(STORE);
+            self.show(cx);
+            cx.launch_at("store", "updates");
             return true;
         } else if tap(landing::UPDATE) {
             self.view = View::Starting(SETTINGS);

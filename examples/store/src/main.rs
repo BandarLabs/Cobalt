@@ -1432,8 +1432,21 @@ impl KoboApp for Store {
         context.store().load(shop::SEEN);
     }
 
-    /// Home can request an app page or the Store’s own removal confirmation.
+    /// Home can open Updates, an app page or the Store’s removal confirmation.
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if place == "updates" {
+            self.forget_trail();
+            self.asked_for = None;
+            self.gets = None;
+            self.from_bundle = None;
+            self.view = View::Catalog;
+            self.filter = Filter::Updates;
+            self.page = 0;
+            self.anchor = None;
+            self.notice = None;
+            self.show(context);
+            return;
+        }
         if self.browse_prompt.ask(place) {
             self.show(context);
             return;
@@ -3117,6 +3130,18 @@ mod tests {
         runner.action(ActionId::BACK);
         runner.device_result(DeviceResult::AppLink(AppLinkState::Unpaired));
         assert_eq!(runner.app().view, View::Catalog);
+    }
+
+    #[test]
+    fn home_updates_opens_the_list_even_over_a_previous_app_page() {
+        let mut runner = opened(&[app("birds", None)]);
+        runner.open_document("place:app-birds".to_owned());
+        assert_eq!(runner.app().view, View::Detail("birds".to_owned()));
+        runner.open_document("place:updates".to_owned());
+        assert_eq!(runner.app().view, View::Catalog);
+        assert_eq!(runner.app().filter, Filter::Updates);
+        assert_eq!(runner.app().page, 0);
+        assert!(runner.app().asked_for.is_none());
     }
 
     #[test]

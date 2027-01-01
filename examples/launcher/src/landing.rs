@@ -41,9 +41,12 @@ pub struct Tile {
 
 /// Closes Cobalt, for the newer one to start next time.
 pub const RESTART: &str = "home-restart";
+/// Opens the Store’s Updates tab.
+pub const APP_UPDATES: &str = "home-app-updates";
 /// Goes where a newer Cobalt is installed from.
 pub const UPDATE: &str = "home-get-update";
 const MARGIN: i32 = 48;
+const LINK_PAD: i32 = 26;
 /// Between one card and the next.
 const GAP: i32 = 24;
 /// How deep the logo's row is, and how much of its own size the logo is.
@@ -238,7 +241,10 @@ fn right(on: &mut Drawing, y: i32, label: &str, action: &str, places: &mut Vec<P
     let width = on.width(label, Letters::Plain, 30);
     let x = on.across() - MARGIN - width;
     on.words((x, y + 22), label, Letters::Plain, 30, INK);
-    places.push((Part::new(x - 26, y, width + 56, 82), action.to_owned()));
+    places.push((
+        Part::new(x - LINK_PAD, y, width + 2 * LINK_PAD, 82),
+        action.to_owned(),
+    ));
 }
 
 fn section(
@@ -520,10 +526,14 @@ fn draw_home(on: &mut Drawing, home: &Home, covers: &Covers, places: &mut Vec<Pl
     } else {
         "+ Add display"
     };
-    let x = on.across() - MARGIN - 104 - on.width(label, Letters::Plain, 30);
+    // Leave a gap between the two pressed states, with equal padding
+    // on either side of each label even when the font size changes.
+    let width = on.width(label, Letters::Plain, 30);
+    let edit = on.width("Edit", Letters::Plain, 30);
+    let x = on.across() - MARGIN - edit - 2 * LINK_PAD - 8 - width;
     on.words((x, y + 22), label, Letters::Plain, 30, INK);
     places.push((
-        Part::new(x - 20, y, on.across() - MARGIN - 86 - x, 82),
+        Part::new(x - LINK_PAD, y, width + 2 * LINK_PAD, 82),
         "choose-display".into(),
     ));
     y += 85;

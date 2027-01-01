@@ -127,6 +127,34 @@ fn a_fresh_reader_can_send_find_apps_and_get_books() {
 }
 
 #[test]
+fn home_opens_the_updates_tab_and_pads_both_sides_of_add_display() {
+    kobo_text::install(panel("clara-bw-391", TextScale::Default, false)).unwrap();
+    let mut home = Launcher {
+        updates: 1,
+        ..Launcher::default()
+    };
+    let mut cx = Context::default();
+    let (room, pages) = home.landing_pages(&cx);
+    let mut drawing = kobo_sdk::Drawing::new(room, false).unwrap();
+    let places = landing::draw(&mut drawing, &pages[0], &landing::Covers::new());
+    let target = |name: &str| places.iter().find(|(_, id)| id == name).unwrap().0;
+    let add = target("choose-display");
+    let edit = target("edit-home");
+    let width = |text: &str| drawing.width(text, kobo_sdk::Letters::Plain, 30);
+    assert_eq!(
+        add.width - width("+ Add display"),
+        edit.width - width("Edit")
+    );
+    assert!(add.x + add.width < edit.x);
+    assert!(target(landing::APP_UPDATES).width > 0);
+    home.on_action(&mut cx, action_id(landing::APP_UPDATES));
+    assert!(cx
+        .take_commands()
+        .iter()
+        .any(|command| matches!(command, Command::Launch(app) if app == "store#updates")));
+}
+
+#[test]
 fn home_stays_an_app_launcher_with_a_book_open() {
     let mut home = Launcher {
         installed: vec![info("rss", "Feeds", true), info("sudoku", "Sudoku", true)],
