@@ -36,7 +36,7 @@ systemctl --user list-timers smalt-nightly.timer
 
 The existing persistent timer runs at 02:30 local time. The companion runs
 after the parent exits successfully, with a lock, CPU temperature check,
-free-space floor and 15-hour deadline. The parent handles checkout, builds
+free-space floor and 15-hour deadline. If the preceding suite is still running when the next timer fires, the parent waits up to seven hours before starting timed work. The parent handles checkout, builds
 and checksums. No live chat or SSH session is needed. For a repeat, start
 `smalt-wpt.service` manually. Interrupted runs resume at shard boundaries if
 the build, inventory and adapter match. A published run is immutable.

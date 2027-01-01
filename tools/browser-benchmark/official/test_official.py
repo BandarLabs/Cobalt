@@ -1,3 +1,5 @@
+import asyncio
+import sys
 import gzip
 import json
 import tempfile
@@ -7,7 +9,7 @@ from unittest.mock import patch
 
 import results
 import status
-from smalt_page import fetch, pack
+from smalt_page import fetch, pack, stop_page
 
 
 class Reports(unittest.TestCase):
@@ -132,3 +134,26 @@ class Reports(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 fetch(None, url)
+
+
+class Cleanup(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_with_pending_frame(self):
+        # A large frame can fill the pipe before navigation times out.
+        p = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import sys;sys.stdout.buffer.write(b'x' * 1440000)",
+            stdin=-1,
+            stdout=-1,
+            limit=8192,
+        )
+        try:
+            await asyncio.wait_for(p.stdout.readexactly(1), 5)
+            await asyncio.sleep(0.05)
+            await asyncio.wait_for(stop_page(p), 3)
+            self.assertIsNotNone(p.returncode)
+            self.assertTrue(p.stdout.at_eof())
+        finally:
+            if p.returncode is None:
+                p.kill()
+            await p.communicate()

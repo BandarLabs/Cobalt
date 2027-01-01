@@ -255,9 +255,15 @@ async def visit(binary, ca, url, path, mode, script):
     finally:
         for task in page.pending:
             task.cancel()
-        if process.returncode is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-        await process.wait()
+        await stop_page(process)
+
+
+async def stop_page(process):
+    if process.returncode is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+    # Drain a pending frame even on timeout. Waiting with a full stdout
+    # pipe can leave asyncio waiting for the reader after the child exits.
+    await process.communicate()
