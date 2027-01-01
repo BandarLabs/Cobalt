@@ -1429,14 +1429,26 @@ impl Heap {
         if !a.is_none() {
             return a;
         }
-        self.str_atom_slow(s)
+        self.str_atom_slow(s, true)
+            .expect("inserting a property name")
     }
-    fn str_atom_slow(&mut self, s: Str) -> Atom {
+    /// A read can use an existing name or an array index without permanently
+    /// keeping every string a script asks about.
+    #[inline]
+    pub(crate) fn known_key(&mut self, s: Str) -> Option<Atom> {
+        let a = self.strings[s.0 as usize].atom;
+        if !a.is_none() {
+            return Some(a);
+        }
+        self.str_atom_slow(s, false)
+    }
+    fn str_atom_slow(&mut self, s: Str, insert: bool) -> Option<Atom> {
         self.flatten(s);
         let view = view_of(&self.strings, &self.atoms, s);
         // The view borrows the names, so a new name is added from a copy.
         let atom = match self.atoms.find(view) {
             Some(atom) => atom,
+            None if !insert => return None,
             None => match view {
                 View::Latin1(v) => {
                     let v = v.to_vec();
@@ -1453,7 +1465,7 @@ impl Heap {
         if atom.index().is_none() && !matches!(cell.text, Text::Short(_)) {
             cell.text = Text::Named;
         }
-        atom
+        Some(atom)
     }
 
     /// The characters. Joins the string first when it is in pieces.

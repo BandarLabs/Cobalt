@@ -568,7 +568,9 @@ fn has_own(vm: &mut Vm, c: &Call) -> Res<Value> {
     let o = c.arg(vm, 0);
     let o = vm.to_object(o)?;
     let key = c.arg(vm, 1);
-    let key = vm.to_key(key)?;
+    let Some(key) = vm.read_key(o, key, true)? else {
+        return Ok(Value::FALSE);
+    };
     Ok(vm.has_own(o, key)?.into())
 }
 

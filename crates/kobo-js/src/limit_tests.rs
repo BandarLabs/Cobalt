@@ -280,3 +280,56 @@ fn numbers_too_large_for_the_keys_of_elements_are_written_in_their_order() {
         {\"2147483648\":3,\"4294967290\":2,\"b\":1}";
     assert_eq!(run(script), Ok(written.into()));
 }
+
+#[test]
+fn missing_string_reads_do_not_fill_the_name_table() {
+    for op in ["o[key]", "key in o", "Object.hasOwn(o, key)"] {
+        let mut vm = Vm::new(Limits::default());
+        let src = format!(
+            "let o = {{}}; for (let i=0;i<4096;i++) {{
+            let key = 'absent-' + i; if ({op}) throw i
+        }}"
+        );
+        vm.eval_script(&src, "missing.js").unwrap();
+        vm.collect_garbage();
+        assert!(
+            vm.heap
+                .atoms
+                .find(crate::atom::View::Latin1(b"absent-4000"))
+                .is_none(),
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_read_still_observes_traps_getters_indices_and_later_writes() {
+    let mut vm = Vm::new(Limits::default());
+    let result = vm
+        .eval_script(
+            r#"
+        let key = "some-" + 102, a = {}, log = [a[key], key in a, Object.hasOwn(a,key)];
+        a[key] = 17;
+        let b = Object.create(a);
+        log.push(b[key], key in b, Object.hasOwn(b,key), [12]["0"]);
+        let p = new Proxy({}, {
+            get(t,k) { return k },
+            has(t,k) { return k.length > 0 },
+            getOwnPropertyDescriptor(t,k) { return {configurable:true,value:9} }
+        });
+        let q = Object.create(p);
+        log.push(q["get-"+1], "has-"+2 in q, Object.hasOwn(p,"own-"+3));
+        let tag = Symbol(); a[tag] = 7;
+        log.push(a[tag], a[{toString(){return key}}]);
+        Object.defineProperty(a, "x", { get(){return 4} });
+        log.push(b["x"]);
+        log.join()
+    "#,
+            "keys.js",
+        )
+        .unwrap();
+    assert_eq!(
+        vm.describe(result),
+        ",false,false,17,true,false,12,get-1,true,true,7,17,4"
+    );
+}
