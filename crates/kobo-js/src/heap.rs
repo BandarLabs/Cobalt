@@ -1826,6 +1826,15 @@ impl Heap {
     /// Returns the finalization registries with something to say, as (object
     /// number, held value).
     pub fn sweep(&mut self, m: &Marker, sweep_shapes: bool) -> Vec<(Obj, Value)> {
+        self.sweep_counted(m, (!sweep_shapes).then(|| self.shapes.bytes()))
+    }
+
+    /// A missing shape tally requests a sweep before counting the tables.
+    pub(crate) fn sweep_counted(
+        &mut self,
+        m: &Marker,
+        shape_bytes: Option<usize>,
+    ) -> Vec<(Obj, Value)> {
         self.collections += 1;
         self.homes
             .retain(|&f, _| m.objects.get(f as usize) == Some(&true));
@@ -1945,7 +1954,7 @@ impl Heap {
                 self.free_big = i as u32;
             }
         }
-        if sweep_shapes {
+        if shape_bytes.is_none() {
             self.shapes.sweep(&m.shapes);
         } else if gone {
             // The next prototype in the same place gets the same shapes, and
@@ -1953,7 +1962,7 @@ impl Heap {
             self.shapes.epoch = self.shapes.epoch.wrapping_add(1);
         }
         self.names_counted = self.atoms.bytes;
-        self.bytes = bytes + self.atoms.bytes + self.shapes.bytes();
+        self.bytes = bytes + self.atoms.bytes + shape_bytes.unwrap_or_else(|| self.shapes.bytes());
         finished
     }
 }

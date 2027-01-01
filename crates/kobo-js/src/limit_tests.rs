@@ -35,6 +35,30 @@ fn run(script: &str) -> Result<String, Option<Ended>> {
 }
 
 #[test]
+fn discarded_wide_objects_release_their_private_tables() {
+    let mut vm = Vm::new(Limits {
+        heap: HEAP,
+        ..Limits::default()
+    });
+    vm.eval_script(
+        "let src={}; for(let i=0;i<5000;i++)src['k'+i]=i; let result;",
+        "setup.js",
+    )
+    .unwrap();
+    for _ in 0..10 {
+        let result = vm
+            .eval_script(
+                "for(let j=0;j<30;j++)result=Object.assign({},src); result.k999",
+                "copy.js",
+            )
+            .unwrap();
+        assert_eq!(vm.describe(result), "999");
+        vm.collect_garbage();
+        assert!(vm.heap_bytes() < HEAP / 2, "{} bytes", vm.heap_bytes());
+    }
+}
+
+#[test]
 fn a_loop_in_native_code_that_never_ends_is_stopped() {
     for script in [
         "Array.from(Array(4294967295))",
