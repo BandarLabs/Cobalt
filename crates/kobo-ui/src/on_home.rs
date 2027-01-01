@@ -101,6 +101,11 @@ pub fn answered_by(key: &str) -> Option<(&str, String)> {
 
 /// Only this one public record in a provider's store is shared with Home.
 pub const DISPLAY: &str = "home-display-v1";
+/// Home stores just one provider id. The host remembers it on load/save.
+pub const SELECTED: &str = "selected-display";
+/// Private place notifications. Neither changes the foreground application.
+pub const REQUEST: &str = "cobalt-request-display";
+pub const CHANGED: &str = "cobalt-display-changed-";
 pub const DISPLAY_PREFIX: &str = "display-of-";
 
 #[must_use]
@@ -215,7 +220,7 @@ impl HomeDisplay {
 /// Suggestions for first use. Independent apps appear automatically after publishing.
 pub const SUGGESTIONS: [(&str, &str); 11] = [
     ("lichess", "Chess puzzle"),
-    ("browser", "Continue browsing"),
+    ("browser", "Search the web"),
     ("homepanel", "Sensor reading"),
     ("todo", "Open tasks"),
     ("habits", "Daily progress"),

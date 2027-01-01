@@ -220,7 +220,7 @@ fn form_control_screen_fits_on_three_profiles_and_sizes() {
 
 #[test]
 fn the_reader_start_page_and_saved_places_have_no_walkthroughs() {
-    let start = format!("{:?}", Browser::default().start_screen(false).build());
+    let start = format!("{:?}", Browser::start_screen(false).build());
     for name in ["Bookmarks", "History", "Downloads"] {
         assert!(start.contains(name));
     }
@@ -253,9 +253,8 @@ fn the_home_display_resumes_the_open_page_without_publishing_its_identity() {
     let first = runner.app().home_display().unwrap();
     runner.page_turn(true);
     let display = runner.app().home_display().unwrap();
-    assert_eq!(display.title, "Continue browsing");
-    assert_ne!(display.value, first.value);
-    assert!(display.value.ends_with("% through the page") || display.value == "End of page");
+    assert_eq!(display.title, "Search the web");
+    assert_eq!(display.value, first.value);
     assert!(display.detail.is_empty());
     assert_eq!(display.place(), "start");
     runner.lifecycle(kobo_sdk::Lifecycle::Background);
@@ -269,6 +268,10 @@ fn the_home_display_resumes_the_open_page_without_publishing_its_identity() {
     fresh.open_document(format!("place:{}", display.place()));
     assert_eq!(fresh.app().view, View::Start);
     assert_eq!(fresh.app().home_display().unwrap().title, "Search the web");
+    assert!(!Browser::start_screen(false).build().is_a_place());
+    assert!(fresh.app().from_home);
+    fresh.lifecycle(kobo_sdk::Lifecycle::Background);
+    assert!(!fresh.app().from_home);
 }
 
 #[test]

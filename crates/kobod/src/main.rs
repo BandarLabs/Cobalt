@@ -1388,9 +1388,13 @@ fn deliver_outcomes(
 /// layout fault that put the first row of the launcher's grid underneath the
 /// title on real hardware while every frame rendered here looked right.
 fn simulated_chrome(name: &str, screen: &Screen) -> kobo_ui::Chrome {
-    kobo_ui::Chrome::for_screen(screen, name == HOME_APPLICATION, Some(simulated_status()))
-        .with_appearance(simulated_appearance())
-        .with_scheme(simulated_scheme())
+    kobo_ui::Chrome::for_screen(
+        screen,
+        name == HOME_APPLICATION || kobod::navigation::root_page(name, screen),
+        Some(simulated_status()),
+    )
+    .with_appearance(simulated_appearance())
+    .with_scheme(simulated_scheme())
 }
 
 /// Light on dark when the simulation was asked for it, by the same variable

@@ -30,6 +30,8 @@ pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, Pat
     let hosted = Hosted {
         visit: kobod::navigation::Visit::default(),
         tap: kobod::navigation::Tap::default(),
+        install: std::sync::Weak::new(),
+        selection: kobod::displays::Selection::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol: kobo_protocol::TEXT_ENTRY_VERSION,

@@ -386,7 +386,7 @@ const fn because(error: DeviceError) -> &'static str {
 }
 
 const INTRO_NOTE: &str = "Send to Kobo is on Home. Find Print to Kobo in Settings → Wi-Fi.";
-const START_NOTE: &str = "Change this later in Home → Edit.";
+const START_NOTE: &str = "Change this later in Home → ••• → Arrange apps.";
 
 fn already(held: &[&str]) -> String {
     format!("Already on your Kobo: {}.", listed(held))

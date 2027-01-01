@@ -77,7 +77,7 @@ fn choice(site: &Site) -> String {
 
 impl Browser {
     /// Whether Browse begins on its own page rather than on a website. From
-    /// the bar it does, unless the owner made a page the start themselves:
+    /// Home it does, unless the owner made a page the start themselves:
     /// a search site is where words go, and the field on that page sends
     /// them there without a page having to come first.
     pub(crate) fn starts_on_its_own_page(&self) -> bool {
@@ -85,7 +85,7 @@ impl Browser {
             let address = url.to_string();
             !SITES.iter().any(|site| site.home == address)
         };
-        self.on_bar && !self.home_page.as_ref().is_some_and(own)
+        self.from_home && !self.home_page.as_ref().is_some_and(own)
     }
 
     /// The sites, with the one that opens marked. A page made the start with
@@ -105,7 +105,7 @@ impl Browser {
         let marked = chosen.unwrap_or(SITES.len());
         screen
             .choose(
-                if self.on_bar {
+                if self.from_home {
                     "Search with"
                 } else {
                     "Start page"

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 pub const MENU: &str = "home-menu";
 pub const PINS: &str = "pinned-apps";
-pub const SELECTED: &str = "selected-display";
+pub use on_home::SELECTED;
 
 #[derive(Default)]
 pub(super) struct Layout {
@@ -24,6 +24,8 @@ pub(super) struct Layout {
     selected: String,
     pending_preview: Option<String>,
     retried_preview: bool,
+    // One in-flight read per key. A save during that read queues a fresh one.
+    waiting: BTreeMap<String, bool>,
     snapshots: BTreeMap<String, HomeDisplay>,
     editor: Option<Editor>,
     sheet: usize,
@@ -75,17 +77,42 @@ impl Layout {
         self.query.clear();
         self.search.close();
     }
-    pub fn refresh(&self, context: &mut Context) {
+    pub fn display_changed(&mut self, cx: &mut Context, app: &str) {
+        // A save can finish after our foreground reads, including the retry.
+        if self.selected == app
+            || self.pending_preview.as_deref() == Some(app)
+            || matches!(&self.editor,Some(Editor::Preview(id)) if id==app)
+            || matches!(self.editor, Some(Editor::Displays))
+        {
+            if let Some(key) = on_home::display_key(app) {
+                if let Some(stale) = self.waiting.get_mut(&key) {
+                    *stale = true;
+                } else {
+                    self.request(cx, key);
+                }
+            }
+        }
+    }
+
+    pub fn gathering_displays(&self) -> bool {
+        matches!(self.editor, Some(Editor::Displays)) && !self.waiting.is_empty()
+    }
+    fn request(&mut self, cx: &mut Context, key: String) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.waiting.entry(key) {
+            cx.store().load(entry.key().clone());
+            entry.insert(false);
+        }
+    }
+    pub fn refresh(&mut self, context: &mut Context) {
         if let Some(key) = on_home::display_key(&self.selected) {
-            context.store().load(key);
+            self.request(context, key);
         }
         if let Some(key) = self
             .pending_preview
             .as_deref()
-            .filter(|id| *id != self.selected)
             .and_then(on_home::display_key)
         {
-            context.store().load(key);
+            self.request(context, key);
         }
     }
     pub fn loaded(&mut self, context: &mut Context, key: &str, result: &StoreResult) -> bool {
@@ -105,6 +132,10 @@ impl Layout {
             self.selected = String::from_utf8_lossy(value.unwrap_or_default()).into_owned();
             self.refresh(context);
         } else if let Some(id) = key.strip_prefix(on_home::DISPLAY_PREFIX) {
+            if self.waiting.remove(key) == Some(true) {
+                self.request(context, key.to_owned());
+                return true;
+            }
             if let Some(snapshot) = value.and_then(HomeDisplay::decode) {
                 self.snapshots.insert(id.into(), snapshot);
             } else {
@@ -117,7 +148,7 @@ impl Layout {
                     && matches!(result, StoreResult::Loaded { value: None, .. })
                 {
                     self.retried_preview = true;
-                    context.store().load(key);
+                    self.request(context, key.to_owned());
                     return true;
                 }
                 self.retried_preview = false;
@@ -287,24 +318,7 @@ impl Launcher {
             .iter()
             .find(|a| a.id == self.layout.selected)
             .and_then(|a| Some((a.title.clone(), self.layout.snapshots.get(&a.id)?.clone())));
-        let status = if self.books_first {
-            Some(("Start with Home".into(), "start-apps".into()))
-        } else {
-            match &self.newer {
-                Some(Newer::Published(v)) => {
-                    Some((format!("Update to Cobalt {v}  ›"), landing::UPDATE.into()))
-                }
-                Some(Newer::Ready(v)) => Some((
-                    format!("Close Cobalt to use {v}  ›"),
-                    landing::RESTART.into(),
-                )),
-                None if self.updates > 0 => Some((
-                    format!("App updates · {}  ›", self.updates),
-                    landing::APP_UPDATES.into(),
-                )),
-                None => None,
-            }
-        };
+        let status = self.home_status();
         (
             size,
             Page::Home(Box::new(landing::Home {
@@ -397,6 +411,27 @@ impl Launcher {
         }
     }
 
+    fn home_status(&self) -> Option<(String, String)> {
+        if self.books_first {
+            Some(("Start with Home".into(), "start-apps".into()))
+        } else {
+            match &self.newer {
+                Some(Newer::Published(v)) => {
+                    Some((format!("Update to Cobalt {v}  ›"), landing::UPDATE.into()))
+                }
+                Some(Newer::Ready(v)) => Some((
+                    format!("Close Cobalt to use {v}  ›"),
+                    landing::RESTART.into(),
+                )),
+                None if self.updates > 0 => Some((
+                    format!("App updates · {}  ›", self.updates),
+                    landing::APP_UPDATES.into(),
+                )),
+                None => None,
+            }
+        }
+    }
+
     // At larger text sizes and in landscape the runtime measures the rows.
     pub(super) fn compact_pins(&mut self, context: &Context) -> Option<Screen> {
         let defaults = self.layout.pins.is_none() && self.layout.selected.is_empty();
@@ -406,15 +441,38 @@ impl Launcher {
         let mut screen = ScreenBuilder::new("launcher")
             .top_bar("Cobalt")
             .top_bar_glyph(MENU, "Home options", Glyph::More);
-        if self.notices.is_some() {
+        let unread = self.notices.as_ref().and_then(notices::unread_label);
+        if self.notices.is_some() && unread.is_none() {
             screen = screen.top_bar_glyph(notices::OPEN_LIST, "Notifications", Glyph::Bell);
         }
         let pins = self.pins(&self.available());
+        let status = self.home_status();
+        let mut rows: Vec<Row> = Vec::new();
+        if let Some((title, action)) = status {
+            rows.push((
+                action,
+                title.trim_end_matches("  ›").to_owned(),
+                String::new(),
+                Glyph::Download,
+            ));
+        }
+        if let Some(count) = unread {
+            rows.push((
+                notices::OPEN_LIST.to_owned(),
+                "Notifications".to_owned(),
+                count,
+                Glyph::Bell,
+            ));
+        }
         if defaults {
-            // Landscape and large type use the same defaults, in a grid measured
-            // by the runtime so that captions and page turns keep their space.
+            // Status rows must not replace the grid or its hold actions.
             let shape = kobo_sdk::TileShape::Square;
-            let pages = context.paginate_tiles(pins.len(), shape, true);
+            let pages = if rows.is_empty() {
+                context.paginate_tiles(pins.len(), shape, true)
+            } else {
+                screen = screen.rows(rows);
+                context.paginate_tiles_under(pins.len(), shape, true, &screen.clone().build())
+            };
             self.layout.pages = pages.len();
             self.layout.sheet = self.layout.sheet.min(pages.len().saturating_sub(1));
             let tiles = pages.get(self.layout.sheet)?.iter().map(|&i| {
@@ -432,7 +490,6 @@ impl Launcher {
                 .places(Place::Home);
             return Some(self.with_notes(context, screen));
         }
-        let mut rows = Vec::new();
         if let Some(app) = self
             .installed
             .iter()
@@ -895,7 +952,7 @@ impl Launcher {
             l.sheet = 0;
             for app in &self.installed {
                 if let Some(key) = on_home::display_key(&app.id) {
-                    cx.store().load(key);
+                    l.request(cx, key);
                 }
             }
         } else if tap("recent-items") {
@@ -905,11 +962,12 @@ impl Launcher {
             && !(a == ActionId::BACK || tap("done-edit") || tap("next") || tap("previous"))
         {
             if let Some((app, thing)) = left::tapped(a) {
+                self.shortcut = Some(app);
                 cx.launch_at(app, &thing);
                 return true;
             }
             if tap("open-articles") {
-                Place::Articles.open(cx);
+                self.open_shortcut(cx, Place::Articles);
                 return true;
             }
             if tap(&opening(BROWSER)) {
@@ -934,7 +992,7 @@ impl Launcher {
             self.open_display(cx, &id);
             return true;
         } else if tap("open-articles") {
-            Place::Articles.open(cx);
+            self.open_shortcut(cx, Place::Articles);
             return true;
         } else if tap(&opening(BROWSER)) {
             self.go_browse(cx);
@@ -953,6 +1011,7 @@ impl Launcher {
             cx.launch_at("settings", "update");
             return true;
         } else if let Some((app, thing)) = left::tapped(a) {
+            self.shortcut = Some(app);
             cx.launch_at(app, &thing);
             return true;
         } else {
@@ -971,7 +1030,11 @@ impl Launcher {
                 .snapshots
                 .get(id)
                 .map_or("home-display", HomeDisplay::place);
-            cx.launch_at(id, place);
+            if self.layout.pending_preview.is_some() && place != "home-display" {
+                cx.launch_at(id, &format!("preview:{place}"));
+            } else {
+                cx.launch_at(id, place);
+            }
         }
     }
 

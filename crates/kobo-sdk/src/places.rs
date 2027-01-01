@@ -124,15 +124,15 @@ impl Place {
     }
 
     /// The application it is in, and what that application calls it.
-    const fn kept_by(self) -> (&'static str, Option<&'static str>) {
+    #[must_use]
+    pub const fn kept_by(self) -> (&'static str, Option<&'static str>) {
         match self {
             Self::Home => ("launcher", None),
             Self::Apps => ("launcher", Some("apps")),
             Self::Store => ("store", None),
             Self::Library => ("books", Some("shelf-library")),
             Self::Articles => ("books", Some("shelf-articles")),
-            // Named so that it can tell this from a link sent to it, and draw
-            // the bar on the page it opens with.
+            // A launcher shortcut opens the start page, a link opens its URL.
             Self::Browse => (BROWSER, Some(BROWSER_START)),
             Self::Settings => ("settings", None),
         }

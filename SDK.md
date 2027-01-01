@@ -1574,7 +1574,9 @@ fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
 }
 ```
 
-The SDK asks when your app leaves the foreground. It saves a changed snapshot
+The SDK asks when your app leaves the foreground during a preview or while
+its display is pinned. Apps outside the built-in suggestions can also publish
+once per launch so people can discover them. It saves a changed snapshot
 under the reserved key `home-display-v1` in your app's store. The launcher can
 read this record for an installed app. Treat it as public even before someone
 pins it. Leave out private text and credentials. Each of the three lines holds

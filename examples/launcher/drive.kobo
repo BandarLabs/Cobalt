@@ -34,12 +34,12 @@ wait-for-id place-store
 # Four millimetres of a quick finger, given in the panel's own touch
 # records, turn the page and do not open the app it began on.
 input touch 3 47 0;3 57 9;3 53 900;3 54 271;0 0 0
-input touch 3 53 905;3 54 311;0 0 0
+input touch 3 53 905;3 54 313;0 0 0
 input touch 3 57 -1;0 0 0
 wait-for-id open-crossword
 expect-missing Starting
-input touch 3 47 0;3 57 9;3 53 900;3 54 311;0 0 0
-input touch 3 53 905;3 54 271;0 0 0
+input touch 3 47 0;3 57 9;3 53 900;3 54 313;0 0 0
+input touch 3 53 905;3 54 267;0 0 0
 input touch 3 57 -1;0 0 0
 wait-for-id place-store
 expect-missing Starting

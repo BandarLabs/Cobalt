@@ -390,8 +390,7 @@ fn assert_outcome(runner: &mut TaskRunner, task: TaskId, expected: &TaskOutcome)
 fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
     use super::{ApplicationChild, Hosted};
     use kobod::power::{Effect, WakeReason};
-    let root =
-        std::env::temp_dir().join(format!("cobalt-native-power-host-{}", std::process::id()));
+    let root = test_root("native-power-host");
     std::fs::create_dir_all(&root).unwrap();
     let (runtime, mut client) = kobo_protocol::channel::pair().unwrap();
     client
@@ -401,6 +400,8 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
     let mut apps = vec![Hosted {
         visit: kobod::navigation::Visit::default(),
         tap: kobod::navigation::Tap::default(),
+        install: std::sync::Weak::new(),
+        selection: kobod::displays::Selection::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol: kobo_protocol::VERSION,
@@ -562,6 +563,8 @@ pub(super) fn hosted_peer(
     let hosted = Hosted {
         visit: kobod::navigation::Visit::default(),
         tap: kobod::navigation::Tap::default(),
+        install: std::sync::Weak::new(),
+        selection: kobod::displays::Selection::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol,
@@ -2597,4 +2600,76 @@ fn flashcards_notice_can_only_refresh_its_own_collection() {
     );
     assert!(notice(NOTICES_VERSION - 1, "collection.cobfc").is_none());
     assert!(notice(NOTICES_VERSION, "0/Books/novel.epub").is_none());
+}
+
+#[test]
+fn a_hold_undoes_the_full_mark_even_when_the_menu_target_is_inset() {
+    let metrics = crate::device_metrics();
+    let mark = kobo_ui::Rect {
+        x: 0,
+        y: 100,
+        width: 900,
+        height: 100,
+    };
+    let inside = kobo_ui::Rect {
+        x: 40,
+        width: 820,
+        ..mark
+    };
+    let press = super::Press {
+        target: mark,
+        mark,
+        metrics,
+        kind: super::FeedbackKind::Control,
+    };
+    assert_eq!(super::hold_feedback(Some(&press), inside, metrics).0, mark);
+    assert_eq!(super::hold_feedback(None, inside, metrics).0, inside);
+}
+#[test]
+fn tapping_home_skips_the_application_outbox() {
+    let bar = kobo_ui::NavBar::new(
+        kobo_ui::NodeId(1),
+        [
+            "place-home",
+            "place-apps",
+            "place-library",
+            "place-store",
+            "place-settings",
+        ]
+        .into_iter()
+        .map(|name| kobo_ui::BarAction {
+            action: ActionId::from_name(name),
+            label: name.into(),
+            glyph: None,
+        })
+        .collect(),
+        Some(2),
+    );
+    let screen = kobo_ui::Screen::new(1, vec![]).with_nav_bar(bar);
+    let chrome = kobo_ui::Chrome::default();
+    let rect = screen
+        .layout_with(&crate::device_metrics(), &chrome)
+        .rect_of_action(kobo_ui::PLACE_HOME)
+        .unwrap();
+    let (runtime, _app) = kobo_protocol::channel::pair().unwrap();
+    let event = TouchEvent::Up {
+        x: u32::try_from(rect.x + rect.width / 2).unwrap(),
+        y: u32::try_from(rect.y + rect.height / 2).unwrap(),
+    };
+    assert_eq!(
+        super::deliver_touch(
+            &super::outbox(runtime),
+            event,
+            Some(&screen),
+            &chrome,
+            false,
+            kobo_ui::Orientation::Portrait,
+            kobo_ui::LandscapeTurn::Clockwise,
+            kobo_protocol::VERSION,
+            kobo_ui::TopBarState::Hidden,
+            false
+        )
+        .unwrap(),
+        super::Tap::Home
+    );
 }

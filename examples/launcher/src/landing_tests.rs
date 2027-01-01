@@ -422,6 +422,81 @@ fn a_display_can_be_previewed_pinned_opened_and_removed() {
 }
 
 #[test]
+fn compact_home_preserves_updates_and_unread_count() {
+    for (size, sideways) in [(TextScale::Large, false), (TextScale::Default, true)] {
+        let cx =
+            AppRunner::with_metrics(launcher(), panel("clara-bw-391", size, sideways)).context();
+        let mut home = Launcher {
+            updates: 3,
+            notices: Some(kobo_sdk::NoticeList {
+                entries: vec![kobo_sdk::Notice {
+                    unread: true,
+                    ..Default::default()
+                }],
+                open: false,
+            }),
+            ..Default::default()
+        };
+        let screen = home.compact_pins(&cx).unwrap();
+        let words = format!("{screen:?}");
+        assert!(words.contains("TileGrid"));
+        let metrics = panel("clara-bw-391", size, sideways);
+        let issues = screen
+            .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(false))
+            .issues;
+        assert!(issues.is_empty(), "{issues:?}");
+        let mut reader = Reader::with_launcher(
+            metrics,
+            Launcher {
+                updates: 3,
+                notices: home.notices.clone(),
+                ..Default::default()
+            },
+        );
+        reader.start();
+        reader.paint(if sideways {
+            "home-sideways"
+        } else {
+            "home-large"
+        });
+        assert!(
+            words.contains("App updates") && words.contains("1 new"),
+            "{words}"
+        );
+        home.newer = Some(Newer::Published("1.2.3".into()));
+        assert!(format!("{:?}", home.compact_pins(&cx).unwrap()).contains("Update to Cobalt"));
+    }
+}
+
+#[test]
+fn the_display_picker_collects_replies_before_repainting() {
+    let mut home = Launcher {
+        installed: vec![info("todo", "Todo", true), info("sudoku", "Sudoku", true)],
+        ..Default::default()
+    };
+    let mut cx = Context::default();
+    home.on_action(&mut cx, action_id("choose-display"));
+    let _ = cx.take_commands();
+    for app in ["todo", "sudoku"] {
+        let key = kobo_sdk::on_home::display_key(app).unwrap();
+        home.on_load(
+            &mut cx,
+            &key,
+            kobo_sdk::StoreResult::Loaded {
+                key: key.clone(),
+                value: Some(kobo_sdk::HomeDisplay::new(app, "Example", "").encode()),
+            },
+        );
+        assert_eq!(
+            cx.take_commands()
+                .iter()
+                .any(|c| matches!(c, Command::SetScreen(_))),
+            app == "sudoku"
+        );
+    }
+}
+
+#[test]
 fn larger_text_keeps_the_drawer_and_saved_pins_reachable() {
     let mut reader = Reader::on(panel("clara-bw-391", TextScale::Large, false));
     reader.start();
@@ -454,6 +529,28 @@ fn larger_text_keeps_the_drawer_and_saved_pins_reachable() {
 
 #[test]
 fn last_app_skips_removed_apps_and_never_launches_on_a_default_start() {
+    for (id, link) in [
+        ("books", "books#shelf-library"),
+        ("browser", "browser#start"),
+    ] {
+        let mut reader = Reader::on(panel("clara-bw-391", TextScale::Default, false));
+        reader.start();
+        reader.remembers(&[
+            (RECENT, &format!("{id}\nsudoku")),
+            (crate::START_PAGE, "last"),
+            (SEEN, env!("CARGO_PKG_VERSION")),
+        ]);
+        // The last startup reply issues the launch. Deliver the catalogue
+        // last so unrelated store replies cannot replace its command list.
+        reader.lists(&["browser", "sudoku"]);
+        assert!(
+            reader
+                .commands
+                .iter()
+                .any(|c| matches!(c,Command::Launch(target) if target==link)),
+            "{link}"
+        );
+    }
     let recent = (RECENT, "gone\nlichess\nsudoku");
     let launches = |reader: &Reader| {
         let app = reader.launcher();
@@ -562,6 +659,52 @@ fn moving_or_replacing_a_pin_changes_only_the_chosen_slot_and_keeps_the_others_i
     assert_eq!(
         edit(&["edit-home", "pin-nonograms", "position-sudoku", "done-edit"]),
         "rss nonograms lichess todo draft habits deck frame"
+    );
+}
+
+#[test]
+fn a_pinned_display_gets_the_save_that_finished_after_foreground() {
+    use kobo_sdk::{on_home, HomeDisplay, StoreRequest, StoreResult};
+    let mut home = Launcher {
+        installed: vec![info("todo", "Todo", true)],
+        ..Default::default()
+    };
+    let mut cx = Context::default();
+    let key = on_home::display_key("todo").unwrap();
+    let load = |k: &str, value| StoreResult::Loaded {
+        key: k.into(),
+        value: Some(value),
+    };
+    home.on_load(
+        &mut cx,
+        on_home::SELECTED,
+        load(on_home::SELECTED, b"todo".to_vec()),
+    );
+    home.on_load(
+        &mut cx,
+        &key,
+        load(&key, HomeDisplay::new("Tasks", "1", "").encode()),
+    );
+    home.on_foreground(&mut cx);
+    let _ = cx.take_commands();
+    home.on_open_place(&mut cx, &format!("{}todo", on_home::CHANGED));
+    assert!(cx.take_commands().is_empty());
+    home.on_load(
+        &mut cx,
+        &key,
+        load(&key, HomeDisplay::new("Tasks", "1", "").encode()),
+    );
+    assert!(cx
+        .take_commands()
+        .iter()
+        .any(|cmd| matches!(cmd,Command::Store(StoreRequest::Load{key:k}) if k==&key)));
+    home.on_load(
+        &mut cx,
+        &key,
+        load(&key, HomeDisplay::new("Tasks", "2", "").encode()),
+    );
+    assert!(
+        matches!(&home.landing_pages(&cx).1[0],Page::Home(h) if h.display.as_ref().unwrap().1.value=="2")
     );
 }
 

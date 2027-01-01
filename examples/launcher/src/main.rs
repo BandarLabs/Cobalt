@@ -295,6 +295,7 @@ struct Launcher {
     newcomer: Newcomer,
     books_first: bool,
     last_first: bool,
+    shortcut: Option<&'static str>,
     /// How often each application was opened, by name.
     counts: BTreeMap<String, u32>,
     layout: arrange::Layout,
@@ -337,7 +338,11 @@ impl Launcher {
                 {
                     self.view = View::Starting(i);
                     self.show(context);
-                    context.launch(self.entry_name(i));
+                    match self.entry_name(i) {
+                        BROWSER => Place::Browse.open(context),
+                        "books" => Place::Library.open(context),
+                        name => context.launch(name),
+                    }
                     return;
                 }
             }
@@ -454,6 +459,16 @@ impl Launcher {
             || self.installed[index - ENTRIES.len()].id.as_str(),
             |entry| entry.name,
         )
+    }
+
+    // Tabs can be the last app even though they have no tile to rearrange.
+    fn remember_opened(&mut self, context: &mut Context, name: &str) {
+        if self.opened(name) {
+            context.store().save(RECENT, self.recent.join("\n"));
+        }
+        let count = self.counts.entry(name.into()).or_default();
+        *count = count.saturating_add(1);
+        context.store().save(OPENED, counts_record(&self.counts));
     }
 
     /// Puts an application at the head of the ones opened lately.
@@ -852,7 +867,7 @@ impl KoboApp for Launcher {
     /// being put away would come back at every start.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         if self.layout.loaded(context, key, &result) {
-            if matches!(self.view, View::Home) {
+            if matches!(self.view, View::Home) && !self.layout.gathering_displays() {
                 self.show(context);
             }
             return;
@@ -978,6 +993,9 @@ impl KoboApp for Launcher {
         self.layout.reset();
         self.page = 0;
         self.asks_for_browse = false;
+        if let Some(name) = self.shortcut.take() {
+            self.remember_opened(context, name);
+        }
         let View::Starting(index) = self.view else {
             if matches!(self.view, View::Home) {
                 self.show(context);
@@ -990,19 +1008,8 @@ impl KoboApp for Launcher {
         self.working = Some(index);
         // Only now, for the same reason: an application that never took the
         // panel was not opened, and should not come forward as if it had been.
-        // And only for something with a tile. Books and Settings are tabs:
-        // they have no tile to bring forward, and kept here they would take
-        // two of the places from applications that do.
-        let on_tab_bar = ENTRIES.get(index).is_some_and(|entry| entry.on_tab_bar);
         let name = self.entry_name(index).to_owned();
-        if !on_tab_bar {
-            if self.opened(&name) {
-                context.store().save(RECENT, self.recent.join("\n"));
-            }
-            let count = self.counts.entry(name).or_default();
-            *count = count.saturating_add(1);
-            context.store().save(OPENED, counts_record(&self.counts));
-        }
+        self.remember_opened(context, &name);
         self.view = View::Home;
         self.show(context);
     }
@@ -1028,7 +1035,9 @@ impl KoboApp for Launcher {
     }
 
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
-        if place == "apps" && self.welcome.is_none() {
+        if let Some(id) = place.strip_prefix(on_home::CHANGED) {
+            self.layout.display_changed(context, id);
+        } else if place == "apps" && self.welcome.is_none() {
             self.go_to(context, Place::Apps);
             self.show(context);
         } else if place == GET_BROWSER {
@@ -1037,6 +1046,7 @@ impl KoboApp for Launcher {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        self.shortcut = None;
         if let Some(save) = &self.finishing {
             if save.failed {
                 if action == action_id(RETRY_SAVE) {
@@ -1083,7 +1093,7 @@ impl KoboApp for Launcher {
             } else if place == Place::Browse {
                 self.go_browse(context);
             } else {
-                place.open(context);
+                self.open_shortcut(context, place);
             }
             return;
         }
@@ -1223,6 +1233,11 @@ impl Launcher {
             self.view = View::Welcome;
         }
         self.show(context);
+    }
+
+    fn open_shortcut(&mut self, cx: &mut Context, place: Place) {
+        self.shortcut = Some(place.kept_by().0);
+        place.open(cx);
     }
 
     fn open_books(&mut self, context: &mut Context) {
@@ -2546,23 +2561,27 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_tab_takes_no_place_among_the_applications_opened_lately() {
+    fn successful_shortcuts_replace_the_last_app_without_creating_tiles() {
         let mut runner = AppRunner::new(Launcher::default());
         runner.start();
-        runner.device_result(installed(&["Verses", "Almanac", "Chess"]));
+        runner.device_result(installed(&["Verses", "Almanac", "Chess", "Browser"]));
         runner.action(action_id(&opening("chess")));
         assert_eq!(
             saved_recent(&runner.lifecycle(Lifecycle::Background)).as_deref(),
             Some("chess")
         );
-        for tab in [Place::Settings, Place::Library] {
+        for tab in [Place::Settings, Place::Library, Place::Browse] {
             runner.lifecycle(Lifecycle::Foreground);
             runner.action(action_id(tab.action()));
             let left = runner.lifecycle(Lifecycle::Background);
-            assert!(saved_recent(&left).is_none(), "{tab:?} was written down");
+            assert_eq!(
+                saved_recent(&left).unwrap().lines().next(),
+                Some(tab.kept_by().0)
+            );
         }
         let launcher = runner.app();
-        assert_eq!(launcher.recent, ["chess"]);
+        assert_eq!(launcher.recent, ["browser", "books", "settings", "chess"]);
+        assert_eq!(launcher.entry_name(launcher.tiles()[0]), "chess");
     }
 
     #[test]

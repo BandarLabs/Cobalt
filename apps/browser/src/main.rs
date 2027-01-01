@@ -509,9 +509,8 @@ struct Browser {
     /// The page whose scripts are not to run, as its reader has asked.
     without_scripts: Option<Url>,
     opening_home: bool,
-    /// Whether Browse was opened from its place on the bar. Its own page is
-    /// then where it starts, with the bar on it, and Home leads back there.
-    on_bar: bool,
+    /// Home asks for the start page unless a page is already open.
+    from_home: bool,
     zoom: u16,
     scroll_places: std::collections::BTreeMap<String, (u16, u32)>,
     loaded: Option<Loaded>,
@@ -629,7 +628,7 @@ impl Default for Browser {
             under_window: 0.0,
             without_scripts: None,
             opening_home: !samples_enabled(),
-            on_bar: false,
+            from_home: false,
             zoom: 100,
             scroll_places: BTreeMap::default(),
             loaded: None,
@@ -5053,14 +5052,9 @@ impl Browser {
         )
     }
 
-    fn start_screen(&self, samples: bool) -> ScreenBuilder {
+    fn start_screen(samples: bool) -> ScreenBuilder {
         let screen = ScreenBuilder::new("browser-start").top_bar("Browse");
-        // The bar is the way out, as it is of the other places on it.
-        let screen = if self.on_bar {
-            screen.places(kobo_sdk::Place::Apps)
-        } else {
-            screen.top_bar_glyph("browser-close", "Close browser", Glyph::Close)
-        };
+        let screen = screen.top_bar_glyph("browser-close", "Close browser", Glyph::Close);
         let screen = screen
             .field("address", "", "Search the web or enter an address")
             .field_kind(kobo_sdk::FieldKind::Address)
@@ -5553,12 +5547,12 @@ impl Browser {
                     .field_kind(kobo_sdk::FieldKind::Address)
                     .secondary("Search the web or enter a website address")
             }
-            (View::Start, _) if self.opening_home && !self.on_bar => {
+            (View::Start, _) if self.opening_home && !self.from_home => {
                 ScreenBuilder::new("browser-opening")
                     .top_bar("Browse")
                     .loading_page("Opening…", None)
             }
-            (View::Start, _) => self.start_screen(samples_enabled()),
+            (View::Start, _) => Self::start_screen(samples_enabled()),
             (View::Loading(url), _) => ScreenBuilder::new("browser-loading")
                 .reading(true)
                 .top_bar(url.host())
@@ -5776,13 +5770,13 @@ impl KoboApp for Browser {
         self.browser_key(context, press);
     }
 
-    /// Its place on the bar was tapped. A page that was left open is still
+    /// Browse was opened from Home. A page that was left open is still
     /// what is wanted, and only with none is it Browse's own page.
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
-        if place != kobo_sdk::places::BROWSER_START {
+        if !matches!(place, kobo_sdk::places::BROWSER_START | "home-display") {
             return;
         }
-        self.on_bar = true;
+        self.from_home = true;
         // The search site was on its way, from before it was known where
         // Browse was opened from. Nobody asked for it.
         let unasked = self.loaded.is_none()
@@ -5799,6 +5793,7 @@ impl KoboApp for Browser {
     }
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
+        self.from_home = false;
         if let Some((url, by)) = self.handoff.returned(context, target) {
             // fetch queues this visit, including its referrer, if every task is taken.
             self.led(by, |browser| browser.open(context, &url));
@@ -6621,23 +6616,16 @@ impl KoboApp for Browser {
     }
 
     // The current page belongs to Browse. Only its position leaves the app.
-    // The usual start action keeps a live page and also works after a restart.
+    // A live page can be resumed, but a snapshot outlives the process.
     fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
-        let display = if let Some(page) = self.loaded.as_ref().filter(|_| self.view == View::Page) {
-            let percent = u32::from(self.page_fraction(page)) * 100 / u32::from(u16::MAX);
-            let progress = match percent {
-                0 => "Top of page".to_owned(),
-                100 => "End of page".to_owned(),
-                _ => format!("{percent}% through the page"),
-            };
-            kobo_sdk::HomeDisplay::new("Continue browsing", progress, "")
-        } else {
+        Some(
             kobo_sdk::HomeDisplay::new("Search the web", self.searches.name, "")
-        };
-        Some(display.at(kobo_sdk::places::BROWSER_START))
+                .at(kobo_sdk::places::BROWSER_START),
+        )
     }
 
     fn on_background(&mut self, context: &mut Context) {
+        self.from_home = false;
         if self.location_site.take().is_some() {
             self.cancel_estimate(context);
             self.form_entry.wipe();

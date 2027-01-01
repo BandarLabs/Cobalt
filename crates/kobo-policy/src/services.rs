@@ -17,6 +17,9 @@ use kobo_protocol::{
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+/// Read-only key answered by the runtime for Settings after a network change.
+pub const READER_ADDRESS: &str = "reader-address";
+
 /// How many settings the simulated warmth has: 0 to 10, which is what every
 /// reader with a warmth control publishes.
 pub const SIMULATED_WARMTH_STEPS: u8 = 11;

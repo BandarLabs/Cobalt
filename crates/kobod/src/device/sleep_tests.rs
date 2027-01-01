@@ -108,7 +108,9 @@ fn reading_the_card_is_done_beside_the_loop_and_is_not_counted_as_waiting_on_the
     };
     for request in [DeviceRequest::ListLibrary, lookup] {
         assert_eq!(Beside::of(&request), Beside::Card);
-        let work = super::answered_later(&request, UpdateChannel::Stable).expect("work");
+        let work =
+            super::answered_later(&request, UpdateChannel::Stable, &mut std::sync::Weak::new())
+                .expect("work");
         // This computer has no card and no dictionaries, and is told so in
         // the same words the services would use.
         let (answer, refreshed, stop) = work();
@@ -126,9 +128,19 @@ fn reading_the_card_is_done_beside_the_loop_and_is_not_counted_as_waiting_on_the
     }
     assert_eq!(Beside::of(&DeviceRequest::ReadAppLink), Beside::Network);
     assert_eq!(Beside::of(&DeviceRequest::ReadAppCatalog), Beside::Card);
-    assert!(super::answered_later(&DeviceRequest::ReadAppCatalog, UpdateChannel::Stable).is_some());
+    assert!(super::answered_later(
+        &DeviceRequest::ReadAppCatalog,
+        UpdateChannel::Stable,
+        &mut std::sync::Weak::new()
+    )
+    .is_some());
     // Its answers have to be the state as it is when they are asked for.
-    assert!(super::answered_later(&DeviceRequest::ListAudio, UpdateChannel::Stable).is_none());
+    assert!(super::answered_later(
+        &DeviceRequest::ListAudio,
+        UpdateChannel::Stable,
+        &mut std::sync::Weak::new()
+    )
+    .is_none());
 }
 
 #[test]

@@ -3346,6 +3346,31 @@ impl Settings {
             .map(|address| address.to_string())
     }
 
+    fn reader_answer(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == kobo_policy::services::READER_ADDRESS {
+            let address = match result {
+                StoreResult::Loaded {
+                    value: Some(bytes), ..
+                } => std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+                    .map(|ip| ip.to_string()),
+                _ => None,
+            };
+            if self.address != address {
+                self.address = address;
+                if self.view == View::About {
+                    self.show(context);
+                }
+            }
+        } else {
+            self.storage.receive(result);
+            if self.view == View::Storage || self.view == View::Home {
+                self.show(context);
+            }
+        }
+    }
+
     /// Clears a failure once the same row answers successfully. A Wi-Fi
     /// success must not silence a Bluetooth failure.
     fn settled(&mut self, topic: Topic) {
@@ -3664,6 +3689,10 @@ impl KoboApp for Settings {
     }
 
     fn on_foreground(&mut self, context: &mut Context) {
+        // The launch environment cannot change while Settings is retained.
+        context.store().load(kobo_policy::services::READER_ADDRESS);
+        context.device().read_wifi();
+        context.device().read_bluetooth();
         match self.view {
             View::Storage => self.storage.open(context),
             View::Battery => {
@@ -4189,11 +4218,11 @@ impl KoboApp for Settings {
     /// have answered, so a reader that sleeps in place by default never
     /// shows off for a moment and then on.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
-        if key == kobo_policy::storage::KEY {
-            self.storage.receive(result);
-            if self.view == View::Storage || self.view == View::Home {
-                self.show(context);
-            }
+        if matches!(
+            key,
+            kobo_policy::services::READER_ADDRESS | kobo_policy::storage::KEY
+        ) {
+            self.reader_answer(context, key, result);
             return;
         }
         if self.sleep_picture.on_load(key, &result) || self.awake_apps.on_load(key, &result) {
@@ -5626,7 +5655,11 @@ mod tests {
         )));
         settings.view = super::View::Home;
         settings.on_foreground(&mut context);
-        assert!(context.take_commands().is_empty());
+        assert!(
+            !context.take_commands().contains(&kobo_sdk::Command::Device(
+                kobo_sdk::DeviceRequest::ReadBatteryDetail
+            ))
+        );
     }
 
     #[test]
@@ -10591,3 +10624,33 @@ mod awake_apps_tests;
 mod list_tests;
 #[cfg(test)]
 mod sleep_tests;
+
+#[test]
+fn returning_to_settings_refreshes_both_radios_and_address() {
+    let mut settings = Settings {
+        address: Some("old".into()),
+        ..Settings::default()
+    };
+    let mut cx = Context::default();
+    settings.on_foreground(&mut cx);
+    let commands = cx.take_commands();
+    let key = kobo_policy::services::READER_ADDRESS;
+    assert!(
+        commands.contains(&kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Load {
+            key: key.into()
+        }))
+    );
+    for value in [Some("192.0.2.42"), None] {
+        settings.on_load(
+            &mut cx,
+            key,
+            StoreResult::Loaded {
+                key: key.into(),
+                value: value.map(|s| s.as_bytes().to_vec()),
+            },
+        );
+        assert_eq!(settings.address.as_deref(), value);
+    }
+    assert!(commands.contains(&kobo_sdk::Command::Device(DeviceRequest::ReadWifi)));
+    assert!(commands.contains(&kobo_sdk::Command::Device(DeviceRequest::ReadBluetooth)));
+}

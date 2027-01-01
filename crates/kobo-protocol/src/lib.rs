@@ -4458,7 +4458,12 @@ pub fn place_in(target: String) -> (String, Option<String>) {
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     };
+    // Trying a display opens exactly the same place, with a one-visit
+    // request for a snapshot. Both names still have the usual bounds.
     match target.split_once('#') {
+        Some((app, page)) if named(app) && page.strip_prefix("preview:").is_some_and(named) => {
+            (app.to_owned(), Some(format!("{PLACE}{page}")))
+        }
         Some((app, page)) if named(app) && named(page) => {
             (app.to_owned(), Some(format!("{PLACE}{page}")))
         }

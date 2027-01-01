@@ -6,6 +6,9 @@
 # kobo drive --address 127.0.0.1:8989 --ideal --shots target/first-use --script examples/launcher/drive-first-use.kobo
 wait-for-id welcome-skip
 shot welcome
+# Let the old 1.5 second idle window pass. No other application was requested.
+wait 1800
+expect-state /simulation#/navigation/hosted ["launcher"]
 # Full storage must keep the decision available across a visit to Settings.
 scenario storage-full
 tap-id welcome-skip

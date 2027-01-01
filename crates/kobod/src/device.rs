@@ -317,10 +317,14 @@ fn asked_of_the_runtime(app: &str, request: &kobo_protocol::StoreRequest) -> Opt
     {
         return Some(asked.clone());
     }
-    [kobo_policy::storage::KEY, kobo_ui::OfferedWallpaper::KEY]
-        .into_iter()
-        .find(|key| app == "settings" && key == asked)
-        .map(str::to_owned)
+    [
+        kobo_policy::storage::KEY,
+        kobo_ui::OfferedWallpaper::KEY,
+        kobo_policy::services::READER_ADDRESS,
+    ]
+    .into_iter()
+    .find(|key| app == "settings" && key == asked)
+    .map(str::to_owned)
 }
 
 /// What Settings or Home is told under a key [`asked_of_the_runtime`] knows.
@@ -336,6 +340,9 @@ fn answer_for_the_runtime(key: &str) -> Option<Vec<u8>> {
             kobod::app_store::installed_label_of(root, app)?;
         }
         return kobod::desk::left_for_home(&root.join("state"), app, &kept);
+    }
+    if key == kobo_policy::services::READER_ADDRESS {
+        return wifi_address().map(|ip| ip.to_string().into_bytes());
     }
     if key == kobo_policy::storage::KEY {
         return kobod::storage::measure(root)
@@ -1444,6 +1451,30 @@ fn dictionaries() -> &'static kobo_policy::services::Dictionaries {
     })
 }
 
+fn install_later(
+    id: String,
+    channel: kobo_protocol::UpdateChannel,
+    install: &mut std::sync::Weak<crate::app_store::Download>,
+) -> Box<dyn FnOnce() -> Worked + Send> {
+    if install.upgrade().is_some() {
+        return Box::new(|| {
+            (
+                kobo_protocol::DeviceResult::Denied(kobo_protocol::DenyReason::Busy),
+                None,
+                None,
+            )
+        });
+    }
+    let download = Arc::new(crate::app_store::Download::default());
+    *install = Arc::downgrade(&download);
+    Box::new(move || {
+        let _alone = store_writes();
+        let result = download.install(Path::new(COBALT_ROOT), &id, channel);
+        let stop = result.is_ok().then_some(id);
+        (app_store_done(result), None, stop)
+    })
+}
+
 /// The work behind a request that would hold the loop up, for the requests
 /// that would: reading and refreshing the catalog, installing, removing and
 /// updating, everything asked of the install relay, listing the library, and
@@ -1473,6 +1504,7 @@ fn dictionaries() -> &'static kobo_policy::services::Dictionaries {
 fn answered_later(
     request: &kobo_protocol::DeviceRequest,
     store_channel: kobo_protocol::UpdateChannel,
+    install: &mut std::sync::Weak<crate::app_store::Download>,
 ) -> Option<Box<dyn FnOnce() -> Worked + Send>> {
     use kobo_protocol::DeviceRequest as Request;
     let root = Path::new(COBALT_ROOT);
@@ -1515,15 +1547,7 @@ fn answered_later(
             let read = result.is_ok().then_some(channel);
             (app_store_result(result), read, None)
         }),
-        Request::InstallApp { id } => {
-            let id = id.clone();
-            Box::new(move || {
-                let _alone = store_writes();
-                let result = crate::app_store::install(root, &id, store_channel);
-                let stop = result.is_ok().then_some(id);
-                (app_store_done(result), None, stop)
-            })
-        }
+        Request::InstallApp { id } => install_later(id.clone(), store_channel, install),
         Request::UninstallApp { id } => {
             let id = id.clone();
             Box::new(move || {
@@ -3396,9 +3420,11 @@ struct Hosted {
     /// Back leads out. Made of hosted ids, which are never reused, so it
     /// cannot lead into another instance of the same app.
     visit: kobod::navigation::Visit,
+    selection: kobod::displays::Selection,
     /// The tap this application was last given, which is what lets a link it
     /// asks for open in another application.
     tap: kobod::navigation::Tap,
+    install: std::sync::Weak<crate::app_store::Download>,
     /// Identity that survives the list being reordered. An index would not:
     /// applications are removed from the middle when they end.
     id: u64,
@@ -4524,9 +4550,6 @@ fn host_applications(
         // otherwise install a different version than the one the user saw.
         let mut store_channel = crate::autoupdate::preferences(Path::new(COBALT_ROOT)).channel;
         let mut visited: Vec<String> = Vec::new();
-        // Places started before anybody asked for them, and when the last was.
-        let mut places_tried: Vec<&'static str> = Vec::new();
-        let mut place_started = Instant::now();
         let mut ceiling = Instant::now() + limits.ceiling;
         let mut last_activity = Instant::now();
         let mut awake_for_others = crate::tailscale::AwakeForOthers::default();
@@ -4708,6 +4731,8 @@ fn host_applications(
                 .is_some_and(|at| finger_down && since(gesture_started) >= at)
             {
                 if let Some((rect, metrics)) = hold_mark.take() {
+                    // Undo the exact press, even when the hold region is narrower.
+                    let (rect, metrics) = hold_feedback(pressed.as_ref(), rect, metrics);
                     surface.invert_press(rect, &metrics);
                     panel.paint_feedback(display, whole_screen, &surface, rect)?;
                     // One already marked under the finger goes back to how it
@@ -5266,35 +5291,6 @@ fn host_applications(
                             updated,
                         }));
                     });
-                }
-            }
-            // The places along the foot are started while nobody is touching
-            // the panel, so a tap on one finds its page already drawn. One at
-            // a time, and only over a home screen that is itself drawn: the
-            // first page of the session comes before all of them.
-            if launch_reported
-                && !finger_down
-                && power.state() == kobod::power::State::Awake
-                && now.saturating_duration_since(last_activity)
-                    >= kobod::navigation::QUIET_BEFORE_PLACES
-                && now.saturating_duration_since(place_started)
-                    >= kobod::navigation::QUIET_BEFORE_PLACES
-            {
-                let next = kobod::navigation::next_place(
-                    apps.iter().map(|app| app.name.as_str()),
-                    &places_tried,
-                );
-                if let Some(place) = next.filter(|_| {
-                    kobod::memory::free().is_some_and(|kb| kb >= kobod::navigation::FREE_FOR_PLACES)
-                }) {
-                    places_tried.push(place);
-                    place_started = now;
-                    match resolve(&catalogue, place).and_then(|path| {
-                        start_application(&mut apps, &mut next_id, &path, whole_screen, &sender)
-                    }) {
-                        Ok(_) => timeline(&format!("{place} is ready before it is asked for")),
-                        Err(error) => trace(&format!("{place} was not made ready: {error}")),
-                    }
                 }
             }
             // An application that was offered Back and drew nothing has had
@@ -6358,7 +6354,14 @@ fn host_applications(
                     // hit rectangle five millimetres off.
                     let chrome = screen.as_ref().map_or_else(
                         || Chrome::with_back(!at_home),
-                        |screen| chrome_for(screen, at_home, &mut status, appearance_of(display)),
+                        |screen| {
+                            chrome_for(
+                                screen,
+                                at_home || kobod::navigation::root_page(&apps[index].name, screen),
+                                &mut status,
+                                appearance_of(display),
+                            )
+                        },
                     );
                     // Laid out the way it was drawn. The retained screen is
                     // the one the application drew, so the bar the shell adds
@@ -6769,11 +6772,15 @@ fn host_applications(
                             u64::try_from(navigation_started.elapsed().as_millis())
                                 .unwrap_or(u64::MAX),
                         ),
-                        Tap::Leave => {
+                        Tap::Home if at_home => apps[index].send(Message::Action {
+                            action: kobo_ui::PLACE_HOME,
+                        })?,
+                        Tap::Home | Tap::Leave => {
                             // Leave the application running, and reveal the
                             // web link's source if it is still resident.
                             back_offered.clear();
                             let came = index_of(&apps, front)
+                                .filter(|_| matches!(disposition, Tap::Leave))
                                 .map(|slot| apps[slot].visit.clone())
                                 .unwrap_or_default();
                             let Some((home_id, visit)) = return_target(&apps, &home, &came) else {
@@ -6794,8 +6801,9 @@ fn host_applications(
                         }
                     }
                     if let Some((class, damage)) = released {
-                        release_due = (!matches!(disposition, Tap::Leave | Tap::Redraw))
-                            .then(|| (Instant::now() + release_grace(class), damage));
+                        release_due =
+                            (!matches!(disposition, Tap::Home | Tap::Leave | Tap::Redraw))
+                                .then(|| (Instant::now() + release_grace(class), damage));
                     }
                 }
                 Ok(Event::App(id, frame)) => {
@@ -6864,7 +6872,8 @@ fn host_applications(
                             let screen = visible(&apps[index]).unwrap_or(screen);
                             let chrome = chrome_for(
                                 &screen,
-                                apps[index].path == home,
+                                apps[index].path == home
+                                    || kobod::navigation::root_page(&apps[index].name, &screen),
                                 &mut status,
                                 appearance_of(display),
                             );
@@ -6999,7 +7008,11 @@ fn host_applications(
                                 if let Some(screen) = visible(&apps[index]) {
                                     let chrome = chrome_for(
                                         &screen,
-                                        apps[index].path == home,
+                                        apps[index].path == home
+                                            || kobod::navigation::root_page(
+                                                &apps[index].name,
+                                                &screen,
+                                            ),
                                         &mut status,
                                         appearance_of(display),
                                     );
@@ -7186,7 +7199,10 @@ fn host_applications(
                                 &apps[index].name,
                                 &kobo_protocol::DeviceRequest::ReadAppInstall,
                             ) {
-                                crate::app_store::arrived()
+                                apps[index]
+                                    .install
+                                    .upgrade()
+                                    .map_or((0, 0), |d| d.arrived())
                             } else {
                                 (0, 0)
                             };
@@ -7216,7 +7232,13 @@ fn host_applications(
                             // done, so the panel and the buttons are served
                             // meanwhile.
                             let later = (!not_declared && services.refusal_for(&request).is_none())
-                                .then(|| answered_later(&request, store_channel))
+                                .then(|| {
+                                    answered_later(
+                                        &request,
+                                        store_channel,
+                                        &mut apps[index].install,
+                                    )
+                                })
                                 .flatten();
                             if let Some(work) = later {
                                 let from = Beside::of(&request);
@@ -7637,7 +7659,9 @@ fn host_applications(
                                         )
                                     }
                                     kobo_protocol::DeviceRequest::StopAppInstall => {
-                                        crate::app_store::stop_install();
+                                        if let Some(d) = apps[index].install.upgrade() {
+                                            d.stop_install();
+                                        }
                                         kobo_protocol::DeviceResult::Done
                                     }
                                     kobo_protocol::DeviceRequest::ListInstalledApps => {
@@ -7883,7 +7907,22 @@ fn host_applications(
                             let result = apps[index]
                                 .shelf
                                 .handle(&request)
+                                .or_else(|| {
+                                    kobod::displays::already_saved(&apps[index].store, &request)
+                                })
                                 .unwrap_or_else(|| apps[index].store.handle(&request));
+                            if apps[index].name == "launcher" {
+                                apps[index].selection.observe(&request, &result);
+                            } else if matches!(&result,kobo_protocol::StoreResult::Saved{key} if key==kobo_ui::on_home::DISPLAY)
+                            {
+                                let notice = kobod::displays::changed(&apps[index].name);
+                                if let Some(home) = apps
+                                    .iter_mut()
+                                    .find(|app| app.id == front && app.name == "launcher")
+                                {
+                                    home.send(notice)?;
+                                }
+                            }
                             if apps[index].name == "settings" {
                                 if let kobo_protocol::StoreResult::Saved { key } = &result {
                                     wallpaper.saved(key, wifi.as_ref());
@@ -10160,7 +10199,12 @@ fn underneath(
     display: &DisplaySession,
 ) -> Option<Underneath> {
     let screen = visible(app)?;
-    let chrome = chrome_for(&screen, app.path == home, status, appearance_of(display));
+    let chrome = chrome_for(
+        &screen,
+        app.path == home || kobod::navigation::root_page(&app.name, &screen),
+        status,
+        appearance_of(display),
+    );
     Some(Underneath {
         screen: shown_screen(app, screen, &chrome),
         chrome,
@@ -10297,6 +10341,13 @@ fn switch_to(
         // not an acknowledgement that the application's saves have finished.
         // A later launch from Home starts a separate visit.
         apps[previous].visit = kobod::navigation::Visit::default();
+        if let Some(request) = apps
+            .iter()
+            .find(|app| app.name == "launcher")
+            .and_then(|home| home.selection.request(&apps[previous].name))
+        {
+            apps[previous].send(request)?;
+        }
         apps[previous].send(Message::Lifecycle(Lifecycle::Background))?;
         apps[previous].tasks.put_away(true);
         // A field still waiting for its application to draw is done waiting:
@@ -10418,7 +10469,7 @@ fn repaint_swept(
     };
     let chrome = chrome_for(
         &screen,
-        apps[index].path == home,
+        apps[index].path == home || kobod::navigation::root_page(&apps[index].name, &screen),
         status,
         appearance_of(display),
     );
@@ -10623,7 +10674,12 @@ fn picture_redrawn(
     status: &mut StatusSource,
 ) -> Option<Arc<kobod::switcher::Preview>> {
     let screen = visible(app)?;
-    let chrome = chrome_for(&screen, app.path == home, status, appearance_of(display));
+    let chrome = chrome_for(
+        &screen,
+        app.path == home || kobod::navigation::root_page(&app.name, &screen),
+        status,
+        appearance_of(display),
+    );
     let screen = shown_screen(app, screen, &chrome);
     kobo_ui::render_oriented_with_turn(
         &screen,
@@ -10668,7 +10724,12 @@ fn turn_page(
             // The chrome the frame was drawn with, for the same reason
             // `action_for` uses it: laying out with a different one resolves
             // the press against a screen the reader cannot see.
-            let chrome = chrome_for(current, at_home, status, appearance_of(display));
+            let chrome = chrome_for(
+                current,
+                at_home || kobod::navigation::root_page(&app.name, current),
+                status,
+                appearance_of(display),
+            );
             let shown = shown_screen(app, current.clone(), &chrome);
             page_key_message(&shown, &chrome, forward)
         }
@@ -10692,7 +10753,12 @@ fn escape_route(
     display: &DisplaySession,
 ) -> Option<kobod::navigation::BackRoute> {
     let current = app.screen.as_ref()?;
-    let chrome = chrome_for(current, app.path == home, status, appearance_of(display));
+    let chrome = chrome_for(
+        current,
+        app.path == home || kobod::navigation::root_page(&app.name, current),
+        status,
+        appearance_of(display),
+    );
     let shown = shown_screen(app, current.clone(), &chrome);
     let layout = shown.layout_shown(&metrics_for(&shown).oriented(app.orientation), &chrome);
     kobod::switcher::escape(&shown, &layout, &chrome)
@@ -11325,7 +11391,9 @@ fn start_application(
     };
     apps.push(Hosted {
         visit: kobod::navigation::Visit::default(),
+        selection: kobod::displays::Selection::default(),
         tap: kobod::navigation::Tap::default(),
+        install: std::sync::Weak::new(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id,
         protocol: version,
@@ -11650,6 +11718,14 @@ struct Press {
     mark: kobo_ui::Rect,
     metrics: kobo_ui::DisplayMetrics,
     kind: FeedbackKind,
+}
+
+fn hold_feedback(
+    pressed: Option<&Press>,
+    target: kobo_ui::Rect,
+    metrics: kobo_ui::DisplayMetrics,
+) -> (kobo_ui::Rect, kobo_ui::DisplayMetrics) {
+    pressed.map_or((target, metrics), |press| (press.mark, press.metrics))
 }
 
 impl Press {
@@ -12069,7 +12145,12 @@ fn shown_layout(
         return None;
     }
     let screen = app.screen.clone()?;
-    let chrome = chrome_for(&screen, app.path == home, status, appearance_of(display));
+    let chrome = chrome_for(
+        &screen,
+        app.path == home || kobod::navigation::root_page(&app.name, &screen),
+        status,
+        appearance_of(display),
+    );
     let screen = shown_screen(app, screen, &chrome);
     let physical = crate::device_metrics();
     let (x, y) = kobo_ui::logical_point_with_turn(
@@ -12475,6 +12556,8 @@ enum Tap {
     /// An ordinary action, already on its way to the application. Noted,
     /// because a link the application asks for next was opened by a person.
     Acted,
+    /// Go straight to the launcher, even if a link brought us here.
+    Home,
     /// The reader asked to leave the application.
     Leave,
     /// The reader asked to go back and the application asked for first refusal
@@ -12731,6 +12814,9 @@ fn deliver_touch(
     else {
         return Ok(Tap::Handled);
     };
+    if action == kobo_ui::PLACE_HOME && current.is_some_and(kobo_ui::Screen::is_a_place) {
+        return Ok(Tap::Home);
+    }
     let route = kobod::navigation::route(
         action == ActionId::BACK,
         current.is_some_and(|screen| screen.owns_back),
@@ -13722,7 +13808,12 @@ fn describe_front(
             app.name
         ));
     };
-    let chrome = chrome_for(&screen, app.path == home, status, appearance);
+    let chrome = chrome_for(
+        &screen,
+        app.path == home || kobod::navigation::root_page(&app.name, &screen),
+        status,
+        appearance,
+    );
     let screen = shown_screen(app, screen, &chrome);
     describe_shown(
         &app.name,

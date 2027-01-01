@@ -215,7 +215,8 @@ pub fn flicked(
     let tiles = screen.page_turns.is_some()
         && !screen.follows_a_drag()
         && chrome.notice.is_none()
-        && layout.on_picture(from.0, from.1)
+        && screen.overlay.is_none()
+        && (layout.on_picture(from.0, from.1) || layout.on_tile(from.0, from.1))
         && !layout.pans_picture()
         && kobo_ui::top_bar_touch_at(screen, metrics, chrome, top_bar, from).is_none();
     tiles
@@ -657,6 +658,37 @@ mod tests {
         assert_eq!(lifts(550, HOLD_MILLIS), None);
         // Further than that it is a swipe, however long it takes.
         assert!(lifts(560, 5_000).is_some_and(|travel| !travel.flick));
+    }
+
+    #[test]
+    fn short_flicks_turn_an_ordinary_launcher_grid_but_taps_still_open_tiles() {
+        let action = ActionId(40);
+        let grid = Screen::new(
+            1,
+            vec![Node::TileGrid {
+                id: NodeId(1),
+                shape: kobo_ui::TileShape::Square,
+                tiles: vec![kobo_ui::Tile::new(
+                    action,
+                    "Todo",
+                    kobo_ui::Glyph::Checklist,
+                )],
+            }],
+        )
+        .with_page_turns(PREVIOUS, NEXT);
+        let layout = grid.layout_with(&CLARA_BW_METRICS, &Chrome::default());
+        let tile = layout.rect_of_action(action).unwrap();
+        let (x, y) = (tile.x + tile.width / 2, tile.y + tile.height / 2);
+        assert_eq!(layout.hit_test(x, y), Some(action));
+        for dx in [42, 46, -42, -46] {
+            assert_eq!(
+                flick(&grid, (x, y), (x + dx, y)),
+                Meaning::Turn { forward: dx < 0 }
+            );
+        }
+        for dx in [0, 12, 25] {
+            assert_eq!(flick(&grid, (x, y), (x + dx, y)), Meaning::Touch);
+        }
     }
 
     #[test]

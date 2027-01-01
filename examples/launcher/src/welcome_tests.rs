@@ -120,7 +120,7 @@ impl Reader {
         Self::with_launcher(metrics, launcher())
     }
 
-    fn with_launcher(metrics: DisplayMetrics, app: Launcher) -> Self {
+    pub(crate) fn with_launcher(metrics: DisplayMetrics, app: Launcher) -> Self {
         Self {
             runner: AppRunner::with_metrics(app, metrics).showing_colour(colour()),
             metrics,
@@ -306,7 +306,7 @@ impl Reader {
     }
 
     /// Writes what is on the panel to `WELCOME_OUT`, for a person to look at.
-    fn paint(&self, name: &str) {
+    pub(crate) fn paint(&self, name: &str) {
         let Ok(out) = std::env::var("WELCOME_OUT") else {
             return;
         };
@@ -733,6 +733,7 @@ fn a_new_owner_sees_the_welcome_before_the_grid() {
 fn choosing_books_records_the_start_page_and_opens_the_library() {
     let mut reader = Reader::new_owner(&SHIPPED);
     reader.tap(NEXT);
+    assert!(reader.words().contains("Arrange apps"));
     reader.tap(super::welcome::BOOKS);
     reader.tap(super::welcome::APPS);
     reader.tap(SKIP);

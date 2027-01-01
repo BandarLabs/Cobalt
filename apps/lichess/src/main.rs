@@ -7692,7 +7692,10 @@ mod tests {
         let saves = |commands: Vec<Command>| {
             commands.iter().filter(|c|matches!(c,Command::Store(kobo_sdk::StoreRequest::Save{key,..}) if key==kobo_sdk::on_home::DISPLAY)).count()
         };
+        assert_eq!(saves(runner.lifecycle(kobo_sdk::Lifecycle::Background)), 0);
+        runner.open_document(format!("place:{}", kobo_sdk::on_home::REQUEST));
         assert_eq!(saves(runner.lifecycle(kobo_sdk::Lifecycle::Background)), 1);
+        runner.open_document(format!("place:{}", kobo_sdk::on_home::REQUEST));
         assert_eq!(saves(runner.lifecycle(kobo_sdk::Lifecycle::Background)), 0);
     }
 

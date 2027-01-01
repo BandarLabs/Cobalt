@@ -3606,7 +3606,7 @@ pub trait KoboApp {
     fn on_text_sweep(&mut self, _context: &mut Context, _action: ActionId, _sweep: TextSweep) {}
 
     /// A public snapshot offered for pinning on Home. Called on leaving
-    /// the app. Return None while loading. Never include credentials or private
+    /// the app for preview, discovery or while pinned. Return None while loading. Never include credentials or private
     /// text. The SDK saves changed values only and consumes their replies.
     /// A tap opens this app at the place set by `HomeDisplay::at`, or
     /// "home-display" when the snapshot has no specific destination.
@@ -3859,6 +3859,12 @@ pub const MAX_TASKS_IN_FLIGHT: usize = 4;
 /// does not conclude the application has hung.
 pub const RETRY_DELAY_SECONDS: u32 = 3;
 
+#[derive(Debug, Default)]
+struct DisplayPublication {
+    requested: bool,
+    last: Option<HomeDisplay>,
+}
+
 #[derive(Debug)]
 pub struct AppRunner<A> {
     app: A,
@@ -3879,7 +3885,7 @@ pub struct AppRunner<A> {
     /// answer.
     pending_progress: usize,
     /// Last snapshot sent this session. A failed save clears it for retry.
-    last_display: Option<HomeDisplay>,
+    publication: DisplayPublication,
     /// Store requests sent but not yet answered. Every request is answered
     /// exactly once, in request order. Save keys are retained because denied
     /// results carry no key. Payloads are never copied into this queue.
@@ -3952,7 +3958,7 @@ impl<A: KoboApp> AppRunner<A> {
             pending: VecDeque::new(),
             pending_text: 0,
             pending_progress: 0,
-            last_display: None,
+            publication: DisplayPublication::default(),
             pending_stores: VecDeque::new(),
             next_task: 0,
             in_flight: 0,
@@ -4167,6 +4173,13 @@ impl<A: KoboApp> AppRunner<A> {
     /// Delivers the runtime's request to open one library document.
     pub fn open_document(&mut self, id: String) -> Vec<Command> {
         if let Some(place) = id.strip_prefix(kobo_protocol::PLACE) {
+            if place == on_home::REQUEST {
+                self.publication.requested = true;
+                return Vec::new();
+            }
+            let preview = place.strip_prefix("preview:");
+            self.publication.requested |= preview.is_some() || place == "home-display";
+            let place = preview.unwrap_or(place);
             return self.dispatch(|app, context| app.on_open_place(context, place));
         }
         self.dispatch(|app, context| app.on_open_document(context, id))
@@ -4345,9 +4358,12 @@ impl<A: KoboApp> AppRunner<A> {
                 // application builds must be sent even if it is the same one
                 // it was showing when it lost it.
                 self.displayed = None;
+                let requested = std::mem::take(&mut self.publication.requested);
                 self.dispatch(|app, context| {
                     app.on_background(context);
-                    context.home_display = app.home_display();
+                    if requested {
+                        context.home_display = app.home_display();
+                    }
                 })
             }
         }
@@ -4399,7 +4415,7 @@ impl<A: KoboApp> AppRunner<A> {
             .unwrap_or(StoreReplyTarget::Other);
         if matches!(&target, StoreReplyTarget::Save(key) if key == on_home::DISPLAY) {
             if !matches!(result, StoreResult::Saved { .. }) {
-                self.last_display = None;
+                self.publication.last = None;
             }
             return self.dispatch(|_, _| {});
         }
@@ -4507,13 +4523,13 @@ impl<A: KoboApp> AppRunner<A> {
         });
         if let Some(snapshot) = context
             .home_display
-            .filter(|next| self.last_display.as_ref() != Some(next))
+            .filter(|next| self.publication.last.as_ref() != Some(next))
         {
             commands.push(Command::Store(StoreRequest::Save {
                 key: on_home::DISPLAY.into(),
                 value: snapshot.encode(),
             }));
-            self.last_display = Some(snapshot);
+            self.publication.last = Some(snapshot);
         }
         for command in &commands {
             match command {
@@ -5969,6 +5985,39 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_keeps_the_exact_place_and_only_requests_one_snapshot() {
+        #[derive(Default)]
+        struct Provider {
+            place: String,
+            calls: std::cell::Cell<usize>,
+        }
+        impl KoboApp for Provider {
+            fn on_start(&mut self, _: &mut super::Context) {}
+            fn on_action(&mut self, _: &mut super::Context, _: ActionId) {}
+            fn on_open_place(&mut self, _: &mut super::Context, place: &str) {
+                self.place = place.into();
+            }
+            fn home_display(&self) -> Option<super::HomeDisplay> {
+                self.calls.set(self.calls.get() + 1);
+                None
+            }
+        }
+        let mut runner = AppRunner::new(Provider::default());
+        runner.start();
+        runner.lifecycle(Lifecycle::Background);
+        assert_eq!(runner.app().calls.get(), 0);
+        let (_, id) = kobo_protocol::place_in("lichess#preview:puzzle-42".into());
+        runner.open_document(id.unwrap());
+        assert_eq!(runner.app().place, "puzzle-42");
+        runner.lifecycle(Lifecycle::Background);
+        runner.lifecycle(Lifecycle::Background);
+        assert_eq!(runner.app().calls.get(), 1);
+        assert!(kobo_protocol::place_in("lichess#preview:../bad".into())
+            .1
+            .is_none());
+    }
+
+    #[test]
     fn a_failed_display_save_is_retried_without_telling_the_app_its_work_failed() {
         struct Provider;
         impl KoboApp for Provider {
@@ -5983,15 +6032,19 @@ mod tests {
         }
         let mut runner = AppRunner::new(Provider);
         runner.start();
+        assert!(runner.lifecycle(Lifecycle::Background).is_empty());
+        runner.open_document("place:home-display".into());
         let first = runner.lifecycle(Lifecycle::Background);
         assert!(
             matches!(first.as_slice(), [Command::Store(super::StoreRequest::Save { key, .. })] if key == super::on_home::DISPLAY)
         );
         runner.store_result(super::StoreResult::Denied(super::StoreError::TooFull));
+        runner.open_document(format!("place:{}", super::on_home::REQUEST));
         assert_eq!(runner.lifecycle(Lifecycle::Background), first);
         runner.store_result(super::StoreResult::Saved {
             key: super::on_home::DISPLAY.into(),
         });
+        runner.open_document(format!("place:{}", super::on_home::REQUEST));
         assert!(runner.lifecycle(Lifecycle::Background).is_empty());
         assert_eq!(runner.outstanding_answers(), 0);
     }
@@ -7157,6 +7210,9 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
     let mut runner = AppRunner::with_metrics(app, client.metrics())
         .showing_colour(client.colour_panel())
         .playing_audio(client.plays_audio());
+    // Listed providers are discoverable without rendering. Independent
+    // apps get one chance to introduce themselves on their first visit.
+    runner.publication.requested = !on_home::SUGGESTIONS.iter().any(|(known, _)| *known == name);
     client.send_commands(runner.start())?;
 
     // A test harness needs the application to settle and leave rather than wait

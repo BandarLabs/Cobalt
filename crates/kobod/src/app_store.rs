@@ -359,47 +359,17 @@ fn installed_with_key(
 /// Returns a bounded device error when the identity, catalog, package,
 /// signature, digest, or atomic transaction is invalid.
 pub fn install(root: &Path, id: &str, channel: UpdateChannel) -> Result<(), DeviceError> {
-    let _counted = Counted::begin();
-    install_channel_with(root, id, channel, &public_key()?, |url, size| {
-        let parts = in_pieces(size, |offset, most| {
-            kobo_net::fetch_from_controlled(
-                url,
-                offset,
-                most,
-                None,
-                &[],
-                kobo_net::RequestOptions::default(),
-                &STOPPED,
-            )
-        });
-        finish_download(parts, || kobo_net::fetch_controlled(url, size, &STOPPED))
-            .map_err(network_error)
-    })
+    Download::default().install(root, id, channel)
 }
 
-// A server may only support whole files. Stop applies to both transports,
-// including a successful last read racing the cancellation.
-fn finish_download(
-    parts: Result<Vec<u8>, kobo_protocol::TaskError>,
-    whole: impl FnOnce() -> Result<Vec<u8>, kobo_protocol::TaskError>,
-) -> Result<Vec<u8>, kobo_protocol::TaskError> {
-    let result = match parts {
-        Err(_) if !STOPPED.load(Ordering::SeqCst) => whole(),
-        other => other,
-    };
-    if STOPPED.load(Ordering::SeqCst) {
-        Err(kobo_protocol::TaskError::TimedOut)
-    } else {
-        result
-    }
+/// Allocated before waiting for the write lock, so a queued install has
+/// its own cancellation and can never report another transfer's progress.
+#[derive(Default)]
+pub struct Download {
+    arrived: AtomicU32,
+    total: AtomicU32,
+    stopped: AtomicBool,
 }
-
-/// What has arrived of the application an owner is installing, and how large
-/// it is. One is installed at a time, see `store_writes`.
-static ARRIVED: AtomicU32 = AtomicU32::new(0);
-static OF: AtomicU32 = AtomicU32::new(0);
-/// Whether the owner gave it up.
-static STOPPED: AtomicBool = AtomicBool::new(false);
 
 /// How many parts an application comes in. Each is asked for on its own, so
 /// this is how often the bar on the page can move, and more would spend the
@@ -408,57 +378,94 @@ const PIECES: u32 = 8;
 /// The least there is any use in asking for on its own.
 const LEAST_PIECE: u32 = 256 * 1024;
 
-/// Counts one application from nothing to nothing, however its install ends.
-struct Counted;
-
-impl Counted {
-    fn begin() -> Self {
-        STOPPED.store(false, Ordering::SeqCst);
-        Self
+impl Download {
+    /// Installs one package with an independent stop flag.
+    ///
+    /// # Errors
+    ///
+    /// Returns a device error if stopped or if fetching, verification or installation fails.
+    pub fn install(
+        &self,
+        root: &Path,
+        id: &str,
+        channel: UpdateChannel,
+    ) -> Result<(), DeviceError> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(network_error(kobo_protocol::TaskError::TimedOut));
+        }
+        install_channel_with(root, id, channel, &public_key()?, |url, size| {
+            let parts = self.in_pieces(size, |offset, most| {
+                kobo_net::fetch_from_controlled(
+                    url,
+                    offset,
+                    most,
+                    None,
+                    &[],
+                    kobo_net::RequestOptions::default(),
+                    &self.stopped,
+                )
+            });
+            self.finish_download(parts, || {
+                kobo_net::fetch_controlled(url, size, &self.stopped)
+            })
+            .map_err(network_error)
+        })
     }
-}
 
-impl Drop for Counted {
-    fn drop(&mut self) {
-        ARRIVED.store(0, Ordering::SeqCst);
-        OF.store(0, Ordering::SeqCst);
+    // A server may only support whole files. Stop applies to both transports,
+    // including a successful last read racing the cancellation.
+    fn finish_download(
+        &self,
+        parts: Result<Vec<u8>, kobo_protocol::TaskError>,
+        whole: impl FnOnce() -> Result<Vec<u8>, kobo_protocol::TaskError>,
+    ) -> Result<Vec<u8>, kobo_protocol::TaskError> {
+        let result = match parts {
+            Err(_) if !self.stopped.load(Ordering::SeqCst) => whole(),
+            other => other,
+        };
+        if self.stopped.load(Ordering::SeqCst) {
+            Err(kobo_protocol::TaskError::TimedOut)
+        } else {
+            result
+        }
     }
-}
 
-/// How much of the application on its way is here, of how much.
-#[must_use]
-pub fn arrived() -> (u32, u32) {
-    let of = OF.load(Ordering::SeqCst);
-    (ARRIVED.load(Ordering::SeqCst).min(of), of)
-}
+    /// How much of the application on its way is here, of how much.
+    #[must_use]
+    pub fn arrived(&self) -> (u32, u32) {
+        let of = self.total.load(Ordering::SeqCst);
+        (self.arrived.load(Ordering::SeqCst).min(of), of)
+    }
 
-/// Gives up the download that is running. One that is complete is installed.
-pub fn stop_install() {
-    STOPPED.store(true, Ordering::SeqCst);
-}
+    /// Gives up the download that is running. One that is complete is installed.
+    pub fn stop_install(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
 
-/// Fetches `size` bytes a piece at a time and says after each how far it is.
-fn in_pieces(
-    size: u32,
-    mut fetch: impl FnMut(u32, u32) -> Result<Vec<u8>, kobo_protocol::TaskError>,
-) -> Result<Vec<u8>, kobo_protocol::TaskError> {
-    let piece = size.div_ceil(PIECES).max(LEAST_PIECE);
-    OF.store(size, Ordering::SeqCst);
-    let mut package = Vec::new();
-    loop {
-        let here = u32::try_from(package.len()).unwrap_or(size).min(size);
-        ARRIVED.store(here, Ordering::SeqCst);
-        if here == size {
-            return Ok(package);
+    /// Fetches `size` bytes a piece at a time and says after each how far it is.
+    fn in_pieces(
+        &self,
+        size: u32,
+        mut fetch: impl FnMut(u32, u32) -> Result<Vec<u8>, kobo_protocol::TaskError>,
+    ) -> Result<Vec<u8>, kobo_protocol::TaskError> {
+        let piece = size.div_ceil(PIECES).max(LEAST_PIECE);
+        self.total.store(size, Ordering::SeqCst);
+        let mut package = Vec::new();
+        loop {
+            let here = u32::try_from(package.len()).unwrap_or(size).min(size);
+            self.arrived.store(here, Ordering::SeqCst);
+            if here == size {
+                return Ok(package);
+            }
+            if self.stopped.load(Ordering::SeqCst) {
+                return Err(kobo_protocol::TaskError::TimedOut);
+            }
+            let more = fetch(here, piece.min(size - here))?;
+            if more.is_empty() {
+                return Err(kobo_protocol::TaskError::Unreachable);
+            }
+            package.extend_from_slice(&more);
         }
-        if STOPPED.load(Ordering::SeqCst) {
-            return Err(kobo_protocol::TaskError::TimedOut);
-        }
-        let more = fetch(here, piece.min(size - here))?;
-        if more.is_empty() {
-            return Err(kobo_protocol::TaskError::Unreachable);
-        }
-        package.extend_from_slice(&more);
     }
 }
 
@@ -3662,7 +3669,23 @@ mod tests {
         assert!(!kobo_app_store::cobalt_version_at_least("nightly", "0.1.9"));
     }
 
-    /// One test, because what has arrived is kept in one place.
+    #[test]
+    fn cancelling_a_queued_install_leaves_the_running_update_alone() {
+        let background = Download::default();
+        let queued = Download::default();
+        let running = background.in_pieces(LEAST_PIECE + 1, |offset, size| {
+            if offset > 0 {
+                assert_eq!(queued.arrived(), (0, 0));
+                queued.stop_install();
+                assert_eq!(background.arrived(), (offset, LEAST_PIECE + 1));
+            }
+            Ok(vec![0; size as usize])
+        });
+        assert!(running.is_ok());
+        assert!(queued
+            .in_pieces(1, |_, _| panic!("queued work must not start"))
+            .is_err());
+    }
     #[test]
     fn an_application_comes_in_pieces_that_can_be_counted_and_stopped() {
         let size = PIECES * LEAST_PIECE + 10;
@@ -3670,39 +3693,41 @@ mod tests {
         let part =
             |offset: u32, most: u32| whole[offset as usize..(offset + most) as usize].to_vec();
         {
-            let _counted = Counted::begin();
+            let download = Download::default();
             let mut seen = Vec::new();
-            let package = in_pieces(size, |offset, most| {
-                assert_eq!(arrived(), (offset, size));
+            let package = download.in_pieces(size, |offset, most| {
+                assert_eq!(download.arrived(), (offset, size));
                 seen.push(offset);
                 Ok(part(offset, most))
             });
             assert_eq!(package, Ok(whole.clone()));
             assert_eq!(seen.len(), PIECES as usize);
-            assert_eq!(arrived(), (size, size));
+            assert_eq!(download.arrived(), (size, size));
         }
-        assert_eq!(arrived(), (0, 0), "nothing is on its way now");
+
         {
-            let _counted = Counted::begin();
+            let download = Download::default();
             let mut asked = 0;
-            let package = in_pieces(size, |offset, most| {
+            let package = download.in_pieces(size, |offset, most| {
                 asked += 1;
-                stop_install();
+                download.stop_install();
                 Ok(part(offset, most))
             });
             assert!(package.is_err());
             assert_eq!(asked, 1, "nothing is asked for once it is given up");
         }
-        let _counted = Counted::begin();
-        assert!(in_pieces(size, |_, _| Ok(Vec::new())).is_err());
-        let small = in_pieces(5, |_, most| Ok(vec![1; most as usize]));
+        let download = Download::default();
+        assert!(download.in_pieces(size, |_, _| Ok(Vec::new())).is_err());
+        let small = download.in_pieces(5, |_, most| Ok(vec![1; most as usize]));
         assert_eq!(small, Ok(vec![1; 5]), "a stop is not kept for the next");
         let refused = Err(kobo_protocol::TaskError::Unreachable);
-        let cancelled = finish_download(refused, || {
-            stop_install();
+        let cancelled = download.finish_download(refused, || {
+            download.stop_install();
             Ok(vec![1; 5])
         });
         assert_eq!(cancelled, Err(kobo_protocol::TaskError::TimedOut));
-        assert!(finish_download(Ok(vec![1]), || panic!("no retry")).is_err());
+        assert!(download
+            .finish_download(Ok(vec![1]), || panic!("no retry"))
+            .is_err());
     }
 }

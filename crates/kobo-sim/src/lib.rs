@@ -1284,6 +1284,8 @@ struct AppState {
     /// The tap the application was last given. See [`kobod::navigation::Tap`].
     tap: kobod::navigation::Tap,
     hosted: Vec<String>,
+    selection: kobod::displays::Selection,
+    display_saved: bool,
     process_id: Option<u32>,
     protocol: u8,
     power_request: Option<runtime::power::Input>,
@@ -1432,6 +1434,8 @@ impl AppState {
             leaving: false,
             tap: kobod::navigation::Tap::default(),
             hosted: Vec::new(),
+            selection: kobod::displays::Selection::default(),
+            display_saved: false,
             process_id: None,
             protocol: kobo_protocol::VERSION,
             power_request: None,
@@ -2093,7 +2097,9 @@ impl AppState {
             .map(|(_, _, card)| card.clone());
         self.chrome = kobo_ui::Chrome::for_screen(
             &base,
-            listing || self.app_name == "launcher",
+            listing
+                || self.app_name == "launcher"
+                || kobod::navigation::root_page(&self.app_name, &base),
             Some(status),
         )
         .with_appearance(profile_appearance())
@@ -4192,6 +4198,14 @@ fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_prot
                 .map(String::into_bytes),
         });
     }
+    if key == kobo_policy::services::READER_ADDRESS {
+        return Some(kobo_protocol::StoreResult::Loaded {
+            key: key.clone(),
+            value: std::env::var("KOBO_READER_ADDRESS")
+                .ok()
+                .map(String::into_bytes),
+        });
+    }
     // The same for what Books and Audiobooks leave for Home.
     if let Some((app, kept)) = kobo_ui::on_home::answered_by(key) {
         return Some(kobo_protocol::StoreResult::Loaded {
@@ -4234,7 +4248,12 @@ fn answer_store(
     let fault = scenario_refuses_store(current_scenario(state), request)
         .then_some(kobo_policy::WriteFault::NoRoom);
     let trusted = state.lock().is_ok_and(|app| match request {
-        kobo_protocol::StoreRequest::Load { key } if key == kobo_ui::OfferedWallpaper::KEY => {
+        kobo_protocol::StoreRequest::Load { key }
+            if matches!(
+                key.as_str(),
+                kobo_ui::OfferedWallpaper::KEY | kobo_policy::services::READER_ADDRESS
+            ) =>
+        {
             app.app_name == "settings"
         }
         _ => app.app_name == "launcher",
@@ -4245,8 +4264,17 @@ fn answer_store(
         .unwrap_or_else(|| {
             shelf
                 .handle_with_write_fault(request, fault)
+                .or_else(|| kobod::displays::already_saved(store, request))
                 .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
         });
+    if let Ok(mut app) = state.lock() {
+        if app.app_name == "launcher" {
+            app.selection.observe(request, &result);
+        } else if matches!(&result,kobo_protocol::StoreResult::Saved{key} if key==kobo_ui::on_home::DISPLAY)
+        {
+            app.display_saved = true;
+        }
+    }
     let outcome = match &result {
         kobo_protocol::StoreResult::Denied(error) => format!("denied {error:?}"),
         _ => "answered".to_owned(),

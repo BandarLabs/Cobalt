@@ -3,12 +3,7 @@ use std::time::Duration;
 
 pub const BACK_GRACE_MILLIS: u64 = 2_000;
 
-/// The applications behind the places along the foot of the panel, in the
-/// order they are made ready: Library and Articles are the ones gone to most.
-///
-/// They are small, and a tap on a place is expected to answer the way a tab
-/// does. Started from nothing on a single slow core, Books took more than six
-/// seconds to its first page, which reads as a tap that did not register.
+/// Places retained after first use. Startup is demand driven, including on idle readers.
 pub const PLACES: [&str; 3] = ["books", "settings", "audiobook"];
 
 /// How many applications besides the launcher and the places are kept.
@@ -17,16 +12,8 @@ pub const MAX_OTHERS: usize = 3;
 /// The launcher, the places, and everything else that may be kept with them.
 pub const MAX_HOSTED: usize = 1 + PLACES.len() + MAX_OTHERS;
 
-/// What has to be free, in kilobytes, before a place is made ready unasked.
-/// Below this the memory is worth more to whatever the owner is using.
-pub const FREE_FOR_PLACES: u64 = 120 * 1024;
-
 /// Below this much free, in kilobytes, a place nobody is looking at goes too.
 pub const SHORT_OF_MEMORY: u64 = 48 * 1024;
-
-/// How long the panel is left alone before a place is made ready, so the work
-/// is done while the owner reads what is on it and not under their next tap.
-pub const QUIET_BEFORE_PLACES: Duration = Duration::from_millis(1_500);
 
 #[must_use]
 pub fn is_place(name: &str) -> bool {
@@ -58,16 +45,10 @@ pub fn place_action(app: &str, page: Option<&str>) -> Option<&'static str> {
     })
 }
 
-/// The next place to make ready: one that is neither running nor already
-/// tried. One that would not start is not tried again until it is asked for.
-pub fn next_place<'a>(
-    running: impl Iterator<Item = &'a str>,
-    tried: &[&'static str],
-) -> Option<&'static str> {
-    let running: Vec<&str> = running.collect();
-    PLACES
-        .into_iter()
-        .find(|place| !running.contains(place) && !tried.contains(place))
+/// Only the shell destinations can replace runtime Back with a host-owned Home tab.
+#[must_use]
+pub fn root_page(name: &str, screen: &kobo_ui::Screen) -> bool {
+    matches!(name, "books" | "settings" | "store" | "audiobook") && screen.is_a_place()
 }
 
 /// Prefer the oldest idle background app, then the oldest busy one. The ones
@@ -469,13 +450,29 @@ mod tests {
     }
 
     #[test]
-    fn each_place_is_made_ready_once_and_one_that_failed_is_left_alone() {
-        assert_eq!(next_place(["launcher"].into_iter(), &[]), Some("books"));
-        assert_eq!(
-            next_place(["launcher", "books"].into_iter(), &["settings"]),
-            Some("audiobook")
+    fn only_shell_destinations_can_replace_back() {
+        use kobo_ui::{ActionId, BarAction, Chrome, NavBar, NodeId, Screen};
+        let bar = NavBar::new(
+            NodeId(1),
+            [
+                "place-home",
+                "place-apps",
+                "place-library",
+                "place-store",
+                "place-settings",
+            ]
+            .into_iter()
+            .map(|name| BarAction {
+                action: ActionId::from_name(name),
+                label: name.into(),
+                glyph: None,
+            })
+            .collect(),
+            Some(2),
         );
-        assert_eq!(next_place(PLACES.into_iter(), &[]), None);
-        assert_eq!(next_place(std::iter::empty(), &PLACES), None);
+        let screen = Screen::new(1, vec![]).with_nav_bar(bar);
+        assert!(root_page("books", &screen));
+        assert!(Chrome::for_screen(&screen, root_page("third-party", &screen), None).back);
+        assert!(!root_page("settings", &Screen::new(1, vec![])));
     }
 }

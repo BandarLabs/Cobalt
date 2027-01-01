@@ -20,7 +20,7 @@ impl Launcher {
     /// Goes to Browse, or asks about it when it is not on this reader.
     pub(crate) fn go_browse(&mut self, context: &mut Context) {
         if self.is_here(BROWSER) {
-            Place::Browse.open(context);
+            self.open_shortcut(context, Place::Browse);
         } else {
             self.ask_for_browse(context);
         }

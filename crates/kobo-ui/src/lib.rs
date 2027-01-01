@@ -1371,9 +1371,8 @@ impl Chrome {
     #[must_use]
     pub fn for_screen(screen: &Screen, at_home: bool, status: Option<Status>) -> Self {
         Self {
-            // A page on the bar of Cobalt's own places is left by the bar,
-            // whichever application it belongs to, exactly as Home is.
-            back: screen.owns_back || !(at_home || screen.is_a_place()),
+            // Only the host can grant a root page. A bar alone is no proof.
+            back: screen.owns_back || !at_home,
             status: if screen.reading { None } else { status },
             appearance: Appearance::Grey,
             scheme: Scheme::Light,
@@ -2856,12 +2855,21 @@ impl Screen {
     /// that starts at Home, with one of them in use.
     #[must_use]
     pub fn is_a_place(&self) -> bool {
+        const PLACES: [&str; 5] = [
+            "place-home",
+            "place-apps",
+            "place-library",
+            "place-store",
+            "place-settings",
+        ];
         self.nav_bar.as_ref().is_some_and(|bar| {
-            bar.selected.is_some()
+            bar.style == BarStyle::Navigation
+                && bar.selected.is_some_and(|i| i < PLACES.len())
                 && bar
                     .destinations
-                    .first()
-                    .is_some_and(|first| first.action == PLACE_HOME)
+                    .iter()
+                    .map(|item| item.action)
+                    .eq(PLACES.map(ActionId::from_name))
         })
     }
 
@@ -8273,6 +8281,16 @@ impl Layout {
                 ) && node.rect.contains(x, y)
             })
             .map(|node| node.rect)
+    }
+
+    /// A grid tile, including its caption and padding.
+    #[must_use]
+    pub fn on_tile(&self, x: i32, y: i32) -> bool {
+        self.nodes
+            .iter()
+            .rev()
+            .take_while(|node| !matches!(node.kind, LayoutKind::Scrim { .. }))
+            .any(|node| matches!(node.kind, LayoutKind::Tile(..)) && node.rect.contains(x, y))
     }
 
     /// Whether a picture is what lies at this point.

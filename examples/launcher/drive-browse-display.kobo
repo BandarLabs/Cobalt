@@ -6,7 +6,11 @@
 # In another terminal
 #   kobo drive --address 127.0.0.1:8989 --ideal --shots target/home-browse --script examples/launcher/drive-browse-display.kobo
 wait-for-id open-browser
-tap-id open-browser
+tap-id home-menu
+wait-for-id choose-display
+tap-id choose-display
+wait-for-id display-browser
+tap-id display-browser
 wait-for-id knows-new
 tap-id knows-new
 wait-for-id samples
@@ -18,14 +22,12 @@ tap-at 1000,800
 wait-for 2 of
 expect Pages instead of scrolling
 key cmd+h
-wait-for-id home-menu
-tap-id home-menu
-wait-for Add display
-tap-id choose-display
-wait-for-id display-browser
-tap-id display-browser
 wait-for-id pin-display
 expect-missing Notes on reading from paper screens
+expect-missing Continue browsing
+# The preview title is drawn into a picture. Its action is exposed to the driver.
+wait-for-id try-display
+shot browse-preview
 tap-id pin-display
 wait-for-id open-display
 wait-idle

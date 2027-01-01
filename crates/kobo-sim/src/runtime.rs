@@ -58,6 +58,16 @@ impl AppSession {
             }
             return Ok(false);
         }
+        if state.app_name != "launcher"
+            && state.screen.is_a_place()
+            && matches!(message,Message::Action{action} if *action==kobo_ui::PLACE_HOME)
+        {
+            state.navigation.clear();
+            state.leaving = false;
+            state.back_offer.clear();
+            state.navigation.push_back("launcher".into());
+            return Ok(false);
+        }
         match navigation::route(
             is_back,
             state.screen.owns_back,
@@ -179,6 +189,20 @@ fn switch(apps: &mut [Hosted], front: u64, wanted: u64) -> io::Result<u64> {
     }
     if let Some(previous) = apps.iter().position(|app| app.id == front) {
         if apps[previous].session.writer.connected() {
+            let request = apps
+                .iter()
+                .find(|app| app.name == "launcher")
+                .and_then(|home| {
+                    home.session
+                        .state
+                        .lock()
+                        .ok()?
+                        .selection
+                        .request(&apps[previous].name)
+                });
+            if let Some(request) = request {
+                send(apps, front, request)?;
+            }
             apps[previous]
                 .session
                 .send_lifecycle(Lifecycle::Background)?;
@@ -572,6 +596,12 @@ fn tell_roster(server: &AppServer, apps: &[Hosted], front: u64) -> io::Result<()
         state.hosted.clone_from(&hosted);
         if app.id == front {
             state.running.clone_from(&running);
+        }
+        if std::mem::take(&mut state.display_saved)
+            && apps.iter().any(|a| a.id == front && a.name == "launcher")
+        {
+            drop(state);
+            send(apps, front, kobod::displays::changed(&app.name))?;
         }
     }
     Ok(())
