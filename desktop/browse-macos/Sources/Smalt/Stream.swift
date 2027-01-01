@@ -32,6 +32,9 @@ final class Track {
             return format
         }
     }
+    // Keep enough headroom for a difference of two timestamps and a duration.
+    // A quarter of the signed nanosecond range is over 73 years.
+    static let limit = Int64.max / 4
     struct Sample {
         let decoded, shown, lasts: Int64
         let isKey: Bool
@@ -76,18 +79,22 @@ final class Track {
         var new: [Sample] = []
         new.reserveCapacity(table.count / 32)
         var at = data.startIndex, lock = locks.startIndex
-        table.withUnsafeBytes { t in
+        let complete = table.withUnsafeBytes { t -> Bool in
             for row in stride(from: 0, to: table.count, by: 32) {
                 let time = { Int64(bigEndian: t.loadUnaligned(fromByteOffset: row + $0, as: Int64.self)) }
                 let four = { Int(UInt32(bigEndian: t.loadUnaligned(fromByteOffset: row + $0, as: UInt32.self))) }
                 let size = four(24), about = four(28)
-                guard size > 0, at + size <= data.endIndex, lock + about >> 1 <= locks.endIndex else { return }
-                new.append(Sample(decoded: time(0), shown: time(8), lasts: max(time(16), 0), isKey: about & 1 == 1, bytes: data[at..<at + size], lock: locks[lock..<lock + about >> 1], kind: kind))
+                let decoded = time(0), shown = time(8), lasts = time(16)
+                let times = -Self.limit...Self.limit
+                guard times.contains(decoded), times.contains(shown), (0...Self.limit).contains(lasts),
+                      size > 0, at + size <= data.endIndex, lock + (about >> 1) <= locks.endIndex else { return false }
+                new.append(Sample(decoded: decoded, shown: shown, lasts: lasts, isKey: about & 1 == 1, bytes: data[at..<at + size], lock: locks[lock..<lock + about >> 1], kind: kind))
                 at += size
                 lock += about >> 1
             }
+            return true
         }
-        guard let first = new.first else { return nil }
+        guard complete, let first = new.first else { return nil }
         size += at - data.startIndex
         let place = place(first.decoded)
         all.insert(contentsOf: new, at: place)
@@ -158,7 +165,10 @@ final class StreamFilm: Film, InPieces {
         let status = screen.screen.sampleBufferRenderer.status.rawValue
         return "\(last)@\(String(format: "%.2f", seconds)) stream \(sizes) \(clock.rate) \(status) \(screen.screen.sampleBufferRenderer.error.map { "\($0)" } ?? "")"
     }
-    var seconds: Double { max(clock.currentTime().seconds, 0) }
+    var seconds: Double {
+        let time = clock.currentTime().seconds
+        return time.isFinite ? min(max(time, 0), Double(Track.limit) / 1e9) : 0
+    }
     var lasts: Double { length }
     var isPlaying: Bool { isWanted }
 
@@ -296,7 +306,7 @@ final class StreamFilm: Film, InPieces {
         look()
     }
     override func seek(_ to: Double) {
-        guard to.isFinite, to >= 0 else { return }
+        guard to.isFinite, to >= 0, to * 1e9 <= Double(Track.limit) else { return }
         hasEnded = false
         clock.setRate(0, time: CMTime(seconds: to, preferredTimescale: 1_000_000_000))
         from = Int64(to * 1e9)

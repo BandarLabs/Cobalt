@@ -48,4 +48,27 @@ struct Msg: Equatable {
             at += size
         }
     }
+
+    /// A single message can span many pipe reads, especially a PDF or tile.
+    static func receive(_ from: FileHandle) -> (Msg, Int)? {
+        guard let head = read(4, from) else { return nil }
+        let size = head.reduce(0) { $0 << 8 | Int($1) }
+        guard (5...(128 << 20)).contains(size), let body = read(size, from), let m = Msg(body: body) else { return nil }
+        return (m, size)
+    }
+    /// Straight into one piece of memory: a tile comes in a hundred parts.
+    private static func read(_ size: Int, _ from: FileHandle) -> Data? {
+        guard let all = malloc(size) else { return nil }
+        var have = 0
+        while have < size {
+            let more = Darwin.read(from.fileDescriptor, all + have, size - have)
+            if more < 0, errno == EINTR { continue }
+            guard more > 0 else {
+                free(all)
+                return nil
+            }
+            have += more
+        }
+        return Data(bytesNoCopy: all, count: size, deallocator: .free)
+    }
 }

@@ -20,6 +20,19 @@ final class StreamTests: XCTestCase {
         m.fields += [Data([0]), Data("1000".utf8), Data()]
         return Track(try XCTUnwrap(Track.Kind(m)))
     }
+    func testInvalidTimesRejectTheWholeBatch() throws {
+        let t = try track()
+        for bad: Int64 in [.min, .max] {
+            XCTAssertNil(t.put(pictures([(0, 0), (1, bad)])))
+            XCTAssertNil(t.put(pictures([(bad, 0)])))
+        }
+        var long = pictures([(0, 0)])
+        long.fields[3].replaceSubrange(16..<24, with: Data(repeating: 0x7f, count: 8))
+        XCTAssertNil(t.put(long))
+        XCTAssertTrue(t.all.isEmpty)
+        XCTAssertEqual(t.size, 0)
+        XCTAssertNotNil(t.put(pictures([(-1, 0)])))
+    }
     func testWhatIsThereEndsAtTheFirstHole() throws {
         let t = try track()
         let step = Self.second / 25

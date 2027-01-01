@@ -6,6 +6,24 @@ final class WireTests: XCTestCase {
         let m = Msg("w", 7, ["1", "", "ü"])
         XCTAssertEqual(Msg(body: m.bytes.dropFirst(4)), m)
     }
+    func testOneMessageCanSpanManyReads() throws {
+        let p = Pipe()
+        var m = Msg("o", 0)
+        m.fields.append(Data(repeating: 42, count: 512 << 10))
+        let bytes = m.bytes
+        DispatchQueue.global().async {
+            let out = p.fileHandleForWriting
+            for chunk in [bytes.prefix(2), bytes[2..<12], bytes.dropFirst(12), bytes.prefix(6)] {
+                try? out.write(contentsOf: chunk)
+            }
+            try? out.close()
+        }
+        let input = p.fileHandleForReading
+        let (received, size) = try XCTUnwrap(Msg.receive(input))
+        XCTAssertEqual(received, m)
+        XCTAssertEqual(size, bytes.count - 4)
+        XCTAssertNil(Msg.receive(input))
+    }
     func testLengthsThatLieAreRefused() {
         XCTAssertNil(Msg(body: Data([120, 0, 0, 0, 1, 0, 0, 0, 9, 1])))
         XCTAssertNil(Msg(body: Data([120, 0, 0])))

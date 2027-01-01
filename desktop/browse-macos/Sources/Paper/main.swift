@@ -188,12 +188,7 @@ func answer(_ path: String, _ body: Data) -> (Int, String, Data) {
 }
 
 let input = FileHandle.standardInput, output = FileHandle.standardOutput
-func read(_ count: Int) -> Data? {
-    guard let d = try? input.read(upToCount: count), d.count == count else { return nil }
-    return d
-}
-while let size = read(4) {
-    guard let body = read(size.reduce(0) { $0 << 8 | Int($1) }), let m = Msg(body: body) else { break }
+while let (m, _) = Msg.receive(input) {
     autoreleasepool {
         if m.kind == "o" {
             document = m.fields.first.flatMap(PDFDocument.init(data:))

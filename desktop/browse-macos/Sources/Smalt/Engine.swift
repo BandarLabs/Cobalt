@@ -80,7 +80,6 @@ final class Engine {
     private var listeners: [UInt32: (News) -> Void] = [:]
     private var last: UInt32 = 0
     private let writing = DispatchQueue(label: "smalt.write")
-    private static let longest = 128 << 20
     /// Several windows full of tiles, on the largest screens too.
     private static let mostBehind = 256 << 20
 
@@ -179,9 +178,7 @@ final class Engine {
         while autoreleasepool(invoking: { next(from, backlog, hear) }) {}
     }
     private static func next(_ from: FileHandle, _ backlog: Backlog, _ hear: @escaping (UInt32, News) -> Void) -> Bool {
-        guard let head = read(4, from) else { return false }
-        let size = head.reduce(0) { $0 << 8 | Int($1) }
-        guard (5...longest).contains(size), let body = read(size, from), let m = Msg(body: body) else { return false }
+        guard let (m, size) = Msg.receive(from) else { return false }
         let (news, weight): (News, Int)
         if m.kind == "i" {
             guard let t = Tile(m) else { return true }
@@ -198,20 +195,5 @@ final class Engine {
             hear(tab, news)
         }
         return true
-    }
-    /// Straight into one piece of memory: a tile comes in a hundred parts.
-    private static func read(_ size: Int, _ from: FileHandle) -> Data? {
-        guard let all = malloc(size) else { return nil }
-        var have = 0
-        while have < size {
-            let more = Darwin.read(from.fileDescriptor, all + have, size - have)
-            if more < 0, errno == EINTR { continue }
-            guard more > 0 else {
-                free(all)
-                return nil
-            }
-            have += more
-        }
-        return Data(bytesNoCopy: all, count: size, deallocator: .free)
     }
 }
