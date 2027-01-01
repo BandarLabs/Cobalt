@@ -25,6 +25,25 @@ pub(super) fn site(asking: &Asking<'_>, url: &str) -> Option<(u16, Vec<String>, 
         Some((200, vec![kind], text.to_owned()))
     };
     match (asking.verb.as_str(), url) {
+        ("GET", "https://desk.example/text-file") => Some((
+            200,
+            vec!["Content-Type: text/plain".into()],
+            "%PDF-1.7 Literal words".into(),
+        )),
+        ("GET", "https://desk.example/fragment") => page("Hello <b>world</b>"),
+        ("GET", "https://desk.example/plain") => Some((
+            200,
+            vec!["Content-Type: text/plain".into()],
+            "<html><p id=sample>Literal words</p>".into(),
+        )),
+        ("GET", "https://desk.example/download") => Some((
+            200,
+            vec![
+                "Content-Type: text/html".into(),
+                "Content-Disposition: attachment".into(),
+            ],
+            "<p>Download words</p>".into(),
+        )),
         ("GET", DESK) => page(
             "<title>Desk</title><form method=post action=/take enctype=multipart/form-data>
             <input type=file name=work id=work accept=.epub>
@@ -335,4 +354,47 @@ fn a_page_reaches_nobody_at_home_over_a_connection() {
     visit(&mut reader, "https://talk.example/home");
     assert!(reader.runner.sockets().is_empty());
     assert_eq!(reader.text().trim(), "Closed 1006");
+}
+
+#[test]
+fn declared_text_and_attachments_are_not_markup() {
+    let mut r = reader();
+    visit(&mut r, "https://desk.example/plain");
+    assert!(matches!(r.runner.app_mut().view, View::Page));
+    assert!(r.runner.app_mut().scripted.is_none());
+    assert!(seen(&r).contains("Literal"));
+    visit(&mut r, "https://desk.example/download");
+    assert!(matches!(r.runner.app_mut().view, View::Unsupported(_, _)));
+    assert!(r.runner.app_mut().scripted.is_none());
+}
+
+#[test]
+fn a_saved_text_response_still_has_its_original_kind() {
+    let body = b"<html><p>Literal words</p>";
+    let saved = [PLAIN_COPY, body].concat();
+    assert_eq!(saved_body(&saved), (body.as_slice(), Kind::Plain));
+    assert_eq!(saved_body(body), (body.as_slice(), Kind::Html));
+}
+
+#[test]
+fn declared_text_takes_priority_over_a_file_signature() {
+    let mut r = reader();
+    visit(&mut r, "https://desk.example/text-file");
+    assert!(!r.runner.app().downloads.visible);
+    assert!(matches!(r.runner.app().view, View::Page));
+    assert!(seen(&r).contains("Literal"));
+}
+
+#[test]
+fn a_kept_html_fragment_still_has_its_declared_type() {
+    let mut r = reader();
+    let url = "https://desk.example/fragment";
+    visit(&mut r, url);
+    let index = r.runner.app().saved.index().unwrap();
+    let entry = index.find(url).unwrap();
+    let copy = &r.store.as_ref().unwrap().shelf[&entry.name];
+    let (body, kind) = saved_body(copy);
+    assert_eq!(body, b"Hello <b>world</b>");
+    assert_eq!(fetch::sniff(body), Kind::Plain);
+    assert_eq!(kind, Kind::Html);
 }
