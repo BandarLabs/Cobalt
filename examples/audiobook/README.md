@@ -17,8 +17,8 @@ place kept. Search LibriVox for free ones to download.
 <td width="50%" valign="top"><img width="300" src="screenshots/headphones.png" alt="Choosing headphones"><br>Play asks for headphones when none are connected</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/classics.png" alt="A short story ready to play and four classics to download"><br>A reader with no audiobooks yet</td>
-<td></td>
+<td width="50%" valign="top"><img width="300" src="screenshots/classics.png" alt="A short story ready to play and free classics to download"><br>A reader with no audiobooks yet</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/add.png" alt="Search LibriVox, download a classic or open Studio"><br>Add audiobooks</td>
 </tr>
 </table>
 
@@ -60,7 +60,7 @@ place kept. Search LibriVox for free ones to download.
   app. There is one at a time.
 - The book you are listening to leads the library with its cover, and plays,
   pauses, skips half a minute and moves along its line from there.
-- Everything plays offline. Nothing on the reader is uploaded anywhere.
+- Playback works offline. Searching LibriVox and using Studio require Wi-Fi.
 
 The recordings and their covers are from [LibriVox](https://librivox.org),
 whose volunteers give them to the public domain. The files come from the
@@ -68,10 +68,9 @@ whose volunteers give them to the public domain. The files come from the
 
 ### Making a book
 
-The app can also write a book on a topic and have it read aloud, on your own
-accounts with three services. No button leads there at present: **+** adds
-audiobooks that exist. What follows describes the code that is kept, and the
-checks that still run on it.
+Open **Library → Audiobooks → + → Studio** to make a book with your own
+paid accounts. If a book is unfinished, **Resume** takes the place of
+**Studio**. Review the saved topic and progress before continuing.
 
 - Type a topic. Exa researches it, OpenAI writes an original script and
   ElevenLabs narrates it. Before anything is spent, it shows what a book
@@ -87,7 +86,7 @@ checks that still run on it.
 ## Setup
 
 1. Open Audiobooks. *The Gift of the Magi* is ready to play, and there are
-   eight free classics under it to download. Tap **+** to search for others.
+   free classics under it to download. Tap **+** to search for others.
 2. To add your own, send a file over Wi-Fi with `kobo send story.m4b` or from
    the Mac app, and tap its notification when it arrives. Files already on the
    reader are found by themselves, wherever its own books go, including an SD

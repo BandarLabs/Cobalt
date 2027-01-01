@@ -5,8 +5,8 @@ back to the Kobo reader.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/home.png" alt="The Apps page, with one large tile and smaller ones after it"><br>Apps</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/books.png" alt="A book on the go, two more and an article"><br>Books</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/home.png" alt="Home with a book in progress, reading suggestions and apps"><br>Home</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/books.png" alt="The Library with cover art and reading progress"><br>Library</td>
 </tr>
 </table>
 
@@ -23,7 +23,7 @@ can untick any app and read what it may do before installing.
 <td width="50%" valign="top"><img width="300" src="screenshots/where-to-start.png" alt="Books or Apps, each with an engraving"><br>Where to start</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/interests.png" alt="Six groups of apps, with one ticked"><br>What interests you</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/interests.png" alt="Six groups of apps to choose from"><br>What interests you</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/review.png" alt="The apps in the group, with what each may do"><br>Before anything is installed</td>
 </tr>
 </table>
@@ -32,15 +32,14 @@ can untick any app and read what it may do before installing.
 
 ## Features
 
-- **Home**, **Library**, **Articles**, **Audio** and **Settings** stay in the
-  bar at the foot of all five.
-- Home starts with the book you are reading and what you left unfinished. Your
-  apps follow, the one you use most first. A flick turns the page.
-- Hold a tile to open the app, see it in the Store or remove it.
-- Until most groups of apps have something installed, the page offers whole
-  groups, and shows each app and what it may do before installing any.
-- Now and then the foot of the page shows an app from the Store that is not
-  installed. Its cross puts it away.
+- **Home**, **Library**, **Articles**, **Browse** and **Settings** share a
+  bar at the foot of the page. If Browse is missing, tap **Get Browse** to
+  install it or **Not now** to stay where you are.
+- Home features a book, a Store suggestion or a Cobalt update. Tap **All apps**
+  for the full list.
+- Hold an app tile to open it or see it in the Store. For downloaded apps,
+  **Remove** opens the Store for confirmation.
+- Tap **Get all** on a group to review its apps before installing them.
 - The number beside **Store** counts available updates. Open **Updates**
   to review apps that ask for new permissions.
 - **Return to the Kobo reader**, in Settings, ends the Cobalt session.
