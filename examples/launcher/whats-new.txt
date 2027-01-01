@@ -8,7 +8,6 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.99
-Page turns: a short flick turns the page and never opens what is under your finger.
-Top bar: the strip you tap at the top of a full page to bring the bar back is deeper.
-Restarting: the screen shown while your Kobo restarts is redrawn, in colour on colour Kobos.
+0.3.100
+Browse: pages that search the same long list repeatedly can respond faster.
+Text layout: measuring spaces between words uses less temporary memory.

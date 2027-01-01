@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-abi"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "libc",
 ]
@@ -926,14 +926,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-dict"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "unicode-normalization",
 ]
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "base64",
  "kobo-faces",
@@ -972,18 +972,18 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.99"
+version = "0.3.100"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-js"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "libm",
  "miniz_oxide 0.9.1",
@@ -994,11 +994,11 @@ dependencies = [
 
 [[package]]
 name = "kobo-json"
-version = "0.3.99"
+version = "0.3.100"
 
 [[package]]
 name = "kobo-net"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "brotli-decompressor",
  "bytes",
@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-policy"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "kobo-abi",
  "kobo-dict",
@@ -1086,14 +1086,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-protocol"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-sdk"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "kobo-abi",
  "kobo-json",
@@ -1107,14 +1107,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-state"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "kobo-json",
 ]
 
 [[package]]
 name = "kobo-text"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "fontdue",
  "kobo-faces",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.99"
+version = "0.3.100"
 dependencies = [
  "kobo-image",
  "qrcodegen",
