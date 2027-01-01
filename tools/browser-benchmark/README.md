@@ -425,27 +425,26 @@ Compare the recorded and replayed control counts in the last three columns.
 
 ### Verify the shared engine in Browse and Smalt
 
-Run this from the Browse checkout with committed engine changes and both
-histories available. Point it to the Smalt checkout that will be built.
+Run this from the Browse checkout with committed engine changes. Point it
+to the Smalt checkout that will be built.
 
 ```sh
 python tools/browser-benchmark/engine_sync.py ../smalt > target/engine-sync.json
 ```
 
-The check resolves each product’s normal Cargo dependencies for its target.
-Both must use the local DOM, flow, JavaScript, page and paint crates. It
-records enabled features, then applies all edits to those crates since the
-reviewed Browse revision to a temporary index at the paired Smalt revision.
-The comparison also covers html5ever, kobo-web-document, the Zstandard
-decoder and the shared cache code in fresh.rs.
-Any unmatched file fails the check. Neither working tree is edited.
+The check compares every tracked file and its mode across the two tips.
+It includes the five core crates, fonts, AVIF, WebAssembly sources, shared
+layout and document code, patched render dependencies and shared cache
+and Zstandard code. Dirty shared paths fail. No history is required.
+Cargo also checks that Kobo, macOS and Ubuntu resolve the five core crates
+locally and reports each target’s enabled features. Use
+`--source-only` to skip Cargo.
 
-The baseline already differs for desktop capabilities such as video, WebGL
-and animation. This check verifies subsequent changes and does not certify
-that the baseline or the two products behave identically. Review any new
-platform differences before moving the pair with `--base` and
-`--desktop-base`. Run the shell and device tests separately. Kobo’s SDK
-protocol is between its app and Cobalt and does not apply to Smalt.
+For historical branches with known differences only, pass both `--base`
+and `--desktop-base` to replay the older five-crate change comparison.
+That mode cannot detect divergence already present in the base revisions.
+Run shell and device tests separately. See the [offscreen example](../../crates/kobo-page/README.md)
+for embedding the engine without either shell.
 
 To compare identical website captures, first build the Browse and control
 drivers as in the paired run. Fetch the Smalt dependencies in its checkout

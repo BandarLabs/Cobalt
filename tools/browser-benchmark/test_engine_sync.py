@@ -25,9 +25,17 @@ class EngineSync(unittest.TestCase):
                 git(repo, 'init', '-q')
                 (repo / 'crates/kobo-page/src').mkdir(parents=True)
             base = save(browse, 'one')
+            save(smalt, 'one')
+            self.assertEqual(compare(browse, smalt), ['crates/kobo-page/src/shared.rs'])
+            with self.assertRaisesRegex(ValueError, 'both historical'):
+                compare(browse, smalt, base)
             (smalt / 'crates/kobo-page/src/desktop.rs').write_text('desktop')
             mac = save(smalt, 'one')
+            with self.assertRaisesRegex(ValueError, 'desktop.rs'):
+                compare(browse, smalt)
             save(browse, 'two')
+            with self.assertRaisesRegex(ValueError, 'shared.rs'):
+                compare(browse, smalt)
             with self.assertRaisesRegex(ValueError, 'shared.rs'):
                 compare(browse, smalt, base, mac)
             save(smalt, 'two')
@@ -39,6 +47,8 @@ class EngineSync(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'zstd.rs'):
                 compare(browse, smalt, base, mac)
             (smalt / 'crates/kobo-page/src/desktop.rs').write_text('uncommitted')
+            with self.assertRaisesRegex(ValueError, 'Uncommitted'):
+                compare(browse, smalt)
             with self.assertRaisesRegex(ValueError, 'Uncommitted'):
                 compare(browse, smalt, base, mac)
 
