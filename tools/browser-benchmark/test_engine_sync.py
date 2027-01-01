@@ -29,6 +29,15 @@ class EngineSync(unittest.TestCase):
             self.assertEqual(compare(browse, smalt), ['crates/kobo-page/src/shared.rs'])
             with self.assertRaisesRegex(ValueError, 'both historical'):
                 compare(browse, smalt, base)
+            font = smalt / 'crates/kobo-text/fonts/face.ttf'
+            font.parent.mkdir(parents=True)
+            font.write_bytes(b'font')
+            with self.assertRaisesRegex(ValueError, 'Uncommitted'):
+                compare(browse, smalt)
+            save(smalt, 'one')
+            with self.assertRaisesRegex(ValueError, 'face.ttf'):
+                compare(browse, smalt)
+            font.unlink()
             (smalt / 'crates/kobo-page/src/desktop.rs').write_text('desktop')
             mac = save(smalt, 'one')
             with self.assertRaisesRegex(ValueError, 'desktop.rs'):

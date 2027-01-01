@@ -62,7 +62,8 @@ def compare(browse, smalt, base=None, desktop_base=None, names=CORE):
     paths.extend(('vendor/html5ever', 'crates/kobo-web-document',
                   'crates/kobo-net/src/zstd.rs', 'apps/browser/src/fresh.rs'))
     if base is None:
-        paths.extend(('crates/kobo-faces', 'crates/kobo-avif', 'crates/kobo-web-layout',
+        paths.extend(('crates/kobo-faces', 'crates/kobo-text/fonts',
+                      'crates/kobo-avif', 'crates/kobo-web-layout',
                       'crates/kobo-wasm/src', 'crates/kobo-wasm/Cargo.toml',
                       'vendor/tiny-skia-path', 'vendor/heifer-av1-dec', 'vendor/zune-jpeg'))
     for repo in (browse, smalt):
