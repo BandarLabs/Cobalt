@@ -1,6 +1,6 @@
 # Readeck
 
-Read and search saved articles from your HTTPS Readeck instance. Mark articles
+Read and search saved articles from your Readeck server. Mark articles
 read, archive, favorite/unfavorite, or confirm deletion. Changes appear only
 after the server acknowledges them; writes are not automatically retried.
 
@@ -30,7 +30,7 @@ On-device token entry does not require the new CLI.
    kobo connect readeck
    ```
 
-   It asks for the HTTPS server (subpaths such as
+   It asks for the server (subpaths such as
    `https://reader.example/readeck` work) and the token, typed without being
    shown. It checks the token against Readeck, installs it bound to that one
    server, and saves the server in the app. Cobalt can stay open. Open
@@ -45,7 +45,7 @@ kobo secret set readeck --app readeck --server https://readeck.example --from TO
 
 ## Setup on the Kobo
 
-Enter the HTTPS address, tap **Next**, and enter the token in the account
+Enter the address, tap **Next**, and enter the token in the account
 form. The form counts the characters typed and has **Show** to read the token
 back once. The runtime stores the account; the app saves only the server.
 

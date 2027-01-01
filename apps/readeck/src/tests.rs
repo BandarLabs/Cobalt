@@ -1043,7 +1043,7 @@ fn an_address_typed_without_its_scheme_is_taken_as_https() {
     );
     assert_eq!(
         typed_server("http://read.example"),
-        Err("Readeck needs an address that starts with https://.")
+        Err("Readeck needs an address that starts with https://, or http:// for a server at home.")
     );
     assert!(typed_server("https://").is_err());
     // The full address typed after a scheme already in the field is still

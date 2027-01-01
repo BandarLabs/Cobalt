@@ -19,6 +19,10 @@ pub const VARIABLE: &str = "KOBO_OFFERS";
 pub const SITE_PREFIX: &str = "site.";
 
 /// What one application may ask for, and how much of it at the same time.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one offer, named alone in the words that carry them"
+)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Offers {
     /// Tasks at once. Every runtime does four.
@@ -43,6 +47,9 @@ pub struct Offers {
     /// Whether a framed request may ask when each step of it was taken. A
     /// runtime that does not say so refuses one that does.
     pub way: bool,
+    /// Whether an account may be kept for a server at home that answers plain
+    /// `http`. An older runtime takes the address for a damaged message.
+    pub home: bool,
 }
 
 /// What every runtime does, also one that offers nothing.
@@ -58,6 +65,7 @@ impl Default for Offers {
             body: 0,
             sign_in: false,
             way: false,
+            home: false,
         }
     }
 }
@@ -78,6 +86,7 @@ impl Offers {
         body: MAX_PIECED_BODY,
         sign_in: true,
         way: true,
+        home: true,
     };
 
     /// What this runtime does for the application called `name`.
@@ -93,7 +102,7 @@ impl Offers {
     #[must_use]
     pub fn to_words(self) -> String {
         format!(
-            "tasks={} timers={} answer={} address={} sites={} sockets={} body={} signin={} way={}",
+            "tasks={} timers={} answer={} address={} sites={} sockets={} body={} signin={} way={} home={}",
             self.tasks,
             self.timers,
             self.answer,
@@ -102,7 +111,8 @@ impl Offers {
             self.sockets,
             self.body,
             u8::from(self.sign_in),
-            u8::from(self.way)
+            u8::from(self.way),
+            u8::from(self.home)
         )
     }
 
@@ -130,6 +140,7 @@ impl Offers {
                 "body" => offers.body = value.min(Self::HERE.body),
                 "signin" => offers.sign_in = value != 0,
                 "way" => offers.way = value != 0,
+                "home" => offers.home = value != 0,
                 _ => {}
             }
         }
@@ -181,7 +192,7 @@ mod tests {
     fn an_offer_is_kept_between_what_every_runtime_does_and_what_is_understood_here() {
         let offers = Offers::from_words(
             "later=1 tasks=900 timers=900 answer=4000000000 address=99999 sites=1 \
-             sockets=900 body=4000000000 signin=1 way=1",
+             sockets=900 body=4000000000 signin=1 way=1 home=1",
         );
         assert_eq!(offers, Offers::HERE);
         assert_eq!(

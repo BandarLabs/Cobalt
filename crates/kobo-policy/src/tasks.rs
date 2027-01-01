@@ -404,7 +404,7 @@ struct Queued {
 /// Whom a task has to talk to, and whether it may bring much.
 fn share_of(work: &Task) -> Option<Share> {
     // One that cannot be read is refused where it is used.
-    let address = kobo_net::parse(work.url()?).ok()?;
+    let address = kobo_net::parse_server(work.url()?).ok()?;
     let most = match work {
         Task::Fetch { max_bytes, .. } | Task::Post { max_bytes, .. } => *max_bytes,
         _ => 0,

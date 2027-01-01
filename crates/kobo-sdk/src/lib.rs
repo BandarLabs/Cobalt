@@ -35,6 +35,8 @@ pub use kobo_net::{exchanged::REQUEST_TYPE, Asking, Exchanged, SignIn, Verb};
 /// for one.
 pub use kobo_policy::offers::{Offers, SITE_PREFIX};
 use kobo_protocol::channel;
+/// The one rule for the address of a server the owner runs.
+pub use kobo_protocol::home::{is_server_address, server_address};
 pub use kobo_protocol::is_web_url;
 pub use kobo_protocol::printed;
 pub use kobo_protocol::EXCHANGE_HEADER;

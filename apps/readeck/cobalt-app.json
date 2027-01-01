@@ -3,8 +3,8 @@
   "display_name": "Readeck",
   "short_label": "Readeck",
   "summary": "Read and search your saved Readeck articles. Needs an account.",
-  "version": "0.1.16",
-  "release_notes": "Show large photographs in articles. They were left out before.",
+  "version": "0.1.17",
+  "release_notes": "A Readeck at home can now use a plain http address, with the latest Cobalt.",
   "glyph": "paperclip",
   "capabilities": [
     "network",
@@ -13,7 +13,7 @@
   "setup": {
     "steps": [
       {
-        "text": "Set up the reader once over USB, if you have not already. Readeck must be reachable over HTTPS.",
+        "text": "Set up the reader once over USB, if you have not already. Readeck must be reachable over HTTPS, or over plain http on your home network.",
         "command": "kobo setup"
       },
       {

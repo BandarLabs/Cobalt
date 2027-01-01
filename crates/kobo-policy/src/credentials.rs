@@ -5,7 +5,7 @@
 //! an application cannot broaden the destinations, methods, or headers that a
 //! stored secret may use.
 
-use kobo_net::{has_origin, parse};
+use kobo_net::{has_origin, parse, parse_server};
 use kobo_protocol::{Credential, CredentialUse, SecretHeader};
 use std::fs;
 use std::io::Write;
@@ -607,9 +607,9 @@ fn store_app_credential_allowed(
         "post" => {
             credential.secret == "hermes-post"
                 && credential.header == SecretHeader::Bearer
-                && parsed_path(url).is_some_and(|path| match usage {
-                    CredentialUse::Fetch => clean_path(&path).ends_with("/letters"),
-                    CredentialUse::Post => clean_path(&path).ends_with("/replies"),
+                && parse(url).is_ok_and(|target| match usage {
+                    CredentialUse::Fetch => clean_path(&target.path).ends_with("/letters"),
+                    CredentialUse::Post => clean_path(&target.path).ends_with("/replies"),
                     CredentialUse::Put | CredentialUse::Patch => false,
                 })
         }
@@ -678,8 +678,11 @@ fn wallabag_entry_document(path: &str) -> bool {
             .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The path of a request to a server the owner runs, which at home may be
+/// without a certificate. A service on the internet is held to [`has_origin`]
+/// as well, which takes `https` only.
 fn parsed_path(url: &str) -> Option<String> {
-    parse(url).ok().map(|target| target.path)
+    parse_server(url).ok().map(|target| target.path)
 }
 
 fn clean_path(path_and_query: &str) -> &str {

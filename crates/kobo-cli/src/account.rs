@@ -252,16 +252,15 @@ impl Account {
         if let Some(fixed) = self.fixed_server {
             return Ok(fixed.to_owned());
         }
-        let typed = typed.trim().trim_end_matches('/');
-        let typed = if typed.contains("://") {
-            typed.to_owned()
-        } else {
-            format!("https://{typed}")
-        };
-        if !kobo_policy::credentials::servers::valid_server(&typed) || typed.contains('%') {
+        let typed = kobo_protocol::home::server_address(typed.trim().trim_end_matches('/'));
+        // Letters hold what somebody wrote by hand, and are kept to https.
+        let plain = self.app == "post" && typed.starts_with("http://");
+        if plain || !kobo_policy::credentials::servers::valid_server(&typed) || typed.contains('%')
+        {
             return Err(format!(
-                "{typed} is not an address Cobalt can use. Use an HTTPS address such as {}, without a username, password, query or fragment.",
-                self.server_example
+                "{typed} is not an address Cobalt can use. Use one such as {}, without a username, password, query or fragment.{}",
+                self.server_example,
+                if self.app == "post" { "" } else { " Plain http works only for a server at home, such as http://192.168.1.20:8083." }
             ));
         }
         if self.app == "calibre-web" {

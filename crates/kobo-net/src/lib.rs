@@ -63,6 +63,7 @@ pub use sockets::Sockets;
 pub use upload::Upload;
 pub use way::Told;
 
+use kobo_protocol::home::{at_home, names_home, names_home_server};
 use kobo_protocol::{TaskError, MAX_TASK_URL_LEN};
 use moment::Moment;
 use std::borrow::Cow;
@@ -266,6 +267,16 @@ pub struct Address {
     pub port: u16,
     pub path: String,
     authority: String,
+    /// Spoken to without TLS. Only [`parse_server`] makes one of these.
+    plain: bool,
+}
+
+impl Address {
+    /// Whether this is a server at home that is reached over plain `http`.
+    #[must_use]
+    pub const fn is_plain(&self) -> bool {
+        self.plain
+    }
 }
 
 /// Splits an `https` URL, refusing anything this runtime will not fetch.
@@ -279,10 +290,37 @@ pub struct Address {
 /// Returns [`TaskError::NotFound`] for anything that is not a well formed
 /// `https` URL with a host.
 pub fn parse(url: &str) -> Result<Address, TaskError> {
+    parse_server(url).and_then(|address| {
+        if address.plain {
+            Err(TaskError::NotFound)
+        } else {
+            Ok(address)
+        }
+    })
+}
+
+/// [`parse`], which also takes a plain `http` address on the home network.
+///
+/// Most people who run a server for their books or their house run it without
+/// a certificate, and the address they type is `http://192.168.1.20:8083`. A
+/// certificate for such an address is a day's work, and what it would protect
+/// against is somebody already inside the house. So that one case is allowed,
+/// and nothing else is: the host has to say by itself that it is at home, and
+/// every address it turns out to have is checked again before it is dialled.
+///
+/// This is for the server an account is signed in to. Whatever an application
+/// asks for without one still goes through [`parse`].
+///
+/// # Errors
+///
+/// Returns [`TaskError::NotFound`] for anything else, as [`parse`] does.
+pub fn parse_server(url: &str) -> Result<Address, TaskError> {
     let target = url.parse::<http::Uri>().map_err(|_| TaskError::NotFound)?;
-    if target.scheme_str() != Some("https") {
-        return Err(TaskError::NotFound);
-    }
+    let plain = match target.scheme_str() {
+        Some("https") => false,
+        Some("http") => true,
+        _ => return Err(TaskError::NotFound),
+    };
     let authority = target.authority().ok_or(TaskError::NotFound)?;
     // Credentials in a URL would be sent to the host and written into any log
     // that records the request, so they are refused rather than stripped.
@@ -293,7 +331,10 @@ pub fn parse(url: &str) -> Result<Address, TaskError> {
     if host.is_empty() {
         return Err(TaskError::NotFound);
     }
-    let port = authority.port_u16().unwrap_or(443);
+    if plain && !names_home_server(host) {
+        return Err(TaskError::NotFound);
+    }
+    let port = authority.port_u16().unwrap_or(if plain { 80 } else { 443 });
     let path = target
         .path_and_query()
         .map_or("/", http::uri::PathAndQuery::as_str);
@@ -302,7 +343,18 @@ pub fn parse(url: &str) -> Result<Address, TaskError> {
         port,
         path: path.to_string(),
         authority: authority.as_str().to_string(),
+        plain,
     })
+}
+
+/// Where a request may go: with an account to sign in with, to the owner's
+/// own server as well, which may be one at home without a certificate.
+fn parse_for(url: &str, credential: Option<(&str, &str)>) -> Result<Address, TaskError> {
+    if credential.is_some() {
+        parse_server(url)
+    } else {
+        parse(url)
+    }
 }
 
 /// Whether `url` has exactly the supplied HTTPS host and port.
@@ -1065,7 +1117,9 @@ fn get(
     let mut target = url.to_string();
     let mut forwarded = headers;
     for _ in 0..=MAX_REDIRECTS {
-        let address = parse(&target)?;
+        // The public mode never carries a credential, so it never gets here
+        // with a plain address.
+        let address = parse_for(&target, credential)?;
         let response = request(
             &address,
             &Method::Get {
@@ -1488,8 +1542,12 @@ fn write_checked(
     if content_type.parse::<http::HeaderValue>().is_err() {
         return Err(TaskError::Denied);
     }
-    let address = parse(url)?;
+    let address = parse_for(url, credential)?;
     if options.wait_until_cancelled {
+        // A stream is held open over TLS alone.
+        if address.plain {
+            return Err(TaskError::NotFound);
+        }
         return post_until_cancelled(
             &address,
             body,
@@ -2263,6 +2321,9 @@ fn request(
     reach: Reach,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
+    if address.plain {
+        return request_plain(address, method, max_bytes, cancel);
+    }
     // Only a request that changes nothing is replayed. Any other that failed
     // after leaving this machine may have been acted on by the far end, and
     // asking a model to answer twice or a daemon to run a command twice is a
@@ -2317,6 +2378,47 @@ fn request(
         Err(Failed::Stale) => Err(TaskError::Unreachable),
         Err(Failed::Real(error)) => Err(error),
     }
+}
+
+/// Sends one request to a server at home that has no certificate, over a
+/// connection of its own.
+///
+/// Nothing is kept or shared: opening a socket inside the house costs a
+/// fraction of the handshake those exist to avoid.
+fn request_plain(
+    address: &Address,
+    method: &Method<'_>,
+    max_bytes: u32,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, TaskError> {
+    let cancelled = || cancel.load(Ordering::SeqCst);
+    // A frame is how a web page asks, and a page never gets here.
+    if method.framed().is_some() {
+        return Err(TaskError::Denied);
+    }
+    let (mut socket, opened) = connect_socket(address, Reach::Home, 0, &cancelled)?;
+    socket
+        .set_read_timeout(Some(IO_POLL))
+        .and_then(|()| socket.set_write_timeout(Some(IO_POLL)))
+        .map_err(|_| TaskError::Unreachable)?;
+    let _ = socket.set_nodelay(true);
+    method.goes_over(Some(opened));
+    send_request(&mut socket, address, method, max_bytes, &cancelled)
+        .and_then(|()| {
+            receive(
+                &mut socket,
+                Vec::new(),
+                method,
+                max_bytes,
+                RESPONSE_TIMEOUT,
+                &cancelled,
+            )
+        })
+        .map(|(response, _)| response)
+        .map_err(|error| match error {
+            Failed::Stale => TaskError::Unreachable,
+            Failed::Real(error) => error,
+        })
 }
 
 /// How often a request is given to a shared connection. The first may be one
@@ -2594,6 +2696,9 @@ enum Reach {
     /// what was asked for by name. A web page chooses what is asked for here,
     /// and anybody can point a name of their own at an address in the house.
     NotHome,
+    /// Only the home network or the tailnet, for a server there that is spoken
+    /// to without TLS. Nothing may leave the house in the clear.
+    Home,
 }
 
 impl Reach {
@@ -2613,50 +2718,12 @@ impl Reach {
             Self::NotHome if !names_home(host) && found.iter().any(|found| at_home(found.ip())) => {
                 Err(TaskError::Denied)
             }
-            Self::NotHome | Self::Anywhere => Ok(()),
+            Self::Home if found.is_empty() || found.iter().any(|found| !at_home(found.ip())) => {
+                Err(TaskError::Denied)
+            }
+            Self::NotHome | Self::Anywhere | Self::Home => Ok(()),
         }
     }
-}
-
-/// Whether an address is this reader, or is reached without leaving the home
-/// network or the tailnet.
-fn at_home(address: IpAddr) -> bool {
-    let v6 = match address {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            return matches!(
-                (a, b),
-                (0 | 10 | 127, _) | (100, 64..=127) | (169, 254) | (172, 16..=31) | (192, 168)
-            );
-        }
-        IpAddr::V6(v6) => v6,
-    };
-    // An IPv4 address written as IPv6: mapped, translated or, in the oldest
-    // way, with nothing before it, which covers `::` and `::1` as well.
-    if let [0, 0, 0, 0, 0, 0 | 0xffff, high, low]
-    | [0, 0, 0, 0, 0xffff, 0, high, low]
-    | [0x64, 0xff9b, 0, 0, 0, 0, high, low]
-    | [0x2002, high, low, ..] = v6.segments()
-    {
-        let bits = (u32::from(high) << 16) | u32::from(low);
-        return at_home(IpAddr::V4(bits.into()));
-    }
-    matches!(v6.segments()[0], 0xfc00..=0xfdff | 0xfe80..=0xfebf)
-}
-
-/// Whether a host by itself says that it is at home: an address there, or a
-/// name of a kind that is never given out in public, so that no stranger can
-/// own one and point it here.
-fn names_home(host: &str) -> bool {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(address) = bare.parse::<IpAddr>() {
-        return at_home(address);
-    }
-    let name = host.trim_end_matches('.').to_ascii_lowercase();
-    !name.contains('.')
-        || [".localhost", ".local", ".home.arpa", ".internal"]
-            .iter()
-            .any(|kind| name.ends_with(kind))
 }
 
 fn public_destinations(addresses: &[SocketAddr]) -> Result<(), TaskError> {
@@ -3129,12 +3196,8 @@ fn hear_early(held: &mut Held, response: &mut Vec<u8>) -> bool {
     is_over || pass_announcements(response).is_err() || begins(response)
 }
 
-/// Sends one request on `held` and reads exactly one response back.
-///
-/// Returns the response bytes and whether the connection may carry another.
-/// `patience` is how long the first of them may take. After that a connection
-/// that is silent for less than [`RESPONSE_TIMEOUT`] is taken for a stale one.
-#[allow(clippy::too_many_lines)]
+/// Sends one request on `held` and reads exactly one response back, as
+/// [`receive`] does.
 fn exchange(
     held: &mut Held,
     address: &Address,
@@ -3151,7 +3214,23 @@ fn exchange(
         send_upload(held, upload, &mut response, &cancelled)?;
         tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
     }
+    receive(&mut tls, response, method, max_bytes, patience, &cancelled)
+}
 
+/// Reads exactly one response, behind whatever of it is in `response` already.
+///
+/// Returns the response bytes and whether the connection may carry another.
+/// `patience` is how long the first of them may take. After that a connection
+/// that is silent for less than [`RESPONSE_TIMEOUT`] is taken for a stale one.
+#[allow(clippy::too_many_lines)]
+fn receive<T: Read>(
+    stream: &mut T,
+    mut response: Vec<u8>,
+    method: &Method<'_>,
+    max_bytes: u32,
+    patience: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(Vec<u8>, bool), Failed> {
     // The ceiling is applied to the whole response as it arrives, so a server
     // that never stops sending cannot fill memory before the body is examined.
     let ceiling = (max_bytes as usize).saturating_add(MAX_HEADER_BYTES);
@@ -3234,7 +3313,7 @@ fn exchange(
         if is_looked_at {
             method.hears(&response).map_err(Failed::Real)?;
         }
-        match tls.read(&mut buffer) {
+        match stream.read(&mut buffer) {
             // The far end hung up. If it had already sent a whole response
             // the loop above would have returned, so this is either a
             // response framed by the close itself or nothing at all.
@@ -3464,6 +3543,10 @@ fn stays_open(response: &[u8]) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::public;
+    use crate::{fetch_from_with_refusals, parse_server, Reach, RequestOptions};
+    use std::io::{Read as _, Write as _};
+    use std::net::SocketAddr;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn only_public_addresses_are_ones_the_clipper_may_download_from() {
@@ -4213,6 +4296,7 @@ pub(crate) mod tests {
             port: 443,
             path: "/files/1342/1342-0.txt".into(),
             authority: "www.gutenberg.org".into(),
+            plain: false,
         }
     }
 
@@ -4304,6 +4388,7 @@ pub(crate) mod tests {
                 port: 443,
                 path: "/".into(),
                 authority: "example.com".into(),
+                plain: false,
             })
         );
     }
@@ -4317,14 +4402,127 @@ pub(crate) mod tests {
                 port: 8443,
                 path: "/feed.xml?since=1".into(),
                 authority: "example.com:8443".into(),
+                plain: false,
             })
         );
+    }
+
+    #[test]
+    fn plain_http_is_for_a_server_at_home_only() {
+        for (url, port) in [
+            ("http://192.168.1.20:8083/opds", 8083),
+            ("http://10.0.0.4", 80),
+            ("http://nas/komga", 80),
+            ("http://nas.local:25600", 25600),
+            ("http://books.lan", 80),
+            ("http://[fd00::4]:8083/", 8083),
+        ] {
+            let address = parse_server(url).expect(url);
+            assert!(address.is_plain(), "{url}");
+            assert_eq!(address.port, port, "{url}");
+            assert_eq!(parse(url), Err(TaskError::NotFound), "{url}");
+        }
+        assert!(!parse_server("https://192.168.1.20").unwrap().is_plain());
+        for url in [
+            "http://example.com",
+            "http://8.8.8.8",
+            "http://192.168.1.20.example.com",
+            "http://user:pass@192.168.1.20",
+            "ftp://192.168.1.20",
+        ] {
+            assert_eq!(parse_server(url), Err(TaskError::NotFound), "{url}");
+        }
+    }
+
+    /// What is checked last is the address itself: a name that says it is at
+    /// home and turns out to lead somewhere else gets nothing.
+    #[test]
+    fn a_home_name_that_leads_outside_is_not_dialled() {
+        let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 80);
+        assert_eq!(
+            Reach::Home.check("books.lan", &[at("192.168.1.20")]),
+            Ok(())
+        );
+        for found in [
+            vec![at("93.184.216.34")],
+            vec![at("192.168.1.20"), at("93.184.216.34")],
+            vec![],
+        ] {
+            assert_eq!(
+                Reach::Home.check("books.lan", &found),
+                Err(TaskError::Denied)
+            );
+        }
+    }
+
+    /// A server of the plainest kind: one connection, one answer, then away.
+    fn answer_once(answer: &'static [u8]) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut asked = Vec::new();
+            let mut piece = [0; 1024];
+            while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+                let read = socket.read(&mut piece).unwrap();
+                asked.extend_from_slice(&piece[..read]);
+            }
+            socket.write_all(answer).unwrap();
+            String::from_utf8(asked).unwrap()
+        });
+        (at, served)
+    }
+
+    #[test]
+    fn a_signed_in_request_reaches_a_server_at_home_without_a_certificate() {
+        let (at, served) = answer_once(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nshelf");
+        let body = fetch_from_with_refusals(
+            &format!("{at}/opds"),
+            0,
+            CEILING,
+            Some(("Authorization", "Basic cmVhZGVyOnRlc3Q=")),
+            &[],
+            RequestOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(body, b"shelf");
+        let asked = served.join().unwrap();
+        assert!(asked.starts_with("GET /opds HTTP/1.1\r\n"), "{asked}");
+        assert!(asked.contains("Authorization: Basic"), "{asked}");
+    }
+
+    #[test]
+    fn nothing_is_sent_in_the_clear_without_an_account_or_after_a_redirect() {
+        let refused = |url: &str, credential| {
+            fetch_from_with_refusals(
+                url,
+                0,
+                CEILING,
+                credential,
+                &[],
+                RequestOptions::default(),
+                &AtomicBool::new(false),
+            )
+        };
+        assert_eq!(
+            refused("http://127.0.0.1:1/opds", None),
+            Err(TaskError::NotFound)
+        );
+        let (at, served) =
+            answer_once(b"HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(
+            refused(&at, Some(("Authorization", "Bearer fixture"))),
+            Err(TaskError::Denied)
+        );
+        served.join().unwrap();
     }
 
     /// Unencrypted requests are refused rather than quietly upgraded.
     #[test]
     fn plain_http_is_refused() {
         assert_eq!(parse("http://example.com"), Err(TaskError::NotFound));
+        assert_eq!(parse("http://192.168.1.20:8083"), Err(TaskError::NotFound));
     }
 
     /// Credentials in a URL would reach the host and any log of the request.
@@ -4548,6 +4746,7 @@ pub(crate) mod tests {
             port: 443,
             path: path.into(),
             authority: host.into(),
+            plain: false,
         }
     }
 

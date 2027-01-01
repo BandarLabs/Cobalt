@@ -27,7 +27,21 @@
 #[must_use]
 pub fn safe_href(base: &str, href: &str) -> Option<String> {
     let resolved = resolve(base, href)?;
-    is_https(&resolved).then_some(resolved)
+    may_follow(base, &resolved).then_some(resolved)
+}
+
+/// Whether a link may be followed from the feed at `base`.
+///
+/// A catalogue can only have been read over plain `http` if it is the owner's
+/// own server at home, which the runtime checks. Its links are then followed
+/// the same way, but only back to that same server.
+#[must_use]
+pub fn may_follow(base: &str, url: &str) -> bool {
+    is_https(url)
+        || (base
+            .get(..7)
+            .is_some_and(|start| start.eq_ignore_ascii_case("http://"))
+            && same_origin(base, url))
 }
 
 /// True when `url` starts with the `https:` scheme, case-insensitively.
@@ -378,6 +392,22 @@ mod tests {
             safe_href(base, "https://catalog.example/ok.epub").as_deref(),
             Some("https://catalog.example/ok.epub")
         );
+    }
+
+    #[test]
+    fn a_catalogue_read_at_home_over_http_links_only_to_itself() {
+        let base = "http://192.168.1.20:8083/opds";
+        assert_eq!(
+            safe_href(base, "/opds/new").as_deref(),
+            Some("http://192.168.1.20:8083/opds/new")
+        );
+        assert_eq!(
+            safe_href(base, "https://catalog.example/ok.epub").as_deref(),
+            Some("https://catalog.example/ok.epub")
+        );
+        assert_eq!(safe_href(base, "http://192.168.1.21:8083/opds"), None);
+        assert_eq!(safe_href(base, "http://catalog.example/x"), None);
+        assert_eq!(safe_href("https://a.example/", "http://a.example/x"), None);
     }
 
     #[test]

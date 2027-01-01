@@ -349,7 +349,7 @@ fn acquisitions(base: &str, value: &Value) -> Vec<Acquisition> {
         let Some(href) = resolve_href(base, raw_href) else {
             continue;
         };
-        if !crate::url::is_https(&href) {
+        if !crate::url::may_follow(base, &href) {
             continue;
         }
         let properties = link.get("properties");
@@ -393,7 +393,7 @@ fn add_feed_link(feed: &mut Feed, base: &str, link: &Value) {
     let Some(href) = resolve_href(base, raw_href) else {
         return;
     };
-    if !crate::url::is_https(&href) {
+    if !crate::url::may_follow(base, &href) {
         return;
     }
     let matched: Vec<Relation> = rel_tokens(link)
@@ -418,7 +418,7 @@ fn parse_navigation(base: &str, value: &Value) -> Option<Navigation> {
     let title = value.get("title").and_then(localized_text)?;
     let raw_href = value.get("href").and_then(Value::as_str)?;
     let href = resolve_href(base, raw_href)?;
-    if !crate::url::is_https(&href) {
+    if !crate::url::may_follow(base, &href) {
         return None;
     }
     let rel = rel_tokens(value).iter().find_map(|t| kept_relation(t));
@@ -481,6 +481,7 @@ fn parse_publication(base: &str, value: &Value) -> Option<Publication> {
         categories: categories(metadata),
         series: series_of(metadata),
         images,
+        pages: None,
         acquisition: acquisitions(base, value),
         links: Vec::new(),
     })
@@ -496,7 +497,7 @@ fn parse_facet_group(base: &str, value: &Value) -> FacetGroup {
         .filter_map(|link| {
             let raw_href = link.get("href").and_then(Value::as_str)?;
             let href = resolve_href(base, raw_href)?;
-            if !crate::url::is_https(&href) {
+            if !crate::url::may_follow(base, &href) {
                 return None;
             }
             // OPDS 2.0's convention for "this is the facet currently
@@ -534,7 +535,7 @@ fn parse_group(base: &str, value: &Value) -> Group {
                 link.get("href")
                     .and_then(Value::as_str)
                     .and_then(|href| resolve_href(base, href))
-                    .filter(|href| crate::url::is_https(href))
+                    .filter(|href| crate::url::may_follow(base, href))
             } else {
                 None
             }

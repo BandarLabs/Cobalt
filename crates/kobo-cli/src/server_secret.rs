@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::PathBuf;
 
 const USAGE: &str =
-    "kobo secret set NAME --app APP --server HTTPS_URL (--from PATH | --stdin) (--device HOST | --sim)";
+    "kobo secret set NAME --app APP --server URL (--from PATH | --stdin) (--device HOST | --sim)";
 struct Options {
     name: String,
     app: String,
@@ -115,7 +115,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
     }
     if !kobo_policy::credentials::servers::valid_server(&server) || server.contains('%') {
         return Err(
-            "Use an HTTPS server without credentials, a query, fragment or encoded path.".into(),
+            "Use an https:// server, or an http:// one at home, without credentials, a query, fragment or encoded path.".into(),
         );
     }
     if source.is_none() && !stdin {
