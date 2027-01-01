@@ -16,6 +16,7 @@ from smalt_page import (
     Transfers,
     decoded,
     fetch,
+    response,
     pack,
     stop_page,
     read_response,
@@ -192,6 +193,19 @@ class Reports(unittest.TestCase):
             with self.assertRaises(OSError):
                 transfers.add(sock)
 
+    def test_http_reason_is_independent_of_status_and_headers(self):
+        with patch("smalt_page.http.client.HTTPConnection") as connection:
+            reply = connection.return_value.getresponse.return_value
+            reply.status = 200
+            reply.reason = "Nonstandard"
+            reply.getheaders.return_value = [("X-Example", "yes")]
+            reply.getheader.return_value = None
+            reply.read.return_value = b"data"
+            url = "http://web-platform.test:8000/sample"
+            self.assertEqual(
+                response(None, url), (200, url, b"data", ["X-Example", "yes"], "Nonstandard")
+            )
+
     def test_transport(self):
         self.assertEqual(pack("λ"), b"\x00\x00\x00\x02" + "λ".encode())
         for url in [
@@ -209,6 +223,34 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.page = Page(None, None)
         self.page.js = AsyncMock(return_value="true")
         self.page.send = Mock()
+
+    async def test_request_header_bytes_and_response_reason(self):
+        url = "http://web-platform.test:8000/sample"
+        fields = [b"7", b"GET", url.encode(), b""] + [b"0"] * 12
+        fields.extend([b"X-Test", "øå".encode()])
+        with patch("smalt_page.response") as get:
+            get.return_value = (201, url, b"data", ["X-Name", "123"], "Special")
+            await self.page.resource(fields)
+        self.assertEqual(get.call_args.args[4], {"X-Test": "øå"})
+        self.page.send.assert_called_once_with(
+            "H", b"7", 201, url, b"data", "X-Name", "123", "Special"
+        )
+
+    async def test_redirects_return_the_original_request_only_when_following(self):
+        url = "http://web-platform.test:8000/sample"
+        fields = [b"7", b"GET", url.encode(), b""] + [b"0"] * 12
+        with patch("smalt_page.response") as get:
+            get.return_value = (302, url, b"", ["Location", "/new"], "Moved")
+            await self.page.resource(fields)
+            self.assertEqual(self.page.send.call_args.args[0], "H")
+            fields[6] = b"1"
+            await self.page.resource(fields)
+            self.assertEqual(
+                self.page.send.call_args.args,
+                (chr(29), b"7", 302, 1, 1, "Location", "/new", *fields[1:]),
+            )
+            await self.page.resource(fields, hops=11)
+            self.assertEqual(self.page.send.call_args.args, ("X", b"7", "redirect limit"))
 
     def keys(self, text):
         return self.page.action(

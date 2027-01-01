@@ -13,6 +13,7 @@ from functools import lru_cache
 from urllib.parse import urlsplit, urljoin
 
 MAX = 64 << 20
+REDIRECT = b"\x1d"
 
 
 class PageError(Exception):
@@ -110,7 +111,12 @@ def decoded(data, encoding):
     return body
 
 
-def fetch(ca, url, method="GET", body=None, headers=None, follow=True, closed=None):
+def fetch(ca, url, closed=None):
+    # The navigation packet only carries the status code.
+    return response(ca, url, closed=closed)[:4]
+
+
+def response(ca, url, method="GET", body=None, headers=None, follow=True, closed=None):
     # Preserve the original host, port, TLS server name and origin. The only
     # peer of this transport is the isolated wptrunner server on loopback.
     for _ in range(12):
@@ -171,7 +177,8 @@ def fetch(ca, url, method="GET", body=None, headers=None, follow=True, closed=No
                 raise ValueError("body exceeds page pipe limit")
             if method != "HEAD" and r.status not in (204, 205, 304):
                 data = decoded(data, r.getheader("Content-Encoding"))
-            return (r.status, url, data, [v for pair in r.getheaders() for v in pair])
+            pairs = [v for pair in r.getheaders() for v in pair]
+            return r.status, url, data, pairs, r.reason
         finally:
             if sock is not None:
                 closed.discard(sock)
@@ -220,12 +227,14 @@ class Page:
             raise ValueError("command too large")
         self.proc.stdin.write(pack(msg))
 
-    async def resource(self, f):
+    async def resource(self, f, hops=0):
         try:
             method, url = f[1].decode(), f[2].decode()
             start = 16 + 2 * int(f[15])
             headers = {
-                k.decode(): v.decode("latin1")
+                # The page pipe encodes characters as UTF-8. HTTPConnection
+                # maps each character back to the original header byte.
+                k.decode("ascii"): v.decode("utf-8")
                 for k, v in zip(f[start::2], f[start + 1 :: 2])
                 if k.lower()
                 not in (
@@ -236,17 +245,29 @@ class Page:
                     b"transfer-encoding",
                 )
             }
-            status, final, body, pairs = await asyncio.to_thread(
-                fetch,
+            status, final, body, pairs, reason = await asyncio.to_thread(
+                response,
                 self.ca,
                 url,
                 method,
                 f[3] or None,
                 headers,
-                f[6][:1] == b"1",
+                False,
                 self.closed,
             )
-            self.send("H", f[0], status, final, body, *pairs)
+            # The page can apply its own referrer, origin and method rules.
+            # Every resulting request goes through the same loopback checks.
+            if (
+                f[6][:1] == b"1"
+                and status in (301, 302, 303, 307, 308)
+                and any(k.lower() == "location" for k in pairs[::2])
+            ):
+                hops += 1
+                if hops >= 12:
+                    raise ValueError("redirect limit")
+                self.send(REDIRECT.decode(), f[0], status, hops, len(pairs) // 2, *pairs, *f[1:])
+                return
+            self.send("H", f[0], status, final, body, *pairs, reason)
         except (OSError, ValueError, IndexError, http.client.HTTPException) as exc:
             self.send("X", f[0], str(exc)[:200])
 
@@ -263,7 +284,7 @@ class Page:
             if kind == b"Q":
                 self.send("l", 0)
                 continue
-            if kind not in (b"E", b"R"):
+            if kind not in (b"E", b"R", REDIRECT):
                 continue
             fields = []
             pos = 5
@@ -274,10 +295,15 @@ class Page:
                     raise PageError("ERROR", "Invalid desktop field size")
                 fields.append(packet[pos : pos + n])
                 pos += n
-            if kind == b"R":
+            if kind in (b"R", REDIRECT):
                 if len(self.pending) >= 128:
                     raise PageError("ERROR", "Too many concurrent requests")
-                task = asyncio.create_task(self.resource(fields))
+                hops = 0
+                if kind == REDIRECT:
+                    if not fields or fields[0] not in {str(i).encode() for i in range(1, 12)}:
+                        raise PageError("ERROR", "Invalid redirect count")
+                    hops = int(fields.pop(0))
+                task = asyncio.create_task(self.resource(fields, hops))
                 self.pending.add(task)
                 task.add_done_callback(self.pending.discard)
             elif fields[0] == str(self.serial).encode():
