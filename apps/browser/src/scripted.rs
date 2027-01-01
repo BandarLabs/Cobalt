@@ -419,6 +419,8 @@ pub(crate) struct Scripted {
     woken: bool,
     /// When the page arrived or was last tapped.
     touched: Instant,
+    /// The touch that the file kept last was for.
+    kept_for: Option<Instant>,
     /// When a key was last tapped on a keyboard that is open over the page.
     typed: Option<Instant>,
     /// The page wanted to do something while somebody was typing.
@@ -484,6 +486,17 @@ pub(crate) struct Wishes {
     pub(crate) wrong: Option<u32>,
     /// A text that is to be pasted elsewhere.
     pub(crate) copied: Option<String>,
+    /// A file that is to be kept, while the page stays.
+    pub(crate) keep: Option<Keep>,
+}
+
+/// A file a page wants kept rather than shown, under the name it gives it,
+/// which may be none.
+pub(crate) enum Keep {
+    /// One the page made itself: all of it, and what the page says it is.
+    Made(String, Option<String>, Arc<Vec<u8>>),
+    /// One that is somewhere else.
+    At(Url, String),
 }
 
 impl Scripted {
@@ -586,6 +599,7 @@ impl Scripted {
             naps_long: false,
             woken: false,
             touched: now,
+            kept_for: None,
             typed: None,
             held_up: false,
             settling: true,
@@ -857,6 +871,9 @@ impl Scripted {
         let mut place = false;
         for ask in self.live.asks() {
             match ask {
+                // Kept, not gone to: the page stays, and nothing of what it
+                // still does is lost.
+                Ask::Go(to) if to.download.is_some() => self.keep(to),
                 Ask::Go(to) => {
                     let Ok(url) = Url::parse(&to.url) else {
                         continue;
@@ -1567,6 +1584,26 @@ impl Scripted {
     #[cfg(test)]
     pub(crate) fn written(&mut self) -> String {
         self.live.snapshot()
+    }
+    /// Takes a file the page wants kept, if somebody has just touched the
+    /// page for it. One touch is one file: a page that sends more after it,
+    /// or sends one by itself, fills the reader with what nobody asked for,
+    /// and is not asked whether it may.
+    fn keep(&mut self, to: kobo_page::ask::Navigation) {
+        if !to.by_reader || self.kept_for == Some(self.touched) {
+            return;
+        }
+        let name = to.download.clone().unwrap_or_default();
+        let keep = if to.is_made_here() {
+            Keep::Made(name, to.content_type, to.body)
+        } else {
+            match Url::parse(&to.url) {
+                Ok(url) => Keep::At(url.upgraded(), name),
+                Err(_) => return,
+            }
+        };
+        self.kept_for = Some(self.touched);
+        self.wishes.keep = Some(keep);
     }
     /// What the page wants of Browse since this was last asked.
     pub(crate) fn wishes(&mut self) -> Wishes {

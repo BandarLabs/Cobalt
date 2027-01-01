@@ -3,7 +3,7 @@
 
 use crate::downloads::{download_label, download_name};
 use crate::filling::{type_of, Did, Filling, Then};
-use crate::scripted::{News, Scripted, Wishes};
+use crate::scripted::{Keep, News, Scripted, Wishes};
 use crate::{saved, Browser, View};
 use kobo_page::control::Kind;
 use kobo_page::fill::{Entry, Picked};
@@ -182,7 +182,18 @@ impl Browser {
             wants,
             wrong,
             copied,
+            keep,
         } = page.wishes();
+        match keep {
+            Some(Keep::Made(name, kind, bytes)) => {
+                let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|held| (*held).clone());
+                self.downloads.keep(context, &name, kind.as_deref(), bytes);
+            }
+            Some(Keep::At(url, name)) => {
+                self.downloads.keep_from(context, &url, Some(&name), false);
+            }
+            None => {}
+        }
         if let Some(text) = copied {
             self.copied = text;
         }

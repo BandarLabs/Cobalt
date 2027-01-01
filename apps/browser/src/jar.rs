@@ -812,6 +812,31 @@ impl Answer {
                 }
             })
     }
+    /// Whether the server sends this to be kept and not shown, and then the
+    /// name it gives it, which may be none, and what it says it is.
+    pub(crate) fn attached(&self) -> Option<(String, Option<String>)> {
+        let said = self.field("content-disposition")?;
+        let mut parts = said.split(';');
+        if !parts.next()?.trim().eq_ignore_ascii_case("attachment") {
+            return None;
+        }
+        let named = |key: &str| {
+            let mut all = said.split(';').skip(1);
+            all.find_map(|part| {
+                let (name, value) = part.split_once('=')?;
+                name.trim()
+                    .eq_ignore_ascii_case(key)
+                    .then(|| value.trim().trim_matches('"').to_owned())
+            })
+        };
+        // The second form says how it is written before the name itself.
+        let name = named("filename").or_else(|| {
+            let long = named("filename*")?;
+            Some(long.rsplit('\'').next().unwrap_or_default().to_owned())
+        });
+        let kind = self.field("content-type").map(str::to_owned);
+        Some((name.unwrap_or_default(), kind))
+    }
     /// Whether the server wants no copy to stay behind.
     pub(crate) fn may_be_kept(&self) -> bool {
         let mut all = self.headers.iter();
@@ -1042,6 +1067,32 @@ pub(crate) mod tests {
             _ => (403, Vec::new(), "No".into()),
         }
     }
+    #[test]
+    fn a_server_says_that_a_file_is_to_be_kept_and_may_say_under_which_name() {
+        let answer = |said: &[(&str, &str)]| Answer {
+            status: 200,
+            url: BANK.into(),
+            headers: said.iter().map(|h| (h.0.into(), h.1.into())).collect(),
+            body: Vec::new(),
+        };
+        let kind = ("Content-Type", "text/csv");
+        let kept = |how: &'static str| answer(&[kind, ("Content-Disposition", how)]).attached();
+        let named = |name: &str| Some((name.to_owned(), Some("text/csv".to_owned())));
+        assert_eq!(
+            kept("attachment; filename=\"march.csv\""),
+            named("march.csv")
+        );
+        assert_eq!(kept("Attachment;filename=march.csv"), named("march.csv"));
+        assert_eq!(
+            kept("attachment; filename*=UTF-8''m%C3%A4rz.csv"),
+            named("m%C3%A4rz.csv")
+        );
+        assert_eq!(kept("attachment"), named(""));
+        // What is shown in the page is a page, whatever it is called.
+        assert_eq!(kept("inline; filename=\"march.csv\""), None);
+        assert_eq!(answer(&[kind]).attached(), None);
+    }
+
     pub(crate) fn is_exchange(header: &Header) -> bool {
         header.name.eq_ignore_ascii_case("x-cobalt-exchange")
     }

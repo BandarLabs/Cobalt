@@ -328,6 +328,9 @@ struct Pending {
     leaves_no_copy: bool,
     /// What its server has said that holds for the page.
     rules: rules::Rules,
+    /// Its server sends it to be kept, not shown: under this name, as this
+    /// type.
+    attached: Option<(String, Option<String>)>,
 }
 
 /// One index for Back. Native resources share the automatic page budget.
@@ -732,7 +735,7 @@ impl Browser {
     /// answer is awaited; it comes to [`KoboApp::on_open_url`], or not at all
     /// when another application has taken the panel.
     fn offer_link(&mut self, context: &mut Context, target: &Url, by: LedBy) -> bool {
-        if self.downloads.busy() {
+        if self.downloads.is_in_the_way() {
             return false;
         }
         let page = self.loaded.as_ref().map(|loaded| &loaded.url);
@@ -753,14 +756,15 @@ impl Browser {
 
     fn open(&mut self, context: &mut Context, url: &Url) {
         let url = &url.upgraded();
-        if self.downloads.busy() {
+        if self.downloads.is_in_the_way() {
             return;
         }
         if downloads::supported(url) {
             if self.pending.is_some() || self.reading.is_some() {
                 self.stop(context);
             }
-            self.downloads.offer(url.clone());
+            let read = downloads::is_read_when_here(url);
+            self.downloads.keep_from(context, url, None, read);
             self.show(context);
             return;
         }
@@ -902,6 +906,34 @@ impl Browser {
         self.page_ended(context, pending, outcome);
     }
 
+    /// Keeps what came in place of a page when it is a file: one its server
+    /// sent to be kept, or one that says itself that it is no page. The page
+    /// the reader was on stays.
+    fn kept_instead(&mut self, context: &mut Context, pending: &mut Pending, page: &[u8]) -> bool {
+        if let Some((name, kind)) = pending.attached.take() {
+            let name = if name.is_empty() {
+                pending.url.path().to_owned()
+            } else {
+                name
+            };
+            // One that fills all a page may be long is likely cut off there,
+            // and is asked for again in pieces, which only an address allows.
+            let whole = u32::try_from(page.len()).is_ok_and(|long| long < page_length(context));
+            if whole || pending.post {
+                self.downloads
+                    .keep(context, &name, kind.as_deref(), page.to_vec());
+            } else {
+                self.downloads
+                    .keep_from(context, &pending.url, Some(&name), false);
+            }
+            return true;
+        }
+        !pending.post
+            && self
+                .downloads
+                .keep_instead_of_page(context, &pending.url, page)
+    }
+
     /// Shows what has become of a page that is no longer on its way.
     fn page_ended(&mut self, context: &mut Context, mut pending: Pending, outcome: TaskOutcome) {
         self.clock.stop(context);
@@ -913,7 +945,7 @@ impl Browser {
                     Some(body.as_slice())
                 };
                 if let Some(page) = page {
-                    if !pending.post && self.downloads.offer_binary(&pending.url, page) {
+                    if self.kept_instead(context, &mut pending, page) {
                         if let Some(position) = pending.stepped_from {
                             self.history.return_to(position);
                         }
@@ -1024,6 +1056,7 @@ impl Browser {
         // What a server shows instead of the page is nothing to keep.
         pending.leaves_no_copy = !answer.may_be_kept() || answer.is_refusal();
         pending.rules = rules::among(&answer.headers);
+        pending.attached = answer.attached();
         if let Ok(url) = Url::parse(&answer.url) {
             if !pending.url.same_document(&url) {
                 pending.url = url;
@@ -1869,6 +1902,7 @@ impl Browser {
                     errand,
                     leaves_no_copy: false,
                     rules: rules::Rules::new(),
+                    attached: None,
                 });
                 self.view = View::Loading(url);
                 self.clock.stop(context);
@@ -1910,6 +1944,7 @@ impl Browser {
             errand,
             leaves_no_copy: false,
             rules: rules::Rules::new(),
+            attached: None,
         });
         // A new request is a new wait.
         self.clock.stop(context);
@@ -3762,10 +3797,10 @@ impl Browser {
             if !live.starting() {
                 self.clock.stop(context);
             }
+            // What is in front here is another computer's picture of the
+            // page, and a line of Browse's own has no place over it.
             if let Some(url) = live.download.take() {
-                if !self.downloads.enqueue(&url) {
-                    self.downloads.offer(url);
-                }
+                self.downloads.keep_from(context, &url, None, true);
             }
         }
         true
@@ -3850,6 +3885,7 @@ impl Browser {
                 errand: None,
                 leaves_no_copy: false,
                 rules: rules::Rules::new(),
+                attached: None,
             });
             self.view = View::Loading(url);
             self.clock.start(context);
@@ -5052,6 +5088,9 @@ impl Browser {
             || self.form_entry.is_open()
             || self.zoom_panel
             || self.menu_open
+            // A touch beside the line about a file puts the line away, and
+            // is not meant to close Browse.
+            || self.downloads.note().is_some()
             || (!matches!(self.view, View::Start | View::Page))
             || self.history.position() > 0;
         let mut screen = self
@@ -5346,12 +5385,55 @@ impl Browser {
                 })
             } else if self.menu_open {
                 builder.popover("browser-more", |menu| self.more_menu(menu))
+            } else if matches!(self.view, View::Page) {
+                // Where the files are found again is under More.
+                self.with_note(builder, "browser-more")
             } else {
                 builder
             }
+        } else if matches!(self.view, View::Start) {
+            self.with_note(builder, "downloads")
         } else {
             builder
         }
+    }
+
+    /// Says over the bar what became of a file that was asked for, with the
+    /// one thing to do about it beside the words. It stands over the page,
+    /// which is not painted again for it, and the next touch takes it away.
+    fn with_note(&self, builder: ScreenBuilder, anchor: &str) -> ScreenBuilder {
+        let Some(note) = self.downloads.note() else {
+            return builder;
+        };
+        builder.popover(anchor, |line| {
+            let level = match note {
+                downloads::Note::Saved(_) => kobo_sdk::BannerLevel::Success,
+                _ => kobo_sdk::BannerLevel::Info,
+            };
+            let line = line.banner(level, note.words());
+            match note.action() {
+                Some((name, says)) => line.banner_action(name, says),
+                None => line,
+            }
+        })
+    }
+
+    /// What a touch does while the line about a file is up: its button, or
+    /// putting it away. True when the touch was for the line alone.
+    fn note_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id(downloads::OPEN_KEPT) {
+            self.downloads.open_kept(context);
+        } else if action == action_id(downloads::STOP_KEEPING) {
+            self.downloads.stop_keeping(context);
+        } else if self.downloads.let_go_of_note() {
+            if action != ActionId::BACK && action != action_id("back") {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        self.show(context);
+        true
     }
 
     fn keyboard_pieces(&self, metrics: &DisplayMetrics) -> Vec<Piece> {
@@ -5744,7 +5826,7 @@ impl KoboApp for Browser {
                 self.show(context);
                 return;
             }
-            if self.downloads.busy() {
+            if self.downloads.is_in_the_way() {
                 return;
             }
             if self.downloads.visible {
@@ -5802,6 +5884,9 @@ impl KoboApp for Browser {
         }
         if !self.downloads.previewing_pdf && self.downloads.action(context, action) {
             self.show(context);
+            return;
+        }
+        if self.note_action(context, action) {
             return;
         }
         if std::mem::take(&mut self.says_new) {
@@ -6508,7 +6593,9 @@ impl KoboApp for Browser {
     }
 
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
-        self.downloads.hear_list(&result);
+        if self.downloads.hear_list(context, &result) {
+            self.show(context);
+        }
         if matches!(result, StoreResult::Shelf(_)) {
             self.offer_files(context);
         }
@@ -6579,6 +6666,11 @@ impl KoboApp for Browser {
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
         if self.listening.is_open() {
             return;
+        }
+        // The page that is turned to is shown without the line, and so is
+        // this one when there is none to turn to.
+        if self.downloads.let_go_of_note() {
+            self.show(context);
         }
         self.render_after_pairing = None;
         if self.live.is_some() {

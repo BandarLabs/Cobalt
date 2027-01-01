@@ -1,4 +1,9 @@
 //! One shelf-backed transfer at a time. Runtime owns paths and atomic publication.
+//!
+//! A file is kept as soon as somebody asks for it, and the page they asked on
+//! stays where it is: nobody is asked whether they meant it, as no browser
+//! asks. What became of the file stands in one line over the bar, which
+//! [`Downloads::note`] words, with a way to open it.
 use crate::reader_mode::{Places, ReaderMode, Step};
 use kobo_paint::careful::or_none;
 use kobo_sdk::ScreenBuilder;
@@ -20,7 +25,13 @@ enum Format {
     Text,
     Png,
     Jpeg,
+    /// Text that is no book: a table, a record of something, what a page
+    /// wrote out. It is kept as it came, under the ending it came with.
+    Data(&'static str),
 }
+
+/// The endings of text that is kept as it came.
+const DATA: [&str; 7] = ["json", "csv", "md", "xml", "html", "htm", "log"];
 
 impl Format {
     fn of(url: &Url) -> Option<Self> {
@@ -29,13 +40,87 @@ impl Format {
         if stem.trim_matches('.').is_empty() {
             return None;
         }
-        match extension.to_ascii_lowercase().as_str() {
+        Self::of_ending(extension).filter(|kind| !matches!(kind, Self::Data(_)))
+    }
+
+    /// What a file with a name that ends like this is.
+    fn of_ending(ending: &str) -> Option<Self> {
+        let ending = ending.to_ascii_lowercase();
+        match ending.as_str() {
             "epub" => Some(Self::Epub),
             "txt" => Some(Self::Text),
             "pdf" => Some(Self::Pdf),
             "png" => Some(Self::Png),
             "jpg" | "jpeg" => Some(Self::Jpeg),
+            "markdown" => Some(Self::Data("md")),
+            _ => DATA
+                .iter()
+                .find(|kind| **kind == ending)
+                .map(|kind| Self::Data(kind)),
+        }
+    }
+
+    /// What a file is that a page or a server says is of this type.
+    fn of_type(kind: &str) -> Option<Self> {
+        let kind = kind.split(';').next().unwrap_or_default().trim();
+        match kind.to_ascii_lowercase().as_str() {
+            "application/pdf" => Some(Self::Pdf),
+            "application/epub+zip" => Some(Self::Epub),
+            "image/png" => Some(Self::Png),
+            "image/jpeg" => Some(Self::Jpeg),
+            "text/plain" => Some(Self::Text),
+            "application/json" => Some(Self::Data("json")),
+            "text/csv" => Some(Self::Data("csv")),
+            "text/markdown" => Some(Self::Data("md")),
+            "application/xml" | "text/xml" => Some(Self::Data("xml")),
+            "text/html" => Some(Self::Data("html")),
             _ => None,
+        }
+    }
+
+    /// What a file is that begins like this, when it is one of those that say
+    /// so themselves.
+    fn of_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(b"%PDF-") {
+            Some(Self::Pdf)
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(Self::Png)
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            Some(Self::Jpeg)
+        } else if bytes.starts_with(b"PK\x03\x04")
+            && bytes.get(30..58) == Some(b"mimetypeapplication/epub+zip")
+        {
+            Some(Self::Epub)
+        } else {
+            None
+        }
+    }
+
+    /// What a whole file is that nothing has named: one of those above, or
+    /// text, of which only the plainest kinds are told apart.
+    fn of_whole(bytes: &[u8]) -> Option<Self> {
+        if let Some(kind) = Self::of_bytes(bytes) {
+            return Some(kind);
+        }
+        let text = std::str::from_utf8(bytes).ok()?.trim();
+        let wraps = |open: char, close: char| text.starts_with(open) && text.ends_with(close);
+        if wraps('{', '}') || wraps('[', ']') {
+            Some(Self::Data("json"))
+        } else if kobo_browser_core::fetch::sniff(bytes) == kobo_browser_core::fetch::Kind::Plain {
+            Some(Self::Text)
+        } else {
+            Some(Self::Data("html"))
+        }
+    }
+
+    /// How the name of a kept file of this kind ends. A picture is kept as a
+    /// book of one page.
+    fn ending(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Png | Self::Jpeg | Self::Epub => "epub",
+            Self::Text => "txt",
+            Self::Data(ending) => ending,
         }
     }
 
@@ -43,7 +128,7 @@ impl Format {
         match self {
             Self::Pdf => MAX_BYTES,
             Self::Png | Self::Jpeg => IMAGE_LIMIT,
-            Self::Epub | Self::Text => BOOK_LIMIT,
+            Self::Epub | Self::Text | Self::Data(_) => BOOK_LIMIT,
         }
     }
 
@@ -92,15 +177,35 @@ impl Format {
                 or_none(|| kobo_image::decode(&bytes).ok())?;
                 return kobo_doc::epub::write_picture(name, bytes, png).ok();
             }
+            Self::Data(_) => {
+                let text = std::str::from_utf8(&bytes).ok()?;
+                if text.trim().is_empty()
+                    || text.chars().any(|c| c.is_control() && !c.is_whitespace())
+                {
+                    return None;
+                }
+            }
             Self::Pdf => return None, // PDFs stream to the shelf.
         }
         Some(bytes)
     }
 }
 
+/// Whether a kept file is one the reader opens as words.
+fn is_read(name: &str) -> bool {
+    has_extension(name, "epub")
+        || has_extension(name, "txt")
+        || DATA.iter().any(|ending| has_extension(name, ending))
+}
+
 fn has_extension(name: &str, extension: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(extension))
+}
+
+/// Whether a link to this is followed to read it, and not to have it.
+pub fn is_read_when_here(url: &Url) -> bool {
+    Format::of(url) == Some(Format::Pdf)
 }
 
 pub fn supported(url: &Url) -> bool {
@@ -109,7 +214,6 @@ pub fn supported(url: &Url) -> bool {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Phase {
-    Confirm,
     Reserving,
     Fetching,
     Saving,
@@ -129,6 +233,105 @@ pub struct Transfer {
     article: Option<String>,
     buffered: usize,
     last: bool,
+}
+
+/// What the line over the bar says of a file somebody asked for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Note {
+    /// It is on its way, with so many bytes of it here.
+    Saving(String, usize),
+    Saved(String),
+    /// It is not kept, and this is why.
+    Refused(String),
+}
+
+/// Opens the file the line is about.
+pub const OPEN_KEPT: &str = "open-kept";
+/// Gives up a file that is still on its way.
+pub const STOP_KEEPING: &str = "stop-keeping";
+const NO_SUCH_KIND: &str = "Browse cannot keep this kind of file.";
+const TOO_LARGE: &str = "This file is too large.";
+const NOT_AS_NAMED: &str = "This file does not match its format.";
+
+impl Note {
+    pub fn words(&self) -> String {
+        match self {
+            // In whole steps, so that a long file does not redraw the line
+            // with every piece that comes.
+            Self::Saving(name, bytes) if *bytes < 1 << 20 => format!("Saving {name}"),
+            Self::Saving(name, bytes) => format!("Saving {name}, {} MiB", bytes >> 20),
+            Self::Saved(name) => format!("Saved {name}"),
+            Self::Refused(why) => why.clone(),
+        }
+    }
+    /// The one thing to do about it, and what the button says.
+    pub fn action(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Saving(..) => Some((STOP_KEEPING, "Cancel")),
+            Self::Saved(_) => Some((OPEN_KEPT, "Open")),
+            Self::Refused(_) => None,
+        }
+    }
+}
+
+/// A file somebody asked for, until the shelf has said which names are taken.
+struct Wish {
+    from: Source,
+    /// The name the page gave it, or the end of its address.
+    name: String,
+    format: Option<Format>,
+    /// Whether it has the screen while it comes, as what is followed to be
+    /// read at once has, and not the page with a line over its bar.
+    in_front: bool,
+}
+enum Source {
+    /// The page made it, and this is all of it.
+    Here(Vec<u8>),
+    There(Url),
+}
+
+/// Whether the beginning of a file may be text: a letter cut in two at the
+/// end of it is one that the rest brings.
+fn may_be_text(bytes: &[u8]) -> bool {
+    let whole = match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        Err(cut) => cut.error_len().is_none(),
+    };
+    whole && !bytes.contains(&0)
+}
+
+/// The name of a file without what it ends in, in the letters a kept file may
+/// have. A dot in it would be taken for the beginning of its ending.
+fn stem_of(name: &str) -> String {
+    let tail = name.split(['?', '#']).next().unwrap_or_default();
+    let tail = tail.rsplit(['/', '\\']).next().unwrap_or_default();
+    let tail = tail.trim_start_matches('.');
+    let stem = match tail.rsplit_once('.') {
+        Some((stem, ending)) if !stem.is_empty() && ending.len() <= 8 => stem,
+        _ => tail,
+    };
+    let stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(24)
+        .collect();
+    if stem.trim_matches('_').is_empty() {
+        "file".into()
+    } else {
+        stem
+    }
+}
+/// What a name ends in, when it ends in anything.
+fn ending_of(name: &str) -> Option<&str> {
+    let tail = name.split(['?', '#']).next()?.rsplit(['/', '\\']).next()?;
+    let (stem, ending) = tail.rsplit_once('.')?;
+    (!stem.trim_matches('.').is_empty()).then_some(ending)
 }
 
 #[cfg(test)]
@@ -169,7 +372,7 @@ fn filename_seed(url: &Url, salt: u64) -> String {
         Some(Format::Png | Format::Jpeg | Format::Epub) => "epub",
         Some(Format::Pdf) => "pdf",
         Some(Format::Text) => "txt",
-        None => ext,
+        Some(Format::Data(_)) | None => ext,
     };
     format!(
         "download-{base}-{hash:016x}{}{}",
@@ -187,14 +390,17 @@ pub(crate) fn download_label(key: &str) -> String {
 /// The same in full, as somebody else is given the file.
 pub(crate) fn download_name(key: &str) -> String {
     let name = key.strip_prefix("download-").unwrap_or(key);
-    let Some((stem, ext)) = name.rsplit_once('.') else {
-        return name.to_owned();
+    let untagged = |stem: &str| {
+        stem.rsplit_once('-')
+            .filter(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map_or(stem, |(title, _)| title)
+            .to_owned()
     };
-    let title = stem
-        .rsplit_once('-')
-        .filter(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map_or(stem, |(title, _)| title);
-    format!("{title}.{ext}")
+    // One that is still on its way may not have said what it is.
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return untagged(name);
+    };
+    format!("{}.{ext}", untagged(stem))
 }
 
 impl Transfer {
@@ -228,10 +434,33 @@ impl Transfer {
             key,
             url,
             done: 0,
-            phase: Phase::Confirm,
+            phase: Phase::Reserving,
             buffered: 0,
             last: false,
         }
+    }
+    /// One that is kept under a name that was chosen for it. Its ending waits
+    /// for the file when nothing says yet what it is.
+    fn named(url: Url, stem: &str, format: Option<Format>) -> Self {
+        let mut named = Self::with_format(url, format);
+        let tag = named
+            .key
+            .rsplit_once('.')
+            .map_or(named.key.as_str(), |(stem, _)| stem)
+            .rsplit_once('-')
+            .map_or_else(String::new, |(_, tag)| tag.to_owned());
+        named.key = format!("download-{stem}-{tag}");
+        if let Some(kind) = format {
+            named.key = format!("{}.{}", named.key, kind.ending());
+        }
+        named
+    }
+    /// Says what the file turned out to be, which its name then ends in.
+    fn settle(&mut self, kind: Format) {
+        if self.format.is_none() {
+            self.key = format!("{}.{}", self.key, kind.ending());
+        }
+        self.format = Some(kind);
     }
     pub fn reserve(&mut self) {
         self.phase = Phase::Reserving;
@@ -304,23 +533,7 @@ impl Transfer {
         let mut s = ScreenBuilder::new("browser-download")
             .top_bar("Download")
             .owns_back(true)
-            .text(
-                if self.phase == Phase::Confirm
-                    && matches!(self.format, Some(Format::Png | Format::Jpeg))
-                {
-                    format!(
-                        "{}.{}",
-                        self.title(),
-                        if self.format == Some(Format::Png) {
-                            "png"
-                        } else {
-                            "jpg"
-                        }
-                    )
-                } else {
-                    download_label(&self.key)
-                },
-            );
+            .text(download_label(&self.key));
         if self.url.host() != "downloads.invalid" {
             s = s.secondary(self.url.host());
         }
@@ -357,32 +570,6 @@ impl Transfer {
 
     fn transfer_screen(&self, mut s: ScreenBuilder) -> ScreenBuilder {
         match &self.phase {
-            Phase::Confirm if self.format == Some(Format::Pdf) => {
-                s = s
-                    .heading("PDF")
-                    .secondary("Opening also saves a copy in Books. Up to 32 MiB.")
-                    .action_bar([
-                        ("download-read", "Open PDF"),
-                        ("download-start", "Save only"),
-                        ("download-cancel", "Cancel"),
-                    ]);
-            }
-            Phase::Confirm => {
-                let detail = match self.format {
-                    Some(Format::Pdf) => "PDF up to 32 MiB. Books stores the original file.",
-                    Some(Format::Png | Format::Jpeg) => {
-                        "Images up to 2 MiB are saved as a one-page EPUB for Books."
-                    }
-                    Some(Format::Epub) => "EPUB book up to 4 MiB. Open it in Books.",
-                    Some(Format::Text) => "UTF-8 text up to 4 MiB. Open it in Books.",
-                    None => "Unsupported file type.",
-                };
-                s = s
-                    .heading("Save to Books?")
-                    .text(detail)
-                    .button("download-start", "Save")
-                    .button("download-cancel", "Cancel");
-            }
             Phase::Reserving => {
                 s = s
                     .heading("Checking storage")
@@ -444,14 +631,26 @@ impl Transfer {
 mod tests {
     use super::*;
 
+    /// Hears from the shelf that nothing is kept yet, which is what a file
+    /// waits for before it takes a name.
+    fn named(downloads: &mut Downloads, c: &mut kobo_sdk::Context) {
+        assert!(downloads.hear_list(c, &kobo_sdk::StoreResult::Shelf(Vec::new())));
+    }
+
     #[test]
-    fn only_open_pdf_starts_the_viewer_and_only_after_the_final_write() {
-        use kobo_sdk::{action_id, Context, StoreResult, TaskOutcome};
-        for (choice, open) in [("download-read", true), ("download-start", false)] {
+    fn only_a_pdf_that_was_linked_to_opens_and_only_after_the_final_write() {
+        use kobo_sdk::{Context, StoreResult, TaskOutcome};
+        for open in [true, false] {
             let mut downloads = Downloads::default();
             let mut c = Context::default();
-            downloads.offer(Url::parse("https://example.org/guide.pdf").unwrap());
-            assert!(downloads.action(&mut c, action_id(choice)));
+            let url = Url::parse("https://example.org/guide.pdf").unwrap();
+            downloads.keep_from(&mut c, &url, None, open);
+            if !open {
+                named(&mut downloads, &mut c);
+            }
+            // The one that is read has the screen, and the other only a line.
+            assert_eq!(downloads.visible, open);
+            assert_eq!(downloads.note().is_some(), !open);
             let task = downloads.task.unwrap();
             let bytes = b"%PDF-1.4\n%%EOF".to_vec();
             let size = u32::try_from(bytes.len()).unwrap();
@@ -475,7 +674,8 @@ mod tests {
         use kobo_sdk::{action_id, ActionId, Command, Context, Task};
         let mut downloads = Downloads::default();
         let mut c = Context::default();
-        downloads.offer(Url::parse("https://example.org/Guide.pdf").unwrap());
+        let url = Url::parse("https://example.org/Guide.pdf").unwrap();
+        downloads.keep_from(&mut c, &url, None, true);
         downloads.transfer.as_mut().unwrap().phase = Phase::Complete;
         assert!(downloads.action(&mut c, action_id("download-open")));
         assert!(c.take_commands().iter().any(|cmd| matches!(
@@ -492,6 +692,182 @@ mod tests {
         assert!(downloads.action(&mut c, ActionId::BACK));
         assert!(downloads.pdf.is_none());
         assert!(downloads.visible);
+    }
+
+    /// Keeps a file a page made, and gives back what is written to the shelf.
+    fn made(downloads: &mut Downloads, name: &str, kind: Option<&str>, bytes: &[u8]) -> Vec<u8> {
+        use kobo_sdk::{Command, Context, StoreRequest, StoreResult};
+        let mut c = Context::default();
+        downloads.keep(&mut c, name, kind, bytes.to_vec());
+        if downloads.wish.is_none() {
+            return Vec::new();
+        }
+        let taken = downloads
+            .names
+            .iter()
+            .map(|name| (format!("download-{name}"), 1))
+            .collect();
+        assert!(downloads.hear_list(&mut c, &StoreResult::Shelf(taken)));
+        let mut written = Vec::new();
+        for command in c.take_commands() {
+            if let Command::Store(StoreRequest::ShelfWrite { name, bytes, .. }) = command {
+                written.extend_from_slice(&bytes);
+                let size = u32::try_from(written.len()).unwrap();
+                let wrote = StoreResult::ShelfWritten {
+                    name: name.clone(),
+                    size,
+                };
+                assert!(downloads.shelf(&mut c, &name, &wrote));
+            }
+        }
+        written
+    }
+
+    #[test]
+    fn a_file_a_page_made_is_kept_at_once_under_its_name_with_a_line_to_open_it() {
+        let mut downloads = Downloads::default();
+        let table = b"a,b\n1,2\n";
+        assert_eq!(
+            made(&mut downloads, "Results.JSON", None, b"{\"score\": 1}"),
+            b"{\"score\": 1}"
+        );
+        assert!(!downloads.visible, "the page stays in front");
+        assert_eq!(downloads.note(), Some(Note::Saved("results.json".into())));
+        assert_eq!(
+            downloads.note().unwrap().action(),
+            Some((OPEN_KEPT, "Open"))
+        );
+        let key = downloads.transfer.as_ref().unwrap().key.clone();
+        assert!(key.starts_with("download-results-") && has_extension(&key, "json"));
+        // The next touch takes the line away, and the file stays.
+        assert!(downloads.let_go_of_note());
+        assert_eq!(downloads.note(), None);
+        // What it is called by nobody, it says itself, or its type does.
+        assert_eq!(
+            made(&mut downloads, "", Some("text/csv; charset=utf-8"), table),
+            table
+        );
+        assert_eq!(downloads.note(), Some(Note::Saved("file.csv".into())));
+        assert_eq!(made(&mut downloads, "", None, b"[1, 2]"), b"[1, 2]");
+        assert_eq!(downloads.note(), Some(Note::Saved("file.json".into())));
+    }
+
+    #[test]
+    fn a_second_file_of_a_name_takes_a_number_and_not_the_place_of_the_first() {
+        let mut downloads = Downloads {
+            names: vec!["results.json".into(), "results-2.json".into()],
+            ..Downloads::default()
+        };
+        made(&mut downloads, "results.json", None, b"{}");
+        assert_eq!(downloads.note(), Some(Note::Saved("results-3.json".into())));
+        // Another kind of the same name is another file.
+        made(&mut downloads, "results.csv", None, b"a,b");
+        assert_eq!(downloads.note(), Some(Note::Saved("results.csv".into())));
+    }
+
+    #[test]
+    fn a_file_of_a_kind_that_cannot_be_kept_is_refused_in_a_line_and_nothing_is_written() {
+        let mut downloads = Downloads::default();
+        assert!(made(
+            &mut downloads,
+            "tool.exe",
+            Some("application/octet-stream"),
+            &[0, 159, 146, 150]
+        )
+        .is_empty());
+        assert_eq!(downloads.note(), Some(Note::Refused(NO_SUCH_KIND.into())));
+        assert_eq!(downloads.note().unwrap().action(), None);
+        assert!(downloads.let_go_of_note());
+        // A name is no proof of what is in the file.
+        assert!(made(&mut downloads, "table.csv", None, &[0, 1, 2]).is_empty());
+        assert_eq!(downloads.note(), Some(Note::Refused(NOT_AS_NAMED.into())));
+        assert!(made(
+            &mut downloads,
+            "long.json",
+            None,
+            &vec![b' '; BOOK_LIMIT + 1]
+        )
+        .is_empty());
+        assert_eq!(downloads.note(), Some(Note::Refused(TOO_LARGE.into())));
+    }
+
+    #[test]
+    fn a_file_at_an_address_that_says_nothing_of_its_kind_is_told_by_what_comes() {
+        use kobo_sdk::{Context, TaskOutcome};
+        let url = Url::parse("https://example.org/export?id=7").unwrap();
+        for (bytes, ending) in [
+            (b"{\"rows\": []}".as_slice(), Some(".json")),
+            (b"Plain words.".as_slice(), Some(".txt")),
+            (b"%PDF-1.7\n%%EOF".as_slice(), Some(".pdf")),
+            (b"MZ\x90\x00\x03\x00\xff\xfe".as_slice(), None),
+        ] {
+            let mut downloads = Downloads::default();
+            let mut c = Context::default();
+            downloads.keep_from(&mut c, &url, Some("export"), false);
+            assert_eq!(downloads.note(), Some(Note::Saving("export".into(), 0)));
+            named(&mut downloads, &mut c);
+            let task = downloads.task.unwrap();
+            assert!(downloads.task(&mut c, task, &TaskOutcome::Completed(bytes.to_vec())));
+            let t = downloads.transfer.as_ref().unwrap();
+            match ending {
+                Some(ending) => {
+                    assert!(t.key.ends_with(ending), "{} for {ending}", t.key);
+                    assert!(matches!(t.phase, Phase::Saving));
+                }
+                None => assert_eq!(downloads.note(), Some(Note::Refused(NO_SUCH_KIND.into()))),
+            }
+        }
+    }
+
+    #[test]
+    fn the_line_can_be_put_away_while_a_file_comes_and_says_when_it_is_here() {
+        use kobo_sdk::{Context, StoreResult, TaskOutcome};
+        let mut downloads = Downloads::default();
+        let mut c = Context::default();
+        let url = Url::parse("https://example.org/manual.pdf").unwrap();
+        downloads.keep_from(&mut c, &url, None, false);
+        named(&mut downloads, &mut c);
+        assert!(matches!(downloads.note(), Some(Note::Saving(..))));
+        assert_eq!(
+            downloads.note().unwrap().action(),
+            Some((STOP_KEEPING, "Cancel"))
+        );
+        assert!(
+            !downloads.is_in_the_way(),
+            "the reader may go on to other pages"
+        );
+        assert!(downloads.let_go_of_note());
+        assert_eq!(downloads.note(), None);
+        let task = downloads.task.unwrap();
+        let bytes = b"%PDF-1.4\n%%EOF".to_vec();
+        let size = u32::try_from(bytes.len()).unwrap();
+        assert!(downloads.task(&mut c, task, &TaskOutcome::Completed(bytes)));
+        let key = downloads.transfer.as_ref().unwrap().key.clone();
+        let wrote = StoreResult::ShelfWritten {
+            name: key.clone(),
+            size,
+        };
+        assert!(downloads.shelf(&mut c, &key, &wrote));
+        assert_eq!(downloads.note(), Some(Note::Saved("manual.pdf".into())));
+        assert!(
+            downloads.pdf.is_none(),
+            "one that was asked to be kept is not opened unasked"
+        );
+    }
+
+    #[test]
+    fn a_file_opened_from_the_line_leads_back_to_the_page_when_it_is_closed() {
+        use kobo_sdk::{ActionId, Context};
+        let mut downloads = Downloads::default();
+        let mut c = Context::default();
+        let url = Url::parse("https://example.org/manual.pdf").unwrap();
+        downloads.keep_from(&mut c, &url, None, false);
+        named(&mut downloads, &mut c);
+        downloads.transfer.as_mut().unwrap().phase = Phase::Complete;
+        downloads.open_kept(&mut c);
+        assert!(downloads.visible && downloads.pdf.is_some());
+        assert!(downloads.action(&mut c, ActionId::BACK));
+        assert!(!downloads.visible && downloads.note().is_none());
     }
 
     #[test]
@@ -618,6 +994,22 @@ mod tests {
 )]
 pub struct Downloads {
     pub transfer: Option<Transfer>,
+    /// A file that waits to hear which names are taken.
+    wish: Option<Wish>,
+    /// The names the kept files are shown under.
+    names: Vec<String>,
+    /// Whether the file in hand is kept behind the page, with only a line
+    /// over the bar to say so.
+    quiet: bool,
+    /// Why a file was not kept, when it never came as far as a transfer.
+    refused: Option<&'static str>,
+    /// The reader has put the line away while the file is still coming.
+    hushed: bool,
+    /// The file is open from the line on the page, which is where closing it
+    /// leads back to.
+    from_note: bool,
+    /// The file kept last, which the list begins with.
+    newest: Option<String>,
     waiting: std::collections::VecDeque<Url>,
     overflow: bool,
     task: Option<kobo_sdk::TaskId>,
@@ -853,31 +1245,317 @@ impl Downloads {
         }
     }
 
-    pub fn offer_binary(&mut self, url: &Url, bytes: &[u8]) -> bool {
-        if self.visible || self.busy() {
+    /// Keeps what came in place of a page, when it is a file that says so
+    /// itself. It is asked for again from where it came, piece by piece, so
+    /// that one too long for a page is still whole.
+    pub fn keep_instead_of_page(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        url: &Url,
+        bytes: &[u8],
+    ) -> bool {
+        if self.visible || self.engaged() {
             return false;
         }
-        let kind = if bytes.starts_with(b"%PDF-") {
-            Format::Pdf
-        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            Format::Png
-        } else if bytes.starts_with(b"\xff\xd8\xff") {
-            Format::Jpeg
-        } else if bytes.starts_with(b"PK\x03\x04")
-            && bytes.get(30..58) == Some(b"mimetypeapplication/epub+zip")
-        {
-            Format::Epub
-        } else {
+        let Some(kind) = Format::of_bytes(bytes) else {
             return false;
         };
-        // This is an offer only. Approval re-fetches the original URL and
-        // applies the same size and content validation as a named download.
-        self.preview_failed = false;
-        self.open_pdf = false;
-        self.transfer = Some(Transfer::with_format(url.clone(), Some(kind)));
-        self.visible = true;
-        self.listing = false;
+        self.wish_for(
+            c,
+            Wish {
+                from: Source::There(url.clone()),
+                name: url.path().to_owned(),
+                format: Some(kind),
+                in_front: kind == Format::Pdf,
+            },
+        );
         true
+    }
+
+    /// Keeps a file that is at hand whole: one a page made, or one a server
+    /// sent to be kept. The name is what either called it, and may be empty.
+    pub fn keep(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        name: &str,
+        kind: Option<&str>,
+        bytes: Vec<u8>,
+    ) {
+        if self.visible || self.engaged() {
+            return;
+        }
+        let format = ending_of(name)
+            .and_then(Format::of_ending)
+            .or_else(|| kind.and_then(Format::of_type))
+            .or_else(|| Format::of_whole(&bytes));
+        let Some(format) = format else {
+            return self.refuse(NO_SUCH_KIND);
+        };
+        if bytes.len() > format.limit() {
+            return self.refuse(TOO_LARGE);
+        }
+        self.wish_for(
+            c,
+            Wish {
+                from: Source::Here(bytes),
+                name: name.to_owned(),
+                format: Some(format),
+                in_front: false,
+            },
+        );
+    }
+
+    /// Keeps the file at an address, under the name the page gave it if it
+    /// gave one. One that is `in_front` has the screen while it comes: a PDF
+    /// that was only linked to, which is followed to be read and is opened
+    /// when it is here, and a file asked for where no page of Browse's own is
+    /// shown to put a line over.
+    pub fn keep_from(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        url: &Url,
+        name: Option<&str>,
+        in_front: bool,
+    ) {
+        // One waits its turn behind a file that is on its way. Behind a
+        // screen of Browse's own nothing would ever take it up again.
+        if self.engaged() {
+            if self.waiting.len() < MAX_WAITING {
+                self.waiting.push_back(url.clone());
+            }
+            return;
+        }
+        if self.visible {
+            return;
+        }
+        let name = name.filter(|name| !name.trim().is_empty());
+        let format = name
+            .and_then(ending_of)
+            .and_then(Format::of_ending)
+            .or_else(|| Format::of(url));
+        self.wish_for(
+            c,
+            Wish {
+                from: Source::There(url.clone()),
+                name: name.unwrap_or(url.path()).to_owned(),
+                format,
+                in_front,
+            },
+        );
+    }
+
+    /// Whether a file is on its way or waits for its name.
+    fn engaged(&self) -> bool {
+        self.wish.is_some() || self.busy()
+    }
+    fn refuse(&mut self, why: &'static str) {
+        self.transfer = None;
+        self.refused = Some(why);
+        self.quiet = true;
+        self.hushed = false;
+    }
+    /// Asks which names are taken before the file is given one. One that has
+    /// the screen is begun at once under the names that are known, so that
+    /// there is something on it.
+    fn wish_for(&mut self, c: &mut kobo_sdk::Context, wish: Wish) {
+        self.transfer = None;
+        self.refused = None;
+        self.hushed = false;
+        self.from_note = false;
+        self.quiet = !wish.in_front;
+        self.visible = wish.in_front;
+        self.listing = false;
+        if wish.in_front {
+            return self.begin(c, wish);
+        }
+        self.wish = Some(wish);
+        c.shelf().list();
+    }
+    /// A name nobody has yet: the second file of a name is told from the
+    /// first by a number, and neither takes the place of the other.
+    fn free_stem(&self, name: &str, format: Option<Format>) -> String {
+        let stem = stem_of(name);
+        let is_taken = |stem: &str| {
+            self.names.iter().any(|taken| match format {
+                Some(kind) => *taken == format!("{stem}.{}", kind.ending()),
+                None => taken.rsplit_once('.').map_or(taken.as_str(), |(s, _)| s) == stem,
+            })
+        };
+        if !is_taken(&stem) {
+            return stem;
+        }
+        (2..1000)
+            .map(|n| {
+                let number = format!("-{n}");
+                let room = 24_usize.saturating_sub(number.len()).min(stem.len());
+                format!("{}{number}", &stem[..room])
+            })
+            .find(|stem| !is_taken(stem))
+            .unwrap_or(stem)
+    }
+    fn begin(&mut self, c: &mut kobo_sdk::Context, wish: Wish) {
+        let Wish {
+            from,
+            name,
+            format,
+            in_front,
+        } = wish;
+        let stem = self.free_stem(&name, format);
+        let url = match &from {
+            Source::There(url) => url.clone(),
+            Source::Here(_) => Url::parse("https://downloads.invalid/local").unwrap(),
+        };
+        let mut t = Transfer::named(url, &stem, format);
+        self.clear_buffers();
+        self.chunk_retries = 0;
+        self.total_retries = 0;
+        self.retry_wait = false;
+        self.preview_failed = false;
+        self.open_pdf = in_front && format == Some(Format::Pdf);
+        match from {
+            Source::There(_) => {
+                t.reserved();
+                self.transfer = Some(t);
+                self.fetch(c);
+            }
+            Source::Here(bytes) => {
+                let whole = match format {
+                    // One that a page made is all here, and is not streamed.
+                    Some(Format::Pdf) => (bytes.starts_with(b"%PDF-")
+                        && bytes.trim_ascii_end().ends_with(b"%%EOF"))
+                    .then_some(bytes),
+                    Some(kind) => kind.prepare(t.title(), bytes),
+                    None => None,
+                };
+                let Some(data) = whole else {
+                    return self.refuse(NOT_AS_NAMED);
+                };
+                t.phase = Phase::Saving;
+                let mut upload = kobo_sdk::ShelfUpload::new(t.key.clone(), data);
+                upload.start(c);
+                self.upload = Some(upload);
+                self.transfer = Some(t);
+            }
+        }
+    }
+
+    /// What the line over the bar says, while the page is in front.
+    pub fn note(&self) -> Option<Note> {
+        if self.visible || !self.quiet {
+            return None;
+        }
+        if let Some(why) = self.refused {
+            return Some(Note::Refused(why.into()));
+        }
+        if let Some(wish) = self.wish.as_ref().filter(|_| !self.hushed) {
+            let name = match wish.format {
+                Some(kind) => format!("{}.{}", stem_of(&wish.name), kind.ending()),
+                None => stem_of(&wish.name),
+            };
+            return Some(Note::Saving(name, 0));
+        }
+        let t = self.transfer.as_ref()?;
+        let name = download_label(&t.key);
+        match &t.phase {
+            Phase::Reserving | Phase::Fetching | Phase::Saving if !self.hushed => {
+                Some(Note::Saving(name, t.done + self.incoming.len()))
+            }
+            Phase::Complete => Some(Note::Saved(name)),
+            Phase::Failed(why) => Some(Note::Refused(why.clone())),
+            _ => None,
+        }
+    }
+    /// Puts the line away, as the next touch of the page does. A file that is
+    /// still coming goes on coming, and says so again when it is here. True
+    /// when there was a line.
+    pub fn let_go_of_note(&mut self) -> bool {
+        let Some(note) = self.note() else {
+            return false;
+        };
+        if matches!(note, Note::Saving(..)) {
+            self.hushed = true;
+        } else {
+            self.transfer = None;
+            self.refused = None;
+            self.quiet = false;
+        }
+        true
+    }
+    /// Opens the file the line says is saved.
+    pub fn open_kept(&mut self, c: &mut kobo_sdk::Context) {
+        if self
+            .note()
+            .is_some_and(|note| matches!(note, Note::Saved(_)))
+        {
+            self.quiet = false;
+            self.visible = true;
+            self.from_note = true;
+            self.action(c, kobo_sdk::action_id("download-open"));
+        }
+    }
+    /// Gives up the file that is on its way, and what is here of it.
+    pub fn stop_keeping(&mut self, c: &mut kobo_sdk::Context) {
+        if self.wish.take().is_some() {
+            self.quiet = false;
+            return;
+        }
+        if self.quiet && self.busy() {
+            self.visible = true;
+            self.action(c, kobo_sdk::action_id("download-cancel"));
+            self.visible = false;
+        }
+    }
+    /// A file that was opened from the line on the page leaves no screen of
+    /// its own behind when it is closed.
+    fn back_to_page(&mut self) {
+        let rests = self
+            .transfer
+            .as_ref()
+            .is_some_and(|t| t.phase == Phase::Complete);
+        if self.from_note
+            && self.visible
+            && rests
+            && !self.opening
+            && !self.listing
+            && self.pdf.is_none()
+            && !self.book.is_open()
+            && !self.book.preparing_cover()
+        {
+            self.from_note = false;
+            self.visible = false;
+            self.transfer = None;
+        }
+    }
+    /// The next file that waited, once the one before it is done with.
+    fn next_in_line(&mut self, c: &mut kobo_sdk::Context) {
+        let done = self.transfer.as_ref().is_some_and(|t| {
+            matches!(
+                t.phase,
+                Phase::Complete | Phase::Failed(_) | Phase::Cancelled
+            )
+        });
+        if !self.quiet || !done {
+            return;
+        }
+        self.hushed = false;
+        if let Some(t) = self
+            .transfer
+            .as_ref()
+            .filter(|t| t.phase == Phase::Complete)
+        {
+            self.newest = Some(t.key.clone());
+        }
+        if self
+            .transfer
+            .as_ref()
+            .is_some_and(|t| t.phase == Phase::Cancelled)
+        {
+            self.transfer = None;
+            self.quiet = false;
+        }
+        if let Some(url) = self.waiting.pop_front() {
+            self.keep_from(c, &url, None, false);
+        }
     }
 
     fn delete_action(&mut self, c: &mut kobo_sdk::Context, a: kobo_sdk::ActionId) -> bool {
@@ -909,8 +1587,8 @@ impl Downloads {
         false
     }
 
-    // Keep only URLs in memory. No bytes are fetched until the reader approves
-    // each file, and the next file cannot interrupt an outstanding shelf write.
+    // Keep only URLs in memory. Nothing of the next file is fetched while
+    // the one before it is on its way, so it cannot interrupt a shelf write.
     pub fn enqueue(&mut self, url: &Url) -> bool {
         if !self.visible
             || self.listing
@@ -927,12 +1605,12 @@ impl Downloads {
         }
         true
     }
-    fn advance_queue(&mut self) {
+    fn advance_queue(&mut self, c: &mut kobo_sdk::Context) {
+        self.visible = false;
+        self.overflow = false;
+        self.transfer = None;
         if let Some(url) = self.waiting.pop_front() {
-            self.offer(url);
-        } else {
-            self.visible = false;
-            self.overflow = false;
+            self.keep_from(c, &url, None, false);
         }
     }
     pub fn list(&mut self, c: &mut kobo_sdk::Context) {
@@ -944,19 +1622,39 @@ impl Downloads {
         self.list_page = 0;
         c.shelf().list();
     }
-    pub fn hear_list(&mut self, result: &kobo_sdk::StoreResult) {
+    /// Hears what is on the shelf. A file that waited for its name is begun
+    /// now, and that is the true this returns.
+    pub fn hear_list(&mut self, c: &mut kobo_sdk::Context, result: &kobo_sdk::StoreResult) -> bool {
         if let kobo_sdk::StoreResult::Shelf(files) = result {
+            let kept = |name: &str| name.starts_with("download-");
+            self.names = files
+                .iter()
+                .filter(|(name, _)| kept(name))
+                .map(|(name, _)| download_name(name))
+                .collect();
             self.files = files
                 .iter()
-                .filter(|(name, _)| {
-                    name.starts_with("download-")
-                        && [".epub", ".txt", ".pdf"]
-                            .iter()
-                            .any(|ext| name.ends_with(ext))
-                })
+                .filter(|(name, _)| kept(name) && (is_read(name) || has_extension(name, "pdf")))
                 .cloned()
                 .collect();
+            // Stable, so that all but the newest stay as the shelf has them.
+            self.files
+                .sort_by_key(|(name, _)| self.newest.as_ref() != Some(name));
         }
+        // An answer that is no list is still one: the shelf is there, and a
+        // name that may be taken is better than a file that never comes.
+        match self.wish.take() {
+            Some(wish) => {
+                self.begin(c, wish);
+                true
+            }
+            None => false,
+        }
+    }
+    /// Whether a file holds the screen and may not be left: one that is kept
+    /// behind the page is in nobody's way.
+    pub fn is_in_the_way(&self) -> bool {
+        self.visible && self.busy()
     }
     pub fn busy(&self) -> bool {
         self.opening
@@ -966,16 +1664,6 @@ impl Downloads {
                     Phase::Reserving | Phase::Fetching | Phase::Saving | Phase::Removing
                 )
             })
-    }
-    pub fn offer(&mut self, url: Url) {
-        if !supported(&url) || self.busy() {
-            return;
-        }
-        self.preview_failed = false;
-        self.open_pdf = false;
-        self.transfer = Some(Transfer::new(url));
-        self.visible = true;
-        self.listing = false;
     }
     fn fetch(&mut self, c: &mut kobo_sdk::Context) {
         let Some(t) = &self.transfer else {
@@ -1012,6 +1700,22 @@ impl Downloads {
         id: kobo_sdk::TaskId,
         outcome: &kobo_sdk::TaskOutcome,
     ) -> bool {
+        let taken = self.hear_task(c, id, outcome);
+        if taken {
+            self.next_in_line(c);
+        }
+        taken
+    }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each way a piece of a file can come or fail to"
+    )]
+    fn hear_task(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        id: kobo_sdk::TaskId,
+        outcome: &kobo_sdk::TaskOutcome,
+    ) -> bool {
         if self.book.woke(c, id, outcome) != kobo_bookview::Step::Elsewhere {
             return true;
         }
@@ -1035,28 +1739,41 @@ impl Downloads {
                     return true;
                 };
                 self.chunk_retries = 0;
-                let Some(kind) = t.format else {
-                    self.fail(c, "Unsupported file type.");
-                    return true;
-                };
-                if bytes.len() > CHUNK || t.done + self.incoming.len() + bytes.len() > kind.limit()
-                {
-                    self.fail(c, "This file is too large.");
+                // What nothing has named says what it is as it comes: at once
+                // when it begins as its kind does, and as text when it has
+                // all come. What begins as neither is not waited for.
+                if t.format.is_none() && t.done == 0 && self.incoming.is_empty() {
+                    if let Some(kind) = Format::of_bytes(bytes) {
+                        t.settle(kind);
+                    } else if !may_be_text(bytes) {
+                        self.fail(c, NO_SUCH_KIND);
+                        return true;
+                    }
+                }
+                let limit = t.format.map_or(BOOK_LIMIT, Format::limit);
+                if bytes.len() > CHUNK || t.done + self.incoming.len() + bytes.len() > limit {
+                    self.fail(c, TOO_LARGE);
                     return true;
                 }
-                if kind != Format::Pdf {
+                if t.format != Some(Format::Pdf) {
                     self.incoming.extend_from_slice(bytes);
                     if bytes.len() == CHUNK {
                         self.fetch(c);
-                    } else if let Some(data) =
-                        kind.prepare(t.title(), std::mem::take(&mut self.incoming))
-                    {
+                        return true;
+                    }
+                    let all = std::mem::take(&mut self.incoming);
+                    let Some(kind) = t.format.or_else(|| Format::of_whole(&all)) else {
+                        self.fail(c, NO_SUCH_KIND);
+                        return true;
+                    };
+                    t.settle(kind);
+                    if let Some(data) = kind.prepare(t.title(), all) {
                         t.phase = Phase::Saving;
                         let mut upload = kobo_sdk::ShelfUpload::new(t.key.clone(), data);
                         upload.start(c);
                         self.upload = Some(upload);
                     } else {
-                        self.fail(c, "This file does not match its format.");
+                        self.fail(c, NOT_AS_NAMED);
                     }
                     return true;
                 }
@@ -1112,11 +1829,18 @@ impl Downloads {
         }
         true
     }
+    pub fn action(&mut self, c: &mut kobo_sdk::Context, a: kobo_sdk::ActionId) -> bool {
+        let taken = self.act(c, a);
+        if taken {
+            self.back_to_page();
+        }
+        taken
+    }
     #[expect(
         clippy::too_many_lines,
         reason = "keep the download action dispatch in one place"
     )]
-    pub fn action(&mut self, c: &mut kobo_sdk::Context, a: kobo_sdk::ActionId) -> bool {
+    fn act(&mut self, c: &mut kobo_sdk::Context, a: kobo_sdk::ActionId) -> bool {
         use kobo_sdk::action_id;
         if !self.visible {
             return false;
@@ -1216,22 +1940,13 @@ impl Downloads {
             }
             return true;
         }
-        let read = a == action_id("download-read");
-        if read || a == action_id("download-start") || a == action_id("download-retry") {
+        if a == action_id("download-retry") {
             let Some(t) = &self.transfer else {
                 return true;
             };
-            let allowed = match t.phase {
-                Phase::Confirm => {
-                    a == action_id("download-start") || (read && t.format == Some(Format::Pdf))
-                }
-                Phase::Failed(_) => a == action_id("download-retry"),
-                _ => false,
-            };
-            if !allowed || t.format.is_none() {
+            if !matches!(t.phase, Phase::Failed(_)) || t.format.is_none() {
                 return true;
             }
-            self.open_pdf = read;
             let mut next = Transfer::with_format(t.url.clone(), t.format);
             self.clear_buffers();
             next.reserve();
@@ -1255,9 +1970,7 @@ impl Downloads {
                     ));
                     return true;
                 }
-                if matches!(t.phase, Phase::Complete | Phase::OpenFailed(_))
-                    && (has_extension(&t.key, "epub") || has_extension(&t.key, "txt"))
-                {
+                if matches!(t.phase, Phase::Complete | Phase::OpenFailed(_)) && is_read(&t.key) {
                     if self.opening {
                         return true;
                     }
@@ -1282,13 +1995,9 @@ impl Downloads {
             if let Some(t) = &mut self.transfer {
                 if matches!(
                     t.phase,
-                    Phase::Complete
-                        | Phase::OpenFailed(_)
-                        | Phase::Confirm
-                        | Phase::Cancelled
-                        | Phase::Failed(_)
+                    Phase::Complete | Phase::OpenFailed(_) | Phase::Cancelled | Phase::Failed(_)
                 ) {
-                    self.advance_queue();
+                    self.advance_queue(c);
                 } else {
                     c.shelf().remove(t.key.clone());
                     t.phase = Phase::Removing;
@@ -1300,17 +2009,13 @@ impl Downloads {
             if self.transfer.as_ref().is_some_and(|t| {
                 matches!(
                     t.phase,
-                    Phase::Confirm
-                        | Phase::Fetching
-                        | Phase::Saving
-                        | Phase::Reserving
-                        | Phase::Removing
+                    Phase::Fetching | Phase::Saving | Phase::Reserving | Phase::Removing
                 )
             }) || self.opening
             {
                 return true;
             }
-            self.advance_queue();
+            self.advance_queue(c);
             return true;
         }
         true
@@ -1344,6 +2049,18 @@ impl Downloads {
         name: &str,
         result: &kobo_sdk::StoreResult,
     ) -> bool {
+        let taken = self.hear_shelf(c, name, result);
+        if taken {
+            self.next_in_line(c);
+        }
+        taken
+    }
+    fn hear_shelf(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        name: &str,
+        result: &kobo_sdk::StoreResult,
+    ) -> bool {
         if self.deleted(c, name, result) || self.article_saved(c, name, result) {
             return true;
         }
@@ -1364,7 +2081,7 @@ impl Downloads {
                     self.upload = None;
                 }
                 kobo_sdk::ShelfProgress::Failed(_) => {
-                    self.fail(c, "Could not save this book. Check the available space.");
+                    self.fail(c, "Could not save this file. Check the available space.");
                 }
                 _ => {}
             }
@@ -1381,7 +2098,7 @@ impl Downloads {
                     if self.transfer.as_ref().is_some_and(|t| t.article.is_some()) {
                         memory.full_page = false;
                     }
-                    if ![".epub", ".txt"].iter().any(|ext| key.ends_with(ext))
+                    if !is_read(&key)
                         || (has_extension(&key, "epub") && !bytes.starts_with(b"PK\x03\x04"))
                         || self.book.open_bytes(c, &key, &bytes, memory).is_err()
                     {
@@ -1444,7 +2161,10 @@ impl Downloads {
         (self.visible
             && !self.listing
             && !self.previewing_pdf
-            && matches!(t.phase, Phase::Confirm | Phase::Complete)
+            && matches!(
+                t.phase,
+                Phase::Reserving | Phase::Fetching | Phase::Saving | Phase::Complete
+            )
             && t.format == Some(Format::Pdf))
         .then_some(&t.url)
     }
@@ -1561,24 +2281,24 @@ impl Downloads {
 }
 
 #[test]
-fn binary_offers_keep_the_original_url_and_deletion_waits_for_confirmation() {
+fn a_file_in_place_of_a_page_keeps_the_original_url_and_deletion_waits_for_confirmation() {
     use kobo_sdk::{action_id, Context, StoreResult};
     let mut c = Context::default();
     let mut d = Downloads::default();
     let url = Url::parse("https://example.org/export?id=7").unwrap();
-    assert!(!d.offer_binary(&url, b"PK\x03\x04"));
-    assert!(d.offer_binary(&url, b"%PDF-1.7"));
+    assert!(!d.keep_instead_of_page(&mut c, &url, b"PK\x03\x04"));
+    assert!(d.keep_instead_of_page(&mut c, &url, b"%PDF-1.7"));
     let t = d.transfer.as_ref().unwrap();
     assert_eq!(t.url, url);
     assert!(has_extension(&t.key, "pdf"));
-    assert_eq!(t.phase, Phase::Confirm);
+    assert_eq!(t.phase, Phase::Fetching);
     let mut d = Downloads::default();
     d.list(&mut c);
     let key = "download-test.pdf".to_owned();
-    d.hear_list(&StoreResult::Shelf(vec![
-        (key.clone(), 256),
-        ("page-private".into(), 1),
-    ]));
+    d.hear_list(
+        &mut c,
+        &StoreResult::Shelf(vec![(key.clone(), 256), ("page-private".into(), 1)]),
+    );
     d.action(&mut c, action_id("delete-file-0"));
     d.action(&mut c, action_id("keep-file"));
     d.action(&mut c, action_id("delete-file"));
