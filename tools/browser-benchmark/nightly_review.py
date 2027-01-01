@@ -25,6 +25,13 @@ def coverage(scores):
     return rows
 
 
+def feature(url):
+    parts = url.split('?')[0].strip('/').split('/')
+    if parts[:3] == ['third_party', 'test262', 'test'] and len(parts) > 3:
+        parts = parts[3:]
+    return '/'.join(parts[:2]) if len(parts) > 2 else parts[0]
+
+
 def priorities(path, output):
     """Count failures on identical, uniquely named assertions, grouped by feature."""
     losses = Counter()
@@ -38,7 +45,7 @@ def priorities(path, output):
                 return passed == total and total > 0
 
             if full('chrome') and not full('smalt'):
-                area = wpt_scores.wpt.area(row['url'].split('?')[0])
+                area = feature(row['url'])
                 losses[(row['type'], area)] += 1
     with output.open('w', newline='') as f:
         writer = csv.writer(f, delimiter='\t')

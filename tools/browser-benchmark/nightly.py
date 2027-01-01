@@ -165,10 +165,7 @@ def suite(root, previous, kind, wanted, writer, groups=None):
                 require(state == CONTROLS[url], f'Failed infrastructure control {url}')
             counts[state] += 1
             if groups is not None:
-                parts = url.split('?')[0].strip('/').split('/')
-                if parts[:3] == ['third_party', 'test262', 'test'] and len(parts) > 3:
-                    parts = parts[3:]
-                group = '/'.join(parts[:2]) if len(parts) > 2 else parts[0]
+                group = nightly_review.feature(url)
                 area = groups.setdefault((kind, group), Counter())
                 area['urls'] += 1
                 area[state] += 1

@@ -260,9 +260,15 @@ class Nightly(unittest.TestCase):
                     'type\turl\tcomparison\tchrome\tsmalt\n'
                     'testharness\t/css/grid/a\tmatched\tOK 2/2\tOK 1/2\n'
                     'testharness\t/css/grid/b\tdifferent\tOK 2/2\tOK 1/2\n'
+                    'test262\t/third_party/test262/test/built-ins/Object/x.html?strict\tmatched\tOK 1/1\tOK 0/1\n'
+                    'test262\t/third_party/test262/test/language/statements/y.html\tmatched\tOK 1/1\tOK 0/1\n'
                     'testharness\t/css/grid/c\tmatched\tOK 1/2\tOK 0/2\n'
                 )
             self.assertEqual(
                 review.priorities(d / 'scores.gz', d / 'gaps'),
-                {('testharness', 'css/grid'): 1},
+                {
+                    ('testharness', 'css/grid'): 1,
+                    ('test262', 'built-ins/Object'): 1,
+                    ('test262', 'language/statements'): 1,
+                },
             )
