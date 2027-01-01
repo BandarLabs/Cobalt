@@ -1339,7 +1339,11 @@ impl KoboApp for Panels {
             self.query.clear();
             self.route = Route::Server;
         } else if action == action_id("retry-catalog") {
+            // Which also holds that the last screen is wanted, where the page
+            // that failed was being turned back to.
+            let page = self.catalog_page;
             self.fetch_catalog(context, self.catalog_url.clone());
+            self.catalog_page = page;
         } else if action == action_id("search") {
             self.search.open_with(self.query.clone());
             self.route = Route::Search;
@@ -1436,7 +1440,7 @@ impl KoboApp for Panels {
                         // Turned back to, so its screens are no longer before
                         // the one on show.
                         if self.catalog_page == usize::MAX {
-                            let pages = self.catalog_pages(context).len();
+                            let pages = self.catalog_pages(context).len().max(1);
                             self.catalog_page = pages.saturating_sub(1);
                             self.catalog_before = self.catalog_before.saturating_sub(pages);
                         }

@@ -464,6 +464,15 @@ impl Calibre {
             self.view = View::Book;
         }
     }
+    /// The section this one was opened from, past any results this one
+    /// carries on from: those are turned back to, with the arrow.
+    fn section_before(&mut self) -> Option<catalog::Page> {
+        let mut continued = self.page.as_ref().is_some_and(|page| page.before > 0);
+        while continued {
+            continued = self.history.pop()?.before > 0;
+        }
+        self.history.pop()
+    }
     fn sign_in_again(&mut self) {
         let origin = self.url.split('/').take(3).collect::<Vec<_>>().join("/");
         self.account = account(false);
@@ -784,7 +793,7 @@ impl KoboApp for Calibre {
                     View::Libraries
                 };
             } else if self.view == View::Library {
-                if let Some(page) = self.history.pop() {
+                if let Some(page) = self.section_before() {
                     self.page = Some(page);
                 } else {
                     self.view = View::Libraries;
@@ -839,7 +848,15 @@ impl KoboApp for Calibre {
                             if let Some(previous) = self.page.take() {
                                 if previous.url != page.url {
                                     if self.history.len() == catalog::HISTORY {
-                                        self.history.remove(0);
+                                        // Results that only carry others on
+                                        // go before a section does, which is
+                                        // where Back leads.
+                                        let oldest = self
+                                            .history
+                                            .iter()
+                                            .position(|page| page.before > 0)
+                                            .unwrap_or(0);
+                                        self.history.remove(oldest);
                                     }
                                     self.history.push(previous);
                                 }
@@ -995,6 +1012,30 @@ mod tests {
         app.on_action(&mut c, action_id("page-back"));
         assert_eq!(position(&app, &c), Some((1, 2)));
         assert_eq!(app.page.as_ref().unwrap().book(0).unwrap().title, "Emma");
+    }
+    /// However far somebody has turned, and with more results than are kept.
+    #[test]
+    fn back_leaves_a_section_from_any_of_its_results() {
+        let mut app = loaded_catalog();
+        let mut c = Context::default();
+        app.on_action(&mut c, action_id("entry-0"));
+        for at in 0..20 {
+            let feed = format!(
+                "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>All</title><link rel=\"next\" href=\"/opds/books?offset={at}\"/><entry><title>Book {at}</title><id>urn:{at}</id><link rel=\"http://opds-spec.org/acquisition\" href=\"/books/1.epub\" type=\"application/epub+zip\"/></entry></feed>"
+            );
+            let task = app.task.expect("the next results");
+            // One that has nothing under way, as it is once this has come.
+            c = Context::default();
+            app.on_task(&mut c, task, TaskOutcome::Completed(feed.into_bytes()));
+            assert_eq!(app.page.as_ref().unwrap().before, at);
+            app.on_action(&mut c, action_id("page-next"));
+        }
+        // The first asks no more for the results after these.
+        app.on_action(&mut c, action_id("cancel"));
+        app.on_action(&mut c, ActionId::BACK);
+        assert_eq!(app.page.as_ref().unwrap().count(), 3, "the section list");
+        app.on_action(&mut c, ActionId::BACK);
+        assert!(app.view == View::Libraries);
     }
     /// The address and the account a cover is asked for with.
     fn covers_asked_for(c: &mut Context) -> Vec<(String, bool)> {

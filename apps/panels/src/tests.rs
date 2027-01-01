@@ -661,6 +661,58 @@ fn turning_past_the_last_cover_asks_the_server_for_more_and_back_still_leaves_th
     );
     assert_eq!(count(&app, &context), Some((1, 2)), "and there is more");
     assert!(app.history.is_empty(), "turning pages is not going deeper");
+
+    // A search that finds nothing here still leads on to the next results.
+    let mut context = Context::default();
+    app.query = "nowhere".into();
+    assert!(app.catalog_rows().is_empty());
+    assert_eq!(count(&app, &context), Some((1, 2)));
+    app.on_action(&mut context, action_id("catalog-page-next"));
+    assert!(app.task.is_some() && app.query.is_empty());
+}
+
+/// Two screens of the results before, the last of which is the one left.
+#[test]
+fn a_page_turned_back_to_opens_at_its_end_after_a_failure_too() {
+    use kobo_sdk::{action_id, Context, KoboApp, TaskError, TaskOutcome};
+    let here = "https://home.test/opds/series?page=1";
+    let entries: Vec<String> = (0..9)
+        .map(|at| {
+            format!(
+                r#"<entry><id>{at}</id><title>Volume {at}</title><link rel="http://opds-spec.org/acquisition" type="application/zip" href="1.cbz"/></entry>"#
+            )
+        })
+        .collect();
+    let entries = entries.concat();
+    let earlier = format!(
+        r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>All</title><link rel="next" href="/opds/series?page=1"/>{entries}</feed>"#
+    );
+    let empty = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>All</title><link rel="previous" href="/opds/series"/></feed>"#;
+    let mut app = Panels {
+        route: super::Route::Catalog,
+        loaded: true,
+        catalog: Some(super::komga::parse(empty.as_bytes(), here).unwrap()),
+        catalog_url: here.into(),
+        catalog_before: 2,
+        ..Default::default()
+    };
+    let mut context = Context::default();
+    app.on_action(&mut context, action_id("catalog-page-back"));
+    let task = app.task.as_ref().unwrap().0;
+    app.on_task(
+        &mut context,
+        task,
+        TaskOutcome::Failed(TaskError::Unreachable),
+    );
+    app.on_action(&mut context, action_id("retry-catalog"));
+    let task = app.task.as_ref().unwrap().0;
+    app.on_task(
+        &mut context,
+        task,
+        TaskOutcome::Completed(earlier.into_bytes()),
+    );
+    assert_eq!(app.catalog_pages(&context).len(), 2);
+    assert_eq!((app.catalog_page, app.catalog_before), (1, 0));
 }
 
 #[test]

@@ -215,6 +215,8 @@ impl Previews {
                 _ => None,
             };
             if bytes.is_none() && !old {
+                // It may have been there before and been given up since.
+                self.current.remove(&comic.key);
                 let name = cache_name(&comic.key, true);
                 self.cache_load = Some((comic, kobo_sdk::cache_key(&name), true));
                 context.store().load_cached(name);
@@ -363,6 +365,32 @@ mod tests {
             .take_commands()
             .iter()
             .any(|command| matches!(command, Command::DropPicture(_))));
+    }
+    #[test]
+    fn a_cover_that_has_been_given_up_is_no_longer_counted_as_kept() {
+        let mut previews = Previews::default();
+        let mut context = Context::default();
+        previews.staged = Some(("first".into(), cover()));
+        previews.publish(&mut context, "first");
+        assert!(previews.has("first"));
+        previews.prepare(&mut context, &[comic("second")]);
+        // Nothing for the second, in either form, and then the first is back.
+        for old in [false, true] {
+            let key = kobo_sdk::cache_key(cache_name("second", old));
+            let gone = StoreResult::Loaded {
+                key: key.clone(),
+                value: None,
+            };
+            assert!(previews.loaded(&mut context, &key, &gone));
+        }
+        previews.prepare(&mut context, &[comic("first")]);
+        let key = kobo_sdk::cache_key(cache_name("first", false));
+        let gone = StoreResult::Loaded {
+            key: key.clone(),
+            value: None,
+        };
+        assert!(previews.loaded(&mut context, &key, &gone));
+        assert!(!previews.has("first"), "so that opening it makes one");
     }
     #[test]
     fn a_small_cover_from_an_older_version_is_shown_until_a_full_one_is_made() {

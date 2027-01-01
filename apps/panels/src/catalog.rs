@@ -210,21 +210,25 @@ impl Panels {
         }
         let rows = self.catalog_rows();
         if rows.is_empty() {
-            return screen
-                .splash(
-                    Some(Glyph::Reader),
-                    if self.query.is_empty() {
-                        "No comics here yet"
-                    } else {
-                        "No matching titles"
-                    },
-                    if self.query.is_empty() {
-                        "Try another section of your library."
-                    } else {
-                        "Search with fewer words or return to your library."
-                    },
-                )
-                .build();
+            let screen = screen.splash(
+                Some(Glyph::Reader),
+                if self.query.is_empty() {
+                    "No comics here yet"
+                } else {
+                    "No matching titles"
+                },
+                if self.query.is_empty() {
+                    "Try another section of your library."
+                } else {
+                    "Search with fewer words or return to your library."
+                },
+            );
+            // The server may have more behind results with nothing in them.
+            return if self.catalog_before > 0 || self.catalog_link(true).is_some() {
+                self.with_turns(screen, 0, 1).build()
+            } else {
+                screen.build()
+            };
         }
         let pages = self.catalog_pages(context);
         let page = self.catalog_page.min(pages.len().saturating_sub(1));
@@ -258,16 +262,19 @@ impl Panels {
                 )
             }))
         };
-        // Results that go on at the server count one screen more, since there
-        // is at least that, and the arrow to it is drawn only for a count.
-        let total =
-            self.catalog_before + pages.len() + usize::from(self.catalog_link(true).is_some());
+        self.with_turns(screen, page, pages.len()).build()
+    }
+
+    /// The arrows and the count, for screen `page` of the `pages` these results
+    /// take up. Results that go on at the server count one screen more, since
+    /// there is at least that, and the arrow to it is drawn only for a count.
+    fn with_turns(&self, screen: ScreenBuilder, page: usize, pages: usize) -> ScreenBuilder {
+        let total = self.catalog_before + pages + usize::from(self.catalog_link(true).is_some());
         screen
             .page_turns("catalog-page-back", "catalog-page-next")
             .page_position(
                 u16::try_from(self.catalog_before + page + 1).unwrap_or(u16::MAX),
                 u16::try_from(total).unwrap_or(u16::MAX),
             )
-            .build()
     }
 }
