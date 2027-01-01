@@ -117,6 +117,12 @@ def fetch(ca, url, closed=None):
 
 
 def response(ca, url, method="GET", body=None, headers=None, follow=True, closed=None):
+    # This transport replaces the desktop broker. Use its fixed language
+    # preference unless the caller supplied one, including an empty value.
+    headers = headers or {}
+    if not any(name.lower() == "accept-language" for name in headers):
+        headers = {**headers, "Accept-Language": "en-US,en;q=0.5"}
+
     # Preserve the original host, port, TLS server name and origin. The only
     # peer of this transport is the isolated wptrunner server on loopback.
     for _ in range(12):
@@ -159,7 +165,7 @@ def response(ca, url, method="GET", body=None, headers=None, follow=True, closed
                 method,
                 (u.path or "/") + ("?" + u.query if u.query else ""),
                 body,
-                headers or {},
+                headers,
             )
             if sock is not None:
                 # Loopback connections should be quick, but WPT intentionally

@@ -210,6 +210,31 @@ class Reports(unittest.TestCase):
         self.assertGreater(conn.sock.settimeout.call_args.args[0], 3)
         return reply
 
+    def test_default_language_matches_the_broker_and_respects_overrides(self):
+        with patch("smalt_page.http.client.HTTPConnection") as connection:
+            conn = connection.return_value
+            reply = conn.getresponse.return_value
+            reply.status = 204
+            reply.getheaders.return_value = []
+            reply.read.return_value = b""
+            url = "http://web-platform.test:8000/"
+            response(None, url)
+            self.assertEqual(
+                conn.request.call_args.args[3]["Accept-Language"], "en-US,en;q=0.5"
+            )
+            headers = {"X-Test": "test"}
+            response(None, url, headers=headers)
+            self.assertEqual(headers, {"X-Test": "test"})
+            self.assertEqual(
+                conn.request.call_args.args[3],
+                {"X-Test": "test", "Accept-Language": "en-US,en;q=0.5"},
+            )
+            for value in ("bzh", ""):
+                response(None, url, headers={"aCcEpT-LaNgUaGe": value})
+                self.assertEqual(
+                    conn.request.call_args.args[3], {"aCcEpT-LaNgUaGe": value}
+                )
+
     def test_http_reason_is_independent_of_status_and_headers(self):
         with patch("smalt_page.http.client.HTTPConnection") as connection:
             reply = connection.return_value.getresponse.return_value
