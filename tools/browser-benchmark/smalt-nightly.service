@@ -1,0 +1,11 @@
+[Unit]
+Description=Smalt nightly engine conformance and paired benchmarks
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/.local/share/smalt-nightly/tools/nightly.sh
+TimeoutStartSec=8h
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077

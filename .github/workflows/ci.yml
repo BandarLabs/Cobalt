@@ -142,6 +142,9 @@ jobs:
         with:
           node-version-file: .node-version
       - run: cargo fmt --all -- --check
+      - name: Check local engine dependencies for Browse, Smalt and embedded hosts
+        if: needs.plan.outputs.rust == 'true'
+        run: python3 -B tools/browser-benchmark/engine_sync.py
       - name: Test the POSIX host installer
         run: |
           sh -n install.sh docs/install.sh tools/installer-test.sh tools/build-host-release.sh tools/build-macos-shell.sh

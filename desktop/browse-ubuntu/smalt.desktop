@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Smalt
+GenericName=Web Browser
+Exec=/usr/lib/smalt/smalt %u
+Icon=smalt
+Terminal=false
+StartupWMClass=Smalt
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;

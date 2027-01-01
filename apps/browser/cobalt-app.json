@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
-  "version": "0.1.42",
-  "release_notes": "Open Browse from Apps or pin it to Home. Start with search, bookmarks, history and downloads, or return to the last page you had open.",
+  "version": "0.1.43",
+  "release_notes": "Pin Browse to Home or open it from Apps. Start a search, see bookmarks and downloads, or return to your last page.",
   "glyph": "reader",
   "capabilities": [
     "network",

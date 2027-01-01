@@ -14,7 +14,7 @@ run() {
     node "$here/run.mjs" "$engine" "$2" "${3:-3}" >> "$out/$which.$2.jsonl"
 }
 chrome() {
-    if [ "${CHROME:-0}" = 1 ]; then
+    if [ "${CHROME:-0}" = 1 ] || [ "${CHROME:-0}" = ignition ]; then
         echo "$(date +%T) Chrome $1" >&2
         node "$here/chrome.cjs" "$1" >> "$out/C.$1.jsonl"
     fi

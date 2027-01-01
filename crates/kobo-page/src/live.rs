@@ -1507,7 +1507,7 @@ impl LivePage {
     /// is painted.
     pub fn develop(&mut self, scene: &mut std::rc::Rc<kobo_paint::Scene>, top: f32, bottom: f32) {
         let density = self.page().options.scale as f32;
-        self.develop_at(scene, top, bottom, density);
+        self.develop_at(scene, top, bottom, density, true);
     }
     pub(crate) fn develop_at(
         &mut self,
@@ -1515,9 +1515,10 @@ impl LivePage {
         top: f32,
         bottom: f32,
         density: f32,
+        stuck: bool,
     ) {
         let scene = std::rc::Rc::make_mut(scene);
-        crate::scene::pictures::develop(&mut self.vm, scene, top, bottom, density);
+        crate::scene::pictures::develop(&mut self.vm, scene, top, bottom, density, stuck);
     }
     /// Puts the pixels of the pictures of another screen in as well, so that it
     /// can be painted before it is turned to. Those of the one in front stay.

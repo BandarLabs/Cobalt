@@ -16,7 +16,7 @@ the title, renders one frame and writes an RGB image to standard output.
 
 ## Use it from another Rust project
 
-Check out Cobalt next to the host project. Use a single checkout at a
+Check out Cobalt from `beta` next to the host project. Use a single checkout at a
 pinned revision, keep the host’s Cargo.lock and update them together.
 Cargo reads patches from the top-level workspace only. Include the following
 in the host’s root Cargo.toml for the default engine features.

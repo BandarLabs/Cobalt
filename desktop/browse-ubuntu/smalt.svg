@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="256" height="256">
+  <!-- Same pane and square lettering as browse-macos/Icon.swift. -->
+  <defs>
+    <clipPath id="pane"><rect x="100" y="100" width="824" height="824" rx="185.4"/></clipPath>
+  </defs>
+  <g clip-path="url(#pane)">
+    <path fill="#6699dd" d="M100 100h824v824H100z"/>
+    <path fill="#4f82c9" d="M924 100v824H100z"/>
+    <path fill="white" transform="translate(315 236) scale(79)"
+          d="M1 0h3v1H1zM0 1h1v2H0zM4 1h1v1H4zM1 3h3v1H1zM4 4h1v2H4zM0 5h1v1H0zM1 6h3v1H1z"/>
+  </g>
+</svg>

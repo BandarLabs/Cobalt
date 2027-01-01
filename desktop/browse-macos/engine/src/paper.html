@@ -1,0 +1,140 @@
+<!doctype html><meta charset=utf-8><title></title>
+<style>
+html{background:#e3e3e6}
+body{margin:0;font:13px system-ui}
+main{display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px 0}
+.p{position:relative;max-width:100%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25);overflow:hidden}
+.p img{position:absolute;left:0;top:0;width:100%;height:100%}
+.w{position:absolute;left:0;top:0;transform-origin:0 0;line-height:1}
+.w span{position:absolute;white-space:pre;color:transparent;transform-origin:0 0}
+.w a{position:absolute}
+#n{position:fixed;right:14px;bottom:14px;padding:4px 10px;border-radius:12px;background:rgba(40,40,44,.78);color:#fff}
+#said{max-width:26em;margin:18vh auto;font-size:15px;line-height:1.5;text-align:center}
+#said input{font:inherit;padding:4px 8px;margin:10px 6px}
+[hidden]{display:none!important}
+</style>
+<main id=all></main><div id=n hidden></div>
+<div id=said hidden></div>
+<script>
+'use strict';
+const from = 'https://paper.invalid/', all = document.getElementById('all'), label = document.getElementById('n'), said = document.getElementById('said');
+const get = (what, how) => fetch(from + what, how).then(r => { if (!r.ok) throw r.status; return r.json(); });
+const pen = document.createElement('canvas').getContext('2d');
+let pages = [], near = new Set();
+// The dots of the screen across a page, in steps, so that a window that is
+// pulled wider does not have every page drawn for each of its sizes.
+const dots = p => Math.min(Math.ceil(p.box.clientWidth * devicePixelRatio / 64) * 64, 4096);
+
+function draws(p) {
+  const wide = dots(p);
+  if (!wide || p.wide >= wide && p.wide < wide * 1.6) return;
+  p.wide = wide;
+  const img = new Image();
+  img.alt = '';
+  img.onload = () => {
+    if (p.wide !== wide || !near.has(p)) return;
+    if (p.img) p.img.remove();
+    p.img = img;
+    p.box.prepend(img);
+  };
+  img.onerror = () => { if (p.wide === wide) p.wide = 0; };
+  img.src = from + 'page/' + p.n + '/' + wide;
+}
+function fits(p) {
+  if (p.words) p.words.style.transform = 'scale(' + p.box.clientWidth / p.w + ')';
+}
+async function reads(p) {
+  if (p.asked) return p.asked;
+  return p.asked = (async () => {
+    const found = await get('words/' + p.n), layer = document.createElement('div');
+    layer.className = 'w';
+    layer.style.width = p.w + 'px';
+    layer.style.height = p.h + 'px';
+    for (const one of found.words) {
+      const [x, y, w, h] = one.at.map(v => v * 4 / 3), s = document.createElement('span');
+      // Along the edge of a page, or all of one that was turned.
+      const isTall = h > w * 2 && one.text.length > 2, [long, high] = isTall ? [h, w] : [w, h];
+      pen.font = high + 'px ' + one.face;
+      const own = pen.measureText(one.text).width || long;
+      const turn = !isTall ? '' : found.turned === 90 ? `translate(${w}px,0) rotate(90deg) ` : `translate(0,${h}px) rotate(-90deg) `;
+      s.textContent = one.text;
+      s.style.cssText = `left:${x}px;top:${y}px;font:${high}px/1 ${one.face};transform:${turn}scaleX(${long / own})`;
+      layer.append(s);
+    }
+    for (const one of found.links) {
+      const [x, y, w, h] = one.at.map(v => v * 4 / 3), a = document.createElement('a');
+      if (!/^(#page=\d+$|https?:|mailto:)/i.test(one.to)) continue;
+      a.href = one.to;
+      a.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+      layer.append(a);
+    }
+    p.words = layer;
+    fits(p);
+    p.box.append(layer);
+  })().catch(() => {});
+}
+const sees = new IntersectionObserver(list => {
+  for (const e of list) {
+    const p = pages[e.target.dataset.n - 1];
+    if (e.isIntersecting) {
+      near.add(p);
+      draws(p);
+      reads(p);
+    } else if (near.delete(p)) {
+      if (p.img) p.img.remove();
+      p.img = null;
+      p.wide = 0;
+    }
+  }
+}, {rootMargin: '1500px 0px'});
+function counts() {
+  const middle = innerHeight / 2;
+  let from = 0, to = pages.length - 1;
+  while (from < to) {
+    const at = from + to >> 1;
+    pages[at].box.getBoundingClientRect().bottom < middle ? from = at + 1 : to = at;
+  }
+  label.textContent = from + 1 + ' of ' + pages.length;
+}
+async function shows(file) {
+  if (file.locked) return asks('This PDF is locked. Enter its password to open it.');
+  said.hidden = true;
+  if (file.title) document.title = file.title;
+  pages = file.pages.map(([w, h], i) => {
+    const box = document.createElement('div');
+    box.className = 'p';
+    box.id = 'page=' + (i + 1);
+    box.dataset.n = i + 1;
+    box.style.cssText = `width:${w * 4 / 3}px;aspect-ratio:${w}/${h}`;
+    return {n: i + 1, w: w * 4 / 3, h: h * 4 / 3, box, wide: 0, img: null, words: null, asked: null};
+  });
+  all.append(...pages.map(p => p.box));
+  label.hidden = pages.length < 2;
+  counts();
+  const there = document.getElementById(location.hash.slice(1));
+  if (there && !scrollY) there.scrollIntoView();
+  pages.forEach(p => sees.observe(p.box));
+  addEventListener('scroll', counts, {passive: true});
+  addEventListener('resize', () => { counts(); pages.forEach(fits); near.forEach(draws); });
+  // The words of all the others, so that they can be found.
+  for (const p of pages.slice(0, 1500)) {
+    if (!p.asked) await new Promise(go => setTimeout(go, 15));
+    await reads(p);
+  }
+}
+function asks(why) {
+  said.hidden = false;
+  said.innerHTML = '<form><p></p><input type=password autocomplete=off autofocus><button>Open</button></form>';
+  said.querySelector('p').textContent = why;
+  const form = said.firstChild, field = form.querySelector('input');
+  field.focus();
+  form.onsubmit = e => {
+    e.preventDefault();
+    get('unlock', {method: 'POST', body: field.value}).then(shows, () => asks('That password does not open it. Try again.'));
+  };
+}
+get('open').then(shows).catch(() => {
+  said.hidden = false;
+  said.textContent = 'This PDF could not be read. You can save it, or open it in Preview.';
+});
+</script>
