@@ -273,15 +273,6 @@ fn a_function_bound_very_many_times_is_called_in_one_go() {
 }
 
 #[test]
-fn numbers_too_large_for_the_keys_of_elements_are_written_in_their_order() {
-    let script = "JSON.stringify({ b: 1, 4294967290: 2, 2147483648: 3, 5: 4 })
-        + JSON.stringify({ b: 1, 4294967290: 2, 2147483648: 3 })";
-    let written = "{\"5\":4,\"2147483648\":3,\"4294967290\":2,\"b\":1}\
-        {\"2147483648\":3,\"4294967290\":2,\"b\":1}";
-    assert_eq!(run(script), Ok(written.into()));
-}
-
-#[test]
 fn missing_string_reads_do_not_fill_the_name_table() {
     for op in ["o[key]", "key in o", "Object.hasOwn(o, key)"] {
         let mut vm = Vm::new(Limits::default());
@@ -332,4 +323,13 @@ fn a_missing_read_still_observes_traps_getters_indices_and_later_writes() {
         vm.describe(result),
         ",false,false,17,true,false,12,get-1,true,true,7,17,4"
     );
+}
+
+#[test]
+fn numbers_too_large_for_the_keys_of_elements_are_written_in_their_order() {
+    let script = "JSON.stringify({ b: 1, 4294967290: 2, 2147483648: 3, 5: 4 })
+        + JSON.stringify({ b: 1, 4294967290: 2, 2147483648: 3 })";
+    let written = "{\"5\":4,\"2147483648\":3,\"4294967290\":2,\"b\":1}\
+        {\"2147483648\":3,\"4294967290\":2,\"b\":1}";
+    assert_eq!(run(script), Ok(written.into()));
 }
