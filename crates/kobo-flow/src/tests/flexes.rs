@@ -342,3 +342,82 @@ fn items_that_were_only_asked_for_their_size_take_little_room() {
     assert!(nodes.clone().any(|n| n.asked.is_some()));
     assert!(nodes.clone().all(|n| n.rare.is_none()));
 }
+
+#[test]
+fn a_row_centers_in_the_space_from_its_aspect_ratio() {
+    let mut look = flex(Tracks {
+        align_items: Some(AlignItems::Center),
+        ..Tracks::default()
+    });
+    look.ratio = Some((1.0, false));
+    let (mut p, parent, kids) = page(look.clone(), &[sized(10.0, 10.0)]);
+    assert_eq!(p.at(parent)[3], 100.0);
+    assert_eq!(p.at(kids[0]), [0.0, 45.0, 10.0, 10.0]);
+
+    // The content can still require more space than the preferred height.
+    let (mut p, parent, kids) = page(look, &[sized(10.0, 10.0), sized(10.0, 120.0)]);
+    assert_eq!(p.at(parent)[3], 120.0);
+    assert_eq!(p.at(kids[0])[1], 55.0);
+}
+
+#[test]
+fn the_height_from_a_rows_ratio_is_limited_before_stretching() {
+    let mut look = flex(Tracks::default());
+    look.ratio = Some((1.0, false));
+    look.max[1] = Len::Px(70.0);
+    let (mut p, parent, kids) = page(look, &[block()]);
+    assert_eq!(p.at(parent)[3], 70.0);
+    assert_eq!(p.at(kids[0])[3], 70.0);
+}
+
+#[test]
+fn wrapped_rows_share_the_height_from_the_ratio() {
+    let mut look = flex(Tracks {
+        wrap: FlexWrap::Wrap,
+        align_items: Some(AlignItems::Center),
+        ..Tracks::default()
+    });
+    look.ratio = Some((1.0, false));
+    let (mut p, parent, kids) = page(look, &[sized(60.0, 10.0), sized(60.0, 10.0)]);
+    assert_eq!(p.at(parent)[3], 100.0);
+    assert_eq!(p.at(kids[0])[1], 20.0);
+    assert_eq!(p.at(kids[1])[1], 70.0);
+}
+
+#[test]
+fn relative_percentages_use_only_definite_dimensions_of_the_flex_box() {
+    for direction in [FlexDirection::Row, FlexDirection::Column] {
+        let mut look = flex(Tracks {
+            direction,
+            ..Tracks::default()
+        });
+        let mut child = sized(60.0, 40.0);
+        child.position = Position::Relative;
+        child.inset[0] = Len::Part(0.5);
+        child.inset[3] = Len::Part(0.2);
+        for (h, y) in [(Len::Auto, 0.0), (Len::Px(100.0), 50.0)] {
+            look.size[1] = h;
+            let (mut p, _, kids) = page(look.clone(), std::slice::from_ref(&child));
+            assert_eq!(p.at(kids[0]), [20.0, y, 60.0, 40.0]);
+        }
+    }
+}
+
+#[test]
+fn a_ratio_gives_relative_offsets_a_height_but_a_minimum_alone_does_not() {
+    let mut child = sized(60.0, 40.0);
+    child.position = Position::Relative;
+    child.inset[0] = Len::Part(0.5);
+    for (ratio, min, y) in [
+        (None, Len::Px(100.0), 0.0),
+        (Some((1.0, false)), Len::Auto, 50.0),
+        (Some((1.0, false)), Len::Px(0.0), 50.0),
+    ] {
+        let mut look = flex(Tracks::default());
+        look.ratio = ratio;
+        look.min[1] = min;
+        let (mut p, parent, kids) = page(look, std::slice::from_ref(&child));
+        assert_eq!(p.at(parent)[3], 100.0);
+        assert_eq!(p.at(kids[0])[1], y);
+    }
+}

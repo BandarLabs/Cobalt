@@ -318,6 +318,7 @@ impl Flow {
             };
         }
         let holds = named.is_some() && !(ask.loose && ask.known[across].is_some());
+        let mut offset_basis = holds;
         let mut by_shape = false;
         if let (None, Some(r), true) = (
             named,
@@ -326,6 +327,7 @@ impl Flow {
         ) {
             let is_whole = look.border_box && !r.1;
             named = Some(across_ratio(line, r.0, across, is_whole, &e));
+            offset_basis = true;
             by_shape = look.min[across].is_auto()
                 && matches!(look.overflow[across], Overflow::Visible | Overflow::Clip);
         }
@@ -342,7 +344,12 @@ impl Flow {
         let edge = [e.inner_along(along), e.inner_along(across)];
         let room = (line - edge[0]).max(0.0);
         let high = named.filter(|_| !by_shape).map(|h| (h - edge[1]).max(0.0));
-        let limits = [limits.0 - edge[1], limits.1 - edge[1]].map(|x| x.max(0.0));
+        let mut limits = [limits.0 - edge[1], limits.1 - edge[1]].map(|x| x.max(0.0));
+        // The ratio gives a row room for alignment even when its contents
+        // can make it taller. Keep measuring those contents at auto height.
+        if let (true, true, Some(h)) = (bar.is_row, by_shape, named) {
+            limits[0] = limits[0].max(h - edge[1]);
+        }
         bar.inner = match bar.is_row {
             true => [Some(room), high],
             false => [high, Some(room)],
@@ -533,7 +540,10 @@ impl Flow {
         self.node_mut(id).place.size = size;
         self.place_title(id, size[0]);
         let mut whole = [None; 2];
-        (whole[along], whole[across]) = (Some(room), Some(high));
+        // A height measured from the children is not a percentage basis
+        // for their relative offsets. Their inline offsets still use the row.
+        whole[along] = Some(room);
+        whole[across] = offset_basis.then_some(high);
         for i in &all {
             let moved = self.moved(i.id, whole);
             let p = &mut self.node_mut(i.id).place;
