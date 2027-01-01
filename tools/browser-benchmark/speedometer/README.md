@@ -1,4 +1,4 @@
-# Speedometer 3.1 on macOS
+# Speedometer 3.1 on macOS and Linux
 
 Use this to profile the Rust page process of Smalt. It runs the 20 default
 [Speedometer 3.1 workloads](https://browserbench.org/Speedometer3.1/about.html)
@@ -21,6 +21,10 @@ Run `node --test tools/speedometer.test.mjs` to test the audit itself.
 
 The small style workload toggles 500 checkboxes
 twice each and checks two computed styles after every change.
+The separate `invalidation` mode toggles a class twice on each of 256 rows
+and checks both affected and unaffected siblings and descendants.
+Run `node "$kit/run.mjs" "$engine" invalidation` on either build.
+Neither of these diagnostics contributes to the Speedometer score.
 
 This is an instrumented offline diagnostic. Public benchmark claims should use
 the unmodified site in a packaged browser. The driver uses a fixed 1280 × 900
@@ -41,7 +45,7 @@ validate the visual output of every workload.
 
 ## Run
 
-Use Node 22 or newer, Python 3 and two release builds of the Mac
+Use Node 22 or newer, Python 3 and two release builds of the same platform’s
 `browse-engine` executable. Use the same toolchain, settings and hardware.
 Run from the repository root. The first command downloads and verifies the
 169 files pinned in `manifest.json`. It reuses verified files for later runs.
@@ -103,6 +107,13 @@ CHROME=1 NODE_PATH="$PWD/target/browser-tools/node_modules" \
 python3 "$kit/summary.py" target/speedometer-chrome
 ```
 
+Set `CHROME=ignition` instead of `CHROME=1` for a separate comparison
+with V8's JavaScript compilation tiers disabled. The driver passes
+`--no-sparkplug --no-maglev --no-turbofan` to V8 and records the flags on
+each Chrome launch. Use a new output directory. This control helps locate
+costs in the interpreter and browser engine. Use the default Chrome
+configuration to measure progress toward the overall score target.
+
 A and B are the original and changed binaries. Each has four launches of
 three iterations in ABBA then BAAB order. C is Chrome, when enabled, before
 and after each four-run block. Preserve every JSON line. The score is the
@@ -119,6 +130,18 @@ variation are inconclusive. Failures in the 58-step checks, a missing resource, 
 incomplete run or a timeout stop the comparison. The suite does not run on a
 Kobo and does not estimate e-ink responsiveness.
 
+## Linux
+
+Build [Smalt for Ubuntu](../../../desktop/browse-ubuntu/README.md) or just its Rust engine.
+The driver starts the page and GPU binaries directly. Neither GTK nor a display
+server is needed. For a separate Chrome for Testing installation, set
+`CHROME_BIN` to the trusted Chrome executable before running with `CHROME=1`.
+The default is the installed stable Chrome channel. Use only the pinned inputs with this driver. It bypasses the
+broker and its OS sandbox. The Linux page reports CPU time and peak RSS.
+The macOS instruction counter is omitted on other platforms. Keep results
+separate by OS, CPU, browser version, graphics driver and build profile. Check
+the tooltip status separately, since font metrics can differ across controls.
+
 ## Compare repetitions
 
 After each comparison passes its own audits, run
@@ -134,3 +157,12 @@ sample and cannot establish significance. With Chrome, workloads are ranked
 by median excess milliseconds over the two controls bracketing each block.
 Without Chrome they are ranked by candidate time. Use the ranking to choose
 what to profile. It cannot predict how much the overall score would change.
+
+When Chrome is included, the paired report compares the candidate's median
+launch score to 80% of Chrome's median on Linux. The macOS target is the
+higher of 40 and 80% of Chrome's median. Older logs without a recorded
+platform retain the original macOS target. The report uses the platform
+in the logs even when read elsewhere. Both medians use every launch
+across the supplied runs. Read this as a timing target on
+one machine. Check the separate audits, including tooltip geometry, before
+claiming parity. Keep Mac and Linux comparisons in different reports.

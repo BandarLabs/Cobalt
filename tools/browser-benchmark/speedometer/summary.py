@@ -75,7 +75,9 @@ for name in sorted(names):
 if (folder/'C.timing.jsonl').exists():
     c = rows('C','timing')
     controls = c + rows('C','audit')
-    assert len({r['engine'] for r in controls}) == 1
+    assert len({(r['engine'], r.get('flags', '')) for r in controls}) == 1
+    if c[0].get('flags'):
+        print('Chrome JS flags', c[0]['flags'])
     assert all(r['manifest'] in manifest and not r['absent'] and not r.get('errors') for r in controls)
     assert set(controls[-1]['result']) == names
     assert all(r['rounds'] == len(r['result']) == 3 for r in c)

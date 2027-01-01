@@ -1,0 +1,37 @@
+<!doctype html><title>Style, layout and scroll checks</title>
+<style>
+body {margin:0}
+section {display:flex; height:18px; padding:1px; background:#426492;}
+.name {width:120px} .amount {width:80px} .item > span {height:12px}
+[data-size=wide] .name {width:160px}
+[data-size=narrow] .amount {width:60px}
+.item.hot > span {height:14px} .item.hot + section {background:#ddd}
+section:nth-child(3n) {color:white}
+.item .name::before {content:"["}
+.item .name::after {content:"]"}
+</style>
+<body><main data-size=narrow></main>
+<script>
+const root=document.querySelector('main');
+let errors=0,checks=0;
+function check(got,want){if(got!==want){if(errors<3)console.error(got,want);errors++;}checks++;}
+const start=performance.now();
+root.innerHTML='<section class="item"><span class="name">Binding</span><span class="amount">42</span></section>'.repeat(320);
+const rows=Array.from(root.children);
+let sum=0;
+for (let i=0;i<8;i++){
+ const wide=!!(i&1);
+ root.setAttribute("data-size",wide?"wide":"narrow");
+ for (let j=0;j<rows.length;j+=4) rows[j].classList.toggle("hot");
+ check(root.offsetHeight,6400);
+ for(let j=0;j<rows.length;j++) {
+  const a=rows[j].firstElementChild,b=a.nextElementSibling;
+  check(a.offsetWidth,wide?160:120);
+  check(b.offsetWidth,wide?80:60);
+  check(a.offsetHeight,(!wide&&j%4===0)?14:12);
+  check(rows[j].offsetTop,j*20);
+  sum+=a.offsetWidth+b.offsetWidth;
+ }
+}
+document.title='RESULT '+JSON.stringify({ms:performance.now()-start,checks,errors,sum});
+</script>

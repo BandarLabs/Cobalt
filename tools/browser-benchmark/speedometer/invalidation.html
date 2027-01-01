@@ -1,0 +1,30 @@
+<!doctype html><title>Class invalidation workload</title>
+<style>
+.active > b { order: 1 }
+.active + section { order: 2 }
+</style>
+<body><main></main>
+<script>
+const content = '<b>Title</b><div>' + '<b>Item</b>'.repeat(16) + '</div>';
+document.querySelector('main').innerHTML = ('<section>' + content + '</section><!--gap-->').repeat(256);
+const rows = document.querySelectorAll('section');
+for (const el of document.querySelectorAll('section, b')) getComputedStyle(el).order;
+let errors = 0;
+const start = performance.now();
+for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < rows.length; i++) {
+        const index = (i * 17) % rows.length;
+        const row = rows[index];
+        row.classList.toggle('active');
+        if (getComputedStyle(row.firstElementChild).order !== (pass ? '0' : '1')) errors++;
+        if (getComputedStyle(row.lastElementChild.firstElementChild).order !== '0') errors++;
+        if (index + 1 < rows.length && getComputedStyle(rows[index + 1]).order !== (pass ? '0' : '2')) errors++;
+        // A later sibling depends only on its own preceding element.
+        if (index + 2 < rows.length) {
+            const expected = rows[index + 1].classList.contains('active') ? '2' : '0';
+            if (getComputedStyle(rows[index + 2]).order !== expected) errors++;
+        }
+    }
+}
+document.title = 'RESULT ' + JSON.stringify({ms:performance.now()-start, errors});
+</script>
