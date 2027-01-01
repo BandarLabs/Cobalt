@@ -16,7 +16,7 @@ import sys
 import time
 import tarfile
 
-import wpt
+import wpt_core as wpt
 
 
 def inventory(root):

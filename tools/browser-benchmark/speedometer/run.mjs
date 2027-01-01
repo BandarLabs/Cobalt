@@ -11,8 +11,8 @@ import assert from 'node:assert/strict';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const [binary, mode = 'timing', count = '3'] = process.argv.slice(2);
-assert(binary && existsSync(binary), 'node run.mjs ENGINE [timing|audit|tooltip|style|invalidation] [iterations]');
-assert(['timing', 'audit', 'tooltip', 'style', 'invalidation'].includes(mode));
+assert(binary && existsSync(binary), 'node run.mjs ENGINE [timing|audit|tooltip|style|invalidation|reader] [iterations]');
+assert(['timing', 'audit', 'tooltip', 'style', 'invalidation', 'reader'].includes(mode));
 const rounds = mode === 'timing' ? Number(count) : 1;
 assert(Number.isInteger(rounds) && rounds > 0);
 const read = file => readFileSync(join(dir, file), 'utf8');
@@ -32,7 +32,7 @@ for (const [url, [sha, mime]] of Object.entries(JSON.parse(manifest))) {
 }
 
 const home = 'https://browserbench.org/Speedometer3.1/';
-const local = mode === 'style' || mode === 'invalidation';
+const local = ['style', 'invalidation', 'reader'].includes(mode);
 const url = local ? 'https://example.test/' :
     home + '?iterationCount=' + rounds + '&startAutomatically=true' + (mode === 'tooltip' ? '&suite=Charts-chartjs' : '');
 const hook = '<script>' + (untimed ? read('audit.js') : '') + read('report.js') + '</script>';
@@ -96,7 +96,8 @@ page.stdout.on('data', chunk => {
 });
 try {
     const start = Date.now();
-    send('I',1280,900,2,url,200,html,'','content-type','text/html; charset=utf-8');
+    const viewport = mode === 'reader' ? [758,1024,1] : [1280,900,2];
+    send('I',...viewport,url,200,html,'','content-type','text/html; charset=utf-8');
     send('h',1);
     while (!result) {
         if (failure) throw failure;
