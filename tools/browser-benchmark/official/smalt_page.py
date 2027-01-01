@@ -2,10 +2,12 @@
 
 import asyncio
 import http.client
+import io
 import json
 import socket
 import ssl
 import struct
+from threading import Event
 from functools import lru_cache
 from urllib.parse import urlsplit, urljoin
 
@@ -23,7 +25,21 @@ def tls(ca):
     return ssl.create_default_context(cafile=ca)
 
 
-def fetch(ca, url, method="GET", body=None, headers=None, follow=True):
+def read_response(response, closed):
+    # A server can keep the socket alive indefinitely by sending a trickle of
+    # bytes. Cancelling to_thread does not stop a blocking read in that thread.
+    body = io.BytesIO()
+    while not closed.is_set():
+        part = response.read1(min(65536, MAX + 1 - body.tell()))
+        if not part:
+            return body.getvalue()
+        body.write(part)
+        if body.tell() > MAX:
+            raise ValueError("body exceeds page pipe limit")
+    raise OSError("Page closed")
+
+
+def fetch(ca, url, method="GET", body=None, headers=None, follow=True, closed=None):
     # Preserve the original host, port, TLS server name and origin. The only
     # peer of this transport is the isolated wptrunner server on loopback.
     for _ in range(12):
@@ -72,7 +88,7 @@ def fetch(ca, url, method="GET", body=None, headers=None, follow=True):
                     body = None
                     method = "GET"
                 continue
-            data = r.read(MAX + 1)
+            data = r.read(MAX + 1) if closed is None else read_response(r, closed)
             if len(data) > MAX:
                 raise ValueError("body exceeds page pipe limit")
             return (r.status, url, data, [v for pair in r.getheaders() for v in pair])
@@ -91,6 +107,7 @@ class Page:
         self.proc = proc
         self.ca = ca
         self.pending = set()
+        self.closed = Event()
         self.serial = 0
 
     def send(self, cmd, *fields):
@@ -116,7 +133,14 @@ class Page:
                 )
             }
             status, final, body, pairs = await asyncio.to_thread(
-                fetch, self.ca, url, method, f[3] or None, headers, f[6][:1] == b"1"
+                fetch,
+                self.ca,
+                url,
+                method,
+                f[3] or None,
+                headers,
+                f[6][:1] == b"1",
+                self.closed,
             )
             self.send("H", f[0], status, final, body, *pairs)
         except (OSError, ValueError, IndexError, http.client.HTTPException) as exc:
@@ -190,7 +214,9 @@ class Page:
         await self.js("window.postMessage(" + json.dumps(reply) + ", '*')")
 
     async def run(self, url, path, mode, script):
-        status, url, data, headers = await asyncio.to_thread(fetch, self.ca, url)
+        status, url, data, headers = await asyncio.to_thread(
+            fetch, self.ca, url, closed=self.closed
+        )
         if not 200 <= status < 300:
             raise PageError("ERROR", f"Navigation HTTP {status}")
         self.send("I", 800, 600, 1, url, status, data, "", *headers)
@@ -253,6 +279,7 @@ async def visit(binary, ca, url, path, mode, script):
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
         raise PageError("ERROR", str(exc)) from exc
     finally:
+        page.closed.set()
         for task in page.pending:
             task.cancel()
         await stop_page(process)

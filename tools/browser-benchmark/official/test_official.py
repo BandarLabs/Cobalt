@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 import results
 import status
-from smalt_page import fetch, pack, stop_page
+from smalt_page import fetch, pack, stop_page, read_response
+from threading import Event
+import io
 
 
 class Reports(unittest.TestCase):
@@ -123,6 +125,22 @@ class Reports(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             results.publish(self.folder)
         self.assertFalse((self.root / "latest").exists())
+
+    def test_streaming_resource(self):
+        closed = Event()
+        self.assertEqual(
+            read_response(io.BytesIO(b"ab" * 50000), closed), b"ab" * 50000
+        )
+        with patch("smalt_page.MAX", 3), self.assertRaises(ValueError):
+            read_response(io.BytesIO(b"abcd"), closed)
+
+        class Trickle:
+            def read1(self, size):
+                closed.set()
+                return b"x"
+
+        with self.assertRaisesRegex(OSError, "Page closed"):
+            read_response(Trickle(), closed)
 
     def test_transport(self):
         self.assertEqual(pack("λ"), b"\x00\x00\x00\x02" + "λ".encode())
