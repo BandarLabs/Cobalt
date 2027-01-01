@@ -4644,12 +4644,8 @@ fn host_applications(
         let navigation_started = Instant::now();
         let mut back_offered = kobod::navigation::BackOffer::default();
         let mut home_restarts = kobod::navigation::HomeRestarts::default();
-        // The rectangle currently drawn inverted because a finger is on it.
-        // The rectangle a finger is resting on, with the metrics its mark was
-        // drawn against. Both, because the mark is undone by drawing it again
-        // and that is only exact if nothing about it is recomputed.
         let mut scroll_drag = None;
-        let mut pressed: Option<(kobo_ui::Rect, kobo_ui::DisplayMetrics, FeedbackKind)> = None;
+        let mut pressed: Option<Press> = None;
         // A released control is restored with the application's answer when
         // that answer arrives promptly. If it does not, this deadline makes
         // the release visible on its own instead of leaving a key held down
@@ -4820,7 +4816,12 @@ fn host_applications(
                     pressed = if pressed.is_some() {
                         None
                     } else {
-                        Some((rect, metrics, FeedbackKind::Control))
+                        Some(Press {
+                            target: rect,
+                            mark: rect,
+                            metrics,
+                            kind: FeedbackKind::Control,
+                        })
                     };
                 }
             }
@@ -4844,8 +4845,8 @@ fn host_applications(
                     None
                 };
                 if begun.is_some() {
-                    if let Some((rect, metrics, _)) = pressed.take() {
-                        surface.invert_press(rect, &metrics);
+                    if let Some(press) = pressed.take() {
+                        let rect = press.undo(&mut surface);
                         panel.paint_feedback(display, whole_screen, &surface, rect)?;
                     }
                     release_due = None;
@@ -6479,8 +6480,8 @@ fn host_applications(
                     if let Some(current) = screen.as_ref() {
                         match event {
                             TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
-                                if let Some((rect, metrics, _)) = pressed.take() {
-                                    surface.invert_press(rect, &metrics);
+                                if let Some(press) = pressed.take() {
+                                    let rect = press.undo(&mut surface);
                                     panel.paint_feedback(display, whole_screen, &surface, rect)?;
                                 }
                             }
@@ -6551,7 +6552,9 @@ fn host_applications(
                                                 && rect.width * rect.height * TAP_MARK_SHARE
                                                     <= metrics.width * metrics.height
                                         })
-                                        .map(marked);
+                                        .map(|rect| {
+                                            marked(tap_feedback(rect, &logical_metrics, at_home))
+                                        });
                                     if let Some(rail) = layout.nodes.iter().find(|n| {
                                         matches!(n.kind, kobo_ui::LayoutKind::BrowserScroll { .. })
                                             && n.rect.contains(logical_x, logical_y)
@@ -6566,16 +6569,11 @@ fn host_applications(
                                             ),
                                         ));
                                     }
-                                    if let Some(logical_rect) = layout
-                                        .pressed_control(logical_x, logical_y)
-                                        .map(|rect| drawn_control(&layout, rect, &logical_metrics))
+                                    if let Some(target) =
+                                        layout.pressed_control(logical_x, logical_y)
                                     {
-                                        let rect = physical_feedback_rect(
-                                            logical_rect,
-                                            orientation,
-                                            landscape_turn,
-                                            &metrics,
-                                        );
+                                        let mark = drawn_control(&layout, target, &logical_metrics);
+                                        let rect = marked(mark).0;
                                         // An exact-damage feedback frame does
                                         // not carry pixels outside its own
                                         // rectangle, so an older deferred
@@ -6599,11 +6597,12 @@ fn host_applications(
                                             &surface,
                                             rect,
                                         )?;
-                                        pressed = Some((
-                                            rect,
+                                        pressed = Some(Press {
+                                            target: marked(target).0,
+                                            mark: rect,
                                             metrics,
-                                            feedback_kind(&layout, logical_rect),
-                                        ));
+                                            kind: feedback_kind(&layout, target),
+                                        });
                                     }
                                 }
                             }
@@ -6620,9 +6619,8 @@ fn host_applications(
                                 // The action is delivered first and a prompt
                                 // answer carries both the release and the new
                                 // screen in one update.
-                                if let Some((rect, metrics, class)) = pressed.take() {
-                                    surface.invert_press(rect, &metrics);
-                                    released = Some((class, rect));
+                                if let Some(press) = pressed.take() {
+                                    released = Some((press.kind, press.undo(&mut surface)));
                                 }
                             }
                             TouchEvent::Move { x, y } => {
@@ -6633,16 +6631,14 @@ fn host_applications(
                                 // do nothing.
                                 let swiping = travels.travelling() && takes_swipes(&apps[index]);
                                 let off = match (i32::try_from(x), i32::try_from(y)) {
-                                    (Ok(x), Ok(y)) => {
-                                        pressed.as_ref().is_some_and(|(rect, _, _)| {
-                                            swiping || !rect.contains(x, y)
-                                        })
-                                    }
+                                    (Ok(x), Ok(y)) => pressed.as_ref().is_some_and(|press| {
+                                        swiping || !press.target.contains(x, y)
+                                    }),
                                     _ => true,
                                 };
                                 if off {
-                                    if let Some((rect, metrics, _)) = pressed.take() {
-                                        surface.invert_press(rect, &metrics);
+                                    if let Some(press) = pressed.take() {
+                                        let rect = press.undo(&mut surface);
                                         panel.paint_feedback(
                                             display,
                                             whole_screen,
@@ -6738,10 +6734,17 @@ fn host_applications(
                         if let Some((rect, metrics)) = tap_mark.take().filter(|_| {
                             matches!(disposition, Tap::Acted) && released.is_none() && !held
                         }) {
+                            // A second tap may beat the previous mark's release.
+                            if let Some((_, old)) =
+                                release_due.take().filter(|(_, old)| *old != rect)
+                            {
+                                panel.paint_feedback(display, whole_screen, &surface, old)?;
+                            }
                             surface.invert_press(rect, &metrics);
                             panel.paint_feedback(display, whole_screen, &surface, rect)?;
                             surface.invert_press(rect, &metrics);
-                            release_due = Some((Instant::now() + TAP_MARK, rect));
+                            let duration = if at_home { HOME_TAP_MARK } else { TAP_MARK };
+                            release_due = Some((Instant::now() + duration, rect));
                         }
                     }
                     match disposition {
@@ -10299,20 +10302,7 @@ fn say_where_to(
         return Ok(());
     }
     bar.selected = there;
-    // Without the pictures of the application it belongs to, the page above
-    // the bar would come out empty, so only the bar's own rows are taken.
     let metrics = metrics_for(&under.screen);
-    let mut marked = surface.clone();
-    kobo_ui::render_oriented_with_turn(
-        &under.screen,
-        &metrics,
-        &under.chrome,
-        &kobo_ui::PictureCache::default(),
-        &mut marked,
-        None,
-        under.orientation,
-        under.landscape_turn,
-    );
     let foot = under
         .screen
         .layout_shown(&metrics.oriented(under.orientation), &under.chrome)
@@ -10324,7 +10314,33 @@ fn say_where_to(
         return Ok(());
     };
     let foot = physical_feedback_rect(foot, under.orientation, under.landscape_turn, &metrics);
-    surface.take_part(&marked, foot);
+    // The bar is opaque. In portrait repaint it in place, without copying
+    // the previous page or rasterizing the app below it. Landscape rendering
+    // rotates a whole logical surface, so isolate that scratch image.
+    let pictures = kobo_ui::PictureCache::default();
+    if under.orientation == kobo_ui::Orientation::Portrait {
+        kobo_ui::render_all(
+            &under.screen,
+            &metrics,
+            &under.chrome,
+            &pictures,
+            surface,
+            Some(foot),
+        );
+    } else {
+        let mut marked = surface.clone();
+        kobo_ui::render_oriented_with_turn(
+            &under.screen,
+            &metrics,
+            &under.chrome,
+            &pictures,
+            &mut marked,
+            None,
+            under.orientation,
+            under.landscape_turn,
+        );
+        surface.take_part(&marked, foot);
+    }
     panel.paint_feedback(display, whole_screen, surface, foot)
 }
 
@@ -10648,12 +10664,9 @@ fn settle_switcher(
 /// panel, so a control held down when the shortcut was pressed is not in the
 /// picture taken of its application, and the finger lifting later does not
 /// invert a patch of whatever was drawn since.
-fn lift_press(
-    pressed: &mut Option<(kobo_ui::Rect, kobo_ui::DisplayMetrics, FeedbackKind)>,
-    surface: &mut Surface,
-) {
-    if let Some((rect, metrics, _)) = pressed.take() {
-        surface.invert_press(rect, &metrics);
+fn lift_press(pressed: &mut Option<Press>, surface: &mut Surface) {
+    if let Some(press) = pressed.take() {
+        press.undo(surface);
     }
 }
 
@@ -11674,8 +11687,9 @@ fn installed_name(path: &Path) -> Result<String, String> {
 const CONTROL_RELEASE_GRACE: Duration = Duration::from_millis(12);
 const KEYBOARD_RELEASE_GRACE: Duration = Duration::from_millis(30);
 /// How long a tapped part of a drawn page stays marked when nothing is drawn
-/// in answer. Long enough to be seen on a slow panel.
+/// in answer. A new frame clears it sooner.
 const TAP_MARK: Duration = Duration::from_millis(350);
+const HOME_TAP_MARK: Duration = Duration::from_millis(100);
 /// The largest part of the panel a tap marks, as one in so many. An icon
 /// changing is an answer; half a page of cover changing is a flash.
 const TAP_MARK_SHARE: i32 = 12;
@@ -11730,29 +11744,77 @@ fn physical_feedback_rect(
     }
 }
 
-/// Row actions accept taps across the full row height. Invert only the
-/// centred line of type, including its underline, even on a tall Store row.
+/// The finger can move anywhere inside the original target even when the
+/// feedback is just a line. Undo with the exact geometry used on contact.
+struct Press {
+    target: kobo_ui::Rect,
+    mark: kobo_ui::Rect,
+    metrics: kobo_ui::DisplayMetrics,
+    kind: FeedbackKind,
+}
+
+impl Press {
+    fn undo(self, surface: &mut Surface) -> kobo_ui::Rect {
+        surface.invert_press(self.mark, &self.metrics);
+        self.mark
+    }
+}
+
+/// Use the same scale as the selected tab. Keep the icon and its name on paper.
+fn selection_line(rect: kobo_ui::Rect, metrics: &kobo_ui::DisplayMetrics) -> kobo_ui::Rect {
+    let width = rect
+        .width
+        .min(metrics.tenth_mm(kobo_ui::NAV_SELECTION_MIN_TENTH_MM));
+    let height = rect.height.min(metrics.rule_thickness() * 4);
+    let offset = (rect.height - height - metrics.rule_thickness()).max(0);
+    kobo_ui::Rect {
+        x: rect.x + (rect.width - width) / 2,
+        y: rect.y + offset,
+        width,
+        height,
+    }
+}
+
+fn tap_feedback(
+    rect: kobo_ui::Rect,
+    metrics: &kobo_ui::DisplayMetrics,
+    launcher: bool,
+) -> kobo_ui::Rect {
+    // App tiles have room under the label. Short header links such as
+    // Add display and Edit keep their padded press.
+    if launcher && rect.height >= metrics.tenth_mm(100) {
+        selection_line(rect, metrics)
+    } else {
+        rect
+    }
+}
+
+/// Tabs get a line under the label, separate from the selected tab's top
+/// rule. On tall rows mark only the centred action, including its underline.
 fn drawn_control(
     layout: &Layout,
     rect: kobo_ui::Rect,
     metrics: &kobo_ui::DisplayMetrics,
 ) -> kobo_ui::Rect {
-    let row_button = layout
-        .nodes
-        .iter()
-        .any(|node| node.rect == rect && matches!(node.kind, LayoutKind::RowButton(_)));
-    if !row_button {
-        return rect;
-    }
-    kobo_ui::with_text_scale(metrics.text_scale, || {
-        let line = kobo_ui::FontSize::Body.line_height();
-        let height = rect.height.min(line);
-        kobo_ui::Rect {
-            y: rect.y + (rect.height - height) / 2,
-            height,
-            ..rect
+    for node in layout.nodes.iter().filter(|node| node.rect == rect) {
+        match node.kind {
+            LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..) => {
+                return selection_line(rect, metrics);
+            }
+            LayoutKind::RowButton(_) => {
+                return kobo_ui::with_text_scale(metrics.text_scale, || {
+                    let height = rect.height.min(kobo_ui::FontSize::Body.line_height());
+                    kobo_ui::Rect {
+                        y: rect.y + (rect.height - height) / 2,
+                        height,
+                        ..rect
+                    }
+                });
+            }
+            _ => {}
         }
-    })
+    }
+    rect
 }
 
 fn feedback_kind(layout: &Layout, rect: kobo_ui::Rect) -> FeedbackKind {

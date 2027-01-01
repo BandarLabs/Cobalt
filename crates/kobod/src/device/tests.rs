@@ -2176,6 +2176,101 @@ fn a_picture_is_taken_only_of_an_application_that_has_drawn() {
     let _ignored = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn home_tiles_mark_the_space_under_the_label_and_keep_shortcuts_padded() {
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let tile = kobo_ui::Rect {
+        x: 48,
+        y: 250,
+        width: 226,
+        height: 192,
+    };
+    let mark = super::tap_feedback(tile, &metrics, true);
+    assert!(mark.y >= tile.y + tile.height - 12);
+    assert_eq!(mark.intersection(tile), Some(mark));
+    assert!(mark.width * mark.height < tile.width * tile.height / 30);
+    assert_eq!(super::tap_feedback(tile, &metrics, false), tile);
+    let shortcut = kobo_ui::Rect {
+        x: 721,
+        y: 165,
+        width: 197,
+        height: 82,
+    };
+    assert_eq!(super::tap_feedback(shortcut, &metrics, true), shortcut);
+}
+
+#[test]
+fn tab_feedback_preserves_the_full_target_and_restores_the_selected_tab() {
+    use kobo_ui::{
+        ActionId, BarAction, Chrome, Glyph, LayoutKind, NavBar, NodeId, PictureCache, Screen,
+        Surface,
+    };
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let chrome = Chrome::default();
+    let mut screen = Screen::new(1, vec![]).with_nav_bar(NavBar::new(
+        NodeId(2),
+        vec![
+            BarAction::new(ActionId(3), "Home").with_glyph(Glyph::App),
+            BarAction::new(ActionId(4), "Library").with_glyph(Glyph::Book),
+        ],
+        Some(0),
+    ));
+    let mut page = Surface::new(1072, 1448);
+    let pictures = PictureCache::default();
+    kobo_ui::render_all(&screen, &metrics, &chrome, &pictures, &mut page, None);
+    let layout = screen.layout_with(&metrics, &chrome);
+    let tabs: Vec<_> = layout
+        .nodes
+        .iter()
+        .filter(|node| {
+            matches!(
+                node.kind,
+                LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..)
+            )
+        })
+        .collect();
+    assert_eq!(tabs.len(), 2);
+    for tab in tabs {
+        let target = tab.rect;
+        let mark = super::drawn_control(&layout, target, &metrics);
+        assert_eq!(mark.intersection(target), Some(mark));
+        assert!(mark.y > target.y + target.height / 2);
+        assert!(mark.height <= metrics.rule_thickness() * 4 && mark.width < target.width);
+        for x in [target.x + 2, target.x + target.width - 2] {
+            assert_eq!(
+                layout.pressed_control(x, target.y + target.height - 3),
+                Some(target)
+            );
+        }
+        let mut marked = page.clone();
+        marked.invert_press(mark, &metrics);
+        assert_ne!(marked.pixels, page.pixels);
+        let press = super::Press {
+            target,
+            mark,
+            metrics,
+            kind: super::FeedbackKind::Control,
+        };
+        assert_eq!(press.undo(&mut marked), mark);
+        assert_eq!(marked.pixels, page.pixels);
+    }
+    let foot = layout
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, LayoutKind::NavBar))
+        .unwrap()
+        .rect;
+    screen.nav_bar.as_mut().unwrap().selected = Some(1);
+    let mut expected = page.clone();
+    kobo_ui::render_all(&screen, &metrics, &chrome, &pictures, &mut expected, None);
+    // The page left up while a new app starts can contain another app's picture.
+    page.pixels[100] = 77;
+    kobo_ui::render_all(&screen, &metrics, &chrome, &pictures, &mut page, Some(foot));
+    assert_eq!(page.pixels[100], 77);
+    page.pixels[100] = expected.pixels[100];
+    assert!(page.pixels == expected.pixels);
+}
+
 /// A control under a finger is drawn inverted on the surface. A key that
 /// changes what is on the panel while the finger is still down takes the
 /// mark off first, so it is neither in the picture nor undone later onto a
@@ -2193,7 +2288,12 @@ fn a_finger_still_down_leaves_no_mark_when_a_key_changes_the_screen() {
     };
     surface.invert_press(rect, &metrics);
     assert_ne!(surface.pixels, untouched.pixels);
-    let mut pressed = Some((rect, metrics, super::FeedbackKind::Control));
+    let mut pressed = Some(super::Press {
+        target: rect,
+        mark: rect,
+        metrics,
+        kind: super::FeedbackKind::Control,
+    });
 
     super::lift_press(&mut pressed, &mut surface);
 
