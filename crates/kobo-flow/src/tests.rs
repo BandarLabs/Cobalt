@@ -2519,3 +2519,25 @@ fn a_title_stands_where_the_first_line_is_in_vertical_writing_too() {
         assert_eq!((left(next), next[1]), (14.0, 4.0), "{from_right}");
     }
 }
+
+#[test]
+fn measuring_alternating_writing_modes_reuses_the_inner_sizes() {
+    for depth in [7, 8, 32, 100] {
+        let mut p = Page::new(block());
+        let mut id = p.root;
+        let mut mode = Mode::default();
+        for i in 0..depth {
+            mode.vertical = i % 2 == 0;
+            id = p.add(id, Style { mode, ..block() });
+        }
+        let words = p.put(id, Kind::Text("hello".into()), Style { mode, ..along() });
+        assert_eq!(p.at(p.root)[3], if mode.vertical { 50.0 } else { 10.0 });
+        assert_eq!(p.lines(words).len(), 1);
+        assert!(!p.flow.gave_up);
+        assert!(p.flow.work <= 5 * depth, "{} boxes", p.flow.work);
+        p.flow.set_kind(words, Kind::Text("hi".into()));
+        assert_eq!(p.at(p.root)[3], if mode.vertical { 20.0 } else { 10.0 });
+        assert_eq!(p.lines(words)[0][mode.line() + 2], 20.0);
+        assert!(!p.flow.gave_up);
+    }
+}
