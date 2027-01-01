@@ -853,8 +853,6 @@ impl First {
 }
 
 fn first_picture(p: &mut LivePage) -> Option<Vec<u8>> {
-    let mut scene = p.scene()?;
-    let fonts = p.fonts();
     let window = Window {
         top: 0.0,
         width: 1072,
@@ -864,16 +862,11 @@ fn first_picture(p: &mut LivePage) -> Option<Vec<u8>> {
         stuck: true,
         color: false,
     };
-    p.develop(&mut scene, 0.0, SCREEN as f32);
     let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
     // The greys are those of a reader.
     painter.set_paper(true);
-    Some(png(&painter.paint(
-        &scene,
-        &Bands::of(&scene),
-        &fonts,
-        window,
-    )))
+    p.paint_window(&mut painter, window, 1072 * SCREEN as usize * 2)
+        .map(|pixels| png(&pixels))
 }
 
 /// Lets a page work until it rests. Tells how it is then, the longest step and

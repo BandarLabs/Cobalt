@@ -2,9 +2,9 @@
 # A panel with twelve saved tiles and readings from an earlier poll, on a
 # reader whose token is missing, so every request fails the same way.
 wait-for kitchen · on
-# Readings from another day say which day, and the line over the tiles says
+# The saved readings are from September 2026. The line over the tiles says
 # why they are not newer rather than "Updated" over a banner saying it.
-wait-for No account for Home Assistant yet. Readings from 1 Sep at 06:40.
+wait-for No account for Home Assistant yet. Readings from 1 Sep 2026 at 06:40.
 expect-missing Updated
 expect living room · 20.5°
 expect humidity · 48 %
