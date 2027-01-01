@@ -574,7 +574,7 @@ fn catalog_pages_keep_all_original_actions_reachable_at_every_text_size() {
             let pages = app.catalog_pages(&context);
             assert_eq!(
                 pages.iter().flatten().copied().collect::<Vec<_>>(),
-                (0..129).collect::<Vec<_>>()
+                (0..128).collect::<Vec<_>>()
             );
             for page in [0, pages.len() - 1] {
                 app.catalog_page = page;
@@ -589,14 +589,78 @@ fn catalog_pages_keep_all_original_actions_reachable_at_every_text_size() {
                 for &row in &pages[page] {
                     assert!(diagnostics
                         .layout
-                        .rect_of_action(action_id(&rows[row].0))
+                        .rect_of_action(action_id(&rows[row].action))
                         .is_some());
                 }
             }
             app.query = "Garden 127:".into();
-            assert_eq!(app.catalog_rows()[0].0, "volume-127");
+            assert_eq!(app.catalog_rows()[0].action, "volume-127");
         }
     }
+}
+
+#[test]
+fn turning_past_the_last_cover_asks_the_server_for_more_and_back_still_leaves_the_section() {
+    use kobo_sdk::{action_id, Command, Context, KoboApp, TaskOutcome};
+    let feed = |title: &str, links: &str| {
+        format!(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>{title}</title>{links}<entry><id>1</id><title>{title} volume</title><link rel="http://opds-spec.org/image/thumbnail" type="image/jpeg" href="/thumbnail/{title}"/><link rel="http://opds-spec.org/image" type="image/jpeg" href="/full/{title}"/><link rel="http://opds-spec.org/acquisition" type="application/zip" href="1.cbz"/></entry></feed>"#
+        )
+    };
+    let asked = |context: &mut Context| {
+        context
+            .take_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Spawn {
+                    task,
+                    work: kobo_sdk::Task::Fetch { url, .. },
+                } => Some((task, url)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let here = "https://home.test/opds/series";
+    let first = feed("one", r#"<link rel="next" href="/opds/series?page=1"/>"#);
+    let second = feed("two", r#"<link rel="previous" href="/opds/series"/>"#);
+    let mut app = Panels {
+        route: super::Route::Catalog,
+        loaded: true,
+        catalog: Some(super::komga::parse(first.as_bytes(), here).unwrap()),
+        catalog_url: here.into(),
+        ..Default::default()
+    };
+    let mut context = Context::default();
+    app.show(&mut context);
+    let covers = asked(&mut context);
+    assert_eq!(covers[0].1, "https://home.test/thumbnail/one");
+
+    app.on_action(&mut context, action_id("catalog-page-next"));
+    let more = asked(&mut context);
+    assert_eq!(more[0].1, "https://home.test/opds/series?page=1");
+    app.on_task(
+        &mut context,
+        more[0].0,
+        TaskOutcome::Completed(second.into_bytes()),
+    );
+    assert_eq!(app.catalog_rows()[0].action, "volume-0");
+    assert_eq!(asked(&mut context)[0].1, "https://home.test/thumbnail/two");
+    let count = |app: &Panels, context: &Context| {
+        app.catalog_screen(context)
+            .page_turns
+            .and_then(|turns| turns.position)
+    };
+    assert_eq!(count(&app, &context), Some((2, 2)));
+    app.on_action(&mut context, action_id("catalog-page-back"));
+    let back = asked(&mut context);
+    assert_eq!(back[0].1, "https://home.test/opds/series");
+    app.on_task(
+        &mut context,
+        back[0].0,
+        TaskOutcome::Completed(first.into_bytes()),
+    );
+    assert_eq!(count(&app, &context), Some((1, 2)), "and there is more");
+    assert!(app.history.is_empty(), "turning pages is not going deeper");
 }
 
 #[test]

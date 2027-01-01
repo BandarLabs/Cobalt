@@ -72,6 +72,8 @@ pub struct Page {
     pub url: String,
     pub feed: Feed,
     pub offset: usize,
+    /// Screens already turned through in the results this page continues.
+    pub before: usize,
 }
 impl Page {
     pub fn parse(bytes: &[u8], url: &str) -> Result<Self, &'static str> {
@@ -85,6 +87,7 @@ impl Page {
             url: url.into(),
             feed,
             offset: 0,
+            before: 0,
         })
     }
     pub fn count(&self) -> usize {

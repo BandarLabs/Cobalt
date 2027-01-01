@@ -3,16 +3,21 @@ mod books;
 mod catalog;
 mod reading;
 mod settings;
+use kobo_bookview::covers::{Cover, Covers, Source};
 use kobo_sdk::credentials::CredentialSetup;
 use kobo_sdk::failure::Problem;
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
-    action_id, ActionId, Context, Credential, KoboApp, Position, Screen, ScreenBuilder,
-    StoreResult, Task, TaskError, TaskId, TaskOutcome,
+    action_id, ActionId, Context, Credential, Glyph, KoboApp, Position, Screen, ScreenBuilder,
+    StoreResult, Task, TaskError, TaskId, TaskOutcome, Tile, TileShape,
 };
 use std::process::ExitCode;
 const REGISTRY: &str = "catalog";
 const BYTES: u32 = 256 * 1024;
+/// A cover as the publisher made it can be far larger than a catalog page.
+const COVER_BYTES: u32 = 4 * 1024 * 1024;
+/// Clear of the pages and pictures of an open book.
+const COVERS: u32 = 5000;
 /// Adding a library, named on each of its screens: the catalog address,
 /// whether it needs an account and which, and the first catalog request that
 /// checks both.
@@ -52,9 +57,13 @@ struct Calibre {
     page: Option<catalog::Page>,
     history: Vec<catalog::Page>,
     pending_url: String,
+    /// What [`catalog::Page::before`] will be for the page being fetched.
+    pending_before: usize,
     notice: String,
     selected: usize,
     reading: reading::Reading,
+    /// The covers of the page of books on screen.
+    covers: Covers,
     /// Why the last catalog request failed, shown over the catalog on screen.
     failure: Option<Problem>,
     /// A reload of the saved library asked for on coming back to the front.
@@ -74,9 +83,11 @@ impl Default for Calibre {
             page: None,
             history: Vec::new(),
             pending_url: String::new(),
+            pending_before: 0,
             notice: String::new(),
             selected: 0,
             reading: reading::Reading::default(),
+            covers: Covers::new(COVERS),
             failure: None,
             reloading: false,
         }
@@ -85,6 +96,7 @@ impl Default for Calibre {
 impl Calibre {
     fn fetch(&mut self, c: &mut Context) {
         if let Some(url) = catalog::endpoint(&self.url) {
+            self.pending_before = 0;
             self.fetch_url(c, url);
         }
     }
@@ -120,7 +132,7 @@ impl Calibre {
         (0..page.count())
             .map(|index| {
                 let (title, subtitle) = if let Some(nav) = page.feed.navigation.get(index) {
-                    (nav.title.clone(), "Browse section".to_owned())
+                    (nav.title.clone(), nav.summary.clone().unwrap_or_default())
                 } else if let Some(book) = page.book(index) {
                     (book.title.clone(), book.authors.join(", "))
                 } else {
@@ -157,9 +169,12 @@ impl Calibre {
     }
     /// Entries per screen, measured, rather than a fixed two: two rows left
     /// most of the panel white and made a catalog of forty books twenty
-    /// screens long.
+    /// screens long. Sections are a list and books are covers, and a screen
+    /// holds one kind or the other.
     fn entry_pages(&self, c: &Context, page: &catalog::Page) -> Vec<Vec<usize>> {
-        let entries = Self::entries(page);
+        let sections = page.feed.navigation.len();
+        let mut entries = Self::entries(page);
+        entries.truncate(sections);
         let rows: Vec<(&str, &str)> = entries
             .iter()
             .map(|(title, subtitle)| (title.as_str(), subtitle.as_str()))
@@ -167,7 +182,20 @@ impl Calibre {
         let notice = self
             .library_notice(ScreenBuilder::new("calibre-measure").top_bar("Library"))
             .build();
-        let pages = c.paginate_rows_under(&rows, true, Position::AtTheFoot, &notice);
+        let mut pages = c.paginate_rows_under(&rows, true, Position::AtTheFoot, &notice);
+        pages.retain(|indices| !indices.is_empty());
+        let books = page.feed.publications.len();
+        pages.extend(
+            c.paginate_tiles_under(books, TileShape::Portrait, true, &notice)
+                .into_iter()
+                .map(|indices| {
+                    indices
+                        .into_iter()
+                        .map(|i| i + sections)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|indices| !indices.is_empty()),
+        );
         if pages.is_empty() {
             vec![Vec::new()]
         } else {
@@ -180,6 +208,58 @@ impl Calibre {
             .iter()
             .position(|indices| indices.contains(&offset))
             .unwrap_or(0)
+    }
+    fn shows_books(page: &catalog::Page, indices: &[usize]) -> bool {
+        indices.first().is_some_and(|&i| page.book(i).is_some())
+    }
+    fn cover_key(page: &catalog::Page, index: usize) -> String {
+        format!("{index} {}", page.url)
+    }
+    /// Where the cover of a book is, if it can be asked for. The account goes
+    /// only to the library's own server.
+    fn cover(&self, page: &catalog::Page, index: usize) -> Option<Cover> {
+        let book = page.book(index)?;
+        let source = book.cover().and_then(|image| match &image.href {
+            kobo_opds::ImageSource::Inline { bytes, .. } => Some(Source::Bytes(bytes.clone())),
+            kobo_opds::ImageSource::Url(url) => catalog::allowed(&self.url, url).then(|| {
+                Source::Fetch(Task::Fetch {
+                    url: url.clone(),
+                    offset: 0,
+                    max_bytes: COVER_BYTES,
+                    credential: self.credential.as_ref().map(Credential::basic),
+                    headers: Vec::new(),
+                })
+            }),
+        });
+        Some(Cover {
+            title: book.title.clone(),
+            author: book.authors.first().cloned(),
+            source,
+        })
+    }
+    /// Asks for the covers now on screen and draws it. Anywhere but the
+    /// catalog and the book picked from it gives them all back.
+    fn show(&mut self, c: &mut Context) {
+        let browsing = matches!(self.view, View::Library | View::Book)
+            && !self.reading.visible
+            && !self.account.is_open()
+            && self.task.is_none();
+        let mut covers = std::mem::replace(&mut self.covers, Covers::new(COVERS));
+        if let Some(page) = self.page.as_ref().filter(|_| browsing) {
+            let pages = self.entry_pages(c, page);
+            let indices = &pages[Self::current_screen(&pages, page.offset)];
+            let books: Vec<usize> = indices
+                .iter()
+                .copied()
+                .filter(|&index| page.book(index).is_some())
+                .collect();
+            let keys: Vec<String> = books.iter().map(|&i| Self::cover_key(page, i)).collect();
+            covers.show(c, &keys, |at| self.cover(page, books[at]));
+        } else {
+            covers.show(c, &[], |_| None);
+        }
+        self.covers = covers;
+        c.set_screen(self.screen(c));
     }
     fn library_screen(&self, c: &Context) -> Screen {
         let Some(page) = &self.page else {
@@ -226,24 +306,37 @@ impl Calibre {
         let entries = Self::entries(page);
         let pages = self.entry_pages(c, page);
         let shown = Self::current_screen(&pages, page.offset);
-        s = s.rows(pages[shown].iter().map(|&index| {
-            (
-                format!("entry-{index}"),
-                entries[index].0.clone(),
-                entries[index].1.clone(),
-                kobo_sdk::Glyph::Book,
+        let on_screen = pages[shown].iter().map(|&index| {
+            let (title, subtitle) = entries[index].clone();
+            (index, format!("entry-{index}"), title, subtitle)
+        });
+        s = if Self::shows_books(page, &pages[shown]) {
+            s.tile_grid(
+                TileShape::Portrait,
+                on_screen.map(|(index, action, title, authors)| {
+                    let picture = self.covers.picture(&Self::cover_key(page, index));
+                    (action, title, Glyph::Book, move |item: Tile| {
+                        let item = item.with_subtitle(authors);
+                        match picture {
+                            Some(picture) => item.with_picture(picture),
+                            None => item,
+                        }
+                    })
+                }),
             )
-        }));
-        let more = page.feed.next().is_some();
-        if pages.len() > 1 || more {
-            s = s.page_turns("page-back", "page-next");
-        }
-        // "1 of 1" over a catalog that continues on the server read as the
-        // end of it, so the count is drawn only when it counts something.
-        if pages.len() > 1 {
-            s = s.page_position(
-                u16::try_from(shown + 1).unwrap_or(u16::MAX),
-                u16::try_from(pages.len()).unwrap_or(u16::MAX),
+        } else {
+            s.rows(
+                on_screen
+                    .map(|(_, action, title, summary)| (action, title, summary, Glyph::Folder)),
+            )
+        };
+        // Results that go on at the server count one screen more, since there
+        // is at least that, and the arrow to it is drawn only for a count.
+        let total = page.before + pages.len() + usize::from(page.feed.next().is_some());
+        if total > 1 {
+            s = s.page_turns("page-back", "page-next").page_position(
+                u16::try_from(page.before + shown + 1).unwrap_or(u16::MAX),
+                u16::try_from(total).unwrap_or(u16::MAX),
             );
         }
         s.bottom_action("libraries", "Libraries").build()
@@ -341,11 +434,18 @@ impl Calibre {
             .iter()
             .copied()
             .find(|i| a == action_id(&format!("entry-{i}")));
+        let passed = page.before + pages.len();
+        let continued = page.before > 0;
         let navigation =
             tapped.and_then(|index| page.feed.navigation.get(index).map(|nav| nav.href.clone()));
         if a == action_id("page-back") {
             if let (Some(earlier), Some(page)) = (shown.checked_sub(1), self.page.as_mut()) {
                 page.offset = pages[earlier].first().copied().unwrap_or(0);
+            } else if continued {
+                // The results this screen continues are the last page left.
+                if let Some(page) = self.history.pop() {
+                    self.page = Some(page);
+                }
             }
         } else if a == action_id("page-next") {
             if let Some(later) = pages.get(shown + 1) {
@@ -353,13 +453,11 @@ impl Calibre {
                     page.offset = later.first().copied().unwrap_or(0);
                 }
             } else if let Some(url) = next_catalog {
-                self.fetch_url(c, url);
-            }
-        } else if a == action_id("catalog-next") {
-            if let Some(url) = next_catalog {
+                self.pending_before = passed;
                 self.fetch_url(c, url);
             }
         } else if let Some(url) = navigation {
+            self.pending_before = 0;
             self.fetch_url(c, url);
         } else if let Some(index) = tapped {
             self.selected = index;
@@ -463,7 +561,13 @@ impl Calibre {
                     .top_bar("Book details")
                     .owns_back(true);
                 if let Some(book) = book {
-                    s = s.text(&book.title).secondary(book.authors.join(", "));
+                    s = s.heading(&book.title).secondary(book.authors.join(", "));
+                    let cover = self.page.as_ref().and_then(|page| {
+                        self.covers.picture(&Self::cover_key(page, self.selected))
+                    });
+                    if let Some(cover) = cover {
+                        s = s.unframed_picture(cover, 42);
+                    }
                     s = s.secondary(if book.best_acquisition().is_some() {
                         "EPUB or text edition available"
                     } else {
@@ -555,16 +659,16 @@ impl KoboApp for Calibre {
     fn on_start(&mut self, c: &mut Context) {
         c.store().load(REGISTRY);
         self.reading.start(c);
-        c.set_screen(self.screen(c));
+        self.show(c);
     }
     fn on_load(&mut self, c: &mut Context, key: &str, result: StoreResult) {
         if key == REGISTRY && !matches!(result, StoreResult::Loaded { .. }) {
             self.loaded = true;
             self.settings.state = settings::State::Blocked;
-            c.set_screen(self.screen(c));
+            self.show(c);
         } else if key == books::KEY && !matches!(result, StoreResult::Loaded { .. }) {
             self.reading.load_failed();
-            c.set_screen(self.screen(c));
+            self.show(c);
         } else {
             self.on_store(c, result);
         }
@@ -577,7 +681,7 @@ impl KoboApp for Calibre {
     ) {
         if let kobo_sdk::DeviceResult::Frontlight { percent } = result {
             if self.reading.took_light(percent) {
-                c.set_screen(self.screen(c));
+                self.show(c);
             }
             return;
         }
@@ -593,19 +697,19 @@ impl KoboApp for Calibre {
                 self.fetch(c);
             }
         }
-        c.set_screen(self.screen(c));
+        self.show(c);
     }
     fn on_save(&mut self, c: &mut Context, key: &str, result: StoreResult) {
         if key == REGISTRY {
             self.settings.finish(&result);
-            c.set_screen(self.screen(c));
+            self.show(c);
         } else {
             self.on_store(c, result);
         }
     }
     fn on_store(&mut self, c: &mut Context, r: StoreResult) {
         if self.reading.store(c, &r) {
-            c.set_screen(self.screen(c));
+            self.show(c);
             return;
         }
         if let StoreResult::Loaded { key, value } = r {
@@ -637,13 +741,13 @@ impl KoboApp for Calibre {
                         self.fetch(c);
                     }
                 }
-                c.set_screen(self.screen(c));
+                self.show(c);
             }
         }
     }
     fn on_action(&mut self, c: &mut Context, a: ActionId) {
         if self.settings_action(c, a) {
-            c.set_screen(self.screen(c));
+            self.show(c);
             return;
         }
         if self.reading.visible {
@@ -652,12 +756,12 @@ impl KoboApp for Calibre {
             } else {
                 self.reading.action(c, a);
             }
-            c.set_screen(self.screen(c));
+            self.show(c);
             return;
         }
         if a == action_id("offline") {
             self.reading.visible = true;
-            c.set_screen(self.screen(c));
+            self.show(c);
             return;
         }
         if a == action_id("download-book") && self.view == View::Book {
@@ -665,7 +769,7 @@ impl KoboApp for Calibre {
                 self.reading
                     .download(c, book, &self.url, self.credential.clone());
             }
-            c.set_screen(self.screen(c));
+            self.show(c);
             return;
         }
         if a == ActionId::BACK || a == action_id("catalog-back") || a == action_id("cancel") {
@@ -688,18 +792,18 @@ impl KoboApp for Calibre {
             } else {
                 self.view = View::Libraries;
             }
-            c.set_screen(self.screen(c));
+            self.show(c);
             return;
         }
         if a == action_id("sign-in-again") {
             self.sign_in_again();
-            c.set_screen(self.screen(c));
+            self.show(c);
             return;
         }
         if a == action_id("check-again") {
             self.reloading = true;
             c.store().load(REGISTRY);
-            c.set_screen(self.screen(c));
+            self.show(c);
             return;
         }
         if a == action_id("retry") {
@@ -709,16 +813,20 @@ impl KoboApp for Calibre {
                 self.pending_url.clone()
             };
             self.fetch_url(c, url);
-            c.set_screen(self.screen(c));
+            self.show(c);
             return;
         }
         self.catalog_action(c, a);
         self.setup_or_library_action(c, a);
-        c.set_screen(self.screen(c));
+        self.show(c);
     }
     fn on_task(&mut self, c: &mut Context, id: TaskId, o: TaskOutcome) {
         if self.reading.task(c, id, &o) {
-            c.set_screen(self.screen(c));
+            self.show(c);
+            return;
+        }
+        if self.covers.on_task(c, id, &o) {
+            self.show(c);
             return;
         }
         if self.task == Some(id) {
@@ -726,7 +834,8 @@ impl KoboApp for Calibre {
             match o {
                 TaskOutcome::Completed(bytes) => {
                     match catalog::Page::parse(&bytes, &self.pending_url) {
-                        Ok(page) => {
+                        Ok(mut page) => {
+                            page.before = self.pending_before;
                             if let Some(previous) = self.page.take() {
                                 if previous.url != page.url {
                                     if self.history.len() == catalog::HISTORY {
@@ -775,7 +884,7 @@ impl KoboApp for Calibre {
                     self.view = View::Failure;
                 }
             }
-            c.set_screen(self.screen(c));
+            self.show(c);
         }
     }
 }
@@ -826,7 +935,8 @@ mod tests {
         assert_eq!(app.history.len(), 1);
         app.on_action(&mut c, ActionId::BACK);
         assert_eq!(app.page.as_ref().unwrap().count(), 3);
-        // All three entries share one screen, so the last is tapped directly.
+        // The book is a cover on a screen of its own, after the sections.
+        app.on_action(&mut c, action_id("page-next"));
         app.on_action(&mut c, action_id("entry-2"));
         assert!(app.view == View::Book);
         app.on_action(&mut c, ActionId::BACK);
@@ -857,6 +967,85 @@ mod tests {
         assert_eq!(app.page.as_ref().unwrap().offset, 0);
     }
     #[test]
+    fn results_that_go_on_at_the_server_say_so_and_turn_both_ways() {
+        let feed = |title: &str, link: &str| {
+            format!(
+                "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>All</title>{link}<entry><title>{title}</title><id>urn:{title}</id><link rel=\"http://opds-spec.org/acquisition\" href=\"/books/1.epub\" type=\"application/epub+zip\"/></entry></feed>"
+            )
+        };
+        let first = feed(
+            "Emma",
+            "<link rel=\"next\" href=\"/opds/books?offset=60\"/>",
+        );
+        let mut app = Calibre {
+            page: Some(
+                catalog::Page::parse(first.as_bytes(), "https://library.test/opds/books").unwrap(),
+            ),
+            ..loaded_catalog()
+        };
+        let position =
+            |app: &Calibre, c: &Context| app.screen(c).page_turns.and_then(|turns| turns.position);
+        let mut c = Context::default();
+        assert_eq!(position(&app, &c), Some((1, 2)));
+        app.on_action(&mut c, action_id("page-next"));
+        let task = app.task.expect("the next results");
+        let second = TaskOutcome::Completed(feed("Kim", "").into_bytes());
+        app.on_task(&mut c, task, second);
+        assert_eq!(position(&app, &c), Some((2, 2)));
+        app.on_action(&mut c, action_id("page-back"));
+        assert_eq!(position(&app, &c), Some((1, 2)));
+        assert_eq!(app.page.as_ref().unwrap().book(0).unwrap().title, "Emma");
+    }
+    /// The address and the account a cover is asked for with.
+    fn covers_asked_for(c: &mut Context) -> Vec<(String, bool)> {
+        c.take_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::Spawn {
+                    work:
+                        Task::Fetch {
+                            url, credential, ..
+                        },
+                    ..
+                } => Some((url, credential.is_some())),
+                _ => None,
+            })
+            .collect()
+    }
+    #[test]
+    fn covers_on_screen_are_fetched_with_the_account_and_never_from_another_server() {
+        let entry = |title: &str, cover: &str| {
+            format!(
+                "<entry><title>{title}</title><id>urn:{title}</id><link rel=\"http://opds-spec.org/image\" href=\"{cover}\" type=\"image/jpeg\"/><link rel=\"http://opds-spec.org/acquisition\" href=\"/books/1.epub\" type=\"application/epub+zip\"/></entry>"
+            )
+        };
+        let feed = format!(
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>All</title>{}{}</feed>",
+            entry("Emma", "/opds/cover/1"),
+            entry("Cranford", "https://elsewhere.test/cover.jpg"),
+        );
+        let mut app = Calibre {
+            credential: Some("calibre".into()),
+            page: Some(catalog::Page::parse(feed.as_bytes(), "https://library.test/opds").unwrap()),
+            ..loaded_catalog()
+        };
+        let mut c = Context::default();
+        app.show(&mut c);
+        assert_eq!(
+            covers_asked_for(&mut c),
+            [("https://library.test/opds/cover/1".to_owned(), true)]
+        );
+        let page = app.page.as_ref().unwrap();
+        assert!(
+            app.covers.picture(&Calibre::cover_key(page, 1)).is_some(),
+            "a cover on another server is set from the title"
+        );
+        // Opening Downloaded books gives the covers and the request back.
+        app.on_action(&mut c, action_id("offline"));
+        let page = app.page.as_ref().unwrap();
+        assert!(app.covers.picture(&Calibre::cover_key(page, 1)).is_none());
+    }
+    #[test]
     fn a_failed_refresh_keeps_the_catalog_and_a_home_server_away_says_so() {
         let mut app = loaded_catalog();
         let mut c = Context::default();
@@ -868,6 +1057,7 @@ mod tests {
             TaskOutcome::Failed(kobo_sdk::TaskError::Unreachable),
         );
         assert!(app.view == View::Library);
+        app.on_action(&mut c, action_id("page-next"));
         let drawn = format!("{:?}", app.screen(&c));
         assert!(
             drawn.contains("A Walk by the River"),
