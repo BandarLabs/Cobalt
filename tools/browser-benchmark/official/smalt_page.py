@@ -319,6 +319,21 @@ class Page:
     async def request(self, cmd, *args):
         self.serial += 1
         self.send(cmd, self.serial, *args)
+        return await self.reply()
+
+    async def pause(self, seconds):
+        # Continue handling resource requests until the page acknowledges the
+        # end of the tick. Keep a single reader even across partial packets.
+        self.serial += 1
+        timer = asyncio.get_running_loop().call_later(
+            seconds, self.send, "e", self.serial, "0"
+        )
+        try:
+            await self.reply()
+        finally:
+            timer.cancel()
+
+    async def reply(self):
         read = self.proc.stdout.readexactly
         while True:
             size = int.from_bytes(await read(4), "big")
@@ -408,7 +423,11 @@ class Page:
             elif kind != "pause":
                 self.send("d" if kind == "pointerDown" else "u", x, y, 0, 0)
             if delay:
-                await asyncio.sleep(delay / 1000)
+                await self.pause(delay / 1000)
+            elif kind == "pointerMove":
+                # The window coalesces adjacent moves. Each WebDriver tick
+                # must reach the page before the next one starts.
+                await self.js("0")
 
     async def element(self, command, params):
         find = lookup(params)

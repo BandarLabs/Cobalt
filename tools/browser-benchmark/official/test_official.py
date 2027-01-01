@@ -254,7 +254,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_drag_resolves_element_origin_and_releases_at_pointer(self):
-        self.page.js.side_effect = ["[50,30]", "true"]
+        self.page.js.side_effect = ["[50,30]", "0", "0", "true"]
         await self.sequence(
             [
                 dict(
@@ -292,12 +292,51 @@ class Input(unittest.IsolatedAsyncioTestCase):
                 ],
             ),
         ]
-        with patch("smalt_page.asyncio.sleep", new_callable=AsyncMock) as wait:
+        with patch.object(self.page, "pause", new_callable=AsyncMock) as wait:
             await self.page.action(
                 dict(id=6, action="action_sequence", params=dict(actions=sources))
             )
         self.page.send.assert_called_once_with("w", 10, 5, 3, -80)
         self.assertEqual([c.args for c in wait.await_args_list], [(0.016,), (0.03,)])
+
+    async def test_consecutive_moves_wait_for_the_page(self):
+        events = []
+        self.page.send.side_effect = lambda *fields: events.append(fields[0])
+        self.page.js.side_effect = lambda code: events.append(
+            "reply" if code == "0" else "done"
+        )
+        await self.sequence([dict(type="pointerMove", x=x, y=10) for x in (8, 12)])
+        self.assertEqual(events, ["m", "reply", "m", "reply", "done"])
+
+    async def test_pause_services_resources_and_preserves_split_frames(self):
+        reader = asyncio.StreamReader()
+        page = Page(Mock(stdout=reader), None)
+        page.resource = AsyncMock()
+        request = pack(b"R" + bytes(4) + pack(b"7"))
+        reader.feed_data(request + request[:4])
+
+        def send(cmd, serial, code):
+            self.assertEqual((cmd, code), ("e", "0"))
+            self.assertEqual(page.resource.await_count, 1)
+            reader.feed_data(
+                request[4:] + pack(b"E" + bytes(4) + pack(serial) + pack("0"))
+            )
+
+        page.send = send
+        await asyncio.wait_for(page.pause(0.02), 1)
+        await asyncio.gather(*page.pending)
+        self.assertEqual(page.resource.await_count, 2)
+
+    async def test_cancelling_a_pause_does_not_send_a_late_command(self):
+        page = Page(Mock(stdout=asyncio.StreamReader()), None)
+        page.send = Mock()
+        task = asyncio.create_task(page.pause(0.01))
+        await asyncio.sleep(0)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.02)
+        page.send.assert_not_called()
 
     async def test_unsupported_gestures_have_no_partial_input_or_ack(self):
         move = dict(type="pointerMove", x=4, y=5)
