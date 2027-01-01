@@ -126,6 +126,15 @@ if [[ $pilot == no ]]; then
     python3 tools/speedometer/paired.py "$out/bench" >"$out/paired.txt"
 fi
 extra=()
+if [[ $pilot == no && -f history/latest/inputs.json ]] &&
+   python3 - "$out/inputs.json" history/latest/inputs.json <<'PYTHON'
+import json, sys
+a, b = [json.load(open(p))['conditions'] for p in sys.argv[1:]]
+sys.exit(a != b)
+PYTHON
+then
+    extra+=(--previous history/latest)
+fi
 if [[ $pilot == yes ]]; then extra=(--limit 32); fi
 python3 tools/nightly_visual.py "$suite/wpt-$rev" "$visual" inputs/eligible.tsv "$out/visual.tsv" "${extra[@]}"
 for kind in manifest test262; do
@@ -137,5 +146,5 @@ if [[ $pilot == yes ]]; then
     echo 'Pilot only. No baseline published.'
     exit 0
 fi
-python3 tools/nightly.py "$out"
+python3 tools/nightly.py "$out" --peers inputs/peers
 date -u
