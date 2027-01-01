@@ -2995,16 +2995,16 @@ fn value_fits(op: AttrOp, have: &Text, want: &Text, any_case: bool) -> bool {
 
 // ---- Finding ----
 
-/// Repeated document queries often look up different values of the same
+/// Repeated queries often look up different values of the same
 /// attribute in a list near the end of a page. Skip only the prefix with
 /// no such attribute. The values, including duplicates, are always read
 /// again in tree order.
-fn first_attribute(m: &Matcher, root: NodeId, a: &AttrTest) -> Option<NodeId> {
+fn find_attribute(m: &Matcher, root: NodeId, a: &AttrTest, most: usize) -> Vec<NodeId> {
     let dom = m.dom;
     let mut saved = dom.before_attr.borrow_mut();
     let before = saved
         .as_ref()
-        .filter(|(name, n)| *name == a.name && dom.node(*n).connected && dom.root(*n) == root)
+        .filter(|(name, n, scope)| *scope == root && *name == a.name && dom.node(*n).connected)
         .map(|p| p.1);
     let start = before.map_or_else(|| dom.first(root), |n| dom.following(n, root));
     let mut prev = before;
@@ -3020,9 +3020,14 @@ fn first_attribute(m: &Matcher, root: NodeId, a: &AttrTest) -> Option<NodeId> {
         false
     });
     if before != prev {
-        *saved = prev.map(|n| (a.name.clone(), n));
+        *saved = prev.map(|n| (a.name.clone(), n, root));
     }
-    first.into_iter().chain(rest).find(|&n| m.attribute(a, n))
+    first
+        .into_iter()
+        .chain(rest)
+        .filter(|&n| m.attribute(a, n))
+        .take(most)
+        .collect()
 }
 
 /// The elements below `root` that match, in tree order, at most `most`.
@@ -3037,13 +3042,11 @@ pub fn find(
     let mut out = Vec::new();
     if let [s] = &list.all[..] {
         if let [Part::Attr(a)] = &s.parts[..] {
-            if most == 1
-                && a.name == a.lower
+            if a.name == a.lower
                 && matches!(a.ns, NameSpace::Unsaid | NameSpace::None)
-                && dom.document(root).is_some()
                 && dom.node(root).connected
             {
-                return first_attribute(&m, root, a).into_iter().collect();
+                return find_attribute(&m, root, a, most);
             }
         }
         // With an identifier in the last compound there are few to look at.
@@ -3108,6 +3111,50 @@ mod tests {
         check(&dom, children[3]);
         dom.set_attr(children[2], "data-row".into(), Text::from("two"));
         check(&dom, children[2]);
+    }
+
+    #[test]
+    fn all_attribute_matches_share_a_prefix_but_never_the_values() {
+        use super::*;
+        let (mut dom, doc) = crate::tests::page(
+            "<main><b></b><i></i><p data-row='a'></p><p data-row='ba'></p></main>",
+        );
+        let main = dom.first(dom.body(doc).unwrap()).unwrap();
+        let nodes: Vec<_> = dom.children(main).collect();
+        let list = parse("[data-row$=a]", &Names::default()).unwrap();
+        let query = |dom: &Dom, limit| find(dom, &NoStates, doc, &list, limit);
+        assert_eq!(query(&dom, usize::MAX), nodes[2..]);
+        assert_eq!(dom.before_attr.borrow().as_ref().unwrap().1, nodes[1]);
+        dom.set_attr(nodes[0], "data-row".into(), Text::from("a"));
+        assert_eq!(query(&dom, 2), [nodes[0], nodes[2]]);
+        dom.set_attr(nodes[0], "data-row".into(), Text::from("b"));
+        dom.insert(nodes[3], main, Some(nodes[1]));
+        assert_eq!(query(&dom, usize::MAX), [nodes[3], nodes[2]]);
+        assert_eq!(query(&dom, 1), [nodes[3]]);
+    }
+
+    #[test]
+    fn an_attribute_prefix_belongs_to_its_query_root() {
+        use super::*;
+        let (mut dom, doc) =
+            crate::tests::page("<b data-id></b><main><i></i><p data-id></p></main><b data-id></b>");
+        let body = dom.body(doc).unwrap();
+        let first = dom.first(body).unwrap();
+        let main = dom.next(first).unwrap();
+        let item = dom.first(main).unwrap();
+        let last = dom.next(item).unwrap();
+        let list = parse("[data-id]", &Names::default()).unwrap();
+        let query = |dom: &Dom, root| find(dom, &NoStates, root, &list, usize::MAX);
+        assert_eq!(query(&dom, main), [last]);
+        assert_eq!(query(&dom, doc), [first, last, dom.next(main).unwrap()]);
+        assert_eq!(query(&dom, main), [last]);
+        dom.remove(last);
+        assert!(query(&dom, main).is_empty());
+        dom.append(first, main);
+        assert_eq!(query(&dom, main), [first]);
+        dom.remove(main);
+        dom.set_attr(item, "data-id".into(), Text::from("1"));
+        assert_eq!(query(&dom, main), [item, first]);
     }
 
     #[test]

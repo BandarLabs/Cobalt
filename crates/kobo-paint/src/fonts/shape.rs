@@ -420,11 +420,14 @@ impl Shelf {
         if !self.styles[n].space_kerns {
             return self.styles[n].space;
         }
-        let mut text = String::new();
-        text.extend(before);
-        text.push(' ');
-        text.extend(after);
-        let mut width = self.word(n, &text).width;
+        // A space and at most two Unicode scalars fit in nine UTF-8 bytes.
+        let mut bytes = [0; 9];
+        let mut end = 0;
+        for c in before.into_iter().chain([' ']).chain(after) {
+            end += c.encode_utf8(&mut bytes[end..]).len();
+        }
+        let text = std::str::from_utf8(&bytes[..end]).expect("encoded characters");
+        let mut width = self.word(n, text).width;
         for c in before.into_iter().chain(after) {
             width -= self.word(n, c.encode_utf8(&mut [0; 4])).width;
         }

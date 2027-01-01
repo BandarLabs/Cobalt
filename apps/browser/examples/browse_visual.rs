@@ -1,7 +1,7 @@
 //! Paint static WPT pages using the same `LivePage` and rasterizer as Browse.
 //! The benchmark driver sends length-prefixed documents, never filesystem paths.
+use kobo_page::render::{FontBook, Painter, Window};
 use kobo_page::{net::Offline, LivePage, Options, Status};
-use kobo_paint::raster::{Bands, Painter, Window};
 use std::io::{self, Read, Write};
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,7 +12,7 @@ fn paint(body: &[u8], xml: bool) -> Option<Vec<u8>> {
         height: 600,
         scale: 1.0,
         scripting: false,
-        book: Some(Rc::new(kobo_paint::FontBook::new())),
+        book: Some(Rc::new(FontBook::new())),
         ..Options::default()
     };
     let mut page = LivePage::new("https://bench.test/", options, Box::new(Offline::new()));
@@ -24,8 +24,6 @@ fn paint(body: &[u8], xml: bool) -> Option<Vec<u8>> {
     if !matches!(page.run(Duration::from_secs(3)), Status::Idle) {
         return None;
     }
-    let mut scene = page.scene()?;
-    page.develop(&mut scene, 0.0, 600.0);
     let window = Window {
         top: 0.0,
         width: 800,
@@ -35,9 +33,8 @@ fn paint(body: &[u8], xml: bool) -> Option<Vec<u8>> {
         stuck: true,
         color: true,
     };
-    let mut painter = Painter::new();
-    let pixels = painter.paint(&scene, &Bands::of(&scene), &page.fonts(), window);
-    Some(pixels.data)
+    page.paint_window(&mut Painter::new(), window, 800 * 600 * 3)
+        .map(|pixels| pixels.data)
 }
 
 fn main() -> io::Result<()> {
