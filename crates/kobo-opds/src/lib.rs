@@ -331,10 +331,47 @@ pub struct Publication {
     pub categories: Vec<Category>,
     pub series: Option<Series>,
     pub images: Vec<Image>,
+    /// How to read this one page at a time, where the catalogue offers it.
+    pub pages: Option<PageStream>,
     pub acquisition: Vec<Acquisition>,
     /// `alternate`, `related`, `self`, `subsection` links that were not
     /// consumed as something more specific.
     pub links: Vec<Link>,
+}
+
+/// A comic served one page at a time, by the OPDS page streaming extension.
+///
+/// A server that sends a whole volume in one answer, however long it is, can
+/// only be read from this way: a page fits in memory and a volume may not.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PageStream {
+    template: String,
+    pub count: u32,
+}
+
+impl PageStream {
+    const PLACE: &'static str = "{pageNumber}";
+
+    /// The address of one page, counted from nought.
+    #[must_use]
+    pub fn page(&self, index: u32) -> String {
+        self.template.replace(Self::PLACE, &index.to_string())
+    }
+
+    /// The same pages from what was kept of them, or nothing if that is not a
+    /// page address.
+    #[must_use]
+    pub fn restored(template: &str, count: u32) -> Option<Self> {
+        (count > 0 && template.contains(Self::PLACE)).then(|| Self {
+            template: template.to_owned(),
+            count,
+        })
+    }
+
+    #[must_use]
+    pub fn template(&self) -> &str {
+        &self.template
+    }
 }
 
 /// Format ranking for [`Publication::best_acquisition`]: higher reads better.
