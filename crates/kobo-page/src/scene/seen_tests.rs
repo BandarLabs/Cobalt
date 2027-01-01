@@ -1390,6 +1390,45 @@ fn an_outline_far_inside_of_its_box_meets_in_the_middle() {
     assert_eq!(page.ink([0, 0, 80, 80]), 1600);
 }
 #[test]
+fn styled_controls_use_the_page_border_and_background() {
+    let of = |html: &str, style: &str| {
+        Seen::of(&format!("<style>body > * {{ {style} }}</style>{html}")).0
+    };
+    for html in [
+        "<button>ok</button>",
+        "<input type=button value=ok>",
+        "<progress value=0.5></progress>",
+        "<meter value=0.5></meter>",
+    ] {
+        let native = of(html, "");
+        let plain = of(html, "appearance:none");
+        assert!(native != plain, "{html}");
+        for style in [
+            "background-position:0% 0%",
+            "border-image-source:none",
+            "border-inline-start-style:solid",
+            "border-top-width:2px",
+            "border-end-start-radius:0",
+        ] {
+            assert!(
+                of(html, style) == of(html, &format!("{style};appearance:none")),
+                "{html} {style}"
+            );
+            assert!(
+                of(html, &format!("{style};all:revert")) == native,
+                "{html} {style} revert"
+            );
+        }
+    }
+    for ty in ["checkbox", "radio", "range"] {
+        let html = format!("<input type={ty}>");
+        assert!(
+            of(&html, "") == of(&html, "border-image-source:none"),
+            "{ty}"
+        );
+    }
+}
+#[test]
 fn a_control_whose_colors_are_taken_back_looks_as_it_does_by_itself() {
     let of = |style: &str| {
         Seen::of(&format!(

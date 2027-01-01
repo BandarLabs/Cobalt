@@ -986,7 +986,21 @@ pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
         return false;
     }
     let group = group(vm, k);
-    all.iter().filter(|p| names.has(**p)).any(|p| {
+    // The user agent already sets many border and background properties on
+    // controls. Only resolve the cascade for declarations the page also made.
+    let mut candidates = Names::default();
+    for hit in &group.hits {
+        if hit.author && (hit.inline || hit.depth != i8::MIN) {
+            hit.source.with(|block| {
+                for decl in &block.list {
+                    if let Name::Long(p) = decl.name {
+                        candidates.add(p);
+                    }
+                }
+            });
+        }
+    }
+    all.iter().filter(|p| candidates.has(**p)).any(|p| {
         let mut said = found(&group.hits, &[Name::Long(*p)]);
         while let Some(word) = said.last().and_then(|f| match &f.val {
             Val::Text(t) if matches!(&**t, "revert" | "revert-layer" | "revert-rule") => {

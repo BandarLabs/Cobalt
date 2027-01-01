@@ -151,7 +151,7 @@ impl Painter<'_, '_> {
         let how = super::skin::get(self.vm, k, P::Appearance);
         let own = matches!(
             kind,
-            Kind::Input(Type::Checkbox | Type::Radio | Type::Range) | Kind::Progress | Kind::Meter
+            Kind::Input(Type::Checkbox | Type::Radio | Type::Range)
         );
         // It is not said in the sheet that every page has.
         let names = cascade::names(self.vm, k);
@@ -161,23 +161,48 @@ impl Painter<'_, '_> {
         if own {
             return true;
         }
-        const STYLED: [P; 14] = [
-            P::BackgroundColor,
-            P::BackgroundImage,
-            P::BorderTopColor,
-            P::BorderRightColor,
-            P::BorderBottomColor,
-            P::BorderLeftColor,
-            P::BorderTopStyle,
-            P::BorderRightStyle,
-            P::BorderBottomStyle,
-            P::BorderLeftStyle,
-            P::BorderTopLeft,
-            P::BorderTopRight,
-            P::BorderBottomRight,
-            P::BorderBottomLeft,
-        ];
-        !cascade::is_authored(self.vm, k, &STYLED.map(number_of))
+        // CSS UI §7.2.1. Include the logical sides of each border as well.
+        static STYLED: std::sync::LazyLock<Vec<u16>> = std::sync::LazyLock::new(|| {
+            let mut ids = Vec::new();
+            for prop in [
+                P::BackgroundColor,
+                P::BackgroundImage,
+                P::BackgroundRepeat,
+                P::BackgroundAttachment,
+                P::BackgroundPositionX,
+                P::BackgroundPositionY,
+                P::BackgroundClip,
+                P::BackgroundOrigin,
+                P::BackgroundSize,
+                P::BorderImageSource,
+                P::BorderImageSlice,
+                P::BorderImageWidth,
+                P::BorderImageOutset,
+                P::BorderImageRepeat,
+                P::BorderTopWidth,
+                P::BorderRightWidth,
+                P::BorderBottomWidth,
+                P::BorderLeftWidth,
+                P::BorderTopColor,
+                P::BorderRightColor,
+                P::BorderBottomColor,
+                P::BorderLeftColor,
+                P::BorderTopStyle,
+                P::BorderRightStyle,
+                P::BorderBottomStyle,
+                P::BorderLeftStyle,
+                P::BorderTopLeft,
+                P::BorderTopRight,
+                P::BorderBottomRight,
+                P::BorderBottomLeft,
+            ] {
+                ids.extend_from_slice(props::members(number_of(prop)));
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        });
+        !cascade::is_authored(self.vm, k, &STYLED)
     }
     /// The ground and edge of a control. False when it is a box like others.
     pub(super) fn control_back(&mut self, id: Id, skin: &Skin) -> bool {
