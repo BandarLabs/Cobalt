@@ -25,14 +25,21 @@ CONSUMERS = {
 
 def linked(repo, consumer):
     manifest, target = CONSUMERS[consumer]
+    # A device build must not pull in a desktop host, even via a build script.
+    edges = 'normal,build' if consumer == 'browse' else 'normal'
     tree = subprocess.check_output([
         'cargo', 'tree', '--manifest-path', manifest + '/Cargo.toml', '--locked',
-        '--target', target, '--edges', 'normal', '--prefix', 'none',
+        '--target', target, '--edges', edges, '--prefix', 'none',
         '--no-dedupe', '--format', '{p}|{f}'], cwd=repo, text=True)
     result = {}
     for line in tree.splitlines():
         package, _, features = line.partition('|')
         name = package.split()[0]
+        if consumer == 'browse' and (
+            f'({repo / "desktop"}/' in package
+            or name in {'browse-engine', 'gtk', 'gtk-sys', 'gtk4', 'gtk4-sys'}
+        ):
+            raise ValueError(f'Desktop dependency in Kobo Browse: {package}')
         if name in CORE:
             expected = repo / 'crates' / name
             if not package.endswith(f'({expected})'):

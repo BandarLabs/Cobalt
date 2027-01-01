@@ -70,6 +70,17 @@ class EngineSync(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'outside'):
                 linked(repo, 'macos')
 
+    def test_desktop_dependencies_are_excluded_from_the_reader(self):
+        root = Path('/work')
+        tree = ''.join(f'{name} v1 (/work/crates/{name})|\n' for name in CORE)
+        with patch.object(subprocess, 'check_output') as call:
+            for extra in ('shell v1 (/work/desktop/linux)', 'gtk4-sys v0.9', 'browse-engine v1'):
+                call.return_value = tree + extra + '|\n'
+                with self.assertRaisesRegex(ValueError, 'Desktop dependency'):
+                    linked(root, 'browse')
+                self.assertIn('normal,build', call.call_args.args[0])
+                linked(root, 'ubuntu')
+
     def test_every_consumer_resolves_the_local_crates(self):
         root = Path('/work')
         tree = ''.join(f'{name} v1 (/work/crates/{name})|\n' for name in CORE)
