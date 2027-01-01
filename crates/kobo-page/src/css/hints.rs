@@ -153,7 +153,18 @@ pub fn of(p: &Page, n: NodeId) -> Option<Rc<RefCell<Block>>> {
                 let v = a.value.to_str();
                 let v = v.trim();
                 if !b.set(&a.name.local, v, false) {
-                    b.set(&a.name.local, &format!("{v}px"), false);
+                    if &*a.name.local == "transform-origin" {
+                        // Either coordinate can be a length in SVG user units.
+                        let mut words = super::decl::words(v);
+                        for word in &mut words {
+                            if super::value::single(word).is_some_and(|(_, unit)| unit.is_empty()) {
+                                word.push_str("px");
+                            }
+                        }
+                        b.set("transform-origin", &words.join(" "), false);
+                    } else {
+                        b.set(&a.name.local, &format!("{v}px"), false);
+                    }
                 }
             }
         }
@@ -235,11 +246,7 @@ pub fn of_shape(p: &Page, n: NodeId, name: &'static str) -> Option<Rc<str>> {
         "r" if tag == "circle" => name,
         "rx" | "ry" if is_in(&["ellipse", "rect"]) => name,
         "d" if tag == "path" => name,
-        "transform" => match tag {
-            "pattern" => "patternTransform",
-            "linearGradient" | "radialGradient" => "gradientTransform",
-            _ => name,
-        },
+        "transform" => crate::svg::shape::transform_name(tag),
         _ => return None,
     };
     let own = p.dom.attr(n, &LocalName::from(attr))?.to_str();

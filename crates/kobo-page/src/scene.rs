@@ -967,6 +967,49 @@ mod tests {
     }
 
     #[test]
+    fn a_shape_turns_about_its_own_box_once_in_paint_and_in_script() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>rect{transform-box:fill-box}</style>
+             <svg width=200 height=100>
+             <rect id=a x=10 y=20 width=40 height=10 transform='scale(2)' transform-origin='50%'/>
+             <rect id=b x=10 y=20 width=40 height=10 transform='scale(3)' transform-origin='5 4'/>
+             <rect id=c x=10 y=20 width=40 height=10 transform='scale(8)'
+                   style='transform:scale(2);transform-origin:50% 50%'/>
+             </svg>",
+        );
+        let code = "[a,b,c].map(r => {let m=r.getCTM(); return [m.a,m.e,m.f]}).join(';')";
+        assert_eq!(p.eval(code).as_deref(), Ok("2,-30,-25;3,-30,-48;2,-30,-25"));
+        let s = p.scene().unwrap();
+        let svg = s
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Drawing { svg, .. } => Some(svg),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!svg.contains("transform-origin"), "{svg}");
+        assert_eq!(svg.matches("matrix(2,0,0,2,-30,-25)").count(), 2, "{svg}");
+        assert!(svg.contains("matrix(3,0,0,3,-30,-48)"), "{svg}");
+    }
+
+    #[test]
+    fn changing_an_origin_keeps_the_transform_of_each_shape() {
+        let mut p = page_of(
+            "<!DOCTYPE html><style>rect{transform-origin:10px 20px}</style>
+             <svg width=200 height=100>
+             <rect id=a width=40 height=10 transform='scale(2)'/>
+             <rect id=b width=40 height=10 transform='scale(3)'/>
+             </svg>",
+        );
+        let code = "[a,b].map(r => {let m=r.getCTM(); return [m.a,m.e,m.f]}).join(';')";
+        assert_eq!(p.eval(code).as_deref(), Ok("2,-10,-20;3,-20,-40"));
+        p.eval("a.style.transformOrigin='0 0'; b.style.transform='none'")
+            .unwrap();
+        assert_eq!(p.eval(code).as_deref(), Ok("2,0,0;1,0,0"));
+    }
+
+    #[test]
     fn a_picture_in_a_drawing_is_sent_for_and_stands_in_it_with_its_file() {
         let options = Options {
             book: Some(Rc::new(kobo_paint::FontBook::new())),

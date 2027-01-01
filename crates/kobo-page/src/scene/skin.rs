@@ -791,6 +791,49 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
 
 // ---- Effects ----
 
+/// In a drawing, the transform attribute is read on demand. Shapes that
+/// share styles can still have different transforms.
+pub(super) fn moves(vm: &mut Vm, k: Key, set: &Names, has_attribute: bool) -> Option<Moves> {
+    let own = |vm: &mut Vm, p: P| {
+        set.has(id(p))
+            .then(|| get(vm, k, p))
+            .filter(|t| &**t != "none")
+    };
+    let transform = own(vm, P::Transform);
+    let moves = [P::Rotate, P::Scale, P::Translate].map(|p| own(vm, p));
+    let is_along = own(vm, P::OffsetPath).is_some();
+    if has_attribute || is_along || transform.is_some() || moves.iter().any(Option::is_some) {
+        let [rotate, scale, translate] = moves;
+        let origin = get(vm, k, P::TransformOrigin);
+        let toks = tokens(&origin);
+        let mut c = Cur::new(&toks);
+        let mut one = || read::read_size(&mut c).unwrap_or(Size::Sum(0.0, 0.5));
+        let origin = [one(), one()];
+        let deep = read::read_size(&mut c).map_or(0.0, |s| s.of(0.0));
+        let which = own(vm, P::TransformBox);
+        let by_content = matches!(which.as_deref(), Some("content-box" | "fill-box"));
+        let translate = translate.map(|t| {
+            let toks = tokens(&t);
+            let mut c = Cur::new(&toks);
+            let mut one = || read::read_size(&mut c).unwrap_or(read::NONE);
+            [one(), one(), one()]
+        });
+        let none: Rc<str> = "none".into();
+        Some(Moves {
+            origin,
+            deep,
+            by_content,
+            translate,
+            rotate: rotate.unwrap_or(none.clone()),
+            scale: scale.unwrap_or(none.clone()),
+            transform: transform.unwrap_or(none),
+            is_along,
+        })
+    } else {
+        None
+    }
+}
+
 fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
     let own = |vm: &mut Vm, p: P| match set.has(id(p)) {
         true => Some(get(vm, k, p)).filter(|t| &**t != "none"),
@@ -811,36 +854,7 @@ fn effects(vm: &mut Vm, k: Key, set: &Names) -> Option<Effects> {
     if let Some(t) = own(vm, P::Opacity) {
         e.opacity = number(&t).unwrap_or(1.0).clamp(0.0, 1.0);
     }
-    let none: Rc<str> = "none".into();
-    let moves = [P::Transform, P::Rotate, P::Scale, P::Translate].map(|p| own(vm, p));
-    let is_along = own(vm, P::OffsetPath).is_some();
-    if is_along || moves.iter().any(Option::is_some) {
-        let [transform, rotate, scale, translate] = moves;
-        let origin = get(vm, k, P::TransformOrigin);
-        let toks = tokens(&origin);
-        let mut c = Cur::new(&toks);
-        let mut one = || read::read_size(&mut c).unwrap_or(Size::Sum(0.0, 0.5));
-        let origin = [one(), one()];
-        let deep = read::read_size(&mut c).map_or(0.0, |s| s.of(0.0));
-        let which = own(vm, P::TransformBox);
-        let by_content = matches!(which.as_deref(), Some("content-box" | "fill-box"));
-        let translate = translate.map(|t| {
-            let toks = tokens(&t);
-            let mut c = Cur::new(&toks);
-            let mut one = || read::read_size(&mut c).unwrap_or(read::NONE);
-            [one(), one(), one()]
-        });
-        e.transform = Some(Rc::new(Moves {
-            origin,
-            deep,
-            by_content,
-            translate,
-            rotate: rotate.unwrap_or(none.clone()),
-            scale: scale.unwrap_or(none.clone()),
-            transform: transform.unwrap_or(none),
-            is_along,
-        }));
-    }
+    e.transform = moves(vm, k, set, false).map(Rc::new);
     if let Some(t) = own(vm, P::Filter) {
         let f = super::filters::of(vm, k.0, &t).unwrap_or_else(|| filter(&t));
         e.shadow = f.shadow;
@@ -1152,7 +1166,17 @@ impl Effects {
 impl Moves {
     /// The matrix about the corner of the page, for a border box there.
     pub fn matrix(&self, at: [f32; 2], size: [f32; 2]) -> Option<[f32; 6]> {
-        let m = self.whole(at, size, None);
+        self.matrix_with(at, size, None)
+    }
+    /// An SVG attribute already parsed in user units goes after individual
+    /// CSS transforms and before shifting back from the origin.
+    pub(super) fn matrix_with(
+        &self,
+        at: [f32; 2],
+        size: [f32; 2],
+        attribute: Option<M>,
+    ) -> Option<[f32; 6]> {
+        let m = self.whole(at, size, attribute);
         let middle = [0, 1].map(|i| f64::from(at[i] + size[i] / 2.0));
         let m = super::depth::flat(&m, middle);
         let near = |a: f32, b: f32| (a - b).abs() < 1e-4;

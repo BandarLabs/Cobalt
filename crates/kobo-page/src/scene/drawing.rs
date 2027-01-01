@@ -9,7 +9,7 @@ mod ended;
 mod foreign;
 
 use super::pictures::{Art, Gallery, Of};
-use super::skin::{get, id as number_of, Moves, Stencil, P};
+use super::skin::{get, id as number_of, Stencil, P};
 use crate::css::{cascade, hints, props};
 use crate::page::page;
 use kobo_dom::tree::Data;
@@ -525,6 +525,17 @@ fn node(
         }
         attribute(name, &value, out);
     }
+    // A matrix already includes its origin. Passing it on again would
+    // turn the shape twice about that point. Keep plain attributes cheap.
+    let moves = [P::Transform, P::Rotate, P::Scale, P::Translate].map(number_of);
+    let transform = attrs.iter().find(|a| a.0 == "transform");
+    let resolve = size.is_none()
+        && redrawn.is_none()
+        && !is_ended("transform")
+        && (cascade::is_authored(vm, k, &moves)
+            || (transform.is_some()
+                && (set.has(number_of(P::TransformOrigin))
+                    || set.has(number_of(P::TransformBox)))));
     for &(i, name) in drawn() {
         let top = size.is_some() && PASSED.contains(&name);
         // One that has its width from those around it has to say it itself.
@@ -533,7 +544,10 @@ fn node(
             "stroke-width" | "stroke-dasharray" | "stroke-dashoffset"
         );
         let thinner = line && matches!(steady, Some(Steady::Thinner(_)));
-        if !(top || set.has(i) || thinner) || is_ended(name) {
+        if !(top || set.has(i) || thinner)
+            || is_ended(name)
+            || (resolve && name == "transform-origin")
+        {
             continue;
         }
         let mut v = cascade::value(vm, k, i).to_string();
@@ -620,7 +634,6 @@ fn node(
         }
         attribute(name, value, out);
     }
-    let moves = [P::Transform, P::Rotate, P::Scale, P::Translate].map(number_of);
     if size.is_some() {
         // The same goes for where it is moved to.
     } else if let Some((path, back)) = redrawn {
@@ -628,18 +641,12 @@ fn node(
         attribute("transform", back, out);
     } else if let Some((_, t)) = ended.iter().find(|e| e.0 == "transform") {
         attribute("transform", t, out);
-    } else if cascade::is_authored(vm, k, &moves) {
-        if let Some(m) = super::skin::skin(vm, k)
-            .effects
-            .as_ref()
-            .and_then(|e| e.transform.clone())
-        {
-            if let Some(m) = moved(vm, n, &m) {
-                let m = m.map(|x| x.to_string()).join(",");
-                attribute("transform", &format!("matrix({m})"), out);
-            }
+    } else if resolve {
+        if let Some(m) = moved_by(vm, n) {
+            let m = m.map(|x| x.to_string()).join(",");
+            attribute("transform", &format!("matrix({m})"), out);
         }
-    } else if let Some((_, t)) = attrs.iter().find(|a| a.0 == "transform") {
+    } else if let Some((_, t)) = transform {
         attribute("transform", t, out);
     }
     out.push('>');
@@ -717,13 +724,21 @@ impl Steady {
 }
 /// How the styles of an element move it within its drawing.
 pub fn moved_by(vm: &mut Vm, n: NodeId) -> Option<[f32; 6]> {
-    let skin = super::skin::skin(vm, (n, 0));
-    let m = skin.effects.as_ref()?.transform.clone()?;
-    moved(vm, n, &m)
-}
-/// Turns go about a place in the drawing, or in the box around the element if
-/// `transform-box` says so. That is the corner where no style names another.
-fn moved(vm: &mut Vm, n: NodeId, m: &Moves) -> Option<[f32; 6]> {
+    let set = cascade::names(vm, (n, 0));
+    // Avoid turning an SVG transform list into CSS text and parsing it
+    // again. A CSS transform, even none, takes the place of the attribute.
+    let attribute = if set.has(number_of(P::Transform)) {
+        None
+    } else {
+        let dom = &page(vm).dom;
+        let name = crate::svg::shape::transform_name(dom.local(n)?);
+        dom.attr(n, &LocalName::from(name))
+            .map(|t| crate::svg::shape::transform(&t.to_str()))
+    };
+    let mut m = super::skin::moves(vm, (n, 0), &set, attribute.is_some())?;
+    if !set.has(number_of(P::TransformOrigin)) {
+        m.origin = [super::read::NONE; 2];
+    }
     thread_local! {
         /// The box of a group hangs on how those in it are moved, who may ask
         /// for their boxes in turn. Past a few of them nobody can tell.
@@ -740,14 +755,7 @@ fn moved(vm: &mut Vm, n: NodeId, m: &Moves) -> Option<[f32; 6]> {
         false => None,
     };
     let (at, size) = r.unwrap_or(([0.0; 2], [0.0; 2]));
-    if cascade::names(vm, (n, 0)).has(number_of(P::TransformOrigin)) {
-        return m.matrix(at, size);
-    }
-    let m = Moves {
-        origin: [super::read::NONE; 2],
-        ..m.clone()
-    };
-    m.matrix(at, size)
+    m.matrix_with(at, size, attribute)
 }
 /// Notes what `url(#name)` asks for.
 fn wanted(n: NodeId, v: &str, named: &mut Vec<(NodeId, String)>) {
