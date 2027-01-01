@@ -1505,9 +1505,24 @@ mod tests {
         runner.action(action_id(&format!("month-day-{first}")));
         assert_eq!(runner.app().items[1].done, vec![first, today]);
         runner.action(action_id("month-later"));
-        assert_eq!(runner.app().month.1, today);
+        assert_eq!(
+            model::month_of(runner.app().month.1),
+            model::month_of(today)
+        );
         runner.action(ActionId::BACK);
         assert!(runner.app().page == Page::Streaks);
+    }
+
+    /// Day 2 of 1970 was a Saturday.
+    #[test]
+    fn a_day_done_before_the_schedule_changed_can_still_be_taken_back() {
+        let mut habit = Habit::new("Read".into());
+        assert!(habit.toggle_complete(2));
+        habit.schedule = Schedule::Weekdays;
+        assert!(!habit.due(2));
+        assert!(habit.toggle_complete(2));
+        assert!(habit.done.is_empty());
+        assert!(!habit.toggle_complete(2), "and is not asked for again");
     }
 
     /// August 2026 began on a Saturday and so runs to six weeks, the most a

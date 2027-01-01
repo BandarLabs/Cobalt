@@ -34,13 +34,15 @@ impl Habit {
         }
     }
     pub fn toggle_complete(&mut self, day: u32) -> bool {
-        if !self.due(day) {
-            return false;
-        }
+        // A day that is down as done can always be taken back, although the
+        // schedule may have changed since and no longer asks for it.
         if let Ok(index) = self.done.binary_search(&day) {
             self.done.remove(index);
             remove_day(&mut self.skipped, day);
             return true;
+        }
+        if !self.due(day) {
+            return false;
         }
         remove_day(&mut self.skipped, day);
         insert_day(&mut self.done, day);
