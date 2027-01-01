@@ -53,7 +53,7 @@ const TABS: i32 = 68;
 const SECTION: i32 = 80;
 /// A square of the three across the top, what is under it, and the air
 /// between two of them.
-const CELL: i32 = 304;
+const CELL: i32 = 268;
 const UNDER: i32 = 208;
 const BETWEEN: i32 = 32;
 /// The picture of a row of a list, and of one that has the page to itself.

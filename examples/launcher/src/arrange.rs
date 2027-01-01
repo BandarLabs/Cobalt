@@ -268,7 +268,7 @@ impl Launcher {
         if !query.is_empty() {
             all.retain(|a| a.label.to_lowercase().contains(&query.to_lowercase()));
         }
-        let per = 3 * landing::app_rows(size.down());
+        let per = landing::app_columns(size.across) * landing::app_rows(size.down());
         let of = all.len().div_ceil(per).max(1);
         for at in 0..of {
             pages.push(Page::Apps {
@@ -525,9 +525,10 @@ impl Launcher {
         moving: &str,
     ) -> Option<Screen> {
         let mut room = context.page_room(true, false);
+        let columns = landing::pin_columns(room.across);
         room.across -= 96;
         room.width = u32::try_from(room.across).ok()?;
-        room.height = if pins.len() <= 4 { 200 } else { 400 };
+        room.height = if pins.len() <= columns { 200 } else { 400 };
         let mut drawing = kobo_sdk::Drawing::new(room, false)?;
         let places = landing::destinations(&mut drawing, pins, moving);
         let picture = context.put_picture_shown(

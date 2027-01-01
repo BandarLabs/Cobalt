@@ -303,7 +303,7 @@ fn sheet(screen: ScreenBuilder, notes: &Notes, shown: usize) -> ScreenBuilder {
         // which is right for a question and its one sentence. Here it left
         // the title closer to the first change than the changes are to each
         // other, so the title read as the first item of its own list.
-        let mut sheet = sheet.spacer(Space::Tight);
+        let mut sheet = sheet.spacer(Space::Small);
         for change in notes.changes.iter().take(shown) {
             let lead = RichTextSpan {
                 start: 0,

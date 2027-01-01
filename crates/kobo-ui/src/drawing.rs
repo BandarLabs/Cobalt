@@ -31,8 +31,7 @@ pub struct Room {
     /// In pixels.
     pub width: u32,
     pub height: u32,
-    /// In units, which are three hundred to the inch and a little larger on a
-    /// panel that is held further away.
+    /// In layout units, 300 per inch on a reader.
     pub across: i32,
 }
 

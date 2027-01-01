@@ -31,7 +31,7 @@ const EDGE: i32 = 48;
 const HEADER: i32 = Drawing::UNDER_TITLE + 24;
 const ARRANGED: i32 = 72;
 /// The least a cover takes across a page, and down it with its line.
-const CELL: (i32, i32) = (320, 500);
+const CELL: (i32, i32) = (300, 500);
 const BETWEEN: i32 = 44;
 /// What stands under a cover.
 const UNDER: i32 = 60;

@@ -179,9 +179,15 @@ fn app(on: &mut Drawing, tile: &Tile, part: Part, places: &mut Vec<Place>) {
 /// Each destination occupies the same column as it does on Home.
 pub(super) fn destinations(on: &mut Drawing, pins: &[Tile], moving: &str) -> Vec<Place> {
     let mut places = Vec::new();
+    let columns = pin_columns(on.across() + 2 * MARGIN);
     for (i, tile) in pins.iter().enumerate() {
-        let x = on.across() * units(i % 4) / 4;
-        let part = Part::new(x, units(i / 4) * 200, on.across() / 4, 200);
+        let x = on.across() * units(i % columns) / units(columns);
+        let part = Part::new(
+            x,
+            units(i / columns) * 200,
+            on.across() / units(columns),
+            200,
+        );
         if tile.name == moving {
             on.fill(
                 Part::new(part.x + 4, part.y + 4, part.width - 8, part.height - 8),
@@ -452,17 +458,18 @@ pub fn draw(on: &mut Drawing, page: &Page, covers: &Covers) -> Vec<Place> {
             }
             let top = Drawing::UNDER_TITLE + 14;
             let bottom = on.height() - if *of > 1 { Drawing::TURN } else { 96 };
+            let columns = app_columns(on.across());
             let rows = app_rows(on.height());
             let height = (bottom - top) / units(rows);
             for (i, tile) in tiles.iter().enumerate() {
                 let part = Part {
-                    y: top + units(i / 3) * height,
+                    y: top + units(i / columns) * height,
                     height,
-                    ..column(on.across(), i % 3, 1, 3)
+                    ..column(on.across(), i % columns, 1, columns)
                 };
                 app(on, tile, part, &mut places);
             }
-            let small = tiles.len() <= 3 && *tab == 0 && query.is_empty() && *of == 1;
+            let small = tiles.len() <= columns && *tab == 0 && query.is_empty() && *of == 1;
             if tiles.is_empty() {
                 empty_apps(on, top, empty_copy(*tab, query), &mut places);
             } else if small {
@@ -502,8 +509,20 @@ pub fn draw(on: &mut Drawing, page: &Page, covers: &Covers) -> Vec<Place> {
     places
 }
 
+/// Keep columns wide enough for the label. A pin uses the short app
+/// name, while the drawer has room for longer names.
+pub fn pin_columns(across: i32) -> usize {
+    usize::try_from(Room::fit(across - 2 * MARGIN + GAP, 220, 4))
+        .unwrap_or(4)
+        .min(8)
+}
+
+pub fn app_columns(across: i32) -> usize {
+    usize::try_from(Room::fit(across - 2 * MARGIN + GAP, 288, 3)).unwrap_or(3)
+}
+
 pub fn app_rows(height: i32) -> usize {
-    usize::try_from(((height - Drawing::UNDER_TITLE - Drawing::TURN - 14) / 195).clamp(2, 5))
+    usize::try_from(((height - Drawing::UNDER_TITLE - Drawing::TURN - 14) / 195).max(2))
         .unwrap_or(3)
 }
 
@@ -537,7 +556,8 @@ fn draw_home(on: &mut Drawing, home: &Home, covers: &Covers, places: &mut Vec<Pl
         "choose-display".into(),
     ));
     y += 85;
-    let rows = if home.pins.len() > 4 && bottom - y >= 2 * 142 + 12 {
+    let columns = pin_columns(on.across());
+    let rows = if home.pins.len() > columns && bottom - y >= 2 * 142 + 12 {
         2
     } else {
         1
@@ -546,16 +566,16 @@ fn draw_home(on: &mut Drawing, home: &Home, covers: &Covers, places: &mut Vec<Pl
     for (i, tile) in home
         .pins
         .iter()
-        .take(4 * usize::try_from(rows).unwrap_or(1))
+        .take(columns * usize::try_from(rows).unwrap_or(1))
         .enumerate()
     {
         app(
             on,
             tile,
             Part {
-                y: y + units(i / 4) * tall,
+                y: y + units(i / columns) * tall,
                 height: tall,
-                ..column(on.across(), i % 4, 1, 4)
+                ..column(on.across(), i % columns, 1, columns)
             },
             places,
         );

@@ -260,12 +260,6 @@ fn profile_metrics() -> DisplayMetrics {
     )
 }
 
-/// The density an application is told to measure at: the one the simulator
-/// lays out with, which on a larger reader is above the panel's own.
-fn layout_density() -> u16 {
-    u16::try_from(profile_metrics().pixels_per_inch).unwrap_or(u16::MAX)
-}
-
 /// The facts about the selected reader that its panel profile does not hold.
 fn profile_facts() -> facts::Facts {
     facts::facts(PROFILE.id).expect("every supported profile states its hardware facts")
@@ -881,7 +875,7 @@ impl AppServer {
                 message: Message::Welcome {
                     width: u16::try_from(PROFILE.width).unwrap_or(u16::MAX),
                     height: u16::try_from(PROFILE.height).unwrap_or(u16::MAX),
-                    pixels_per_inch: layout_density(),
+                    pixels_per_inch: PROFILE.pixels_per_inch,
                     text_scale: profile_metrics().text_scale,
                     colour_panel: PROFILE.colour_panel,
                     plays_audio: std::env::var_os(NO_AUDIO).is_none(),
@@ -8025,7 +8019,7 @@ mod tests {
                 Message::Welcome {
                     width: u16::try_from(PROFILE.width).expect("profile width"),
                     height: u16::try_from(PROFILE.height).expect("profile height"),
-                    pixels_per_inch: layout_density(),
+                    pixels_per_inch: PROFILE.pixels_per_inch,
                     text_scale: kobo_ui::TextScale::Default,
                     colour_panel: PROFILE.colour_panel,
                     plays_audio: true,

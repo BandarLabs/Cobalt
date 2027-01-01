@@ -88,6 +88,7 @@ wait-for-id store-explore
 shot installed
 tap-id store-explore
 wait-for-id group-puzzles
+shot categories
 tap-id group-puzzles
 wait-for-id app-sudoku
 tap-id store-leave
@@ -96,3 +97,33 @@ tap-id filter-updates
 wait-for-id refresh
 wait-idle
 shot updates
+tap-id place-home
+wait-for-id send-guide
+expect-state /simulation#/navigation/app "launcher"
+tap-id open-articles
+wait-for-id browser-help
+expect-state /simulation#/navigation/app "books"
+tap-id place-home
+wait-for-id send-guide
+tap-id place-store
+wait-for-id filter-all
+tap-id filter-all
+wait-for-id app-frame
+expect-state /simulation#/navigation/app "store"
+tap-id place-settings
+wait-for Settings
+expect-state /simulation#/navigation/app "settings"
+tap-id place-library
+wait-for-id free-classics
+expect-state /simulation#/navigation/app "books"
+tap-id place-apps
+wait-for-id apps-recent
+expect-state /simulation#/navigation/app "launcher"
+tap-id place-home
+wait-for-id choose-display
+tap-id choose-display
+wait-for Home display
+shot displays
+tap Done
+wait-for-id edit-home
+shot back-home

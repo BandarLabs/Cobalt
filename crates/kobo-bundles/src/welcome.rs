@@ -1084,7 +1084,14 @@ impl Welcome {
 
     fn choose(&mut self, context: &mut Context, page: usize) -> Screen {
         let metrics = context.metrics();
-        let across = if metrics.width > metrics.height { 3 } else { 2 };
+        // Six choices fit in two rows once there is room for three
+        // legible labels, including on a wide reader held upright.
+        let across =
+            if metrics.width > metrics.height || metrics.content_width() >= metrics.tenth_mm(960) {
+                3
+            } else {
+                2
+            };
         let lines = BUNDLES.len().div_ceil(across);
         let title = question(&metrics);
         let plain = self.choice_cards(title, across, None);

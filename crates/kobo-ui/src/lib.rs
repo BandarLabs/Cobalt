@@ -715,61 +715,17 @@ impl Default for DisplayMetrics {
     }
 }
 
-/// How much larger than life the interface is drawn on a panel, in percent.
-///
-/// Every size in this crate is a physical one, and for a long time that was
-/// the whole rule: a button ten millimetres tall on a six inch Clara was ten
-/// millimetres tall on a ten inch Elipsa. It is the right rule for a finger
-/// and the wrong one for an eye. A larger reader is held further away, in two
-/// hands or propped on a table, so the same ten millimetres reads smaller on
-/// it, and the bars that are a comfortable ninth of a Clara were a thin strip
-/// across the top of an Elipsa with small type under it.
-///
-/// So the interface grows with the panel, by about four per cent for each
-/// centimetre the panel is wider than a six inch one: nothing on a Clara or a
-/// Nia, six per cent on a seven inch Libra, eleven on an eight inch Sage, a
-/// quarter on the Elipsa. That is well short of proportional, which would
-/// draw a ten inch reader's controls for somebody across the room, and it
-/// lands the Elipsa where a tablet sits against a phone. It never goes below
-/// life size, because a target smaller than a finger is wrong at any
-/// distance, and it stops at 130 per cent.
-///
-/// The short side is the measure, so the answer is the same whichever way up
-/// the panel is described.
+/// Default interface scale, retained for applications that query it.
+/// Panel dimensions determine available space. Only the owner's text
+/// preference changes the size of type at a given pixel density.
 #[must_use]
-pub const fn interface_scale_percent(width: i32, height: i32, pixels_per_inch: i32) -> i32 {
-    if pixels_per_inch <= 0 {
-        return 100;
-    }
-    let short = if width < height { width } else { height };
-    let short_tenth_mm = short * 254 / pixels_per_inch;
-    let over = short_tenth_mm - SIX_INCH_SHORT_SIDE_TENTH_MM;
-    if over <= 0 {
-        return 100;
-    }
-    let percent = 100 + over * 38 / 1000;
-    if percent > 130 {
-        130
-    } else {
-        percent
-    }
+pub const fn interface_scale_percent(_width: i32, _height: i32, _pixels_per_inch: i32) -> i32 {
+    100
 }
 
-/// The short side of a six inch three-by-four panel, with the half
-/// millimetre the 212 and 300 pixel per inch ones differ by.
-const SIX_INCH_SHORT_SIDE_TENTH_MM: i32 = 910;
-
 impl DisplayMetrics {
-    /// The metrics a panel is laid out with, from what the panel is.
-    ///
-    /// `pixels_per_inch` here is the panel's own. The density that comes back
-    /// in [`Self::pixels_per_inch`] is that raised by
-    /// [`interface_scale_percent`], which is how the interface grows on a
-    /// larger reader: every measure in this crate goes through the density, so
-    /// type, spacing, bars and targets all grow together and keep their
-    /// proportions. The runtime sends an application these same numbers, so an
-    /// application that measures a page for itself measures the page the
-    /// runtime draws, whichever release of this crate it was built against.
+    /// Keep the panel's measured density throughout layout and the app
+    /// handshake. Physical measures stay stable as more rows and columns fit.
     #[must_use]
     pub const fn for_panel(
         width: i32,
@@ -777,11 +733,10 @@ impl DisplayMetrics {
         pixels_per_inch: i32,
         text_scale: TextScale,
     ) -> Self {
-        let percent = interface_scale_percent(width, height, pixels_per_inch);
         Self {
             width,
             height,
-            pixels_per_inch: (pixels_per_inch * percent + 50) / 100,
+            pixels_per_inch,
             text_scale,
         }
     }
@@ -6310,7 +6265,7 @@ impl TileShape {
     /// Portrait was 40 millimetres, which on a six inch panel is two columns,
     /// and two columns leave room for only one complete row under
     /// the bars. A 23 mm minimum fits three covers on a Clara and four
-    /// on a Libra, including the larger effective interface scale.
+    /// on a Libra.
     #[must_use]
     pub const fn minimum_cell_tenth_mm(self) -> i32 {
         match self {

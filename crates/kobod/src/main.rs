@@ -1864,9 +1864,7 @@ mod tests {
             .expect("the supported profile fits layout coordinates");
         assert_eq!(metrics.width, 1404);
         assert_eq!(metrics.height, 1872);
-        // The panel is 227 pixels to the inch; a ten inch reader is laid out
-        // a quarter larger than life.
-        assert_eq!(metrics.pixels_per_inch, 284);
+        assert_eq!(metrics.pixels_per_inch, 227);
         assert_eq!(metrics.text_scale, kobo_ui::TextScale::Large);
     }
 

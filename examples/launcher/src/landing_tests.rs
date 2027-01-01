@@ -177,6 +177,49 @@ fn home_stays_an_app_launcher_with_a_book_open() {
     assert_eq!(before.pins, after.pins);
     assert_eq!(after.recent[0].title, "Emma");
 }
+
+#[test]
+fn wider_launchers_fit_more_icons_and_keep_the_same_page_boundaries_for_taps() {
+    for (profile, pins, columns) in [
+        ("clara-bw-391", 4, 3),
+        ("clara-colour-393", 4, 3),
+        ("libra-2-388", 5, 4),
+        ("libra-colour-390", 5, 4),
+        ("elipsa-2e-389", 8, 6),
+    ] {
+        let metrics = panel(profile, TextScale::Default, false);
+        let context = AppRunner::with_metrics(launcher(), metrics).context();
+        let home = Launcher {
+            installed: (0..80)
+                .map(|i| info(&format!("x{i}"), &format!("Test {i}"), true))
+                .collect(),
+            ..Launcher::default()
+        };
+        let (room, pages) = home.landing_pages(&context);
+        assert_eq!(landing::pin_columns(room.across), pins, "{profile}");
+        assert_eq!(landing::app_columns(room.across), columns, "{profile}");
+        let mut seen = std::collections::BTreeSet::new();
+        for page in pages.iter().skip(1) {
+            let mut drawing = kobo_sdk::Drawing::new(room, false).unwrap();
+            let places = landing::draw(&mut drawing, page, &landing::Covers::new());
+            let Page::Apps { tiles, at, of, .. } = page else {
+                panic!()
+            };
+            if at + 1 < *of {
+                assert_eq!(tiles.len(), columns * landing::app_rows(room.down()));
+            }
+            for tile in tiles {
+                let action = super::opening(&tile.name);
+                let area = places.iter().find(|(_, name)| *name == action).unwrap().0;
+                assert!(area.x >= 0 && area.x + area.width <= room.across);
+                assert!(area.y >= 0 && area.y + area.height <= room.down());
+                assert!(seen.insert(action));
+            }
+        }
+        assert_eq!(seen.len(), 83);
+    }
+}
+
 #[test]
 fn every_installed_app_has_one_alphabetical_place() {
     let home = Launcher {
