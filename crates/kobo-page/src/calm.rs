@@ -7,8 +7,9 @@
 //! script could find out, and it never ends one.
 
 use crate::live::LivePage;
+use kobo_paint::raster::places;
 use kobo_paint::scene::{Color, Item};
-use kobo_paint::{Bands, Scene};
+use kobo_paint::Scene;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -23,26 +24,60 @@ struct View {
     pictures: Vec<(u32, Rc<str>)>,
 }
 impl View {
-    fn of(scene: &Scene, from: f32, to: f32) -> View {
-        // Bands are coarse, and it does no harm to look a little further.
-        let all = Bands::of(scene).between(from, to);
-        let mut pictures = Vec::new();
-        for p in &scene.pictures {
-            let at = u32::try_from(p.item).unwrap_or(u32::MAX);
-            if p.fixed {
-                pictures.push((u32::MAX, p.address.clone()));
-            } else if let Ok(at) = all.binary_search(&at) {
-                pictures.push((u32::try_from(at).unwrap_or(u32::MAX), p.address.clone()));
+    /// Compare borrowed items first. A page that has done nothing visible
+    /// needs no new copies of text runs, pictures or fixed bars.
+    fn update(last: &mut Option<View>, scene: &Scene, items: &[usize], fixed: &[usize]) -> bool {
+        let moving = || items.iter().map(|&i| &scene.items[i]);
+        let still = || fixed.iter().map(|&i| &scene.fixed[i]);
+        let pictures = || {
+            scene.pictures.iter().filter_map(|p| {
+                let indices = if p.fixed { fixed } else { items };
+                let at = indices.binary_search(&p.item).ok()?;
+                Some((
+                    if p.fixed { u32::MAX } else { at as u32 },
+                    p.address.clone(),
+                ))
+            })
+        };
+        if let Some(old) = last {
+            if old.ground == scene.ground
+                && old.items.len() == items.len()
+                && old.fixed.len() == fixed.len()
+                && old.items.iter().eq(moving())
+                && old.fixed.iter().eq(still())
+                && old.pictures.iter().cloned().eq(pictures())
+            {
+                return false;
             }
         }
-        let item = |&at: &u32| scene.items.get(at as usize).cloned();
-        View {
+        *last = Some(View {
             ground: scene.ground,
-            items: all.iter().filter_map(item).collect(),
-            fixed: scene.fixed.clone(),
-            pictures,
+            items: moving().cloned().collect(),
+            fixed: still().cloned().collect(),
+            pictures: pictures().collect(),
+        });
+        true
+    }
+}
+
+/// A paint band can extend hundreds of pixels below the glass. Use the same
+/// transformed bounds as the painter, then keep each item in only one list.
+fn divide(items: &[Item], top: f32, height: f32) -> (Vec<usize>, Vec<usize>) {
+    let bottom = top + height;
+    let bounds = places(&items.iter().collect::<Vec<_>>(), Some([top, bottom]));
+    let mut visible = Vec::new();
+    let mut nearby = Vec::new();
+    for (i, [left, y, right, end]) in bounds.into_iter().enumerate() {
+        if left > right || end <= top - height || y >= bottom + height {
+            continue;
+        }
+        if end > top && y < bottom {
+            visible.push(i);
+        } else {
+            nearby.push(i);
         }
     }
+    (visible, nearby)
 }
 
 /// After so much work a page is asked whether it was for something.
@@ -57,9 +92,9 @@ pub struct Calm {
     /// The most listeners it has had. While it adds more, it may be making
     /// something work that a tap would find dead.
     listeners: usize,
-    /// What is on the glass, and a screen above and below it: where a reader
+    /// A screen above and below the glass: where a reader
     /// is about to be, so that work for it was for something.
-    view: Option<View>,
+    nearby: Option<View>,
     /// What is on the glass alone, which is all a reader who only watches
     /// can see change.
     glass: Option<View>,
@@ -107,16 +142,13 @@ impl Calm {
     /// for as long as it is open, with nothing to be seen of it.
     pub fn saw(&mut self, scene: &Scene, top: f32, height: u32) -> bool {
         let height = height as f32;
-        let view = Some(View::of(scene, top - height, top + height * 2.0));
-        // The glass is part of the view, so nothing is new on it either.
-        if view == self.view {
-            return false;
+        let (visible, nearby) = divide(&scene.items, top, height);
+        let (fixed, _) = divide(&scene.fixed, 0.0, height);
+        let is_new = View::update(&mut self.glass, scene, &visible, &fixed);
+        let changed_nearby = View::update(&mut self.nearby, scene, &nearby, &[]);
+        if is_new || changed_nearby {
+            self.worked = Duration::ZERO;
         }
-        self.worked = Duration::ZERO;
-        self.view = view;
-        let glass = Some(View::of(scene, top, top + height));
-        let is_new = glass != self.glass;
-        self.glass = glass;
         is_new
     }
     pub fn worked(&self) -> Duration {
@@ -168,6 +200,21 @@ mod tests {
         assert!(!look(&mut calm, &mut p));
         assert_eq!(calm.worked(), Duration::ZERO);
         _ = p.eval("a.textContent = 'two'");
+        assert!(look(&mut calm, &mut p));
+    }
+
+    #[test]
+    fn the_rest_of_the_last_paint_band_does_not_keep_a_page_awake() {
+        let mut p = page(
+            "<p>one</p><div id=b style='position:absolute;top:820px;width:10px;height:10px;background:red'></div>",
+        );
+        let mut calm = Calm::default();
+        assert!(look(&mut calm, &mut p));
+        calm.add(&mut p, SECOND, false);
+        _ = p.eval("b.style.background = 'blue'");
+        assert!(!look(&mut calm, &mut p));
+        assert_eq!(calm.worked(), Duration::ZERO);
+        _ = p.eval("b.style.transform = 'translateY(-150px)'");
         assert!(look(&mut calm, &mut p));
     }
 
