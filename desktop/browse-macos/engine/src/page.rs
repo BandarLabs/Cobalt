@@ -28,6 +28,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[path = "behind.rs"]
+mod behind;
 #[path = "desk.rs"]
 mod desk;
 #[path = "marks.rs"]
@@ -359,6 +361,7 @@ struct View {
     chosen: [Option<[(u32, u32); 2]>; 2],
     tiles: tiles::Tiles,
     photos: photos::Photos,
+    behind: behind::Behind,
     finding: desk::Finding,
     /// Where the click that was made last wants the next page.
     place: Option<(desk::Place, Instant)>,
@@ -419,6 +422,15 @@ pub fn run() {
     let done = page.map(std::thread::JoinHandle::join);
     mouth::is_heard();
     std::process::exit(i32::from(!matches!(done, Ok(Ok(())))));
+}
+
+/// One with the room that a computer has.
+fn painter() -> Painter {
+    let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
+    painter.set_room(SCALED);
+    painter.set_stay(PARTS);
+    painter.set_patience(PATIENCE);
+    painter
 }
 
 fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
@@ -507,10 +519,6 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         kept: KEPT,
         most: DECODED,
     });
-    let mut painter = Painter::with_drawings(Box::new(crate::pictures::Pens::new()));
-    painter.set_room(SCALED);
-    painter.set_stay(PARTS);
-    painter.set_patience(PATIENCE);
     if headers.iter().any(|h| h.0 == crate::broker::LOUD) {
         kobo_page::sound::trust(&mut p.vm);
     }
@@ -527,7 +535,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
     let mut v = View {
         p,
         desk,
-        painter,
+        painter: painter(),
         scene: None,
         bands: Bands::default(),
         size: [w, h],
@@ -552,6 +560,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         chosen: [None; 2],
         tiles: tiles::Tiles::default(),
         photos: photos::Photos::default(),
+        behind: behind::Behind::from_the_start(is_hidden),
         finding: desk::Finding::default(),
         place: None,
         over: None,
@@ -612,6 +621,7 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         }
         v.looks_for_logins();
         v.paints_ahead();
+        v.looks_whether_it_rests();
         let stood = now.elapsed().as_secs_f64() - (v.numbers.layout - laid);
         v.numbers.stood = v.numbers.stood.max(stood);
         let all = v.p.loading();
@@ -631,9 +641,8 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
             || !desk.came.is_empty()
             || !desk.text.is_empty()
             || desk.is_whole != is_read
-            || v.touched
-            || (v.moved && !v.photos.holds())
-            || v.tiles.has_more()
+            || (!v.behind.rests()
+                && (v.touched || (v.moved && !v.photos.holds()) || v.tiles.has_more()))
         {
             continue;
         }
@@ -993,6 +1002,9 @@ impl View {
             if self.p.is_aside() || !self.p.first_screen() {
                 return;
             }
+        } else if self.behind.rests() {
+            self.due = None;
+            return;
         } else if self.p.is_aside() && !self.moved {
             return;
         }

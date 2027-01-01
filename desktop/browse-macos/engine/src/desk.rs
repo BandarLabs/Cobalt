@@ -66,6 +66,7 @@ impl View {
             b'Q' => {
                 let is_hidden = m.get::<u8>(0) == 1;
                 crate::haste::is_looked_at(!is_hidden);
+                self.is_seen(!is_hidden);
                 self.on_page(move |vm| ui::set_hidden(vm, is_hidden));
             }
             // Another page of a site has changed what the site keeps, or the
