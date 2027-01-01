@@ -68,8 +68,9 @@ reader** once the copy is saved.
 
 ## Connecting Komga
 
-1. Choose **Browse** and enter your server's HTTPS address. Paths such
-   as `https://books.example/komga` work.
+1. Choose **Browse** and enter your server's address. Paths such
+   as `https://books.example/komga` work, and so does a server at home over
+   plain http, such as `http://192.168.1.20:25600`.
 2. Open **Account details** and enter your username and password.
 
 Panels checks the address before saving it. Your account is stored by the

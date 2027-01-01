@@ -225,6 +225,7 @@ fn library_and_pending_transfer_round_trip() {
         key: "comic.cbz".into(),
         title: "Volume 1".into(),
         url: "https://library/one.cbz".into(),
+        pages: None,
     };
     let checkpoint = super::transfer::Checkpoint::new(pending, 0, &[], false);
     assert_eq!(
@@ -648,7 +649,7 @@ fn download_recovery_controls_fit_every_portrait_text_size() {
                 "Download complete. Add it to your shelf, even while offline.",
             ] {
                 let app = Panels {
-                    pending: Some(Pending { key: "comic.cbz".into(), title: "The lantern beside the old station and its garden ".repeat(5), url: "https://example.com/comic.cbz".into() }),
+                    pending: Some(Pending { key: "comic.cbz".into(), title: "The lantern beside the old station and its garden ".repeat(5), url: "https://example.com/comic.cbz".into(), pages: None }),
                     notice: Some(notice.into()), paused: true, ..Panels::default()
                 };
                 let diagnostics = app.download_screen().diagnostics(&metrics, &Chrome::measuring(true));

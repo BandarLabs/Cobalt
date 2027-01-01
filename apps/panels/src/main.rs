@@ -5,6 +5,7 @@ mod catalog;
 mod downloads;
 mod komga;
 mod library;
+mod paged;
 mod previews;
 mod sent;
 mod server;
@@ -67,6 +68,8 @@ struct Pending {
     key: String,
     title: String,
     url: String,
+    /// Where its pages are, if the server hands them out one at a time.
+    pages: Option<kobo_opds::PageStream>,
 }
 
 #[allow(
@@ -474,15 +477,18 @@ impl Panels {
         if let Some(notice) = &self.notice {
             screen = screen.text(notice);
         } else {
+            let page = self.transfer.as_ref().and_then(transfer::Download::page);
             screen = screen.transfer(
-                if self
-                    .transfer
-                    .as_ref()
-                    .is_some_and(transfer::Download::checking)
-                {
-                    "Checking saved pages against your server"
-                } else {
-                    "Saving for offline reading"
+                match page {
+                    Some((page, pages)) => format!("Saving page {page} of {pages}"),
+                    None if self
+                        .transfer
+                        .as_ref()
+                        .is_some_and(transfer::Download::checking) =>
+                    {
+                        "Checking saved pages against your server".to_owned()
+                    }
+                    None => "Saving for offline reading".to_owned(),
                 },
                 received,
                 None,
@@ -1412,7 +1418,9 @@ impl KoboApp for Panels {
                     .expect("comic task has transfer")
                     .append(&chunk);
                 match result {
-                    Ok(transfer::Step::Checked) => self.fetch_next_chunk(context),
+                    Ok(transfer::Step::Checked | transfer::Step::Held) => {
+                        self.fetch_next_chunk(context);
+                    }
                     Ok(step) => self.save_transfer(context, step == transfer::Step::Complete),
                     Err(error) => {
                         self.paused = true;
