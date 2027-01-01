@@ -149,6 +149,29 @@ fn what_goes_wrong_has_a_name() {
     assert_eq!(r, "true,true,true,false,true,[object WebAssembly],[object WebAssembly.Module],Module,false,false");
 }
 #[test]
+fn imports_are_read_in_declaration_order_and_linked_by_kind() {
+    let mut p = page();
+    // (import "a" "g" (global i32)) (import "a" "f" (func (result i32)))
+    // Re-export both to check the link order as well as the getter order.
+    let code = r#"
+        var mixed = new WebAssembly.Module(new Uint8Array([
+            0,97,115,109,1,0,0,0, 1,5,1,96,0,1,127,
+            2,14,2, 1,97,1,103,3,127,0, 1,97,1,102,0,0,
+            7,9,2, 1,103,3,0, 1,102,0,0
+        ]));
+        var reads = [];
+        var got = new WebAssembly.Instance(mixed, {get a() {
+            reads.push('a');
+            return {get g() { reads.push('g'); return 7 },
+                    get f() { reads.push('f'); return () => 42 }};
+        }}).exports;
+        [WebAssembly.Module.imports(mixed).map(i => i.name).join(''),
+         reads.join(''), got.g.value, got.f()].join()
+    "#;
+    assert_eq!(said(&mut p, code), "gf,agaf,7,42");
+}
+
+#[test]
 fn a_module_tells_what_is_in_it_and_promises_give_the_same() {
     let mut p = page();
     let r = "WebAssembly.Module.imports(module).map(i => i.module + i.name + i.kind).join()";

@@ -767,6 +767,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-properties",
  "unicode-segmentation",
+ "wasmparser",
 ]
 
 [[package]]

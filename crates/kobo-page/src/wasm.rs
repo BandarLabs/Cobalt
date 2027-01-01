@@ -462,11 +462,73 @@ fn run_on(vm: &mut Vm, f: Func, ty: &FuncType, args: &[Val]) -> Res<Vec<Val>> {
 
 // ---- Modules ----
 
+/// The interpreter links functions, tables, memories and globals in groups.
+/// Script getters and Module.imports observe the original declaration order.
+/// Only modules with mixed, out-of-order imports need a permanent permutation.
+fn import_order(bytes: &[u8]) -> Option<Rc<[u32]>> {
+    use wasmparser::{Parser, Payload, TypeRef};
+    for payload in Parser::new(0).parse_all(bytes) {
+        let section = match payload.ok()? {
+            Payload::Version { .. } | Payload::CustomSection(_) | Payload::TypeSection(_) => {
+                continue
+            }
+            Payload::ImportSection(section) => section,
+            _ => return None,
+        };
+        let mut counts = [0u32; 4];
+        let mut kinds = Vec::new();
+        for entry in section {
+            let kind: u8 = match entry.ok()?.ty {
+                TypeRef::Func(_) => 0,
+                TypeRef::Table(_) => 1,
+                TypeRef::Memory(_) => 2,
+                TypeRef::Global(_) => 3,
+                TypeRef::Tag(_) => return None,
+            };
+            counts[kind as usize] += 1;
+            kinds.push(kind);
+        }
+        if kinds.is_sorted() {
+            return None;
+        }
+        let [f, t, m, _] = counts;
+        let mut offset = [0, f, f + t, f + t + m];
+        return Some(
+            kinds
+                .into_iter()
+                .map(|kind| {
+                    let slot = &mut offset[kind as usize];
+                    let index = *slot;
+                    *slot += 1;
+                    index
+                })
+                .collect(),
+        );
+    }
+    None
+}
+
+#[derive(Clone)]
 struct Module {
+    order: Option<Rc<[u32]>>,
     module: wasmi::Module,
     exports: Rc<Vec<String>>,
     starts: bool,
     bytes: usize,
+}
+impl Module {
+    fn imports(&self) -> impl Iterator<Item = wasmi::ImportType<'_>> {
+        let mut direct = self.module.imports();
+        let mut grouped = Vec::new();
+        if self.order.is_some() {
+            grouped.extend(direct.by_ref().map(Some));
+        }
+        self.order
+            .iter()
+            .flat_map(|order| order.iter())
+            .map(move |&slot| grouped[slot as usize].take().expect("one entry per import"))
+            .chain(direct)
+    }
 }
 impl HostData for Module {
     fn as_any(&self) -> &dyn Any {
@@ -476,7 +538,7 @@ impl HostData for Module {
         self
     }
     fn weigh(&self) -> usize {
-        self.bytes * 2
+        self.bytes * 2 + self.order.as_ref().map_or(0, |o| o.len() * 4)
     }
 }
 fn bytes_of(vm: &mut Vm, v: Value) -> Res<Vec<u8>> {
@@ -496,8 +558,14 @@ fn compile(vm: &mut Vm, bytes: &[u8]) -> Res<Module> {
     let engine = wasm(vm).world().0.clone();
     match wasmi::Module::new(&engine, own) {
         Ok(module) => {
+            let order = if module.imports().len() > 1 {
+                import_order(own)
+            } else {
+                None
+            };
             let read = read.unwrap_or_default();
             Ok(Module {
+                order,
                 module,
                 exports: Rc::new(read.exports),
                 starts: read.starts,
@@ -515,9 +583,9 @@ fn kind_of(ty: &ExternType) -> &'static str {
         ExternType::Global(_) => "global",
     }
 }
-fn module_of(vm: &mut Vm, v: Value) -> Res<(wasmi::Module, Rc<Vec<String>>, bool)> {
+fn module_of(vm: &mut Vm, v: Value) -> Res<Module> {
     match vm.host_data::<Module>(v) {
-        Some(m) => Ok((m.module.clone(), m.exports.clone(), m.starts)),
+        Some(m) => Ok(m.clone()),
         None => Err(vm.type_error("This is no WebAssembly.Module")),
     }
 }
@@ -536,7 +604,11 @@ static MODULE: Interface = Interface {
     statics: &[
         op("exports", 1, |vm, c| {
             let v = c.arg(vm, 0);
-            let (module, names, _) = module_of(vm, v)?;
+            let Module {
+                module,
+                exports: names,
+                ..
+            } = module_of(vm, v)?;
             let mut out = Vec::new();
             for name in names.iter() {
                 let kind = module.get_export(name).map_or("", |t| kind_of(&t));
@@ -549,7 +621,7 @@ static MODULE: Interface = Interface {
         }),
         op("imports", 1, |vm, c| {
             let v = c.arg(vm, 0);
-            let (module, ..) = module_of(vm, v)?;
+            let module = module_of(vm, v)?;
             let mut out = Vec::new();
             for i in module.imports().filter(|i| i.module() != OWN) {
                 let all = [i.module(), i.name(), kind_of(i.ty())].map(|s| {
@@ -564,10 +636,10 @@ static MODULE: Interface = Interface {
         }),
         op("customSections", 2, |vm, c| {
             let (v, name) = (c.arg(vm, 0), c.arg(vm, 1));
-            let (module, ..) = module_of(vm, v)?;
+            let module = module_of(vm, v)?;
             let name = vm.to_text(name)?;
             let mut out = Vec::new();
-            for s in module.custom_sections().filter(|s| s.name() == name) {
+            for s in module.module.custom_sections().filter(|s| s.name() == name) {
                 let o = vm.new_buffer(s.data().to_vec());
                 out.push(vm.root(o.into()));
             }
@@ -673,8 +745,8 @@ fn put_together(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
     busy(vm, |vm| instance(vm, module, imports))
 }
 fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
-    let (module, names, starts) = module_of(vm, module)?;
-    let is_asking = module.imports().any(|i| i.module() != OWN);
+    let module = module_of(vm, module)?;
+    let is_asking = module.module.imports().any(|i| i.module() != OWN);
     if (is_asking || !imports.is_undefined()) && !imports.is_object() {
         return Err(vm.type_error("The imports of a module are to be in an object"));
     }
@@ -709,6 +781,20 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
             }
         }
     }
+    // Link in interpreter order only after all script-visible reads.
+    if let Some(order) = &module.order {
+        let mut linked = all.clone();
+        for (&slot, item) in order.iter().zip(all) {
+            linked[slot as usize] = item;
+        }
+        all = linked;
+    }
+    let Module {
+        module,
+        exports: names,
+        starts,
+        ..
+    } = module;
     let store = wasm(vm).store();
     let _ = store.set_fuel(u64::MAX / 2);
     let made = wasmi::Instance::new(&mut *store, &module, &all);
