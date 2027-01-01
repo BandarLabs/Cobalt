@@ -253,6 +253,29 @@ fn garbage_that_is_collected_at_random_moments_is_not_missed() {
 }
 
 #[test]
+fn uri_encoding_keeps_pairs_across_a_work_boundary() {
+    let result = run("let x = 'a'.repeat(32767) + '😀 /';
+        [encodeURIComponent(x).slice(32767), encodeURI(x).slice(32767)].join()");
+    assert_eq!(result, Ok("%F0%9F%98%80%20%2F,%F0%9F%98%80%20/".into()));
+    assert_eq!(
+        run("try { encodeURIComponent('a'.repeat(32767) + '\\uD800!') } catch (e) {e.name}"),
+        Ok("URIError".into())
+    );
+}
+
+#[test]
+fn a_long_uri_scan_heeds_a_request_to_stop() {
+    let mut vm = Vm::new(Limits::default());
+    vm.eval_script("let text = 'a'.repeat(262144)", "make.js")
+        .unwrap();
+    vm.set_pulse(Some(std::rc::Rc::new(|| true)));
+    vm.set_pulse_always(true);
+    let result = vm.eval_script("encodeURIComponent(text)", "scan.js");
+    assert!(result.is_err_and(|e| e.is_stopped()));
+    assert_eq!(vm.ended(), Some(Ended::Asked));
+}
+
+#[test]
 fn a_function_bound_very_many_times_is_called_in_one_go() {
     let script = "
         let f = function (...a) { return [a.length, a[0], a.at(-1), new.target === g].join() };
