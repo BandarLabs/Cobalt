@@ -8,6 +8,7 @@ use kobo_wasm::wasmi::{Config, Engine, Module as Compiled};
 use kobo_wasm::{carried, Module, OWN, START};
 use libfuzzer_sys::arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
+use wasmparser::{Parser, Payload, TypeRef};
 
 /// As pages have it.
 fn engine() -> Engine {
@@ -45,14 +46,24 @@ fn renames(bytes: &[u8]) {
         return;
     };
     assert_eq!(c.bytes.len(), bytes.len(), "only names change");
-    let taken = Compiled::new(&engine(), &c.bytes);
+    // It may still refuse what is done with them, but has to say so.
+    let _ = Compiled::new(&engine(), &c.bytes);
     if Compiled::new(&engine(), bytes).is_ok() {
         assert_eq!(c.bytes, bytes, "there was nothing to rename");
     }
-    if let Ok(m) = taken {
-        let same = m.exports().filter_map(|e| e.ty().func().cloned()).count();
-        assert!(c.signs.len() >= same || same == 0, "a function has no sign");
+    // One function may be let out under more than one name.
+    let mut functions = 0;
+    for part in Parser::new(0).parse_all(bytes) {
+        match part.expect("it was read before") {
+            Payload::ImportSection(s) => {
+                let all = s.into_iter().filter_map(Result::ok);
+                functions += all.filter(|i| matches!(i.ty, TypeRef::Func(_))).count();
+            }
+            Payload::FunctionSection(s) => functions += s.count() as usize,
+            _ => {}
+        }
     }
+    assert_eq!(c.signs.len(), functions, "each function has its sign");
 }
 
 fn check(bytes: &[u8]) {

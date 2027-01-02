@@ -125,8 +125,12 @@ pub fn carried(bytes: &[u8]) -> Option<Carried> {
                                     ty: AbstractHeapType::Any | AbstractHeapType::Eq,
                                 },
                         } => put(&mut out, at + 1)?,
-                        // There is a number before it, which is always one.
-                        Operator::TypedSelect { ty } => rename(&mut out, ty, at + 2)?,
+                        Operator::TypedSelect { ty } => {
+                            // There is a number before it. It is always one,
+                            // but may be written with more bytes than it needs.
+                            let more = bytes.get(at + 1..)?.iter().position(|b| b & 0x80 == 0)?;
+                            rename(&mut out, ty, at + 2 + more)?;
+                        }
                         _ => {}
                     }
                 }
@@ -229,6 +233,19 @@ mod tests {
             results: [Some(Ref::Any)].into(),
         };
         assert_eq!(c.signs, [Some(Rc::new(sign))]);
+    }
+    #[test]
+    fn a_choice_between_references_may_be_written_with_more_bytes_than_it_needs() {
+        // (select (result anyref) (local.get 0) (local.get 0) (i32.const 1)),
+        // with the one before the type written as 81 00 and as 81 80 00.
+        for one in [&[1][..], &[0x81, 0], &[0x81, 0x80, 0]] {
+            let mut body = vec![0, 0x20, 0, 0x20, 0, 0x41, 1, 0x1c];
+            body.extend(one);
+            body.push(ANY);
+            let bytes = function(&[1, FUNC, 1, ANY, 1, ANY], &body);
+            let c = carried(&bytes).expect("it can be carried");
+            Module::new(&Engine::default(), &c.bytes).expect("a module that it knows");
+        }
     }
     #[test]
     fn numbers_that_look_like_a_reference_stay_as_they_are() {

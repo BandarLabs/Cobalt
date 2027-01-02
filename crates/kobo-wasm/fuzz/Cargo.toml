@@ -19,6 +19,8 @@ libfuzzer-sys = "0.4"
 # version is that of the parser in the interpreter, so that both know the same
 # language.
 wasm-smith = "=0.228.0"
+# Counts what a module has, apart from what the crate says of it.
+wasmparser = "=0.228.0"
 
 # What browsers run is the repository's own copy of these, so that is what has
 # to be tried. A workspace of its own takes nothing from the root manifest.
