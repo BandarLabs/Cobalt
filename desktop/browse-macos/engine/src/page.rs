@@ -135,10 +135,12 @@ impl Desk {
             // A transport asking the page to apply its redirect policy.
             crate::broker::REDIRECT => {
                 let id = m.get(0);
-                if self.open.contains(&id) {
+                // The icon is requested by the window, outside the page's pipe.
+                if id == desk::ICON || self.open.contains(&id) {
                     match crate::broker::redirect(m) {
                         Ok(head) if head.kind == b'H' => self.take(head),
                         Ok(next) => say(&next),
+                        Err(_) if id == desk::ICON => {}
                         Err(why) => {
                             self.open.remove(&id);
                             self.came.push_back((id, Arrival::Failed(why.into())));
