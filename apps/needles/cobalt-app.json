@@ -4,8 +4,8 @@
   "short_label": "Needles",
   "summary": "Count rows, read knitting patterns offline, and browse your Ravelry collections.",
   "page_description": "Count rows for each section of a project and read the pattern offline. Three patterns are included, and you can add your own or browse your Ravelry library.",
-  "version": "0.1.24",
-  "release_notes": "Trim the margins of a PDF pattern or read it by width or column. Reopen it at the part you last saw.",
+  "version": "0.1.25",
+  "release_notes": "Ravelry sync now brings your library, queue and favorite patterns. It needs a personal account access key from Ravelry and the newest Cobalt.",
   "glyph": "yarn",
   "capabilities": [
     "network",
@@ -22,7 +22,7 @@
         "command": "kobo needles push PATTERN.pdf"
       },
       {
-        "text": "Optional: Ravelry library sync needs an approved Ravelry API account. Install its credential under the name ravelry.",
+        "text": "Optional: to sync with Ravelry, sign in at ravelry.com/pro/developer and make a Basic Auth key with personal account access; a read-only key cannot see your library. Type it as the username, a colon and the key.",
         "command": "kobo secret set ravelry"
       }
     ]
