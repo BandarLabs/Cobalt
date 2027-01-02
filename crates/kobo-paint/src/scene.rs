@@ -209,7 +209,15 @@ pub trait Frames: Send {
     fn next(&mut self) -> Option<(Loose, std::time::Duration)>;
     /// What is kept for it meanwhile.
     fn bytes(&self) -> usize;
+    /// Which of them the last one was.
+    fn place(&self) -> Place;
+    /// Has the next one be that one. Only for what has not given any yet.
+    fn go_to(&mut self, place: Place);
 }
+/// How often a file has begun with its first picture, and how many there were
+/// since it last did.
+pub type Place = (u64, usize);
+pub const FIRST: Place = (1, 1);
 impl From<Loose> for Image {
     fn from(l: Loose) -> Image {
         Image {
@@ -531,6 +539,30 @@ pub enum Item {
 impl Item {
     pub fn layer(l: Layer) -> Item {
         Item::Push(Box::new(l))
+    }
+    /// The picture that this shows, and where one of it goes. It may be there
+    /// again and again with room in between.
+    pub fn picture(&self) -> Option<(&Image, &Rect)> {
+        match self {
+            Item::Image { image, to, .. } => Some((image, to)),
+            Item::Tiles { items, .. } => match &items[..] {
+                [Item::Image { image, to, .. }] => Some((image, to)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    /// The same, to give it other pixels.
+    pub fn picture_mut(&mut self) -> Option<(&mut Image, &Rect)> {
+        self.picture()?;
+        match self {
+            Item::Image { image, to, .. } => Some((image, to)),
+            Item::Tiles { items, .. } => match Rc::make_mut(items) {
+                [Item::Image { image, to, .. }] => Some((image, to)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
     /// Puts a line along text after other things, together with those just
     /// before it that look the same.

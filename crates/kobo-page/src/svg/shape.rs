@@ -1053,14 +1053,27 @@ fn has_place(vm: &mut Vm, n: NodeId) -> bool {
 }
 /// The box around an element and what is in it, in its own coordinates.
 pub fn bounds(vm: &mut Vm, top: NodeId) -> Option<Rect> {
-    around_all(vm, top, false)
+    around_all(vm, top, Lines::Left)
+}
+/// The same with the lines around the shapes, and all of their corners.
+pub fn lined(vm: &mut Vm, top: NodeId) -> Option<Rect> {
+    around_all(vm, top, Lines::Half)
 }
 /// The same with room for the lines around the shapes, which may be more than
 /// they take.
 pub fn reach(vm: &mut Vm, top: NodeId) -> Option<Rect> {
-    around_all(vm, top, true)
+    around_all(vm, top, Lines::Room)
 }
-fn around_all(vm: &mut Vm, top: NodeId, with_lines: bool) -> Option<Rect> {
+/// What of the lines around shapes counts.
+#[derive(Clone, Copy, PartialEq)]
+enum Lines {
+    Left,
+    /// As far as they go out.
+    Half,
+    /// As far as any corner may go out.
+    Room,
+}
+fn around_all(vm: &mut Vm, top: NodeId, lines: Lines) -> Option<Rect> {
     let mut all = None;
     // What an element uses may use others in turn, and more than the page is
     // large if each does so twice.
@@ -1089,7 +1102,13 @@ fn around_all(vm: &mut Vm, top: NodeId, with_lines: bool) -> Option<Rect> {
             }
         }
         match &*tag {
-            "text" | "tspan" | "textPath" => super::text::cells(vm, n).around(&m, &mut all),
+            "text" | "tspan" | "textPath" => {
+                let all_cells = super::text::cells(vm, n);
+                match lines {
+                    Lines::Half => half_lined(vm, n, all_cells).around(&m, &mut all),
+                    _ => all_cells.around(&m, &mut all),
+                }
+            }
             "image" => {
                 let [x, y, w, h] = super::picture_at(vm, n);
                 if w <= 0.0 || h <= 0.0 {
@@ -1140,7 +1159,14 @@ fn around_all(vm: &mut Vm, top: NodeId, with_lines: bool) -> Option<Rect> {
                     work.push((c, m, deep));
                 }
             }
-            _ if with_lines => {
+            _ if lines == Lines::Half => {
+                let o = outline(vm, n);
+                o.around(&m, &mut all);
+                if let Some(line) = super::hit::edges_of_line(vm, n, &o) {
+                    line.around(&m, &mut all);
+                }
+            }
+            _ if lines == Lines::Room => {
                 if let Some(o) = super::hit::with_line(vm, n, &m) {
                     o.around(&m, &mut all);
                 }
@@ -1149,6 +1175,24 @@ fn around_all(vm: &mut Vm, top: NodeId, with_lines: bool) -> Option<Rect> {
         }
     }
     all.map(|[l, t, r, b]| Rect::new(l, t, r - l, b - t))
+}
+
+/// The box around the letters of an element, with half of their line.
+fn half_lined(vm: &mut Vm, n: NodeId, o: Outline) -> Outline {
+    let mut around = None;
+    o.around(&ONE, &mut around);
+    let Some([l, t, r, b]) = around else {
+        return o;
+    };
+    let by = match &*cascade::named(vm, (n, 0), "stroke") {
+        "none" => 0.0,
+        _ => super::hit::line_width(vm, n) / 2.0,
+    };
+    if by == 0.0 {
+        return o;
+    }
+    let (l, t, r, b) = (l - by, t - by, r + by, b + by);
+    Outline(vec![vec![(l, t), (r, t), (r, b), (l, b)]])
 }
 
 #[cfg(test)]

@@ -30,10 +30,22 @@ pub fn png(file: &[u8], order: Order) -> Option<Shrink> {
         _ => out.row::<4>(row),
     };
     if d.info().interlaced {
-        // It gets finer all over with each part, so all of it has to be there.
+        // It gets finer all over with each part. Of a file that was cut off the
+        // parts that came are shown, each of their pixels as large as the gap
+        // that later ones would have filled.
+        let wide = size[0] * each;
         let mut all = vec![0; fits(size, each, order.room)?];
-        d.next_frame(&mut all).ok()?;
-        all.chunks_exact(size[0] * each).for_each(put);
+        let mut rows = 0;
+        while let Ok(Some(row)) = d.next_interlaced_row() {
+            let png::InterlaceInfo::Adam7(at) = row.interlace() else {
+                break;
+            };
+            png::splat_interlaced_row(&mut all, wide, row.data(), at, each as u8 * 8);
+            rows += 1;
+        }
+        // A row of the first part stands for eight, and the ones after that
+        // part find every row begun. What no row stands for stays clear.
+        all.chunks_exact(wide).take(rows * 8).for_each(put);
     } else {
         while let Ok(Some(row)) = d.next_row() {
             put(row.data());
@@ -259,4 +271,38 @@ pub fn icon(file: &[u8], order: Order) -> Option<Shrink> {
     let mut out = Shrink::new(size, order)?;
     all.chunks_exact(size[0] * 4).for_each(|r| out.row::<4>(r));
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::files::decode;
+
+    /// The red of the first pixel in each row, or nothing where it is clear.
+    fn reds(file: &[u8]) -> Vec<Option<u8>> {
+        let i = decode(file, [9, 9], false).expect("some of it came");
+        assert_eq!(i.size, [9, 9]);
+        let rows = i.rgba.chunks_exact(9 * 4);
+        rows.map(|r| (r[3] > 0).then_some(r[0])).collect()
+    }
+    #[test]
+    fn an_interlaced_png_that_was_cut_off_shows_the_parts_that_came() {
+        // Nine pixels each way, stored and not pressed. Row y is a red of
+        // 20y + 10, and its pixels begin after 48 bytes.
+        let file = include_bytes!("samples/interlaced.png");
+        let whole: Vec<_> = (0..9).map(|y| Some(y * 20 + 10)).collect();
+        assert_eq!(reds(file), whole);
+
+        // The first part has rows 0 and 8, of seven bytes each. They stand for
+        // all the others, and one alone stands for no more than eight.
+        let mut first = vec![Some(10); 8];
+        first.push(Some(170));
+        assert_eq!(reds(&file[..48 + 14]), first);
+        first[8] = None;
+        assert_eq!(reds(&file[..48 + 7]), first);
+
+        // With nothing of it there is no picture, and nothing that fails.
+        assert!(
+            decode(&file[..48], [9, 9], false).is_none_or(|i| { i.rgba.iter().all(|b| *b == 0) })
+        );
+    }
 }

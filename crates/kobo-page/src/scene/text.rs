@@ -110,6 +110,8 @@ struct First {
     color: Option<Color>,
     behind: Option<Color>,
 }
+/// A box that is seen through letters, and where it is.
+type Through = (Rc<Skin>, super::boxes::Frame, Id);
 /// The color of a text, the lines along it, its shadows, and the line along
 /// the edges of its letters.
 type Decor<'a> = (Color, &'a [Along], &'a [read::Shadow], Option<(f32, Color)>);
@@ -619,7 +621,7 @@ impl Painter<'_, '_> {
     }
     /// The box whose background shows through the letters, for text without a
     /// color of its own.
-    fn seen_through(&mut self, owner: Id, fill: Color) -> Option<(Rc<Skin>, super::boxes::Frame)> {
+    fn seen_through(&mut self, owner: Id, fill: Color) -> Option<Through> {
         if fill.0[3] > 25 {
             return None;
         }
@@ -635,7 +637,7 @@ impl Painter<'_, '_> {
             };
             if has(&s) {
                 let f = self.frames(i).first().copied()?;
-                return Some((s, f));
+                return Some((s, f, i));
             }
             i = self.d.parent(i);
         }
@@ -646,7 +648,7 @@ impl Painter<'_, '_> {
         &mut self,
         lines: Vec<Written>,
         look: &kobo_flow::Look,
-        seen_through: Option<&(Rc<Skin>, super::boxes::Frame)>,
+        seen_through: Option<&Through>,
         (color, along, shadows, stroke): Decor,
     ) {
         let Some(first) = lines.first() else {
@@ -688,7 +690,7 @@ impl Painter<'_, '_> {
             self.push(Item::Pop);
             return;
         }
-        let Some((back, frame)) = seen_through else {
+        let Some((back, frame, whose)) = seen_through else {
             return self.lines(lines, (color, along, shadows, stroke));
         };
         // Only these lines of it are painted.
@@ -724,6 +726,7 @@ impl Painter<'_, '_> {
                 brush: Brush::Solid(back.background),
             });
         }
+        let who = self.d.key(self.vm, *whose);
         for l in back.layers.iter().rev().filter(|l| l.clip.is_in_letters()) {
             let sink = &mut self.sinks[self.on];
             super::boxes::layer(
@@ -731,7 +734,7 @@ impl Painter<'_, '_> {
                 l,
                 frame.area(l.origin),
                 near,
-                &mut super::pictures::Of(self.vm),
+                &mut super::pictures::By(self.vm, who),
             );
         }
         self.push(Item::Pop);
@@ -1498,6 +1501,7 @@ impl Painter<'_, '_> {
             still: false,
             blend: Default::default(),
             by_light: false,
+            coarse: skin::is_coarse(self.vm, k),
         };
         // It ends beside the item, on the line of its text.
         const ROOM: f32 = 400.0;
@@ -1508,7 +1512,7 @@ impl Painter<'_, '_> {
         };
         let before = self.out().items.len();
         let sink = &mut self.sinks[self.on];
-        let of = &mut super::pictures::Of(self.vm);
+        let of = &mut super::pictures::By(self.vm, Some(k));
         super::boxes::layer(sink, &l, room, super::boxes::plain(room), of);
         self.out().items.len() > before
     }

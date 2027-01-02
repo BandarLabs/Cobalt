@@ -369,6 +369,78 @@ fn box_of(vm: &mut Vm, n: NodeId) -> Option<[f64; 4]> {
     }
 }
 
+/// How much longer a corner may be than the line is wide.
+fn miter_limit(vm: &mut Vm, n: NodeId) -> f64 {
+    let limit = value(vm, n, "stroke-miterlimit");
+    shape::number(&limit).map_or(4.0, |x| x.0).max(1.0)
+}
+/// The line of a shape, this wide and without its dashes.
+fn stroke_of(vm: &mut Vm, n: NodeId, wide: f64) -> Stroke {
+    Stroke {
+        width: wide as f32,
+        miter_limit: miter_limit(vm, n) as f32,
+        line_cap: match &*value(vm, n, "stroke-linecap") {
+            "round" => LineCap::Round,
+            "square" => LineCap::Square,
+            _ => LineCap::Butt,
+        },
+        line_join: match &*value(vm, n, "stroke-linejoin") {
+            "round" => LineJoin::Round,
+            "bevel" => LineJoin::Bevel,
+            _ => LineJoin::Miter,
+        },
+        dash: None,
+    }
+}
+/// An outline as the painter has it, so much larger around a point that is its
+/// corner then.
+fn path_of(outline: &Outline, corner: P, grow: f64) -> Option<canvas::Path> {
+    let put = |q: P| {
+        let [x, y] = [q.0 - corner.0, q.1 - corner.1].map(|x| (x * grow) as f32);
+        (x, y)
+    };
+    let mut path = PathBuilder::new();
+    for part in &outline.0 {
+        let closed = part.len() > 2 && part.first() == part.last();
+        let end = part.len() - usize::from(closed);
+        for (i, &q) in part[..end].iter().enumerate() {
+            let (x, y) = put(q);
+            match i {
+                0 => path.move_to(x, y),
+                _ => path.line_to(x, y),
+            }
+        }
+        if closed {
+            path.close();
+        }
+    }
+    path.finish()
+}
+/// The edges of the line around a shape, with its corners and ends. Dashes do
+/// not count for how large it is. Nothing where no line is drawn.
+pub fn edges_of_line(vm: &mut Vm, n: NodeId, outline: &Outline) -> Option<Outline> {
+    let wide = line_width(vm, n);
+    if wide <= 0.0 || &*value(vm, n, "stroke") == "none" {
+        return None;
+    }
+    let corner = *outline.0.first()?.first()?;
+    // As above, a fine line is best looked at larger.
+    let grow = if wide < 1.0 { 1.0 / wide } else { 1.0 };
+    let path = path_of(outline, corner, grow)?;
+    let stroke = stroke_of(vm, n, wide * grow);
+    let edges = canvas::edges_of_line(&path, &stroke)?;
+    let back = |[x, y]: [f32; 2]| {
+        (
+            f64::from(x) / grow + corner.0,
+            f64::from(y) / grow + corner.1,
+        )
+    };
+    let parts = edges.into_iter();
+    Some(Outline(
+        parts.map(|p| p.into_iter().map(back).collect()).collect(),
+    ))
+}
+
 /// Whether a point is on the line around a shape, dashes, corners and all.
 pub fn is_on_line(vm: &mut Vm, n: NodeId, outline: &Outline, m: &M, p: P) -> bool {
     let mut wide = line_width(vm, n);
@@ -386,8 +458,7 @@ pub fn is_on_line(vm: &mut Vm, n: NodeId, outline: &Outline, m: &M, p: P) -> boo
         let [x, y, ..] = moved(&m, [p.0, p.1, 0.0, 1.0]);
         (p, outline) = ((x, y), std::borrow::Cow::Owned(outline.placed(&m)));
     }
-    let limit = value(vm, n, "stroke-miterlimit");
-    let limit = shape::number(&limit).map_or(4.0, |x| x.0).max(1.0);
+    let limit = miter_limit(vm, n);
     let far = outline.distance(p.0, p.1);
     if far > wide / 2.0 * limit.max(2.0) {
         return false;
@@ -412,42 +483,12 @@ pub fn is_on_line(vm: &mut Vm, n: NodeId, outline: &Outline, m: &M, p: P) -> boo
     // The painter counts in small numbers, and is best near nothing and at a
     // size that is not too fine.
     let grow = if wide < 1.0 { 1.0 / wide } else { 1.0 };
-    let put = |q: P| (((q.0 - p.0) * grow) as f32, ((q.1 - p.1) * grow) as f32);
-    let mut path = PathBuilder::new();
-    for part in &outline.0 {
-        let closed = part.len() > 2 && part.first() == part.last();
-        let end = part.len() - usize::from(closed);
-        for (i, &q) in part[..end].iter().enumerate() {
-            let (x, y) = put(q);
-            match i {
-                0 => path.move_to(x, y),
-                _ => path.line_to(x, y),
-            }
-        }
-        if closed {
-            path.close();
-        }
-    }
-    let Some(path) = path.finish() else {
+    let Some(path) = path_of(&outline, p, grow) else {
         return false;
     };
     wide *= grow;
     let line = Line {
-        stroke: Stroke {
-            width: wide as f32,
-            miter_limit: limit as f32,
-            line_cap: match &*value(vm, n, "stroke-linecap") {
-                "round" => LineCap::Round,
-                "square" => LineCap::Square,
-                _ => LineCap::Butt,
-            },
-            line_join: match &*value(vm, n, "stroke-linejoin") {
-                "round" => LineJoin::Round,
-                "bevel" => LineJoin::Bevel,
-                _ => LineJoin::Miter,
-            },
-            dash: None,
-        },
+        stroke: stroke_of(vm, n, wide),
         dashes: all.iter().map(|d| (d * grow) as f32).collect(),
         offset: (offset.unwrap_or(0.0) * grow) as f32,
     };
@@ -470,28 +511,34 @@ fn is_in_clip(vm: &mut Vm, n: NodeId, m: &M, at: P, deep: u32) -> bool {
     is_in_path(vm, by, m, at, bounds, deep)
 }
 /// The clip path that an element names.
-pub(super) fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
+pub fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
     let id = clip.split_once('#')?.1.split(['"', ')']).next()?;
     let dom = &page(vm).dom;
     let found = dom.by_id(dom.root(n), &id.into());
     found.filter(|&c| is(dom, c, "clipPath"))
 }
+/// What a shape that is told in words is measured by: the view, or what the
+/// element is around with its lines or without them. A drawing has no more
+/// boxes than those, so each other name stands for one of them.
+pub fn cut_box(vm: &mut Vm, n: NodeId, clip: &str) -> Option<crate::rect::Rect> {
+    let says = |w: &str| clip.split_ascii_whitespace().any(|x| x == w);
+    if says("view-box") {
+        let [width, height] = shape::view_around(vm, n);
+        return Some(crate::rect::Rect::new(0.0, 0.0, width, height));
+    }
+    match ["fill-box", "content-box", "padding-box"]
+        .into_iter()
+        .any(says)
+    {
+        true => shape::bounds(vm, n),
+        false => shape::lined(vm, n),
+    }
+}
 /// The same for a shape that is told in words, as those of boxes are.
 fn is_in_shape(vm: &mut Vm, n: NodeId, clip: &str, at: P) -> bool {
-    let Some(mut r) = shape::bounds(vm, n) else {
+    let Some(r) = cut_box(vm, n, clip) else {
         return true;
     };
-    if clip.contains("view-box") {
-        let [width, height] = shape::view_around(vm, n);
-        r = crate::rect::Rect::new(0.0, 0.0, width, height);
-    } else if !["fill-box", "content-box", "padding-box"]
-        .iter()
-        .any(|w| clip.contains(w))
-        && value(vm, n, "stroke") != "none"
-    {
-        let by = line_width(vm, n) / 2.0;
-        r = crate::rect::Rect::new(r.x - by, r.y - by, r.width + 2.0 * by, r.height + 2.0 * by);
-    }
     let base = cascade::base(vm, (n, 0));
     let own = crate::boxes::along::Around {
         size: [r.width, r.height],

@@ -188,7 +188,7 @@ impl Tiles {
             let mut scene = p.scene.clone();
             for s in p.scene.pictures.iter().filter(|s| is_other(&s.address)) {
                 let items = &mut Rc::make_mut(&mut scene).items;
-                if let Some(Item::Image { image, .. }) = items.get_mut(s.item) {
+                if let Some((image, _)) = items.get_mut(s.item).and_then(Item::picture_mut) {
                     // Any pixels are others than those that a sheet has.
                     image.rgba = Rc::new([1]);
                 }
@@ -417,7 +417,7 @@ fn signed(p: &Plate, [top, bottom]: [f32; 2], is_other: &dyn Fn(&str) -> bool) -
         if is_other(name) {
             sign.push(0);
         }
-        if let Item::Image { image, .. } = &mut Rc::make_mut(&mut scene).items[i as usize] {
+        if let Some((image, _)) = Rc::make_mut(&mut scene).items[i as usize].picture_mut() {
             image.rgba = sign.into();
         }
     }
@@ -474,7 +474,7 @@ fn looks_the_same(a: &Plate, b: &Plate, top: f32, bottom: f32) -> bool {
 fn has_same_pictures(a: &Plate, b: &Plate, top: f32, bottom: f32) -> bool {
     let all = |p: &Plate| -> Vec<Option<String>> {
         let all = p.bands.between(top, bottom).into_iter();
-        all.filter(|i| matches!(p.scene.items[*i as usize], Item::Image { .. }))
+        all.filter(|i| p.scene.items[*i as usize].picture().is_some())
             .map(|i| named(&p.scene, i as usize).map(str::to_string))
             .collect()
     };

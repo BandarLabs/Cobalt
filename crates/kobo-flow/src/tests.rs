@@ -669,6 +669,36 @@ fn cells_that_share_borders_give_room_for_half_of_the_widest_one() {
 }
 
 #[test]
+fn a_table_is_wider_by_the_borders_it_shares_with_its_rows() {
+    let part = |display, border: f32| Style {
+        display,
+        border: [border; 4],
+        collapse_borders: true,
+        ..block()
+    };
+    for (float, position) in [
+        (Float::None, Position::Static),
+        (Float::Left, Position::Static),
+        (Float::None, Position::Absolute),
+    ] {
+        let mut p = Page::new(block());
+        let mut look = part(Display::Table, 0.0);
+        look.size[0] = Len::Px(100.0);
+        (look.float, look.position) = (float, position);
+        let t = p.add(p.root, look);
+        let group = p.add(t, part(Display::RowGroup, 4.0));
+        let row = p.add(group, part(Display::Row, 0.0));
+        let a = p.add(row, part(Display::Cell, 0.0));
+        p.text(a, "a");
+        // The width it names is that between the halves of both borders.
+        assert_eq!(p.at(t)[2], 104.0);
+        p.flow
+            .set_look(group, Look::new(part(Display::RowGroup, 8.0)));
+        assert_eq!(p.at(t)[2], 108.0, "and it goes by what is there now");
+    }
+}
+
+#[test]
 fn a_column_shares_its_borders_with_the_cells_and_a_hidden_one_takes_no_room() {
     let part = |display, border: f32| Style {
         display,

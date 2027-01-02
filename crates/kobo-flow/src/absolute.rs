@@ -287,7 +287,7 @@ impl Flow {
             PAGE => 0,
             _ => around.mode.line(),
         };
-        let e = self.edges(id, Some(size[lines]));
+        let e = self.edges_first(id, Some(size[lines]));
         let [top, right, bottom, left] = look.inset;
         let whole = size.map(Some);
         let mut near = [self.len(left, whole[0]), self.len(top, whole[1])];

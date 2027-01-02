@@ -15,6 +15,7 @@ use crate::page::page;
 use kobo_dom::tree::Data;
 use kobo_dom::{ns, Dom, LocalName, NodeId};
 use kobo_js::Vm;
+use kobo_paint::scene::{Layer, Rect, Shape};
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -363,6 +364,76 @@ fn first_end(s: &str) -> usize {
 }
 const END: &str = "</svg>\n";
 
+/// The address in a `url("...")`.
+fn inner(v: &str) -> &str {
+    let t = v.strip_prefix("url(\"").unwrap_or(v);
+    t.split('"').next().unwrap_or(t)
+}
+/// Writes what the `clip-path` of an element leaves of it, where that is told
+/// as a shape and not by the name of another element, and gives the name that
+/// it has now. Who paints drawings knows only such names.
+fn cut_out(vm: &mut Vm, n: NodeId, tag: &str, out: &mut String) -> Option<String> {
+    let clip = get(vm, (n, 0), P::ClipPath).to_string();
+    if clip == "none" || clip.starts_with("url(") || crate::svg::shape::is_never_drawn(tag) {
+        return None;
+    }
+    // Nothing but words may be among words, and a `switch` would choose this.
+    let dom = &page(vm).dom;
+    let up = dom.parent(n).and_then(|u| dom.local(u));
+    if up.is_some_and(|l| matches!(&**l, "text" | "tspan" | "textPath" | "switch")) {
+        return None;
+    }
+    let c = super::skin::clipping(&clip, 1.0)?;
+    let r = crate::svg::hit::cut_box(vm, n, &clip)?;
+    let mut l = Layer::default();
+    let room = Rect {
+        at: [r.x as f32, r.y as f32],
+        size: [r.width as f32, r.height as f32],
+    };
+    match &c.shape {
+        Some(s) => super::boxes::cut(&mut l, s, room),
+        None => l.clip = Some(super::boxes::plain(room)),
+    }
+    let line = match (&l.corners, &l.clip) {
+        (Some(all), _) => {
+            let one = |(i, p): (usize, &[f32; 2])| {
+                format!("{}{} {}", if i == 0 { 'M' } else { 'L' }, p[0], p[1])
+            };
+            all.iter().enumerate().map(one).collect()
+        }
+        (None, Some(s)) => edge_of(s),
+        (None, None) => return None,
+    };
+    let id = format!("cut-{}", n.raw());
+    let rule = if l.is_odd { "evenodd" } else { "nonzero" };
+    out.push_str(&format!(
+        "<clipPath id=\"{id}\"><path d=\"{line}\" clip-rule=\"{rule}\"/></clipPath>"
+    ));
+    Some(id)
+}
+/// The path around a rectangle with round corners.
+fn edge_of(s: &Shape) -> String {
+    let [l, t] = s.rect.at;
+    let (r, b) = (l + s.rect.size[0], t + s.rect.size[1]);
+    if r <= l || b <= t {
+        return String::new();
+    }
+    let [a, c, e, g] = s.radii;
+    let arc = |by: [f32; 2], x: f32, y: f32| format!("A{} {} 0 0 1 {x} {y}", by[0], by[1]);
+    [
+        format!("M{} {t}H{}", l + a[0], r - c[0]),
+        arc(c, r, t + c[1]),
+        format!("V{}", b - e[1]),
+        arc(e, r - e[0], b),
+        format!("H{}", l + g[0]),
+        arc(g, l, b - g[1]),
+        format!("V{}", t + a[1]),
+        arc(a, l + a[0], t),
+        "Z".to_string(),
+    ]
+    .concat()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn node(
     vm: &mut Vm,
@@ -444,6 +515,10 @@ fn node(
     if is_elsewhere {
         out.push_str("<defs>");
     }
+    let cut = match size {
+        None if set.has(number_of(P::ClipPath)) => cut_out(vm, n, &tag, out),
+        _ => None,
+    };
     // The drawing itself is larger by a `zoom`, which goes for all in it at
     // once. A frame of its own does that already.
     let zoom = match size {
@@ -547,6 +622,19 @@ fn node(
                 Some(t) if t.eq_ignore_ascii_case("currentcolor") => v = "currentColor".into(),
                 None if props::long(i).inherited() => continue,
                 _ => {}
+            }
+        }
+        if name == "clip-path" && size.is_none() {
+            if let Some(id) = &cut {
+                attribute(name, &format!("url(#{id})"), out);
+                continue;
+            }
+            // Without a clip path of that name in the page nothing is cut. Who
+            // paints drawings would leave out the whole element.
+            let is_here =
+                v.starts_with("url(\"") && super::others::split(vm, n, inner(&v)).is_none();
+            if !v.starts_with("url(") || is_here && crate::svg::hit::named_by(vm, n, &v).is_none() {
+                continue;
             }
         }
         // As a box the drawing is faded, cut and moved like any other, unless

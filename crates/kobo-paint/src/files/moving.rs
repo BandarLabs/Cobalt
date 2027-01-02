@@ -7,7 +7,7 @@
 
 use super::shrink::Shrink;
 use super::Order;
-use crate::scene::{Frames, Loose};
+use crate::scene::{Frames, Loose, Place};
 use image_webp::{LoopCount, WebPDecoder};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -108,7 +108,11 @@ fn open(file: &Arc<Vec<u8>>) -> Option<(Kind, [usize; 2])> {
         d.set_transformations(png::Transformations::normalize_to_color8());
         let d = d.read_info().ok()?;
         let info = d.info();
-        info.animation_control.filter(|a| a.num_frames > 1)?;
+        // The picture before the first of those that move may not be one of
+        // them. Then even a single one takes its place.
+        let is_apart = info.frame_control.is_none();
+        info.animation_control
+            .filter(|a| a.num_frames > 1 || is_apart && a.num_frames == 1)?;
         let size = [info.width, info.height].map(|n| n as usize);
         return Some((Kind::Png(Box::new(d)), size));
     }
@@ -271,6 +275,15 @@ impl Frames for Moving {
     fn bytes(&self) -> usize {
         self.now.len() + self.before.capacity() + self.own.capacity()
     }
+    fn place(&self) -> Place {
+        (self.rounds, self.count)
+    }
+    fn go_to(&mut self, (rounds, count): Place) {
+        self.rounds = rounds;
+        while self.count + 1 < count && self.step().is_some() {
+            self.count += 1;
+        }
+    }
 }
 fn begin(before: &mut Vec<u8>, now: &[u8], after: After) {
     if after == After::Before {
@@ -385,6 +398,23 @@ mod tests {
         assert_eq!(seen(file(&all, Some(gif::Repeat::Finite(2))), 9).len(), 6);
     }
     #[test]
+    fn one_may_go_on_from_where_another_one_is() {
+        let all = [0, 1, 2].map(|c| part(c, [c as u8; 2], 5, gif::DisposalMethod::Keep));
+        let file = file(&all, Some(gif::Repeat::Finite(1)));
+        let whole = seen(file.clone(), 9);
+        assert_eq!(whole.len(), 6);
+        let mut first = frames(file.clone(), [4, 1], false).unwrap();
+        for i in 0..whole.len() {
+            first.next().expect("another one");
+            let mut other = frames(file.clone(), [4, 1], false).unwrap();
+            other.go_to(first.place());
+            let rest: Vec<_> = std::iter::from_fn(|| other.next())
+                .map(|(i, d)| (colors(&i), d.as_millis() as u64))
+                .collect();
+            assert_eq!(rest, whole[i..], "from {i}");
+        }
+    }
+    #[test]
     fn a_picture_that_stands_still_has_no_others() {
         let one = [part(0, [0, 0], 5, gif::DisposalMethod::Keep)];
         assert!(frames(file(&one, None), [4, 1], false).is_none());
@@ -425,6 +455,27 @@ mod tests {
         w.finish().unwrap();
         let want = [("rrrr", 40), ("rbrr", 40), ("rg.r", 40), ("rrrr", 40)];
         assert_eq!(seen(Arc::new(out), 4), said(&want));
+    }
+    #[test]
+    fn the_only_picture_that_moves_takes_the_place_of_one_that_does_not() {
+        let png = |is_apart: bool| {
+            let mut out = Vec::new();
+            let mut e = png::Encoder::new(&mut out, 4, 1);
+            e.set_color(png::ColorType::Rgba);
+            e.set_animated(1, 0).unwrap();
+            e.set_sep_def_img(is_apart).unwrap();
+            let mut w = e.write_header().unwrap();
+            w.write_image_data(&[255, 0, 0, 255].repeat(4)).unwrap();
+            if is_apart {
+                w.write_image_data(&[0, 255, 0, 255].repeat(4)).unwrap();
+            }
+            w.finish().unwrap();
+            Arc::new(out)
+        };
+        let is = seen(png(true), 3);
+        assert_eq!(is.len(), 1, "it is shown once and stays");
+        assert_eq!(is[0].0, "gggg");
+        assert!(frames(png(false), [4, 1], false).is_none());
     }
     #[test]
     fn a_webp_that_moves_has_more_than_its_first_picture() {

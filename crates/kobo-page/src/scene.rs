@@ -48,7 +48,7 @@ use kobo_paint::scene::{
     Brush, Color, Cover, Item, Layer, Rect, Scene, Shape, Source, Stick, Target,
 };
 use kobo_paint::FontBook;
-use pictures::Of;
+use pictures::By;
 use skin::Skin;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -156,6 +156,7 @@ pub fn scene(vm: &mut Vm, fonts: &FontBook) -> Option<Scene> {
             };
             again::made(p.vm, layers);
         }
+        pictures::clocks::told(p.vm);
         Some(p.done())
     })?
 }
@@ -726,7 +727,9 @@ impl<'a, 'v> Painter<'a, 'v> {
                 brush: Brush::Solid(skin.background),
             });
         }
-        let mut of = Of(self.vm);
+        // How they move is never up to the body, whose picture it may be.
+        let who = self.d.key(self.vm, root);
+        let mut of = By(self.vm, who);
         for l in skin.layers.iter().rev() {
             boxes::layer(sink, l, f.area(l.origin), shown, &mut of);
         }

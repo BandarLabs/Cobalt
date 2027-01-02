@@ -6,15 +6,21 @@
 
 // A build without helpers has nothing that would make those pictures.
 #[cfg_attr(not(any(test, feature = "helpers")), allow(dead_code))]
+pub mod clocks;
+#[cfg_attr(not(any(test, feature = "helpers")), allow(dead_code))]
 pub mod reels;
 
 #[cfg(any(test, feature = "helpers"))]
 use super::helpers::{Decode, Moves, Wake};
 use super::helpers::{Did, Helpers};
+use super::skin::{get, P};
+use crate::css::cascade;
+use crate::css::{decl, props};
 use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, Page, Part};
-use crate::picture_size::{look, Look};
+use crate::picture_size::{look, told, Look};
 use crate::url::Url;
+use clocks::file_of;
 use kobo_dom::NodeId;
 use kobo_js::Vm;
 use kobo_paint::scene::{Color, Image, Item, Loose, Scene, Source};
@@ -117,8 +123,11 @@ fn seen_in(svg: &str, [w, h]: [f32; 2]) -> Option<String> {
 pub trait Gallery {
     /// `None` for what is not there, or not yet.
     fn art(&mut self, address: &str) -> Option<Art>;
-    /// Decoded at once, for a picture that is drawn that large.
-    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image>;
+    /// What the scene is to call it. One that moves may be another picture in
+    /// each element.
+    fn name(&mut self, address: &Rc<str>) -> Rc<str> {
+        address.clone()
+    }
 }
 
 enum File {
@@ -136,6 +145,8 @@ struct Entry {
     /// Known as long as anything asks for it, so that a page does not move
     /// when a file goes.
     art: Option<Art>,
+    /// It may have more than one picture.
+    moves: bool,
     /// The last screen it was on.
     screen: u64,
     /// It is a background, and the worker of the page's own site has made it.
@@ -188,6 +199,9 @@ pub struct Pictures {
     jobs: u64,
     /// Those that move, for as long as they are seen.
     reels: HashMap<Key, reels::Reel>,
+    /// How elements show those, and the number of the scene they are in.
+    clocks: clocks::Clocks,
+    scene: u64,
     /// Pixels have come from a helper since the last screen was put together.
     is_ready: bool,
     /// Those that the last screen went without because a helper has them.
@@ -234,6 +248,8 @@ impl Default for Pictures {
             under_way: HashMap::new(),
             jobs: 0,
             reels: HashMap::new(),
+            clocks: HashMap::new(),
+            scene: 0,
             is_ready: false,
             awaited: Vec::new(),
             room_files: FILES,
@@ -264,6 +280,9 @@ impl Part for Pictures {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+    fn freed(&mut self, gone: &dyn Fn(NodeId) -> bool) {
+        self.forget_clocks(gone);
     }
 }
 fn pictures(vm: &mut Vm) -> &mut Pictures {
@@ -325,28 +344,34 @@ fn read(file: &[u8]) -> Option<Art> {
     // All other files begin with bytes that no text begins with.
     let text = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(file);
     let first = text.iter().find(|b| !b.is_ascii_whitespace());
-    let drawing = |size, ratio| Art::Drawing {
-        svg: in_old_words(&crate::script::decode(file, None)).into(),
-        size,
-        ratio,
-    };
-    Some(match look(file) {
-        Look::More | Look::None => return None,
-        // Its own size, whatever its `viewBox` says.
-        Look::Size(w, h) if first == Some(&b'<') => {
-            let (w, h) = (w as f32, h as f32);
-            drawing([Some(w), Some(h)], Some(w / h))
-        }
-        Look::Size(w, h) => Art::Pixels([w as f32, h as f32]),
-        Look::Drawing(w, h, from_file, shaped) => drawing(
-            [
-                from_file[0].then_some(w as f32),
-                from_file[1].then_some(h as f32),
-            ],
-            (shaped && h > 0).then(|| w as f32 / h as f32),
-        ),
-    })
+    let said = (first == Some(&b'<')).then(|| told(file)).flatten();
+    if let Some(t) = said {
+        // Its own size goes before the shape of its view.
+        let (size, ratio) = match (t.size, t.ratio) {
+            // No height at all is none that a drawing could be seen with.
+            ([Some(w), Some(0.0)], Some(r)) if w > 0.0 => ([Some(w), Some(w / r)], Some(r)),
+            ([Some(w), Some(h)], _) => ([Some(w), Some(h)], Some(w / h)),
+            ([Some(w), None], Some(r)) => ([Some(w), Some(w / r)], Some(r)),
+            ([None, Some(h)], Some(r)) => ([Some(h * r), Some(h)], Some(r)),
+            (size, ratio) => (size, ratio),
+        };
+        return Some(Art::Drawing {
+            // A view without any room hides what is in it, and nothing else.
+            svg: match t.is_empty {
+                true => NOTHING.into(),
+                false => on_its_ground(&in_old_words(&crate::script::decode(file, None))).into(),
+            },
+            size: size.map(|x| x.map(|x| x as f32)),
+            ratio: ratio.map(|r| r as f32),
+        });
+    }
+    match look(file) {
+        Look::Size(w, h) => Some(Art::Pixels([w as f32, h as f32])),
+        _ => None,
+    }
 }
+/// A drawing with nothing in it.
+const NOTHING: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
 /// Ways to write a color that who paints drawings does not know.
 const NEWER: [&str; 8] = [
     "color",
@@ -397,6 +422,138 @@ fn in_old_words(svg: &str) -> Cow<'_, str> {
     out.push_str(&svg[kept..]);
     out.into()
 }
+/// A drawing with the color that its first tag has behind it painted as its
+/// first shape. Who paints drawings only knows one of the two names for that
+/// color, and has it end where the coordinates do and not the picture.
+fn on_its_ground(svg: &str) -> Cow<'_, str> {
+    ground(svg).map_or(Cow::Borrowed(svg), |([from, to, inner], shape)| {
+        // So that it is not painted there once more, by whatever declaration.
+        let style = &svg[from..to];
+        let lower = style.to_ascii_lowercase();
+        let mut quiet = String::with_capacity(style.len() + 8);
+        let mut at = 0;
+        for (i, name) in lower.match_indices("background-color") {
+            quiet.push_str(&style[at..i]);
+            quiet.push_str("-was-");
+            quiet.push_str(name);
+            at = i + name.len();
+        }
+        quiet.push_str(&style[at..]);
+        [&svg[..from], &quiet, &svg[to..inner], &shape, &svg[inner..]]
+            .concat()
+            .into()
+    })
+}
+/// That shape, if there is such a color, with where the style of the first tag
+/// begins and ends and where what is in that tag begins.
+fn ground(svg: &str) -> Option<([usize; 3], String)> {
+    let start = svg.find("<svg")? + "<svg".len();
+    let mut rest = &svg[start..];
+    let (mut style, mut end, mut view) = ("", 0, None);
+    let (mut own, mut sides) = (None, [None; 2]);
+    loop {
+        let name = rest.trim_start();
+        if let Some(inner) = name.strip_prefix('>') {
+            rest = inner;
+            break;
+        }
+        // One that ends here comes to this too, and has nothing to see.
+        let (before, value) = name.split_once('=')?;
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, after) = value[1..].split_once(quote)?;
+        match before.trim_end() {
+            "style" => (style, end) = (value, svg.len() - after.len() - 1),
+            "viewBox" => view = Some(value),
+            "color" => own = Some(value),
+            "width" => sides[0] = Some(value),
+            "height" => sides[1] = Some(value),
+            _ => {}
+        }
+        rest = after;
+    }
+    if !style.to_ascii_lowercase().contains("background") {
+        return None;
+    }
+    // Programs write words here that no browser knows. Those say nothing, and
+    // of the others one counts as it would on a page.
+    let block = decl::block_of(style, decl::Holds::default());
+    let value = said(&block, "background-color")?;
+    let has_rules = svg.contains("<style");
+    let behind = if value.eq_ignore_ascii_case("currentcolor") {
+        match said(&block, "color").as_deref().or(own) {
+            Some(c) => super::read::color(c)?,
+            // Rules may give it one, which are not looked at here.
+            None if has_rules => return None,
+            None => Color([0, 0, 0, 255]),
+        }
+    } else if value.to_ascii_lowercase().contains("currentcolor") {
+        return None;
+    } else {
+        super::read::color(&value)?
+    };
+    let Color([r, g, b, a]) = behind;
+    // A rule that counts shapes would count this one, or find that another one
+    // comes after it.
+    let counts = ["-child", "-of-type", "~", "+"];
+    // One that is important would also be for this shape, and who paints it does
+    // not let what an element says itself go before that.
+    let is_met = has_rules && (svg.contains("important") || counts.iter().any(|c| svg.contains(c)));
+    if a == 0 || is_met {
+        return None;
+    }
+    // It goes past the shape of the drawing to the edges of its box.
+    let place = match view {
+        None => "width=\"100%\" height=\"100%\"".to_string(),
+        Some(view) => {
+            let all = view.split([' ', ',', '\t', '\n', '\r']);
+            let all = all.filter(|x| !x.is_empty()).map(str::parse::<f64>);
+            let all = all.collect::<Result<Vec<_>, _>>().ok()?;
+            let [x, y, w, h] = all[..] else {
+                return None;
+            };
+            // What is drawn is made to fit into a box that may be much longer.
+            let long = match sides.map(|s| pixels(s?)) {
+                [Some(a), Some(b)] if a > 0.0 && b > 0.0 => a.max(b) / (a / w).min(b / h),
+                _ => 0.0,
+            };
+            let far = (50.0 * w.max(h)).max(long);
+            format!(
+                "x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+                x - far,
+                y - far,
+                w + 2.0 * far,
+                h + 2.0 * far
+            )
+        }
+    };
+    let a = f32::from(a) / 255.0;
+    let shape = format!(
+        "<rect {place} style=\"fill:#{r:02x}{g:02x}{b:02x};fill-opacity:{a:.3};stroke:none;\
+         opacity:1;display:inline;visibility:visible;transform:none;filter:none;mask:none;\
+         clip-path:none\"/>"
+    );
+    Some(([end - style.len(), end, svg.len() - rest.len()], shape))
+}
+/// What the declarations of an element come to for one property.
+fn said(block: &decl::Block, name: &str) -> Option<String> {
+    let id = props::id(name);
+    let mut all = block.list.iter().filter(|d| d.name == decl::Name::Long(id));
+    let first = all.next()?;
+    let last = all.fold(first, |a, b| match a.important && !b.important {
+        true => a,
+        false => b,
+    });
+    match &last.val {
+        decl::Val::Text(t) => Some(t.to_string()),
+        _ => None,
+    }
+}
+/// A length in an attribute, where it is a number of pixels.
+fn pixels(t: &str) -> Option<f64> {
+    let t = t.trim();
+    t.strip_suffix("px").unwrap_or(t).parse().ok()
+}
 impl Pictures {
     /// Makes room for so many bytes of files. For one that is waited for on
     /// this screen all others may go, else only those that were seen before.
@@ -433,13 +590,16 @@ impl Pictures {
         let e = self.files.entry(address.clone()).or_insert(Entry {
             file: File::Coming,
             art: None,
+            moves: false,
             screen: 0,
             #[cfg(feature = "offline")]
             made: false,
         });
         self.size -= e.weight();
-        if matches!(file, File::Broken) {
-            self.lost.push(address.clone());
+        match &file {
+            File::Broken => self.lost.push(address.clone()),
+            File::Here(b) => e.moves = reels::may_move(b),
+            _ => {}
         }
         e.file = file;
         if art.is_some() {
@@ -452,8 +612,9 @@ impl Pictures {
         if let Some(e) = self.files.remove(address) {
             self.size -= e.weight();
         }
-        self.made.retain(|k, _| &*k.0 != address);
-        self.reels.retain(|k, _| &*k.0 != address);
+        self.made.retain(|k, _| file_of(&k.0) != address);
+        self.reels.retain(|k, _| file_of(&k.0) != address);
+        self.clocks.retain(|k, _| &*k.1 != address);
     }
     /// A whole file has come.
     fn keep(&mut self, address: &Rc<str>, mut file: Vec<u8>) {
@@ -677,7 +838,10 @@ impl Gallery for Of<'_> {
         let is_there = !matches!(e.file, File::Broken);
         e.art.clone().filter(|_| is_there)
     }
-    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image> {
+}
+impl Of<'_> {
+    /// Decoded at once, for a picture that is drawn that large.
+    pub fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image> {
         let p = pictures(self.0);
         let need = need.map(|x| (x * 2.0).ceil().max(1.0) as u32);
         // It stays for as long as the scene does, on the screen or not.
@@ -707,8 +871,22 @@ impl Gallery for For<'_> {
         }
         art
     }
-    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image> {
-        Of(self.0).pixels(address, need)
+}
+/// The pictures of a page for the scene, where an element shows them. For one
+/// that is nobody's they are as they are for all.
+pub struct By<'v>(pub &'v mut Vm, pub Option<cascade::Key>);
+impl Gallery for By<'_> {
+    fn art(&mut self, address: &str) -> Option<Art> {
+        match self.1 {
+            Some(k) => For(self.0, k.0).art(address),
+            None => Of(self.0).art(address),
+        }
+    }
+    fn name(&mut self, address: &Rc<str>) -> Rc<str> {
+        match self.1 {
+            Some(k) => clocks::name_for(self.0, k, address),
+            None => address.clone(),
+        }
     }
 }
 /// Pictures that films and backgrounds show where somebody looks now are
@@ -753,7 +931,11 @@ impl Pictures {
         colors: bool,
     ) -> Result<Option<Image>, Option<Order>> {
         self.clock += 1;
-        let (name, e) = self.files.get_key_value(address).ok_or(None)?;
+        let (name, e) = self.files.get_key_value(file_of(address)).ok_or(None)?;
+        let name = match name.len() == address.len() {
+            true => name.clone(),
+            false => address.into(),
+        };
         let Some(Art::Pixels(size)) = &e.art else {
             return Err(None);
         };
@@ -761,7 +943,7 @@ impl Pictures {
         let need = std::array::from_fn(|i| need[i].min(size[i].ceil().max(1.0) as u32));
         let greys = self.greys && !colors;
         let each = if greys { 1 } else { 4 };
-        let key = (name.clone(), within(need, self.one() / each), greys);
+        let key = (name, within(need, self.one() / each), greys);
         if let Some((seen, image)) = self.made.get_mut(&key) {
             *seen = self.clock;
             return Ok(image.clone());
@@ -791,6 +973,7 @@ impl Pictures {
         let (name, need, greys) = &key;
         // Known before it is made, or there would be too much for a moment.
         self.make_room(need[0] as usize * need[1] as usize * each)?;
+        let name = file_of(name);
         let file = match &self.files.get(name)?.file {
             File::Here(b) => Some(&b[..]),
             _ => None,
@@ -805,7 +988,7 @@ impl Pictures {
         let each = if greys { 1 } else { 4 };
         if image.is_none() {
             // It is broken, or it takes more than there is.
-            self.put(&key.0, File::Broken, None);
+            self.put(&file_of(&key.0).into(), File::Broken, None);
             return None;
         }
         let mut image = image.and_then(|i| i.lean(self.one() / each, greys));
@@ -817,9 +1000,10 @@ impl Pictures {
                 i.lean(w * h / 4, greys)
             });
         }
+        let shown = self.meanwhile(&key).or(image);
         self.opens(&key);
-        self.made.insert(key, (self.clock, image.clone()));
-        image
+        self.made.insert(key, (self.clock, shown.clone()));
+        shown
     }
     /// The same as [`Pictures::pixels`], but what takes long is left to the
     /// helpers. `None` until they have made it.
@@ -851,7 +1035,7 @@ impl Pictures {
     /// Gives a picture to the helpers. False if they cannot make it.
     fn begin(&mut self, order: &Order, bytes: usize, is_seen: bool) -> bool {
         let (name, need, greys) = &order.key;
-        let Some(File::Here(file)) = self.files.get(name).map(|e| &e.file) else {
+        let Some(File::Here(file)) = self.files.get(file_of(name)).map(|e| &e.file) else {
             return false;
         };
         let file = file.clone();
@@ -958,7 +1142,7 @@ fn heights(items: &[Item], viewport: Option<[f32; 2]>) -> HashMap<usize, [f32; 2
                 }
             }
             Item::Pop => now = around.pop().unwrap_or(now),
-            Item::Image { shown, .. } => {
+            Item::Image { shown, .. } | Item::Tiles { shown, .. } => {
                 let (at, size) = (shown.rect.at, shown.rect.size);
                 let first = now[0] * at[0] + now[1] * at[1] + now[2];
                 let (x, y) = (now[0] * size[0], now[1] * size[1]);
@@ -989,18 +1173,18 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
     let mut gone: Vec<Rc<str>> = Vec::new();
     for s in sources.iter() {
         let list = if s.fixed { &mut *fixed } else { &mut *items };
-        if let Some(Item::Image { image, .. }) = list.get_mut(s.item) {
+        if let Some((image, _)) = list.get_mut(s.item).and_then(Item::picture_mut) {
             image.rgba = Rc::new([]);
         }
         if !is_seen(s) {
             continue;
         }
         let now = p.screen;
-        if let Some(e) = p.files.get_mut(&s.address) {
+        if let Some(e) = p.files.get_mut(file_of(&s.address)) {
             // One for which there was no room on the last screen would find
             // none on this one, and come again and again.
             if matches!(e.file, File::Left) && e.screen + 1 < now {
-                gone.push(s.address.clone());
+                gone.push(file_of(&s.address).into());
             }
             e.screen = now;
         }
@@ -1015,7 +1199,7 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
     let mut wanted = Vec::new();
     for s in sources.iter().filter(|s| is_seen(s)) {
         let list = if s.fixed { &mut *fixed } else { &mut *items };
-        if let Some(Item::Image { image, to, .. }) = list.get_mut(s.item) {
+        if let Some((image, to)) = list.get_mut(s.item).and_then(Item::picture_mut) {
             let need = kobo_paint::raster::pixels(to, density);
             wanted.push(&s.address);
             if let Some(i) = p.pixels_soon(&s.address, need) {
@@ -1031,7 +1215,7 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
             at.is_some_and(|p| p[0] < bottom + high && p[1] > top - high)
         };
         for s in sources.iter().filter(|s| !is_seen(s) && is_near(s)) {
-            if let Some(Item::Image { to, .. }) = items.get(s.item) {
+            if let Some((_, to)) = items.get(s.item).and_then(Item::picture) {
                 let need = kobo_paint::raster::pixels(to, density);
                 wanted.push(&s.address);
                 p.makes_ahead(&s.address, need);
@@ -1072,33 +1256,50 @@ pub fn is_awaited(vm: &mut Vm) -> bool {
 /// Whether a scene that was just made is the one that was developed before,
 /// whatever pixels that one has got since.
 pub fn is_same(new: &Scene, developed: &Scene) -> bool {
-    let is_alike = |a: &Item, b: &Item| match (a, b) {
-        (
-            Item::Image {
-                image,
-                to,
-                shown,
-                repeats,
-                pixelated,
-            },
-            Item::Image {
-                image: own,
-                to: own_to,
-                shown: own_shown,
-                repeats: own_repeats,
-                pixelated: own_pixelated,
-            },
-        ) => {
-            // One without pixels gets them by its address, which is compared
-            // with the others below.
-            (image.rgba.is_empty() || image == own)
-                && (to, shown, repeats, pixelated)
-                    == (own_to, own_shown, own_repeats, own_pixelated)
+    fn is_alike(a: &Item, b: &Item) -> bool {
+        match (a, b) {
+            (
+                Item::Image {
+                    image,
+                    to,
+                    shown,
+                    repeats,
+                    pixelated,
+                },
+                Item::Image {
+                    image: own,
+                    to: own_to,
+                    shown: own_shown,
+                    repeats: own_repeats,
+                    pixelated: own_pixelated,
+                },
+            ) => {
+                // One without pixels gets them by its address, which is compared
+                // with the others below.
+                (image.rgba.is_empty() || image == own)
+                    && (to, shown, repeats, pixelated)
+                        == (own_to, own_shown, own_repeats, own_pixelated)
+            }
+            (
+                Item::Tiles {
+                    items,
+                    tile,
+                    step,
+                    shown,
+                },
+                Item::Tiles {
+                    items: own,
+                    tile: own_tile,
+                    step: own_step,
+                    shown: own_shown,
+                },
+            ) => (tile, step, shown) == (own_tile, own_step, own_shown) && are_alike(items, own),
+            _ => a == b,
         }
-        _ => a == b,
-    };
-    let are_alike =
-        |a: &[Item], b: &[Item]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| is_alike(a, b));
+    }
+    fn are_alike(a: &[Item], b: &[Item]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| is_alike(a, b))
+    }
     // No part of a scene is forgotten here when another is added.
     let Scene {
         size,
@@ -1199,6 +1400,7 @@ pub fn seen(vm: &mut Vm) {
     let p = pictures(vm);
     p.news = false;
     p.held = 0;
+    p.scene += 1;
 }
 /// Whether pictures have come that the last scene does not have.
 pub fn has_news(vm: &mut Vm) -> bool {
@@ -1208,7 +1410,7 @@ pub fn has_news(vm: &mut Vm) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kobo_paint::scene::{Layer, Rect, Shape, Stick};
+    use kobo_paint::scene::{Layer, Place, Rect, Shape, Stick};
 
     #[test]
     fn a_picture_is_looked_for_where_its_bar_or_its_frame_has_taken_it() {
@@ -1565,40 +1767,215 @@ mod tests {
     }
     /// The first byte of each picture that has its pixels.
     fn numbers(s: &Scene) -> Vec<u8> {
-        let all = s.items.iter().filter_map(|i| match i {
-            Item::Image { image, .. } => image.rgba.first().copied(),
-            _ => None,
-        });
-        all.collect()
+        let all = s.items.iter().filter_map(Item::picture);
+        all.filter_map(|(i, _)| i.rgba.first().copied()).collect()
     }
-    #[test]
-    fn a_picture_that_moves_shows_its_others_when_it_is_time_for_them() {
-        use std::time::{Duration, Instant};
-        /// Counts up to three.
-        struct Counts(u8);
-        impl kobo_paint::scene::Frames for Counts {
-            fn next(&mut self) -> Option<(Loose, Duration)> {
-                self.0 += 1;
-                let picture = Loose {
-                    size: [1, 1],
-                    rgba: vec![self.0; 4],
-                };
-                (self.0 < 4).then_some((picture, Duration::from_secs(5)))
-            }
-            fn bytes(&self) -> usize {
-                1
-            }
+    /// Counts up to three, and is done.
+    struct Counts(u8);
+    impl kobo_paint::scene::Frames for Counts {
+        fn next(&mut self) -> Option<(Loose, std::time::Duration)> {
+            self.0 += 1;
+            let picture = Loose {
+                size: [1, 1],
+                rgba: vec![self.0; 4],
+            };
+            (self.0 < 4).then_some((picture, std::time::Duration::from_secs(5)))
         }
+        fn bytes(&self) -> usize {
+            1
+        }
+        fn place(&self) -> Place {
+            (1, self.0.into())
+        }
+        fn go_to(&mut self, place: Place) {
+            self.0 = place.1 as u8 - 1;
+        }
+    }
+    fn counting(html: &str) -> crate::LivePage {
         let means = Means {
             helpers: 1,
-            decode: number,
+            decode: |_, _, _| {
+                Some(Loose {
+                    size: [1, 1],
+                    rgba: vec![1; 4],
+                })
+            },
             moves: |_, _, _| Some(Box::new(Counts(0))),
             wake: Arc::new(|| ()),
             files: FILES,
             kept: PIXELS,
             most: MOST,
         };
-        let mut p = helped_by("<img src=/200>", means);
+        let mut p = helped_by(html, means);
+        // Those of backgrounds are only sent for with the first scene.
+        p.scene();
+        p.run(std::time::Duration::from_millis(500));
+        p
+    }
+    /// What a page shows so many seconds after `start`.
+    fn shows(p: &mut crate::LivePage, start: std::time::Instant, seconds: u64) -> Vec<u8> {
+        let now = start + std::time::Duration::from_secs(seconds);
+        let mut scene = p.scene().unwrap();
+        for _ in 0..40 {
+            p.develop_all(&mut scene, 0.0, 600.0);
+            p.play_pictures(now);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        p.develop(&mut scene, 0.0, 600.0);
+        numbers(&scene)
+    }
+    #[test]
+    fn styles_hold_a_picture_that_moves_and_let_it_go_on_for_one_element_alone() {
+        let mut p = counting(
+            "<style>img{width:9px;height:9px}</style><img id=a src=/200><img id=b src=/200>\
+             <div id=c style='width:9px;height:9px;background:url(/200);image-animation:running'>\
+             </div><p style='image-animation:paused'><img src=/200></p>",
+        );
+        let start = std::time::Instant::now();
+        let mut at = |script: &str, seconds: u64| {
+            p.eval(script).expect("a script that is right");
+            shows(&mut p, start, seconds)
+        };
+        // What is behind a box comes first: c, a, b and the last one.
+        // One that is held before it begins does not.
+        assert_eq!(at("", 1), [1, 1, 1, 1]);
+        assert_eq!(at("", 7), [2, 2, 2, 1]);
+        // It stays where it is while the others go on, however long that is.
+        assert_eq!(at("a.style.imageAnimation = 'paused'", 8), [2, 2, 2, 1]);
+        assert_eq!(at("", 14), [3, 2, 3, 1]);
+        // From there it goes on by itself.
+        assert_eq!(at("a.style.imageAnimation = 'running'", 15), [3, 2, 3, 1]);
+        assert_eq!(at("", 21), [3, 3, 3, 1]);
+        assert_eq!(at("b.style.imageAnimation = 'stopped'", 22), [3, 3, 1, 1]);
+        // Held again after that, it is still the first one.
+        assert_eq!(at("b.style.imageAnimation = 'paused'", 23), [3, 3, 1, 1]);
+        // As usual is as all others that are.
+        assert_eq!(at("b.style.imageAnimation = ''", 24), [3, 3, 3, 1]);
+    }
+    #[test]
+    fn a_picture_that_was_taken_out_of_the_page_begins_anew_and_an_invisible_one_does_not() {
+        let mut p = counting("<img id=a src=/200 style='image-animation:running'>");
+        let start = std::time::Instant::now();
+        let mut at = |script: &str, seconds: u64| {
+            p.eval(script).expect("a script that is right");
+            shows(&mut p, start, seconds)
+        };
+        assert_eq!((at("", 1), at("", 7)), (vec![1], vec![2]));
+        assert_eq!(at("a.style.visibility = 'hidden'", 8), []);
+        assert_eq!(at("a.style = 'image-animation:paused'", 9), [2]);
+        assert_eq!(at("a.style.display = 'none'", 10), []);
+        assert_eq!(at("a.style.display = ''", 11), [1]);
+    }
+    #[test]
+    fn a_picture_that_is_held_has_as_much_time_left_when_it_goes_on() {
+        let mut p = counting(
+            "<style>img{width:9px;height:9px}</style><img id=a src=/200>\
+             <img id=b style='image-animation:running' src=/200>",
+        );
+        let start = std::time::Instant::now();
+        let mut at = |script: &str, seconds: u64| {
+            p.eval(script).expect("a script that is right");
+            shows(&mut p, start, seconds)
+        };
+        // Each is shown for five seconds: the second one from 6 to 11.
+        assert_eq!((at("", 1), at("", 7)), (vec![1, 1], vec![2, 2]));
+        // One that was as all others are, and one that was not.
+        let hold = "a.style.imageAnimation = b.style.imageAnimation = 'paused'";
+        assert_eq!(at(hold, 10), [2, 2]);
+        assert_eq!(at("", 30), [2, 2]);
+        let go = "a.style.imageAnimation = b.style.imageAnimation = 'running'";
+        assert_eq!(at(go, 40), [2, 2]);
+        assert_eq!(at("", 42), [3, 3]);
+    }
+    #[test]
+    fn a_picture_goes_on_from_where_it_is_when_it_is_shown_in_another_size() {
+        let mut p = counting("<img id=a src=/200 style='width:9px;height:9px'>");
+        let start = std::time::Instant::now();
+        let mut at = |script: &str, seconds: u64| {
+            p.eval(script).expect("a script that is right");
+            shows(&mut p, start, seconds)
+        };
+        assert_eq!(at("a.style.imageAnimation = 'running'", 1), [1]);
+        assert_eq!(at("", 7), [2]);
+        assert_eq!(at("a.style.width = '20px'", 9), [2]);
+        // It is not shown for longer because of that.
+        assert_eq!(at("", 12), [3]);
+        // The one of the first size has not come as far.
+        assert_eq!(at("a.style.width = '9px'", 13), [3]);
+        assert_eq!(at("a.style.imageAnimation = 'paused'", 14), [3]);
+        assert_eq!(at("a.style.width = '30px'", 15), [3]);
+    }
+    #[test]
+    fn a_picture_goes_on_from_where_it_was_when_its_pixels_were_let_go_of() {
+        for how in ["running", "paused"] {
+            let mut p = counting("<img id=a src=/200 style='image-animation:running'>");
+            let start = std::time::Instant::now();
+            shows(&mut p, start, 1);
+            assert_eq!(shows(&mut p, start, 7), [2]);
+            p.eval(&format!("a.style.imageAnimation = '{how}'"))
+                .unwrap();
+            assert_eq!(shows(&mut p, start, 8), [2]);
+            p.eval("a.style.visibility = 'hidden'").unwrap();
+            assert_eq!(shows(&mut p, start, 9), []);
+            p.give_back();
+            shows(&mut p, start, 9);
+            p.eval("a.style.visibility = ''").unwrap();
+            // Its file is sent for again.
+            shows(&mut p, start, 10);
+            p.run(std::time::Duration::from_millis(500));
+            assert_eq!(shows(&mut p, start, 10), [2], "{how}");
+        }
+    }
+    #[test]
+    fn a_picture_with_room_between_its_copies_moves_as_others_do() {
+        let spaced = "background:url(/200) 0 0/9px 9px space";
+        let border = "border:9px solid;border-image:url(/200) 300 space";
+        for look in [spaced, border] {
+            let mut p = counting(&format!(
+                "<div id=a style='width:31px;height:31px;image-animation:running;{look}'></div>"
+            ));
+            let scene = p.scene().unwrap();
+            let is_spaced = |i: &Item| matches!(i, Item::Tiles { .. }) && i.picture().is_some();
+            assert!(scene.items.iter().any(is_spaced), "{look}");
+            let start = std::time::Instant::now();
+            let mut at = |seconds: u64| {
+                let mut all = shows(&mut p, start, seconds);
+                all.dedup();
+                all
+            };
+            assert_eq!(
+                (at(1), at(7), at(12)),
+                (vec![1], vec![2], vec![3]),
+                "{look}"
+            );
+            p.eval("a.style.imageAnimation = 'stopped'").unwrap();
+            let mut all = shows(&mut p, start, 13);
+            all.dedup();
+            assert_eq!(all, [1], "{look}");
+        }
+    }
+    #[test]
+    fn the_picture_behind_a_page_moves_as_its_outermost_element_says() {
+        for (styles, want) in [
+            ("body{image-animation:paused}", 2),
+            ("html{image-animation:paused}", 1),
+            (
+                "html{image-animation:paused}body{image-animation:normal}",
+                1,
+            ),
+        ] {
+            let mut p = counting(&format!(
+                "<style>body{{background:url(/200)}}{styles}</style>"
+            ));
+            let start = std::time::Instant::now();
+            shows(&mut p, start, 1);
+            assert_eq!(shows(&mut p, start, 7), [want], "{styles}");
+        }
+    }
+    #[test]
+    fn a_picture_that_moves_shows_its_others_when_it_is_time_for_them() {
+        use std::time::{Duration, Instant};
+        let mut p = counting("<img src=/200>");
         let start = Instant::now();
         let mut scene = p.scene().unwrap();
         p.develop_all(&mut scene, 0.0, 600.0);
@@ -1783,11 +2160,92 @@ mod tests {
         }
     }
     #[test]
+    fn a_drawing_has_the_color_behind_it_that_its_first_tag_names() {
+        let of = |t: &str| on_its_ground(t).into_owned();
+        let shape = |t: &str| {
+            let all = of(t);
+            let from = all.find("<rect ").expect("a shape of that color");
+            let end = from + all[from..].find("/>").unwrap() + 2;
+            let rest = [&all[..from], &all[end..]].concat();
+            let same = rest.replace("-was-background-color", "background-color");
+            assert_eq!(same, t, "nothing else changes");
+            // Who paints it has a name for that color too.
+            assert!(!rest
+                .replace("-was-background-color", "")
+                .contains("background-color"));
+            all[from..end].to_string()
+        };
+        let whole = shape("<?xml?><svg style='background: green' width='9'><g/></svg>");
+        assert!(whole.contains("width=\"100%\" height=\"100%\""), "{whole}");
+        assert!(whole.contains("fill:#008000;fill-opacity:1.000"), "{whole}");
+
+        // The box may have another shape than what is drawn in it.
+        let wide = shape(
+            "<svg viewBox='10,20 4 2' style='top:0;background-color:rgba(0, 0, 255, 0.5)'>\
+             <g/></svg>",
+        );
+        let place = "x=\"-190\" y=\"-180\" width=\"404\" height=\"402\"";
+        assert!(wide.contains(place), "{wide}");
+        assert!(wide.contains("fill:#0000ff;fill-opacity:0.50"), "{wide}");
+        // One that is fitted into a line leaves most of that line beside it.
+        let long = shape(
+            "<svg width='1000' height='1px' viewBox='0 0 1 1' style='background:red'><g/></svg>",
+        );
+        assert!(
+            long.contains("x=\"-1000\"") && long.contains("width=\"2001\""),
+            "{long}"
+        );
+
+        // Of more than one the same counts as on a page.
+        for (style, fill) in [
+            (
+                "background-color:green!important;background-color:red",
+                "#008000",
+            ),
+            ("background:none;background-color:green", "#008000"),
+            ("background:green;background:new 0 0 9 9", "#008000"),
+            ("color:red;background-color:currentColor", "#ff0000"),
+            ("background:currentColor", "#000000"),
+        ] {
+            let svg = shape(&format!("<svg style='{style}'><g/></svg>"));
+            assert!(svg.contains(&format!("fill:{fill};")), "{style}: {svg}");
+        }
+        let blue = shape("<svg color='blue' style='background:currentcolor'><g/></svg>");
+        assert!(blue.contains("fill:#0000ff;"), "{blue}");
+
+        for same in [
+            "<svg style='background:red;background:none'><g/></svg>",
+            // Nobody has looked at that rule yet.
+            "<svg style='background:currentColor'><style>svg{color:red}</style></svg>",
+            "<svg style='background:red'><style>rect ~ rect{fill:blue}</style><rect/></svg>",
+            "<svg width='9'><g style='background:red'/></svg>",
+            // What a drawing program writes, which is no color.
+            "<svg style='enable-background:new 0 0 9 9;background:new 0 0 9 9'><g/></svg>",
+            "<svg style='background:transparent'><g/></svg>",
+            "<svg style='background:red'/>",
+            // One more shape would change which of them is the first.
+            "<svg style='background:red'><style>rect:first-child{fill:blue}</style></svg>",
+            // Or paint over it, whatever it says itself.
+            "<svg style='background:red'><style>rect{fill:blue ! important}</style></svg>",
+            "<svg style='background:red",
+            "no drawing",
+        ] {
+            assert_eq!(of(same), same);
+        }
+    }
+    #[test]
     fn a_drawing_that_tells_both_its_sides_is_still_a_drawing() {
         let file = br#" <svg height="18" viewBox="4 4 188 188" width="36"><path/></svg>"#;
         let Some(Art::Drawing { size, ratio, .. }) = read(file) else {
             panic!("no drawing");
         };
         assert_eq!((size, ratio), ([Some(36.0), Some(18.0)], Some(2.0)));
+        // Also where its view has no room, and nothing in it is seen.
+        let file = br#"<svg width="200" height="100" viewBox="0 0 0 100"><path/></svg>"#;
+        let Some(Art::Drawing { size, ratio, svg }) = read(file) else {
+            panic!("no drawing");
+        };
+        assert_eq!((size, ratio), ([Some(200.0), Some(100.0)], Some(2.0)));
+        assert!(!svg.contains("path"));
     }
 }
