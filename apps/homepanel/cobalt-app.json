@@ -4,8 +4,8 @@
   "short_label": "Home",
   "summary": "Control saved Home Assistant tiles from a low-power panel. Needs an account. Home Assistant must be on HTTPS.",
   "page_description": "Keep your favorite Home Assistant controls on a simple, low-power panel.",
-  "version": "0.2.15",
-  "release_notes": "Connects to Home Assistant again. Dim lights, control speakers, and see what is on and what needs attention, such as a leak or an open door. Opening a garage or unlocking a door asks first. A wall panel can stay awake.",
+  "version": "0.2.17",
+  "release_notes": "The time your readings were taken follows the new Time format choice in Settings, 24-hour or 12-hour, once your Kobo has the next version of Cobalt.",
   "glyph": "house",
   "capabilities": [
     "network",

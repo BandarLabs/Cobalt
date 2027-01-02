@@ -343,6 +343,7 @@ mod tests {
             SleepMoment {
                 unix: 1_797_413_400,
                 offset_minutes: 330,
+                time_format: kobo_ui::TimeFormat::Hours24,
             },
             false,
             "IN:top,technology,world",

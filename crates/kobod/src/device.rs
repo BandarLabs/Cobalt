@@ -301,26 +301,34 @@ fn chosen_sleeping_scene() -> Option<(kobo_ui::SleepScene, kobo_ui::SleepMoment)
         kobo_ui::SleepMoment {
             unix,
             offset_minutes: reader_offset_minutes(),
+            time_format: reader_time_format(),
         },
     ))
 }
 
-/// The key `request` loads, when it is one the runtime answers for Settings
-/// from the whole reader rather than from Settings' own store.
+/// The key `request` loads, when it is one the runtime answers from the whole
+/// reader rather than from the application's own store: two for Settings, and
+/// for the launcher how its owner has times written, which Settings keeps.
 #[cfg(unix)]
 fn asked_of_the_runtime(app: &str, request: &kobo_protocol::StoreRequest) -> Option<&'static str> {
     let kobo_protocol::StoreRequest::Load { key: asked } = request else {
         return None;
     };
-    [kobo_policy::storage::KEY, kobo_ui::OfferedWallpaper::KEY]
-        .into_iter()
-        .find(|key| app == "settings" && key == asked)
+    let answered: &[&'static str] = match app {
+        "settings" => &[kobo_policy::storage::KEY, kobo_ui::OfferedWallpaper::KEY],
+        "launcher" => &[kobo_policy::clock::TIME_FORMAT_KEY],
+        _ => &[],
+    };
+    answered.iter().copied().find(|key| key == asked)
 }
 
-/// What Settings is told under a key [`asked_of_the_runtime`] knows.
+/// What is answered under a key [`asked_of_the_runtime`] knows.
 #[cfg(unix)]
 fn answer_settings(key: &str) -> Option<Vec<u8>> {
     let root = Path::new(COBALT_ROOT);
+    if key == kobo_policy::clock::TIME_FORMAT_KEY {
+        return Some(reader_time_format().word().into());
+    }
     if key == kobo_policy::storage::KEY {
         return kobod::storage::measure(root)
             .ok()
@@ -329,6 +337,7 @@ fn answer_settings(key: &str) -> Option<Vec<u8>> {
     let now = kobo_ui::SleepMoment {
         unix: desk::now(),
         offset_minutes: reader_offset_minutes(),
+        time_format: reader_time_format(),
     };
     Some(kobo_ui::OfferedWallpaper::encode_all(
         &kobod::desk::all_offered(root, now),
@@ -1166,7 +1175,8 @@ fn read_status() -> (Reading, kobo_hal::network::LinkState) {
     (reading, link)
 }
 
-/// The wall clock as `HH:MM`, or empty when it cannot be read.
+/// The wall clock as the owner has times written, or empty when it cannot be
+/// read.
 ///
 /// Computed from the system clock without pulling in a date library: the band
 /// needs hours and minutes in local time and nothing else. The offset is
@@ -1186,7 +1196,15 @@ fn clock() -> String {
     };
     let seconds = seconds + i64::from(reader_offset_minutes()) * 60;
     let day = seconds.rem_euclid(86_400);
-    format!("{:02}:{:02}", day / 3600, (day % 3600) / 60)
+    reader_time_format().time(
+        u8::try_from(day / 3600).unwrap_or(0),
+        u8::try_from(day % 3600 / 60).unwrap_or(0),
+    )
+}
+
+/// The owner's choice of 24-hour or 12-hour time, as Settings last kept it.
+fn reader_time_format() -> kobo_ui::TimeFormat {
+    kobod::time_format::chosen(Path::new(COBALT_ROOT))
 }
 
 /// The reader's offset from UTC in minutes east, resolved the way the C
@@ -10891,12 +10909,19 @@ fn coldest(seen: &[(u64, Instant, bool)], front: u64) -> Option<usize> {
 /// The process an application runs as, before any sandbox is applied.
 ///
 /// The environment is emptied so nothing of the runtime's own leaks into an
-/// application, which leaves it three things: the socket to talk on, what this
-/// runtime does beyond what every one does, and the reader's offset from UTC.
+/// application, which leaves it four things: the socket to talk on, what this
+/// runtime does beyond what every one does, the reader's offset from UTC, and
+/// whether its owner reads 24 hours or 12.
 /// The offset is passed as a number rather than as `TZ` because an application
 /// cannot read the firmware's zone files from inside its jail, and one number
 /// cannot be resolved two different ways.
-fn application_command(name: &str, program: &Path, socket: &Path, offset_minutes: i16) -> Command {
+fn application_command(
+    name: &str,
+    program: &Path,
+    socket: &Path,
+    offset_minutes: i16,
+    time_format: kobo_ui::TimeFormat,
+) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -10909,6 +10934,7 @@ fn application_command(name: &str, program: &Path, socket: &Path, offset_minutes
             kobo_policy::clock::READER_OFFSET_VARIABLE,
             offset_minutes.to_string(),
         )
+        .env(kobo_policy::clock::TIME_FORMAT_VARIABLE, time_format.word())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         // An application that dies of something the protocol never hears about
@@ -10988,6 +11014,7 @@ fn start_application(
         &program,
         &child_socket,
         reader_offset_minutes(),
+        reader_time_format(),
     );
     if let Some(city) =
         kobod::desk::browser_city(Path::new(COBALT_ROOT), &expected_name, signed_app)

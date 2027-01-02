@@ -195,6 +195,8 @@ fn today_string() -> String {
         })
 }
 
+/// The time now in 24 hours, as the checklist import expects it. It is written
+/// the owner's way when it is shown.
 fn now_string() -> String {
     reader_clock()
         .now()
@@ -716,7 +718,7 @@ impl Fieldbook {
                     "Open outing: {} · {} · {} · {} species, {}",
                     outing.location,
                     outing.date,
-                    outing.start,
+                    kobo_sdk::clock::reader_time(&outing.start),
                     species,
                     bird_count(birds)
                 ))
@@ -877,7 +879,7 @@ impl Fieldbook {
                 "{} · {} · {} · {} species, {}",
                 outing.location,
                 outing.date,
-                outing.start,
+                kobo_sdk::clock::reader_time(&outing.start),
                 species,
                 bird_count(individuals)
             ))

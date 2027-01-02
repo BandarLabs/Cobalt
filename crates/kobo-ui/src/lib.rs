@@ -1093,6 +1093,7 @@ mod scheme;
 mod status_ground;
 mod sweep;
 mod terminal_cells;
+mod time_format;
 pub mod vector;
 
 pub use terminal_cells::{indexed_rgb, TerminalColour, TerminalRun, TerminalStyle};
@@ -1103,6 +1104,7 @@ pub use colour::{
 };
 pub use scheme::Scheme;
 pub use sweep::{nearest_word, washed_spans, SelectionHandles, TextSweep, Wash};
+pub use time_format::TimeFormat;
 
 /// Grayscale values used by the built-in monochrome design system.
 ///

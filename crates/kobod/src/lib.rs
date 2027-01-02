@@ -23,6 +23,7 @@ pub mod sweep;
 pub mod swipe;
 pub mod switcher;
 pub mod text_entry;
+pub mod time_format;
 pub mod time_zone;
 
 #[cfg(test)]

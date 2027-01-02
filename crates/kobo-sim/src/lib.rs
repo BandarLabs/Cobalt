@@ -1244,6 +1244,8 @@ struct AppState {
     input: input::Replay,
     services: DeviceServices,
     clock_snapshot: kobo_policy::clock::Snapshot,
+    /// How the band writes the time, as Settings last kept it.
+    time_format: kobo_policy::clock::TimeFormat,
     tasks: Option<Arc<Mutex<TaskRunner>>>,
     secret_directory: PathBuf,
     chrome: kobo_ui::Chrome,
@@ -1412,6 +1414,7 @@ impl AppState {
                 kobo_policy::Backends::none(),
             ),
             clock_snapshot,
+            time_format: kobo_policy::clock::reader_time_format(),
             tasks: None,
             secret_directory: simulated_secrets_root(),
             chrome: kobo_ui::Chrome::default(),
@@ -2056,7 +2059,7 @@ impl AppState {
         let status = kobo_ui::Status::standard(
             self.clock_snapshot.hour_minute().map_or_else(
                 || "--:--".into(),
-                |(hour, minute)| format!("{hour:02}:{minute:02}"),
+                |(hour, minute)| self.time_format.time(hour, minute),
             ),
             Some(kobo_ui::Percent::new(
                 self.effective_hardware().battery_percent,
@@ -4177,6 +4180,7 @@ fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_prot
     let now = kobo_ui::SleepMoment {
         unix: i64::try_from(now.unix_millis / 1_000).ok()?,
         offset_minutes: now.utc_offset_minutes,
+        time_format: kobo_policy::clock::reader_time_format(),
     };
     let offers: Vec<_> = kobod::desk::offering(&state)
         .into_iter()
@@ -4189,6 +4193,33 @@ fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_prot
         key: key.clone(),
         value: Some(kobo_ui::OfferedWallpaper::encode_all(&offers)),
     })
+}
+
+/// Turns the band to 12-hour or 24-hour time when Settings keeps the choice,
+/// as the runtime does on a reader.
+fn take_up_time_format(
+    state: &Arc<Mutex<AppState>>,
+    request: &kobo_protocol::StoreRequest,
+    result: &kobo_protocol::StoreResult,
+) {
+    let (
+        kobo_protocol::StoreRequest::Save { key, value },
+        kobo_protocol::StoreResult::Saved { .. },
+    ) = (request, result)
+    else {
+        return;
+    };
+    if key != kobo_policy::clock::TIME_FORMAT_KEY {
+        return;
+    }
+    let format = std::str::from_utf8(value)
+        .ok()
+        .and_then(kobo_policy::clock::TimeFormat::from_word);
+    if let (Some(format), Ok(mut state)) = (format, state.lock()) {
+        if state.app_name == "settings" {
+            state.time_format = format;
+        }
+    }
 }
 
 fn answer_store(
@@ -4209,6 +4240,7 @@ fn answer_store(
             .handle_with_write_fault(request, fault)
             .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
     });
+    take_up_time_format(state, request, &result);
     let outcome = match &result {
         kobo_protocol::StoreResult::Denied(error) => format!("denied {error:?}"),
         _ => "answered".to_owned(),

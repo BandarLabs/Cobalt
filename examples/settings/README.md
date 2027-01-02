@@ -1,6 +1,6 @@
 # Settings
 
-Connections, display, sleep, time zone, software updates and storage.
+Connections, display, sleep, time zone, time format, software updates and storage.
 Open **About** in the top bar for details about this reader.
 With Developer mode on, **Preview onboarding** lets you try the welcome
 screens from About. It uses sample choices, saves nothing and never
@@ -48,7 +48,9 @@ installs apps. Finish or skip the preview to return to About.
   recovery. **Other files** includes the shared library and everything else
   outside the app totals. Refresh repeats the measurement without changing
   any files.
-- **Time zone**: pick a region, then your city. Cobalt's clock, and every
+- **Time**: 24-hour or 12-hour time, wherever Cobalt and its apps show one.
+  An app that is already open changes when it is next opened. Under **Time
+  zone**, pick a region, then your city. Cobalt's clock, and every
   app's, follows it, daylight saving included. With none picked yet, a city
   is suggested from the network the reader is on.
 - **Software update**: checks for and installs Cobalt updates. A check with

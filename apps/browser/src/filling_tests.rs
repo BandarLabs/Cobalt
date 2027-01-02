@@ -170,6 +170,31 @@ fn a_week_a_month_and_a_time_are_said_as_pages_want_them() {
 }
 
 #[test]
+fn a_time_is_picked_on_a_12_hour_clock_and_still_sent_as_pages_want_it() {
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = |f: &Filling| {
+        let What::Clock(clock) = &f.what else {
+            panic!("not a clock")
+        };
+        let screen = clock
+            .screen(ScreenBuilder::new("time"), &control(Kind::Time))
+            .build();
+        let issues = screen.validate(&metrics);
+        assert!(issues.is_empty(), "{issues:?}");
+        format!("{screen:?}")
+    };
+    let mut f = open(control(Kind::Time));
+    press(&mut f, "fill-hour-19");
+    assert!(screen(&f).contains("19:30"));
+    kobo_sdk::clock::learn_time_format(kobo_sdk::clock::TimeFormat::Hours12);
+    let shown = screen(&f);
+    for part in ["7:30 PM", "12 AM", "11 PM"] {
+        assert!(shown.contains(part), "{part} in {shown}");
+    }
+    assert_eq!(over(press(&mut f, "fill-set")), "19:30");
+}
+
+#[test]
 fn a_slider_moves_by_the_steps_of_the_page_and_stays_between_its_ends() {
     let mut c = control(Kind::Range);
     (c.min, c.max, c.step) = (Some(1.0), Some(10.0), Some(4.0));

@@ -10,6 +10,7 @@ use crate::inline_field::InlineField;
 use kobo_page::control::{wipe, Choice, Control, Keys, Kind, Suggestion};
 use kobo_page::dates;
 use kobo_page::fill::Entry;
+use kobo_sdk::clock::TimeFormat;
 use kobo_sdk::keyboard::{Keyboard, Typing};
 use kobo_sdk::{action_id, ActionId, CellTone, DisplayMetrics, FieldKind, RowState, ScreenBuilder};
 use kobo_ui::Glyph;
@@ -1074,12 +1075,23 @@ impl Clock {
         Did::Nothing
     }
     fn screen(&self, builder: ScreenBuilder, control: &Control) -> ScreenBuilder {
+        let format = kobo_sdk::clock::reader_time_format();
+        let written = |part: u32| u8::try_from(part).unwrap_or(0);
+        // Six across in 12-hour time, so a half of the day is two whole rows
+        // and "12 AM" has room.
+        let across = match format {
+            TimeFormat::Hours24 => 8,
+            TimeFormat::Hours12 => 6,
+        };
         let builder = builder
             .section("Hour")
             .grid_with_selection(
-                8,
+                across,
                 false,
-                (0..24).map(|h| (format!("fill-hour-{h}"), format!("{h:02}"), h == self.hour)),
+                (0..24).map(|h| {
+                    let label = format.hour(written(h));
+                    (format!("fill-hour-{h}"), label, h == self.hour)
+                }),
             )
             .section("Minute")
             .grid_with_selection(
@@ -1091,7 +1103,7 @@ impl Clock {
                 }),
             )
             .stepper(
-                format!("{:02}:{:02}", self.hour, self.minute),
+                format.time(written(self.hour), written(self.minute)),
                 "fill-less",
                 Glyph::Minus,
                 "fill-more",
