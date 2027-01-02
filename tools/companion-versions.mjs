@@ -20,8 +20,10 @@ const introduced = new Map([
   ["stash push", "0.3.83"],
   ["stash sync", "0.3.83"],
   // Sending to an app through the companion block in its manifest.
-  ["send --to", "0.3.90"],
-  ["queue folder", "0.3.90"]
+  ["send --to", "0.3.101"],
+  ["queue folder", "0.3.101"],
+  ["mirror show", "0.3.90"],
+  ["mirror on", "0.3.90"]
 ]);
 
 // The apps kobo send has always known. A send to any other app is read from

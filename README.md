@@ -28,7 +28,7 @@ over Wi-Fi, and your Kobo's own reader stays as it was.
 </p>
 
 <p align="center">
-  <img src="docs/media/site/apps/launcher.png" width="31%" alt="The launcher with twelve apps">
+  <img src="docs/media/site/apps/launcher.png" width="31%" alt="The launcher with three updates beside App Store">
   <img src="docs/media/site/apps/launcher/books.png" width="31%" alt="Resume Pride and Prejudice from Books">
   <img src="docs/media/site/apps/settings/storage.png" width="31%" alt="Storage use by app, largest first"><br>
   <sub>Apps, Books and Storage in the Clara BW simulator. <a href="docs/cobalt-tour.mp4">Watch the tour recorded on a Clara BW with Cobalt 0.3.35.</a></sub>
@@ -104,7 +104,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 </tr>
 <tr>
 <td width="33%" valign="top"><a href="apps/bookclock/README.md"><img width="230" src="docs/media/site/apps/bookclock.png" alt="Book Clock on a Kobo. A line from a novel that names the minute."></a><br><b><a href="apps/bookclock/README.md">Book Clock</a></b><br>Tell the time with lines from novels that name the minute.</td>
-<td width="33%" valign="top"><a href="apps/browser/README.md"><img width="230" src="docs/media/site/apps/store.png" alt="Browse available from the signed Cobalt Apps Catalog"></a><br><b><a href="apps/browser/README.md">Browse</a></b><br>Read web pages as pages you turn.</td>
+<td width="33%" valign="top"><a href="apps/browser/README.md"><img width="230" src="docs/media/site/apps/browser.png" alt="Browse showing the Wikipedia article on Earthrise, with its photograph and navigation controls below."></a><br><b><a href="apps/browser/README.md">Browse</a></b><br>Read web pages as pages you turn.</td>
 <td width="33%" valign="top"><a href="apps/calendar/README.md"><img width="230" src="docs/media/site/apps/calendar.png" alt="Calendar on a Kobo. A week on one page."></a><br><b><a href="apps/calendar/README.md">Calendar</a></b><br>Show your calendars by day, week and month from their private links, and keep a school or work timetable beside them.</td>
 </tr>
 <tr>
@@ -123,12 +123,12 @@ Screenshots are from a Kobo Clara BW or its simulator.
 <td width="33%" valign="top"><a href="apps/cryptograms/README.md"><img width="230" src="docs/media/site/apps/cryptograms.png" alt="Cryptograms on a Kobo. A quotation partly worked out."></a><br><b><a href="apps/cryptograms/README.md">Cryptograms</a></b><br>Work out a quotation written in a letter for letter code. 309 of them, from easier to harder, offline.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><a href="examples/brief/README.md"><img width="230" src="docs/media/site/apps/brief.png" alt="A numbered daily news brief on a Kobo"></a><br><b><a href="examples/brief/README.md">Daily Brief</a></b><br>A daily news brief that fetches a fresh one when you open it and keeps every story for offline reading.</td>
+<td width="33%" valign="top"><a href="examples/brief/README.md"><img width="230" src="docs/media/site/apps/brief.png" alt="A numbered daily news brief on a Kobo"></a><br><b><a href="examples/brief/README.md">Daily Brief</a></b><br>A daily news brief from the sites and feeds you choose, with every story kept for offline reading.</td>
 <td width="33%" valign="top"><a href="apps/dailyoffice/README.md"><img width="230" src="docs/media/site/apps/dailyoffice.png" alt="Daily Office on a Kobo. The day, with its psalms and readings."></a><br><b><a href="apps/dailyoffice/README.md">Daily Office</a></b><br>Morning and evening prayer for the day, with its psalms and readings.</td>
 <td width="33%" valign="top"><a href="apps/dayboard/README.md"><img width="230" src="docs/media/site/apps/dayboard.png" alt="Day Board on a Kobo. The day, the time and notes from family."></a><br><b><a href="apps/dayboard/README.md">Day Board</a></b><br>Show the day, the date and notes from family in large type.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><a href="apps/deck/README.md"><img width="230" src="docs/media/site/apps/deck.png" alt="Deck paired with a computer, showing Test, Format, Lint, Docs and Deploy command pads."></a><br><b><a href="apps/deck/README.md">Deck</a></b><br>Turn your Kobo into a remote control for your computer. Needs your computer.</td>
+<td width="33%" valign="top"><a href="apps/deck/README.md"><img width="230" src="docs/media/site/apps/deck.png" alt="Deck paired with a computer, showing twelve pads such as Play or pause, Timer, Mail and Desk lamp."></a><br><b><a href="apps/deck/README.md">Deck</a></b><br>Turn your Kobo into a remote control for your computer. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/rss-miniflux/README.md"><img width="230" src="docs/media/site/apps/rss-miniflux.png" alt="An essay from Walden open in Digest on a Kobo, under an engraving of Thoreau's house."></a><br><b><a href="apps/rss-miniflux/README.md">Digest</a></b><br>Read your Miniflux feeds anywhere. Needs an account.</td>
 <td width="33%" valign="top"><a href="apps/draft/README.md"><img width="230" src="docs/media/site/apps/draft.png" alt="A page of a draft on a Kobo, the paragraph being written in black and the ones before it in grey."></a><br><b><a href="apps/draft/README.md">Draft</a></b><br>Write on a quiet page with a Bluetooth keyboard or the keys on the panel.</td>
 </tr>
@@ -138,7 +138,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 <td width="33%" valign="top"><a href="apps/featured/README.md"><img width="230" src="docs/media/site/apps/featured.png" alt="Featured Article on a Kobo. The day's article."></a><br><b><a href="apps/featured/README.md">Featured Article</a></b><br>Read Wikipedia's featured article for the day.</td>
 </tr>
 <tr>
-<td width="33%" valign="top"><a href="examples/rss/README.md"><img width="230" src="docs/media/site/apps/feeds.png" alt="Unread articles from one subscribed feed in the Feeds app on a Kobo"></a><br><b><a href="examples/rss/README.md">Feeds</a></b><br>Follow feeds, search saved articles and read offline with images.</td>
+<td width="33%" valign="top"><a href="examples/rss/README.md"><img width="230" src="docs/media/site/apps/feeds.png" alt="Unread articles from The Public Domain Review in the Feeds app on a Kobo"></a><br><b><a href="examples/rss/README.md">Feeds</a></b><br>Follow feeds, search saved articles and read offline with images.</td>
 <td width="33%" valign="top"><a href="apps/fieldbook/README.md"><img width="230" src="docs/media/site/apps/fieldbook.png" alt="Fieldbook during an outing at Lake Merced, listing the birds logged so far with a Finish outing button."></a><br><b><a href="apps/fieldbook/README.md">Fieldbook</a></b><br>Log bird sightings anywhere and build your life list.</td>
 <td width="33%" valign="top"><a href="apps/diary/README.md"><img width="230" src="docs/media/site/apps/diary.png" alt="Five-Year Diary on a Kobo. The same day in two years."></a><br><b><a href="apps/diary/README.md">Five-Year Diary</a></b><br>Write a few lines a day, beside the same day in other years.</td>
 </tr>
@@ -174,73 +174,73 @@ Screenshots are from a Kobo Clara BW or its simulator.
 </tr>
 <tr>
 <td width="33%" valign="top"><a href="apps/mahjong/README.md"><img width="230" src="docs/media/site/apps/mahjong.png" alt="Mahjong Solitaire on a Kobo. A layout under way."></a><br><b><a href="apps/mahjong/README.md">Mahjong Solitaire</a></b><br>Clear six layouts of mahjong tiles by matching free pairs, in numbered deals that can all be won.</td>
+<td width="33%" valign="top"><a href="apps/mirror/README.md"><img width="230" src="docs/media/site/apps/mirror.png" alt="A NASA Science story from a web page on the computer, set as a page on a Kobo."></a><br><b><a href="apps/mirror/README.md">Mirror</a></b><br>Read what is open on your computer, set for the page. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/morningpaper/README.md"><img width="230" src="docs/media/site/apps/morningpaper.png" alt="Morning Paper on a Kobo. The front page."></a><br><b><a href="apps/morningpaper/README.md">Morning Paper</a></b><br>Turn the feeds you choose into one issue a day, with a last page.</td>
+</tr>
+<tr>
 <td width="33%" valign="top"><a href="apps/morse/README.md"><img width="230" src="docs/media/site/apps/morse.png" alt="A letter filling the Kobo screen while the front light sends Morse code"></a><br><b><a href="apps/morse/README.md">Morse</a></b><br>Type a message and send it in Morse code with the front light.</td>
-</tr>
-<tr>
 <td width="33%" valign="top"><a href="apps/musicstand/README.md"><img width="230" src="docs/media/site/apps/musicstand.png" alt="Music Stand showing the opening of the Prelude from Bach's Cello Suite No. 1 at reading size."></a><br><b><a href="apps/musicstand/README.md">Music Stand</a></b><br>Read music scores and chord sheets with setlists and half-page turns. Your music comes from your computer.</td>
-<td width="33%" valign="top"><a href="apps/needles/README.md"><img width="230" src="docs/media/site/apps/needles.png" alt="Needles row counter showing the current row, section and repeat progress, with +1 row and Undo."></a><br><b><a href="apps/needles/README.md">Needles</a></b><br>Count rows, browse Ravelry collections, and read your synced patterns offline.</td>
-<td width="33%" valign="top"><a href="apps/nonograms/README.md"><img width="230" src="docs/media/site/apps/nonograms.png" alt="A Nonograms puzzle with the selected square and its row and column clues highlighted."></a><br><b><a href="apps/nonograms/README.md">Nonograms</a></b><br>Solve 78 picture and pattern puzzles, or make your own from photos.</td>
+<td width="33%" valign="top"><a href="apps/needles/README.md"><img width="230" src="docs/media/site/apps/needles.png" alt="Needles showing the row count in large figures, with the pattern and section above it and +1 row and Undo below."></a><br><b><a href="apps/needles/README.md">Needles</a></b><br>Count rows, read knitting patterns offline, and browse your Ravelry collections.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/nonograms/README.md"><img width="230" src="docs/media/site/apps/nonograms.png" alt="A Nonograms puzzle with the selected square and its row and column clues highlighted."></a><br><b><a href="apps/nonograms/README.md">Nonograms</a></b><br>Solve 78 picture and pattern puzzles, or make your own from photos.</td>
 <td width="33%" valign="top"><a href="apps/oldnews/README.md"><img width="230" src="docs/media/site/apps/oldnews.png" alt="Old Newspapers on a Kobo. A page from this date long ago."></a><br><b><a href="apps/oldnews/README.md">Old Newspapers</a></b><br>Read an American newspaper page from this date long ago.</td>
 <td width="33%" valign="top"><a href="apps/openpapers/README.md"><img width="230" src="docs/media/site/apps/openpapers.png" alt="Open Papers on a Kobo. The first page of a paper."></a><br><b><a href="apps/openpapers/README.md">Open Papers</a></b><br>Search open-access papers in medicine and biology, and read them as pages with their figures, tables and references.</td>
-<td width="33%" valign="top"><a href="apps/panels/README.md"><img width="230" src="docs/media/site/apps/panels.png" alt="The Panels comic shelf with a cover and saved progress, page 3 of 4."></a><br><b><a href="apps/panels/README.md">Panels</a></b><br>Read comics added from your computer or Komga library.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/panels/README.md"><img width="230" src="docs/media/site/apps/panels.png" alt="The Panels comic shelf with a cover and saved progress, page 3 of 4."></a><br><b><a href="apps/panels/README.md">Panels</a></b><br>Read comics added from your computer or Komga library.</td>
 <td width="33%" valign="top"><a href="apps/paperterm/README.md"><img width="230" src="docs/media/site/apps/paperterm.png" alt="Paperterm showing a laptop terminal session in portrait, with the keyboard open."></a><br><b><a href="apps/paperterm/README.md">Paperterm</a></b><br>Pair with a computer to mirror a terminal session on e-ink. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/parlor/README.md"><img width="230" src="docs/media/site/apps/parlor.png" alt="Reversi against the computer on a Kobo, on a ruled board with the computer's last disc marked and the legal moves shown as grey dots."></a><br><b><a href="apps/parlor/README.md">Parlor</a></b><br>Play Reversi, Draughts, Nine Men's Morris and Kalah on one Kobo.</td>
-<td width="33%" valign="top"><a href="apps/parser/README.md"><img width="230" src="docs/media/site/apps/parser.png" alt="Parser opening Lamplight, with every word of the story tappable, a run of verbs such as Look and Take, and a row of compass directions."></a><br><b><a href="apps/parser/README.md">Parser</a></b><br>Play an original interactive story without Wi-Fi.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/parser/README.md"><img width="230" src="docs/media/site/apps/parser.png" alt="Parser opening Lamplight, with every word of the story tappable, a run of verbs such as Look and Take, and a row of compass directions."></a><br><b><a href="apps/parser/README.md">Parser</a></b><br>Play an original interactive story without Wi-Fi.</td>
 <td width="33%" valign="top"><a href="apps/pictureschedule/README.md"><img width="230" src="docs/media/site/apps/pictureschedule.png" alt="Picture Schedule on a Kobo. What is now and what is next."></a><br><b><a href="apps/pictureschedule/README.md">Picture Schedule</a></b><br>Show what is now and what is next in pictures, one step at a time.</td>
 <td width="33%" valign="top"><a href="apps/plays/README.md"><img width="230" src="docs/media/site/apps/plays.png" alt="Plays on a Kobo. The first page."></a><br><b><a href="apps/plays/README.md">Plays</a></b><br>346 plays to read by part and learn lines from, with scenes for two and long speeches to work on.</td>
+</tr>
+<tr>
 <td width="33%" valign="top"><a href="apps/post/README.md"><img width="230" src="docs/media/site/apps/post.png" alt="Post inbox listing Hermes letters newest first, with Newer and Older paging."></a><br><b><a href="apps/post/README.md">Post</a></b><br>Read and reply to letters from Hermes. Needs an account.</td>
-</tr>
-<tr>
-<td width="33%" valign="top"><a href="apps/arxiv/README.md"><img width="230" src="docs/media/site/apps/arxiv.png" alt="Recent Artificial Intelligence papers in Preprints"></a><br><b><a href="apps/arxiv/README.md">Preprints</a></b><br>Browse every arXiv category, keep preprints with their figures, and read them offline on your Kobo.</td>
+<td width="33%" valign="top"><a href="apps/arxiv/README.md"><img width="230" src="docs/media/site/apps/arxiv.png" alt="Fields in Preprints with subject counts and a button to search arXiv"></a><br><b><a href="apps/arxiv/README.md">Preprints</a></b><br>Browse every arXiv category, keep preprints with their figures, and read them offline on your Kobo.</td>
 <td width="33%" valign="top"><a href="apps/pubquiz/README.md"><img width="230" src="docs/media/site/apps/pubquiz.png" alt="Pub Quiz pass-around question on Ada's turn, with four numbered answer choices."></a><br><b><a href="apps/pubquiz/README.md">Pub Quiz</a></b><br>Play offline solo or pass-around trivia rounds.</td>
-<td width="33%" valign="top"><a href="apps/readlater/README.md"><img width="230" src="docs/media/site/apps/readlater.png" alt="Read Later's unread queue of synced Wallabag articles with reading times."></a><br><b><a href="apps/readlater/README.md">Read Later</a></b><br>Read your Wallabag articles anywhere. Needs an account.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/readlater/README.md"><img width="230" src="docs/media/site/apps/readlater.png" alt="Read Later's unread queue of synced Wallabag articles with reading times."></a><br><b><a href="apps/readlater/README.md">Read Later</a></b><br>Read your Wallabag articles anywhere. Needs an account.</td>
 <td width="33%" valign="top"><a href="apps/readeck/README.md"><img width="230" src="docs/media/site/apps/readeck/inbox.png" alt="Readeck inbox on a Kobo listing four public-domain essays with their reading times."></a><br><b><a href="apps/readeck/README.md">Readeck</a></b><br>Read and search your saved Readeck articles. Needs an account.</td>
 <td width="33%" valign="top"><a href="apps/readinglog/README.md"><img width="230" src="docs/media/site/apps/readinglog.png" alt="Reading Log on a Kobo. A year of books."></a><br><b><a href="apps/readinglog/README.md">Reading Log</a></b><br>Keep the paper books you have read, are reading and want to read.</td>
-<td width="33%" valign="top"><a href="apps/recipebox/README.md"><img width="230" src="docs/media/site/apps/recipebox.png" alt="Recipe Box on a Kobo. A step while cooking."></a><br><b><a href="apps/recipebox/README.md">Recipe Box</a></b><br>Keep recipes from Paprika, Cooklang and web pages, and cook a step at a time.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/recipebox/README.md"><img width="230" src="docs/media/site/apps/recipebox.png" alt="Recipe Box on a Kobo. A step while cooking."></a><br><b><a href="apps/recipebox/README.md">Recipe Box</a></b><br>Keep recipes from Paprika, Cooklang and web pages, and cook a step at a time.</td>
 <td width="33%" valign="top"><a href="apps/reference/README.md"><img width="230" src="docs/media/site/apps/reference.png" alt="Reference on a Kobo. An article."></a><br><b><a href="apps/reference/README.md">Reference</a></b><br>Read offline Wikipedia, Wikivoyage and other libraries, and the manuals of the tools you use. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/rfcs/README.md"><img width="230" src="docs/media/site/apps/rfcs.png" alt="RFCs on a Kobo. An RFC as a book."></a><br><b><a href="apps/rfcs/README.md">RFCs</a></b><br>Read internet standards as books, with diagrams and tables kept in shape and references that open the RFC they name.</td>
-<td width="33%" valign="top"><a href="apps/honeycomb/README.md"><img width="230" src="docs/media/site/apps/honeycomb.png" alt="Seven Letters on a Kobo. Words made from seven letters."></a><br><b><a href="apps/honeycomb/README.md">Seven Letters</a></b><br>Make words from seven letters in two ways: always with the middle letter, or with each letter once. 490 puzzles, offline and with no timer.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/honeycomb/README.md"><img width="230" src="docs/media/site/apps/honeycomb.png" alt="Seven Letters on a Kobo. Words made from seven letters."></a><br><b><a href="apps/honeycomb/README.md">Seven Letters</a></b><br>Make words from seven letters in two ways: always with the middle letter, or with each letter once. 490 puzzles, offline and with no timer.</td>
 <td width="33%" valign="top"><a href="apps/shortstories/README.md"><img width="230" src="docs/media/site/apps/shortstories.png" alt="Short Stories on a Kobo. The first page, with a story for the day."></a><br><b><a href="apps/shortstories/README.md">Short Stories</a></b><br>1,371 classic short stories by 127 writers, found by the minutes you have, by kind or by author, with a new one on the front page every day.</td>
 <td width="33%" valign="top"><a href="examples/sidekick/README.md"><img width="230" src="docs/media/site/apps/sidekick.png" alt="Sidekick showing several coding-agent sessions and their pending approvals."></a><br><b><a href="examples/sidekick/README.md">Sidekick</a></b><br>Answer coding-agent permission prompts from your Kobo. Needs your computer.</td>
+</tr>
+<tr>
 <td width="33%" valign="top"><a href="apps/slidingblocks/README.md"><img width="230" src="docs/media/site/apps/slidingblocks.png" alt="Sliding Blocks on a Kobo. A puzzle."></a><br><b><a href="apps/slidingblocks/README.md">Sliding Blocks</a></b><br>300 puzzles in a wooden box: slide the blocks apart until the black one can leave.</td>
-</tr>
-<tr>
 <td width="33%" valign="top"><a href="apps/solitaire/README.md"><img width="230" src="docs/media/site/apps/solitaire.png" alt="Solitaire on a Kobo. Klondike."></a><br><b><a href="apps/solitaire/README.md">Solitaire</a></b><br>Play Klondike, FreeCell and Spider with full court cards, numbered deals and undo back to the first move.</td>
-<td width="33%" valign="top"><a href="apps/zotero-reader/README.md"><img width="230" src="docs/media/site/apps/zotero-reader.png" alt="The opening of Darwin's On the Origin of Species, read from a Zotero library's indexed text on a Kobo"></a><br><b><a href="apps/zotero-reader/README.md">Stacks</a></b><br>Browse Zotero collections, read metadata and indexed paper text, and keep papers available offline. Needs an account.</td>
-<td width="33%" valign="top"><a href="apps/starbattle/README.md"><img width="230" src="docs/media/site/apps/starbattle.png" alt="Star Battle on a Kobo. A puzzle under way."></a><br><b><a href="apps/starbattle/README.md">Star Battle</a></b><br>160 Star Battle puzzles: stars in every row, column and region, and no two touching.</td>
+<td width="33%" valign="top"><a href="apps/zotero-reader/README.md"><img width="230" src="docs/media/site/apps/zotero-reader.png" alt="The opening of a PLOS Biology paper, How Many Species Are There on Earth and in the Ocean?, read from a Zotero library on a Kobo"></a><br><b><a href="apps/zotero-reader/README.md">Stacks</a></b><br>Browse Zotero collections, read metadata and indexed paper text, and keep papers available offline. Needs an account.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/starbattle/README.md"><img width="230" src="docs/media/site/apps/starbattle.png" alt="Star Battle on a Kobo. A puzzle under way."></a><br><b><a href="apps/starbattle/README.md">Star Battle</a></b><br>160 Star Battle puzzles: stars in every row, column and region, and no two touching.</td>
 <td width="33%" valign="top"><a href="apps/starchart/README.md"><img width="230" src="docs/media/site/apps/starchart.png" alt="Star Chart on a Kobo. The sky, turned to face east."></a><br><b><a href="apps/starchart/README.md">Star Chart</a></b><br>See the stars, planets and Moon over any town at any date and hour.</td>
 <td width="33%" valign="top"><a href="apps/stash/README.md"><img width="230" src="docs/media/site/apps/stash.png" alt="Stash on a Kobo listing four unread Web Clipper articles by published date, with sort and filter buttons in the bar."></a><br><b><a href="apps/stash/README.md">Stash</a></b><br>Read and tag Web Clipper articles. Sync changes from your computer.</td>
-<td width="33%" valign="top"><a href="apps/sudoku/README.md"><img width="230" src="docs/media/site/apps/sudoku.png" alt="An original Sudoku puzzle with pencil notes, an answer entered in grey and the selected square's row, column and box shaded"></a><br><b><a href="apps/sudoku/README.md">Sudoku</a></b><br>Play 600 original Sudoku puzzles and 120 Killer Sudoku puzzles, with pencil notes, undo and saved games.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/sudoku/README.md"><img width="230" src="docs/media/site/apps/sudoku.png" alt="An original Sudoku puzzle with pencil notes, an answer entered in grey and the selected square's row, column and box shaded"></a><br><b><a href="apps/sudoku/README.md">Sudoku</a></b><br>Play 600 original Sudoku puzzles and 120 Killer Sudoku puzzles, with pencil notes, undo and saved games.</td>
 <td width="33%" valign="top"><a href="apps/syncthing/README.md"><img width="230" src="docs/media/site/apps/syncthing.png" alt="Sync folders: notes for Vault, photos for Frame and books come from the computer, and out goes back to it."></a><br><b><a href="apps/syncthing/README.md">Sync</a></b><br>Sync folders between your computer and your Kobo with Syncthing. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/tailscale/README.md"><img width="230" src="docs/media/site/apps/tailscale.png" alt="Tailscale connected on a Kobo, with the reader's tailnet name and address"></a><br><b><a href="apps/tailscale/README.md">Tailscale</a></b><br>Put your Kobo on your tailnet, so your computer reaches it from any network.</td>
-<td width="33%" valign="top"><a href="examples/tictactoe/README.md"><img width="230" src="docs/media/site/apps/tictactoe.png" alt="A completed game of tic-tac-toe on a Kobo"></a><br><b><a href="examples/tictactoe/README.md">Tic-tac-toe</a></b><br>Play tic-tac-toe together on one Kobo.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="examples/tictactoe/README.md"><img width="230" src="docs/media/site/apps/tictactoe.png" alt="A completed game of tic-tac-toe on a Kobo"></a><br><b><a href="examples/tictactoe/README.md">Tic-tac-toe</a></b><br>Play tic-tac-toe together on one Kobo.</td>
 <td width="33%" valign="top"><a href="examples/todo/README.md"><img width="230" src="docs/media/site/apps/todo.png" alt="A to-do list with four open items and one done on a Kobo."></a><br><b><a href="examples/todo/README.md">Todo</a></b><br>Keep a simple to-do list that stays on your Kobo.</td>
 <td width="33%" valign="top"><a href="apps/parallel/README.md"><img width="230" src="docs/media/site/apps/parallel.png" alt="Two Languages on a Kobo. Two languages, one under the other."></a><br><b><a href="apps/parallel/README.md">Two Languages</a></b><br>Read a book in two languages, paragraph beside paragraph.</td>
-<td width="33%" valign="top"><a href="apps/vault/README.md"><img width="230" src="docs/media/site/apps/vault.png" alt="Vault home on a Kobo with eight notes and Browse, Tags, Recent and Search rows."></a><br><b><a href="apps/vault/README.md">Vault</a></b><br>Browse your notes by folder, tag, link, and backlink. Needs your computer.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/vault/README.md"><img width="230" src="docs/media/site/apps/vault.png" alt="Vault home on a Kobo with eight notes and Browse, Tags, Recent and Search rows."></a><br><b><a href="apps/vault/README.md">Vault</a></b><br>Browse your notes by folder, tag, link, and backlink. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/verses/README.md"><img width="230" src="docs/media/site/apps/verses.png" alt="William Blake's The Tiger in Verses, set in a spacious Kobo reading layout."></a><br><b><a href="apps/verses/README.md">Verses</a></b><br>Read a public-domain poem each day.</td>
 <td width="33%" valign="top"><a href="apps/wordsearch/README.md"><img width="230" src="docs/media/site/apps/wordsearch.png" alt="Word Search on a Kobo. A grid under way."></a><br><b><a href="apps/wordsearch/README.md">Word Search</a></b><br>Find the listed words in a grid of letters. 96 puzzles on real subjects, offline.</td>
-<td></td>
 </tr>
 </table>
 <!-- store-apps:end -->
@@ -519,6 +519,15 @@ Stable when that commit is promoted. See
 with your model, firmware and whether you can run attended tests. See
 [device testing](CONTRIBUTING.md#device-testing).
 
+## Browser engine
+
+Develop the browser on `beta`. [Kobo Browse](apps/browser/README.md),
+[Smalt for macOS](desktop/browse-macos/README.md),
+[Smalt for Ubuntu](desktop/browse-ubuntu/README.md) and
+[embedded Rust hosts](crates/kobo-page/README.md) use the same local engine
+crates. Send shared fixes in one pull request to `beta`.
+[Check engine dependencies and run benchmarks](tools/browser-benchmark/README.md#verify-the-shared-engine-in-browse-and-smalt).
+
 ## Repository layout
 
 | Path | Purpose |
@@ -528,6 +537,7 @@ with your model, firmware and whether you can run attended tests. See
 | `crates/kobo-sdk` | The application SDK |
 | `crates/kobod` | The runtime on the reader |
 | `crates/kobo-ui` | Layout and e-ink rendering |
+| [`crates/kobo-page`](crates/kobo-page/README.md) | Embed the Browse and Smalt engine and render HTML to a buffer |
 | `crates/kobo-sim` | The simulator |
 | `crates/kobo-app-store` | Signed package and catalog formats |
 | `crates/kobo-cli` | The `kobo` command: setup, build, simulation, packaging and release |

@@ -1,12 +1,11 @@
 //! Pages set from what an application left for the sleeping reader.
 //!
-//! Each is one printed page: a poem from an anthology, the front of a
-//! newspaper, the chess corner. The words come from [`super::saved`] and every
+//! Each is one printed page: the front of a newspaper, the chess corner. The words come from [`super::saved`] and every
 //! decision about how they are set is made here, on the same 1000 × 1350 page
 //! as the other desk scenes. Type is chosen by what fits, largest first, so a
-//! short poem is set large and a long headline still ends.
+//! short headline is set large and a long one still ends.
 use super::desk::{Align, Page, Rgb, INK, PAPER, TEAL};
-use super::saved::{Article, Chess, Poem};
+use super::saved::{Article, Chess};
 use super::scene::{put, text_width};
 use crate::vector;
 use crate::{Face, Glyph};
@@ -93,102 +92,6 @@ fn say(p: &mut Page<'_>, words: &str, (x, base): (i32, i32), size: i32) {
 
 fn fact(p: &mut Page<'_>, words: &str, span: (i32, i32), base: i32, size: i32, align: Align) {
     p.typeset(words, span, base, (size, Face::Text, TEAL), align);
-}
-
-/// A poem's setting: the size of the verse, the title in its rows, and the
-/// left edge the whole poem hangs from.
-struct Setting {
-    size: i32,
-    title: Vec<String>,
-    left: i32,
-    top: i32,
-}
-
-/// Where the poem may stand: the measure, and the page above the poet's name.
-const VERSE_ROOM: i32 = 850;
-const VERSE_TOP: i32 = 100;
-const VERSE_BOTTOM: i32 = 1155;
-
-/// The largest size at which the whole poem is on the page with no line
-/// broken, or nothing when there is none. Verses offers only poems that fit
-/// at 24 and up; one step more is allowed for a panel that rounds unkindly.
-fn setting(p: &Page<'_>, poem: &Poem) -> Option<Setting> {
-    (23..=32).rev().find_map(|size| {
-        let widest = poem
-            .lines
-            .iter()
-            .map(|line| wide(p, line, size))
-            .max()
-            .unwrap_or(0);
-        if widest > p.px(VERSE_ROOM) {
-            return None;
-        }
-        let head = head(size);
-        let title = rows(p, &poem.title, head, VERSE_ROOM);
-        let longest = title.iter().map(|row| wide(p, row, head)).max()?;
-        let height = i32::try_from(title.len()).ok()? * over(head)
-            + poem.lines.iter().map(|line| step(line, size)).sum::<i32>();
-        if title.len() > 3 || longest > p.px(VERSE_ROOM) || height > VERSE_BOTTOM - VERSE_TOP {
-            return None;
-        }
-        // The longest line stands in the middle of the page and every other
-        // line starts where it does. A long title may ask for more room, and
-        // then the poem moves left with it rather than away from it.
-        let units = |pixels: i32| pixels * 1000 / p.px(1000).max(1);
-        let left = ((1000 - units(widest)) / 2)
-            .min(925 - units(longest))
-            .max(75);
-        Some(Setting {
-            size,
-            title,
-            left,
-            // Above the middle, where the eye takes the middle to be.
-            top: VERSE_TOP + (VERSE_BOTTOM - VERSE_TOP - height) * 2 / 5,
-        })
-    })
-}
-
-const fn head(size: i32) -> i32 {
-    size * 3 / 2
-}
-
-const fn over(head: i32) -> i32 {
-    head * 19 / 10
-}
-
-/// From one line of verse to the next. The space between stanzas is a little
-/// less than a line, as an anthology sets it.
-fn step(line: &str, size: i32) -> i32 {
-    if line.is_empty() {
-        size * 14 / 10
-    } else {
-        size * 2
-    }
-}
-
-/// Sets a poem whole. Says false, with nothing drawn, for one that does not
-/// fit: a poem cut in the middle is worse than no poem.
-pub(super) fn poem(p: &mut Page<'_>, poem: &Poem) -> bool {
-    let Some(set) = setting(p, poem) else {
-        return false;
-    };
-    let head = head(set.size);
-    let mut base = set.top + head;
-    for row in &set.title {
-        say(p, row, (set.left, base), head);
-        base += over(head);
-    }
-    base += set.size * 3 / 2 - head + set.size;
-    for line in &poem.lines {
-        if !line.is_empty() {
-            say(p, line, (set.left, base), set.size);
-        }
-        base += step(line, set.size);
-    }
-    say(p, &poem.poet, (set.left, 1236), 30);
-    let span = (set.left, 1000 - LEFT - set.left);
-    fact(p, &poem.source, span, 1290, 20, Align::Left);
-    true
 }
 
 /// The gap between two columns, with a rule down the middle of it.
@@ -578,19 +481,9 @@ mod tests {
     }
 
     #[test]
-    fn a_poem_too_long_for_the_page_gives_way_to_the_calendar_and_is_never_cut() {
-        let long = Poem {
-            title: "A long poem".into(),
-            lines: vec!["A line".into(); 60],
-            ..Poem::default()
-        };
-        assert!(drawn(SleepScene::Poem, Some(SavedPage::Poem(long)), false) == calendar());
-    }
-
-    #[test]
     fn a_page_left_by_another_scene_is_not_shown() {
-        let poem = sample(SleepScene::Poem);
-        assert!(drawn(SleepScene::Chess, poem, false) == calendar());
+        let front = sample(SleepScene::FrontPage);
+        assert!(drawn(SleepScene::Chess, front, false) == calendar());
     }
 
     #[test]

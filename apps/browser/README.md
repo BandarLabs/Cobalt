@@ -2,19 +2,23 @@
 
 Read web pages the way you read a book: laid out in pages, turned with a tap.
 
+Browse is still new. Some sites may look wrong or stop working. Use your phone
+or computer for banking and payments.
+
 <table>
 <tr>
-<td colspan="2" valign="top"><img width="300" src="screenshots/article.png" alt="An article laid out in pages"><br>An article laid out in pages</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/article.png" alt="The Wikipedia article on Earthrise, NASA’s 1968 photograph"><br>The Wikipedia article on Earthrise, NASA’s 1968 photograph</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/section.png" alt="A web page, turned a screen at a time. Text from Wikipedia, CC BY-SA 4.0"><br>A web page, turned a screen at a time. Text from Wikipedia, CC BY-SA 4.0</td>
 </tr>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/reader.png" alt="The same article in Reader mode"><br>The same article in Reader mode</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/links.png" alt="Every link on a page, in a list"><br>Every link on a page, in a list</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/fragment.png" alt="A link to a section opens on its page"><br>A link to a section opens on its page</td>
 </tr>
 </table>
 
 ## Reading and navigation
 
-Browse opens Bing unless you choose **Set as home** on another page. Words typed in the address bar search Bing. Open **More → Page tools** for Bookmarks, History and Downloads.
+Browse opens DuckDuckGo by default, on its plain page without scripts. Choose Bing, Google or Kagi under **Settings → Start page**, or **Set as home** on any other page. Words typed in the address bar are searched on the site chosen in Settings. Open **More → Page tools** for Bookmarks, History and Downloads.
 
 Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
 from Cobalt or follow an HTTP or HTTPS link from an app that
@@ -62,18 +66,60 @@ For the repeatable desktop comparison with Chrome, see the
 [Web Platform Tests runner](tests/wpt/README.md). It checks the native
 Page painter. Reader deliberately reflows text to fit the panel.
 
-## Optional JavaScript rendering
+## Ads and tracking
 
-Browse loads pages directly on the reader. Open **…** and choose **Render
-with JavaScript** to send the current public HTTPS address to a paired computer.
-The same menu is available when a site refuses a request. The choice applies
-to this page only. A normal reload uses the reader again.
-The menu explains setup if needed. The paired computer receives the address,
-including the query and any explicit port. Private hosts and addresses with
-fragments stay local. Snapshot pairing returns a read-only page.
-[Interactive pairing](../../crates/kobo-browser/CHROMIUM.md) shares taps and
-committed text with Chrome, including for Google Maps. Choose **Read on Kobo**
-to return to the local page.
+**Settings → Block ads and trackers** is on by default. Turn it off if a page
+breaks. Browse remembers the choice across restarts. The switch controls
+which page requests go out and which ad spaces are hidden. It does not
+change the separate cookie rules.
+
+Browse and Smalt share the same local data. No list service sees the URLs
+you visit. The [domain rules](data/left-out.txt) cover subdomains.
+The [AdAway snapshot](data/adaway.txt) matches exact host names. YouTube
+rules cover separate ad requests and sponsored cards. They leave the player
+and media streams alone, so ads inside a stream can still play.
+
+The [AdAway default blocklist](https://github.com/AdAway/adaway.github.io/blob/40757f166b5d1534e67400b5b93f5c822ae84319/hosts.txt)
+by Kicelo, Dominik Schuermann and [AdAway contributors](https://github.com/AdAway/adaway.github.io/commits/master/hosts.txt)
+is used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+We removed comments, addresses and localhost, sorted the hosts in byte
+order and removed duplicates. The snapshot keeps its own license.
+
+## Location for this page
+
+On an HTTPS page with scripts, open **Settings → Location for this page**.
+Enter latitude, longitude and optionally an accuracy radius in metres.
+For example, `51.5, -0.12, 5000` gives the page a point with a 5 km radius.
+The default radius is 10 km. Choose a point near the centre of town if you
+only want to share a town. The site receives the coordinates exactly as
+entered, even with a large radius.
+
+Sharing starts off. The permission applies to this document only. After
+sharing, try the site's location button again. Use **Stop sharing** to
+revoke access. The site may keep data it has already read. Embedded frames
+and offline copies cannot request a position.
+
+With the field empty, **Saved city** uses the weather city or, if unset,
+the city selected in Time Zone. It works offline on runtimes that supply
+a city when Browse starts. Restart Browse after changing that setting.
+Check the point before sharing, especially if the time-zone city is far away.
+
+Choosing the IP option contacts [ipaddress.you](https://ipaddress.you/api).
+That service sees your public IP. Browse sends no site address, page cookies
+or history. Both suggestions round to a tenth of a degree and use at least
+a 25 km radius. Neither is shared with the page until you tap **Share**.
+If the lookup fails, use the saved city or enter coordinates yourself.
+
+This product includes GeoLite Data created by MaxMind, available from
+https://www.maxmind.com.
+
+## Pages without JavaScript
+
+Pages run their scripts on the reader. When a page is slow or misbehaves,
+open **…** and choose **Render without JavaScript**. The page loads again as
+it came, with what its site made for browsers that run no scripts. The choice
+is about this page only and stays until you choose **Render with JavaScript**
+in the same place.
 
 ## Export to Reader
 
@@ -88,11 +134,12 @@ scripts, and holds pages too large for the reader. If the computer does
 not answer within a minute, or has no book for the page, export runs on
 the Kobo as below, with no extra message.
 
-Export on the Kobo uses the page already open. It includes available
-cached pictures and never resubmits a form or needs a paired computer.
-If Browse could not keep the complete source or could not find an article,
-it explains why the page was not saved. For large pages, use Send to Kobo
-from your computer.
+Export on the Kobo uses the same article in Page view and Reader, even
+when the text view shows only part of a long page. It includes available
+cached pictures and never resubmits a form. If the page is still loading,
+go back to the page, wait for it to finish and choose **Export to Reader**
+again. If Browse could not keep the complete source or find an article,
+it explains why the page was not saved.
 
 ## Downloads
 

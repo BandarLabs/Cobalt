@@ -8,8 +8,8 @@ Browse free book libraries and read their books on your Kobo.
 <td width="50%" valign="top"><img width="300" src="screenshots/book.png" alt="A book with its cover, edition and description"><br>A book with its cover, edition and description</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="A Lamp for the Ledger open in the reader"><br>Offline reading</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/bookmarks.png" alt="A bookmark for the opening page"><br>Bookmarks</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="The Adventures of Sherlock Holmes open in the reader"><br>Offline reading</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/bookmarks.png" alt="Two bookmarks with the words on each page"><br>Bookmarks</td>
 </tr>
 </table>
 
@@ -28,7 +28,8 @@ Browse free book libraries and read their books on your Kobo.
   a book with and without its pictures, the illustrated edition is used if it
   fits on the reader; **Choose download** still offers the other.
 - Books open in the shared reader, with text size, front light, bookmarks and
-  highlights.
+  highlights. Hold a word and drag across a passage to highlight it. Drag
+  either handle to adjust the selection.
 - OPDS 1.2 and 2.0 catalogs look and behave the same.
 
 See [docs/OPDS.md](../../docs/OPDS.md) for how the OPDS client handles real

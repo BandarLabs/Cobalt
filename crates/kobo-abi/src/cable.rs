@@ -33,6 +33,10 @@ pub const GADGET: &str = "g1";
 
 /// The serial function this module adds to that gadget and later takes out.
 pub const FUNCTION: &str = "acm.cobalt";
+const MIDI: &str = "midi.cobalt";
+const HID: &str = "ffs.cobalt-keys";
+#[cfg(feature = "device-write")]
+mod keyboard;
 
 /// The gadget's one configuration, again as the reader's own software names
 /// it.
@@ -126,6 +130,16 @@ pub fn bring_up_at(
     controllers: &Path,
     identity: Identity<'_>,
 ) -> io::Result<Result<Line, Skipped>> {
+    compose(gadgets, controllers, identity, false, |_| Ok(()))
+}
+
+fn compose(
+    gadgets: &Path,
+    controllers: &Path,
+    identity: Identity<'_>,
+    extras: bool,
+    prepare_keys: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<Result<Line, Skipped>> {
     let Some(controller) = controller_at(controllers) else {
         return Ok(Err(Skipped::NoController));
     };
@@ -168,6 +182,33 @@ pub fn bring_up_at(
     if !link.exists() {
         std::os::unix::fs::symlink(&function, &link)?;
     }
+    // Some controllers have fewer endpoints. Try the complete set first,
+    // then drop the keyboard, then MIDI. Always preserve the serial port.
+    if extras {
+        let music = gadget.join("functions").join(MIDI);
+        let port = configuration.join(MIDI);
+        let has_midi = make(&music)
+            .and_then(|()| std::os::unix::fs::symlink(&music, &port))
+            .is_ok();
+        let keys = configuration.join(HID);
+        let hid = gadget.join("functions").join(HID);
+        if make(&hid)
+            .and_then(|()| prepare_keys(&hid))
+            .and_then(|()| std::os::unix::fs::symlink(&hid, &keys))
+            .is_ok()
+        {
+            if fs::write(gadget.join("UDC"), &controller).is_ok() {
+                return Ok(Ok(line_of(&function)));
+            }
+            fs::remove_file(keys)?;
+        }
+        if has_midi {
+            if fs::write(gadget.join("UDC"), &controller).is_ok() {
+                return Ok(Ok(line_of(&function)));
+            }
+            fs::remove_file(port)?;
+        }
+    }
     if let Err(error) = fs::write(gadget.join("UDC"), &controller) {
         let _ = fs::remove_file(&link);
         return Err(error);
@@ -193,16 +234,23 @@ pub fn take_down_at(gadgets: &Path) -> io::Result<()> {
     }
     // An empty line is how a gadget is told to let go of its controller.
     fs::write(gadget.join("UDC"), "\n")?;
+    for name in [MIDI, HID] {
+        let extra = link.with_file_name(name);
+        if extra.is_symlink() {
+            fs::remove_file(extra)?;
+        }
+    }
     fs::remove_file(&link)
 }
 
-/// Whether a computer has configured the port, which is as close as the
-/// reader gets to knowing someone is on the other end of the cable.
+/// A computer assigns an address before it asks permission to use a new
+/// keyboard. Offer the storage handoff even while that decision is pending.
+/// A charger only supplies power.
 #[must_use]
-pub fn configured_at(controllers: &Path) -> bool {
+pub fn computer_present_at(controllers: &Path) -> bool {
     controller_at(controllers).is_some_and(|controller| {
         fs::read_to_string(controllers.join(controller).join("state"))
-            .is_ok_and(|state| state.trim() == "configured")
+            .is_ok_and(|state| matches!(state.trim(), "addressed" | "configured"))
     })
 }
 
@@ -642,14 +690,34 @@ static PORT: Mutex<()> = Mutex::new(());
 #[cfg(feature = "device-write")]
 pub fn take_down() -> io::Result<()> {
     let _held = PORT.lock();
-    take_down_at(Path::new(device::GADGETS))
+    take_down_at(Path::new(device::GADGETS))?;
+    keyboard::stop();
+    Ok(())
 }
 
-/// Whether a computer has configured this reader's USB port.
+/// Whether a computer has addressed or configured this reader's USB port.
 #[cfg(feature = "device-write")]
 #[must_use]
-pub fn configured() -> bool {
-    configured_at(Path::new(device::CONTROLLERS))
+pub fn computer_present() -> bool {
+    computer_present_at(Path::new(device::CONTROLLERS))
+}
+
+/// Opens the Cobalt keyboard only when the reader owns the active interface.
+///
+/// # Errors
+/// Returns an error if USB keyboard mode is unavailable or disconnected.
+#[cfg(feature = "device-write")]
+pub fn open_keyboard() -> io::Result<fs::File> {
+    let root = Path::new(device::GADGETS).join(GADGET);
+    if !root
+        .join("configs")
+        .join(CONFIGURATION)
+        .join(HID)
+        .is_symlink()
+    {
+        return Err(io::ErrorKind::NotConnected.into());
+    }
+    keyboard::open()
 }
 
 /// How long the line's device is waited for after its function is bound.
@@ -722,6 +790,19 @@ pub fn serve(
     wanted: &dyn Fn() -> bool,
     note: &dyn Fn(&str),
 ) -> ! {
+    serve_live(identity, server, wanted, &|| true, &|| false, note)
+}
+
+/// Like [`serve`], with USB keyboard and MIDI when the owner opts in before binding.
+#[cfg(feature = "device-write")]
+pub fn serve_live(
+    identity: Identity<'_>,
+    server: SocketAddr,
+    wanted: &dyn Fn() -> bool,
+    paired: &dyn Fn() -> bool,
+    extras: &dyn Fn() -> bool,
+    note: &dyn Fn(&str),
+) -> ! {
     use std::cell::Cell;
 
     let mut said = String::new();
@@ -750,11 +831,26 @@ pub fn serve(
             if !wanted() {
                 continue;
             }
-            bring_up(identity)
+            compose(
+                Path::new(device::GADGETS),
+                Path::new(device::CONTROLLERS),
+                identity,
+                extras(),
+                |_| {
+                    keyboard::start()
+                        .inspect_err(|error| note(&format!("USB keyboard unavailable: {error}")))
+                },
+            )
         };
         match brought {
             Ok(Ok(line)) => {
                 up = true;
+                // Standalone keyboard and MIDI work without setup. No
+                // unpaired reader gets a path to the login server.
+                if !paired() {
+                    thread::sleep(LOOK_EVERY);
+                    continue;
+                }
                 match open(&line) {
                     Ok(mut file) => {
                         say(format!("cable link is up on {}", line.device().display()));
@@ -766,7 +862,7 @@ pub fn serve(
                             &|| {
                                 if looked.get().elapsed() >= LOOK_EVERY {
                                     looked.set(Instant::now());
-                                    still.set(wanted());
+                                    still.set(wanted() && paired());
                                 }
                                 still.get()
                             },
@@ -1048,8 +1144,9 @@ fn write_all_to(descriptor: libc::c_int, mut bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        bring_up_at, cable_present_at, carry_between, configured_at, hello_with, join,
-        take_down_at, CarryError, Duplex, Identity, Line, Skipped, FUNCTION, GADGET, MARK,
+        bring_up_at, cable_present_at, carry_between, compose, computer_present_at, hello_with,
+        join, take_down_at, CarryError, Duplex, Identity, Line, Skipped, FUNCTION, GADGET, MARK,
+        MIDI,
     };
     use std::fs;
     use std::io::{self, Read, Write};
@@ -1062,7 +1159,7 @@ mod tests {
     use std::time::Duration;
 
     const IDENTITY: Identity<'static> = Identity {
-        product: "Kobo reader",
+        product: "Cobalt on Clara BW",
         serial: "0a1b2c3d",
     };
 
@@ -1116,6 +1213,23 @@ mod tests {
     }
 
     #[test]
+    fn music_and_serial_share_one_bind_and_leave_no_link() {
+        let tree = Tree::new("music");
+        compose(&tree.gadgets(), &tree.controllers(), IDENTITY, true, |_| {
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        let config = tree.gadget().join("configs/c.1");
+        assert!(config.join(MIDI).exists() && config.join(FUNCTION).exists());
+        assert!(config.join(super::HID).is_symlink());
+        take_down_at(&tree.gadgets()).unwrap();
+        assert!(!config.join(MIDI).is_symlink() && !config.join(FUNCTION).is_symlink());
+        assert!(!config.join(super::HID).is_symlink());
+        assert!(tree.gadget().is_dir());
+    }
+
+    #[test]
     fn the_link_comes_up_on_a_port_nothing_has_used_and_names_itself() {
         let tree = Tree::new("fresh");
         let line = bring_up_at(&tree.gadgets(), &tree.controllers(), IDENTITY)
@@ -1125,6 +1239,10 @@ mod tests {
         assert_eq!(line.device(), PathBuf::from("/dev/ttyGS0"));
         assert_eq!(tree.bound(), "11211000.usb");
         let strings = tree.gadget().join("strings").join("0x409");
+        assert_eq!(
+            fs::read_to_string(strings.join("product")).unwrap(),
+            "Cobalt on Clara BW"
+        );
         assert_eq!(
             fs::read_to_string(strings.join("serialnumber")).unwrap(),
             "cobalt0a1b2c3d"
@@ -1228,13 +1346,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_port_a_computer_has_configured_counts_as_someone_there() {
+    fn a_computer_can_offer_storage_before_accepting_the_keyboard() {
         let tree = Tree::new("configured");
         let state = tree.controllers().join("11211000.usb").join("state");
         fs::write(&state, "not attached\n").unwrap();
-        assert!(!configured_at(&tree.controllers()));
+        assert!(!computer_present_at(&tree.controllers()));
+        fs::write(&state, "powered\n").unwrap();
+        assert!(!computer_present_at(&tree.controllers()));
+        fs::write(&state, "addressed\n").unwrap();
+        assert!(computer_present_at(&tree.controllers()));
         fs::write(&state, "configured\n").unwrap();
-        assert!(configured_at(&tree.controllers()));
+        assert!(computer_present_at(&tree.controllers()));
     }
 
     /// The reader's end of a serial line, played by one end of a socket pair

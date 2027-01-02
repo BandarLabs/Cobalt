@@ -13,8 +13,8 @@ Save public works to your Kobo and read them offline.
 <td width="50%" valign="top"><img width="300" src="screenshots/fandom-filter.png" alt="The shelf filtered to one fandom"><br>The shelf filtered to one fandom</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/manage.png" alt="Managing the shelf"><br>Managing the shelf</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="Reading a downloaded EPUB"><br>Reading a downloaded EPUB</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/manage.png" alt="Choose downloads to remove"><br>Choose downloads to remove</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="Reading Old Friends and New Fancies, a 1913 sequel to Jane Austen"><br>Reading Old Friends and New Fancies, a 1913 sequel to Jane Austen</td>
 </tr>
 </table>
 

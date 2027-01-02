@@ -5,7 +5,7 @@
 pub(super) mod power;
 use crate::{process::AppProcess, AppServer, AppSession, CaptureSource, Message};
 use kobo_protocol::Lifecycle;
-use kobod::navigation::{self, BackRoute};
+use kobod::navigation::{self, BackRoute, Visit};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,8 @@ struct Hosted {
     child: AppProcess,
     session: AppSession,
     used: Instant,
+    /// The way here through tapped links, which Back leads out along.
+    visit: Visit,
 }
 impl Drop for Hosted {
     fn drop(&mut self) {
@@ -48,21 +50,36 @@ impl AppSession {
         }
         let is_back =
             matches!(message, Message::Action { action } if *action == kobo_ui::ActionId::BACK);
+        if state.over {
+            // Nothing of this application's is on the panel to be answered,
+            // as on a reader. Only the way back is.
+            if matches!(message, Message::Action { action } if kobod::opening::leaves(*action)) {
+                state.leave();
+            }
+            return Ok(false);
+        }
         match navigation::route(
             is_back,
             state.screen.owns_back,
             state.screen.overlay.is_some(),
         ) {
-            BackRoute::Deliver => Ok(true),
+            BackRoute::Deliver => {
+                if matches!(message, Message::Action { .. }) && !is_back {
+                    let millis = state.time.now()?.monotonic_millis;
+                    state.tap.given(millis);
+                }
+                Ok(true)
+            }
+            BackRoute::Offer if state.back_offer.repeats(1, state.screen.overlay.is_some()) => {
+                Ok(false)
+            }
             BackRoute::Offer => {
                 let millis = state.time.now()?.monotonic_millis;
                 state.back_offer.offer(1, millis);
                 Ok(true)
             }
             BackRoute::Leave => {
-                state.back_offer.clear();
-                state.navigation.clear();
-                state.navigation.push_back("launcher".into());
+                state.leave();
                 Ok(false)
             }
         }
@@ -76,6 +93,7 @@ impl AppSession {
         if state.lifecycle == Lifecycle::Background {
             state.navigation.clear();
             state.back_offer.clear();
+            state.leaving = false;
             return Ok(None);
         }
         let millis = state.time.now()?.monotonic_millis;
@@ -85,6 +103,20 @@ impl AppSession {
             state.record("Back deadline reached; returning to launcher".into());
         }
         Ok(state.navigation.pop_front())
+    }
+}
+
+impl AppSession {
+    /// Whether what [`Self::next_launch`] just gave was the way back out, and
+    /// whether a tap stands behind it. Both are spent by asking.
+    fn why_launched(&self) -> io::Result<(bool, bool)> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("app state unavailable"))?;
+        let millis = state.time.now()?.monotonic_millis;
+        let leaving = std::mem::take(&mut state.leaving);
+        Ok((leaving, state.tap.spend(millis)))
     }
 }
 
@@ -132,6 +164,7 @@ fn start(
             child,
             session,
             used: Instant::now(),
+            visit: Visit::default(),
         }),
         Err(error) => Err(error),
     }
@@ -175,6 +208,9 @@ fn switch(apps: &mut [Hosted], front: u64, wanted: u64) -> io::Result<u64> {
             .map_err(|_| io::Error::other("app state unavailable"))?;
         old.hand_over(&mut target);
     }
+    if let Some(previous) = apps.iter_mut().find(|app| app.id == front) {
+        previous.visit = Visit::default();
+    }
     apps[next].used = Instant::now();
     apps[next].session.send_lifecycle(Lifecycle::Foreground)?;
     {
@@ -188,6 +224,67 @@ fn switch(apps: &mut [Hosted], front: u64, wanted: u64) -> io::Result<u64> {
         state.record(format!("foreground: {}", apps[next].name));
     }
     Ok(wanted)
+}
+
+/// Leaves the application on the panel for the one its link was tapped in, or
+/// for Home.
+fn go_back(apps: &mut [Hosted], front: u64) -> io::Result<u64> {
+    let (to, visit) = apps
+        .iter()
+        .find(|app| app.id == front)
+        .and_then(|app| app.visit.back(|id| apps.iter().any(|app| app.id == id)))
+        .unwrap_or((1, Visit::default()));
+    let front = switch(apps, front, to)?;
+    resume_visit(apps, front, visit);
+    Ok(front)
+}
+
+/// After [`switch`], which ends the visit of whatever it takes off the panel.
+fn resume_visit(apps: &mut [Hosted], front: u64, visit: Visit) {
+    if let Some(app) = apps.iter_mut().find(|app| app.id == front) {
+        app.visit = visit;
+    }
+}
+
+fn hand_link(apps: &[Hosted], id: u64, target: String) -> io::Result<()> {
+    send(apps, id, Message::Launch { name: target })
+}
+
+fn send(apps: &[Hosted], id: u64, message: Message) -> io::Result<()> {
+    let Some(app) = apps.iter().find(|app| app.id == id) else {
+        return Ok(());
+    };
+    crate::write_shared(
+        &app.session.writer,
+        &kobo_protocol::Frame {
+            version: kobo_protocol::VERSION,
+            request_id: 0,
+            message,
+        },
+    )
+}
+
+/// The application a tapped link opens in, of those in this simulation.
+fn link_handler(
+    server: &AppServer,
+    programs: &BTreeMap<String, Program>,
+    sender: &str,
+    target: &str,
+) -> io::Result<Option<&'static str>> {
+    let catalog = server
+        .apps
+        .lock()
+        .map_err(|_| io::Error::other("catalog unavailable"))?;
+    Ok(kobo_catalog::links::handler(target, sender, |id| {
+        if !programs.contains_key(id) {
+            return None;
+        }
+        catalog
+            .catalog
+            .iter()
+            .find(|entry| entry.id == id)
+            .and_then(|entry| entry.installed_version.clone())
+    }))
 }
 
 fn open_program(
@@ -272,6 +369,81 @@ fn admit_power_fault(session: &AppSession, power: &mut power::Controller) -> io:
     Ok(())
 }
 
+/// Opens what the application in front asked for, and returns the one in front
+/// afterwards. A link goes by the same rule the reader follows: to whichever
+/// installed app declares it if somebody `tapped` it, else to the browser.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the loop's own state, borrowed for one step"
+)]
+fn launch(
+    server: &AppServer,
+    socket: &Path,
+    programs: &BTreeMap<String, Program>,
+    apps: &mut Vec<Hosted>,
+    front: u64,
+    next_id: &mut u64,
+    target: &str,
+    tapped: bool,
+) -> io::Result<u64> {
+    let web = kobo_protocol::is_web_url(target);
+    let (target, place) = kobo_protocol::place_in(target.to_owned());
+    let target = target.as_str();
+    let mut open = |apps: &mut Vec<Hosted>, name: &str| {
+        open_program(server, socket, programs, apps, front, next_id, name)
+    };
+    let Some(sender) = apps.iter().find(|app| app.id == front) else {
+        return Ok(front);
+    };
+    let (name, visit) = (sender.name.clone(), sender.visit.clone());
+    let handler = if web && tapped {
+        link_handler(server, programs, &name, target)?
+    } else {
+        None
+    }
+    .and_then(|handler| {
+        open(apps, handler)
+            .map_err(|error| eprintln!("Link kept in the browser: {error}"))
+            .ok()
+    });
+    if web && handler.is_none() && name == kobo_protocol::WEB_BROWSER {
+        hand_link(apps, front, target.to_owned())?;
+        return Ok(front);
+    }
+    let wanted = if web {
+        kobo_protocol::WEB_BROWSER
+    } else {
+        target
+    };
+    let opened = match handler {
+        Some(opened) => Ok(opened),
+        None => open(apps, wanted),
+    };
+    match opened {
+        Ok(opened) => {
+            let now = switch(apps, front, opened)?;
+            if web {
+                resume_visit(apps, now, visit.onward(front, now));
+                hand_link(apps, now, target.to_owned())?;
+            } else if let Some(id) = place {
+                send(apps, now, Message::OpenDocument { id })?;
+            }
+            Ok(now)
+        }
+        Err(error) => {
+            eprintln!("Could not open {wanted}: {error}");
+            if let Some(app) = apps.iter().find(|app| app.id == front) {
+                app.session
+                    .state
+                    .lock()
+                    .map_err(|_| io::Error::other("app state unavailable"))?
+                    .record(format!("Could not open {wanted}: {error}"));
+            }
+            Ok(front)
+        }
+    }
+}
+
 /// Run real SDK programs against the simulated HAL/services. Programs are
 /// explicitly selected host binaries; their existence does not grant device
 /// trust or bypass SDK capability declarations. Exit ends only these children.
@@ -307,51 +479,21 @@ pub fn run(
         power.step(&mut apps, front)?;
         if power.awake() {
             if let Some(target) = apps[index].session.next_launch()? {
-                let web = kobo_protocol::is_web_url(&target);
-                if web && apps[index].name == kobo_protocol::WEB_BROWSER {
+                let (leaving, tapped) = apps[index].session.why_launched()?;
+                if leaving {
+                    front = go_back(&mut apps, front)?;
                     continue;
                 }
-                let name = if web {
-                    kobo_protocol::WEB_BROWSER.to_owned()
-                } else {
-                    target.clone()
-                };
-                let launched = open_program(
+                front = launch(
                     &server,
                     socket,
                     programs,
                     &mut apps,
                     front,
                     &mut next_id,
-                    &name,
-                );
-                match launched {
-                    Ok(wanted) => {
-                        front = switch(&mut apps, front, wanted)?;
-                        if web {
-                            if let Some(browser) = apps.iter().find(|app| app.id == front) {
-                                crate::write_shared(
-                                    &browser.session.writer,
-                                    &kobo_protocol::Frame {
-                                        version: kobo_protocol::VERSION,
-                                        request_id: 0,
-                                        message: Message::Launch { name: target },
-                                    },
-                                )?;
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("Could not open {name}: {error}");
-                        if let Some(app) = apps.iter().find(|app| app.id == front) {
-                            app.session
-                                .state
-                                .lock()
-                                .map_err(|_| io::Error::other("app state unavailable"))?
-                                .record(format!("Could not open {name}: {error}"));
-                        }
-                    }
-                }
+                    &target,
+                    tapped,
+                )?;
             }
         }
         let mut gone = Vec::new();
@@ -371,7 +513,16 @@ pub fn run(
             power.cancel(&mut apps)?;
         }
         if gone.contains(&front) {
-            front = switch(&mut apps, front, 1)?;
+            // An application that ends itself on Back leads back along the
+            // links that opened it, as one that leaves by the runtime does.
+            let still = |id: u64| !gone.contains(&id) && apps.iter().any(|app| app.id == id);
+            let (to, visit) = apps
+                .iter()
+                .find(|app| app.id == front)
+                .and_then(|app| app.visit.back(still))
+                .unwrap_or((1, Visit::default()));
+            front = switch(&mut apps, front, to)?;
+            resume_visit(&mut apps, front, visit);
         }
         apps.retain(|app| !gone.contains(&app.id));
         std::thread::sleep(Duration::from_millis(10));
@@ -521,6 +672,66 @@ mod tests {
         session.writer.close();
     }
 
+    /// An application's session as it is just after the launcher's Starting
+    /// page opened it, and the application's end of it.
+    fn just_opened() -> (AppSession, kobo_protocol::channel::Stream) {
+        let (peer, stream) = kobo_protocol::channel::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let mut launcher = crate::AppState {
+            runtime_navigation: true,
+            app_name: "launcher".into(),
+            ..crate::AppState::default()
+        };
+        launcher.set_screen(kobo_ui::Screen::new(7, vec![]));
+        let mut app = crate::AppState {
+            runtime_navigation: true,
+            ..crate::AppState::default()
+        };
+        launcher.hand_over(&mut app);
+        let session = AppSession {
+            state: Arc::new(Mutex::new(app)),
+            writer: crate::AppWriter::spawn_for(stream, kobo_protocol::VERSION),
+        };
+        (session, peer)
+    }
+
+    #[test]
+    fn the_screen_an_application_was_opened_from_stays_until_it_draws() {
+        let (session, _peer) = just_opened();
+        let mut state = session.state.lock().unwrap();
+        let before = state.panel.surface().expect("the launcher's page").clone();
+        state.update_chrome();
+        state.commit_frame();
+        assert_eq!(state.panel.surface(), Some(&before));
+        assert_eq!(state.screen.id, 7);
+        let now = Instant::now();
+        state.opening.asked();
+        assert!(state.draw(kobo_ui::Screen::new(8, vec![]), now));
+        assert_eq!(state.screen.id, 7, "kept, so not shown");
+        assert!(!state.draw(kobo_ui::Screen::new(9, vec![]), now));
+        let due = state.opening.due(now + kobod::opening::QUIET).unwrap();
+        state.set_screen(due);
+        assert_eq!((state.screen.id, state.paints), (9, 1));
+        drop(state);
+        session.writer.close();
+    }
+
+    #[test]
+    fn only_back_is_answered_before_an_application_has_drawn() {
+        let (session, mut peer) = just_opened();
+        session
+            .send_action(kobo_ui::ActionId::from_name("open-books"))
+            .unwrap();
+        assert_eq!(session.next_launch().unwrap(), None);
+        session
+            .send_action(kobo_ui::ActionId::from_name("back"))
+            .unwrap();
+        assert_eq!(session.next_launch().unwrap().as_deref(), Some("launcher"));
+        assert!(kobo_protocol::read_from(&mut peer).is_err());
+        session.writer.close();
+    }
+
     #[test]
     fn overlay_back_closes_in_app_then_root_back_leaves_and_unanswered_close_times_out() {
         let (mut peer, stream) = kobo_protocol::channel::pair().unwrap();
@@ -578,8 +789,10 @@ mod tests {
             .time
             .change("advance 1999")
             .unwrap();
+        // The overlay is still up, so this is the same Back said twice. An
+        // application that got both would leave the page the overlay is on.
         session.send_action(kobo_ui::ActionId::BACK).unwrap();
-        kobo_protocol::read_from(&mut peer).unwrap();
+        assert!(kobo_protocol::read_from(&mut peer).is_err());
         assert_eq!(session.next_launch().unwrap(), None);
         session
             .state

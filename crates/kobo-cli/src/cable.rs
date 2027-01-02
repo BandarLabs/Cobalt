@@ -717,6 +717,8 @@ mod tests {
                 port: "/dev/cu.usbmodem2101".into(),
             }]
         );
+        let named = REGISTRY.replace("Kobo reader", "Cobalt on Clara BW");
+        assert_eq!(lines_in_registry(&named), lines_in_registry(REGISTRY));
         assert_eq!(lines_in_registry(""), []);
     }
 
@@ -724,6 +726,10 @@ mod tests {
     fn a_linux_port_name_gives_its_readers_serial_and_other_ports_give_none() {
         assert_eq!(
             serial_in_name("usb-Cobalt_Kobo_reader_cobaltN1234567890AB-if00").as_deref(),
+            Some("N1234567890AB")
+        );
+        assert_eq!(
+            serial_in_name("usb-Cobalt_Cobalt_on_Clara_BW_cobaltN1234567890AB-if00").as_deref(),
             Some("N1234567890AB")
         );
         assert_eq!(serial_in_name("usb-Arduino_Uno_85735313-if00"), None);

@@ -1,27 +1,43 @@
 name: Fuzz
 
-# The parsers under fuzz/ read what strangers' servers send to a root process,
-# and a panic in any of them ends the runtime. Each target runs for a bounded
-# time every night and on request; a crashing input is kept as an artifact.
+# What reads bytes from strangers is tried every night with input nobody would
+# write: the parsers under fuzz/, which run in a root process, the readers of
+# the browser, its scripts and its pages, and WebAssembly. A panic in any of
+# them ends the runtime or the page. Each runs for a bounded time and keeps
+# what broke it as an artifact.
+#
+# GitHub starts a schedule from the default branch alone, while the work is on
+# beta, so the nightly run checks beta out by name. A run on request tries the
+# branch it was asked for.
 on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds for each target, in place of the nightly time
+        type: number
 
 permissions:
   contents: read
+
+env:
+  # The root rust-toolchain.toml pins stable for the device workspace, and the
+  # sanitizer the targets link needs nightly, so what runs cargo-fuzz names it.
+  NIGHTLY: nightly-2026-04-11
+  ASKED: ${{ inputs.seconds }}
 
 jobs:
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      # The root rust-toolchain.toml pins stable for the device workspace; the
-      # sanitizer the targets link needs nightly, and rustup reads this
-      # variable before the file.
+      # rustup reads this variable before the root rust-toolchain.toml.
       RUSTUP_TOOLCHAIN: nightly-2026-04-11
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'beta' || github.ref }}
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: nightly-2026-04-11
@@ -33,7 +49,7 @@ jobs:
           set -eu
           for target in $(cargo fuzz list); do
             echo "::group::$target"
-            cargo fuzz run "$target" -- -max_total_time=120 -timeout=30 -rss_limit_mb=2048
+            cargo fuzz run "$target" -- -max_total_time="${ASKED:-120}" -timeout=30 -rss_limit_mb=2048
             echo "::endgroup::"
           done
       - name: Keep any crashing input
@@ -42,5 +58,143 @@ jobs:
         with:
           name: fuzz-artifacts-${{ github.run_id }}
           path: fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 30
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'beta' || github.ref }}
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: nightly-2026-04-11
+      - name: Install cargo-fuzz
+        run: cargo "+$NIGHTLY" install cargo-fuzz --version 0.13.2 --locked
+      - name: Check that a failing target fails the run
+        run: python3 -B crates/kobo-browser/fuzz/test_smoke.py
+      - name: Run every browser target for a bounded time
+        run: FUZZ_TOOLCHAIN="$NIGHTLY" sh crates/kobo-browser/fuzz/smoke.sh "${ASKED:-120}"
+      - name: Keep any crashing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-browser-${{ github.run_id }}
+          path: crates/kobo-browser/fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The script engine and the page engine have fuzzers of their own, which make
+  # programs and pages that get past the parser. Both start each night at a
+  # number no night before has used.
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'beta' || github.ref }}
+      - name: Get the language's own tests, to change them
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tc39/test262
+          ref: 3bdf15a6e251c469fea90cc613486b84272785a7
+          path: test262
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.85.1
+      - name: Build the script fuzzer with its checks on
+        run: cargo build --locked --profile checked --manifest-path tools/js-check/Cargo.toml
+      - name: Try made up programs
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          tools/js-check/target/checked/js-check fuzz --suite test262 \
+            --seed "$((RUN * 10000000))" --seconds "${ASKED:-1500}" --jobs 2 --save findings
+      - name: Keep the smallest form of what broke
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-scripts-${{ github.run_id }}
+          path: findings
+          if-no-files-found: ignore
+          retention-days: 30
+
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'beta' || github.ref }}
+      - name: Get the web platform's tests, to make pages of their pieces
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: 378208ebc46feee452369329e2c06599f1d27ac8
+          path: wpt
+          persist-credentials: false
+          sparse-checkout: |
+            css
+            html
+            dom
+            svg
+            mathml
+            quirks
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.85.1
+      - name: Build the page fuzzer with its checks on
+        run: cargo build --locked --profile checked --manifest-path tools/page-check/Cargo.toml --bin page-check
+      - name: Try made up pages
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          tools/page-check/target/checked/page-check random --suite wpt \
+            "$((RUN * 10000000))" "${ASKED:-1500}" findings
+      - name: Keep the pages with a fault
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-pages-${{ github.run_id }}
+          path: findings
+          if-no-files-found: ignore
+          retention-days: 30
+
+  webassembly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'beta' || github.ref }}
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: nightly-2026-04-11
+      - name: Install cargo-fuzz
+        run: cargo "+$NIGHTLY" install cargo-fuzz --version 0.13.2 --locked
+      - name: Run every WebAssembly target for a bounded time
+        working-directory: crates/kobo-wasm/fuzz
+        run: |
+          set -eu
+          for target in $(cargo "+$NIGHTLY" fuzz list); do
+            echo "::group::$target"
+            # A module is made of as many bytes as there are. From nothing the
+            # fuzzer stays at a handful for most of its time, which make
+            # modules that do nothing.
+            mkdir -p "corpus/$target"
+            for n in $(seq 24); do head -c 4096 /dev/urandom > "corpus/$target/night-$n"; done
+            cargo "+$NIGHTLY" fuzz run "$target" -- -max_total_time="${ASKED:-600}" -timeout=30 -rss_limit_mb=2048 -max_len=16384 -len_control=0
+            echo "::endgroup::"
+          done
+      - name: Keep any crashing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-webassembly-${{ github.run_id }}
+          path: crates/kobo-wasm/fuzz/artifacts
           if-no-files-found: ignore
           retention-days: 30

@@ -23,6 +23,11 @@
 //! keeps from before its last update is left out too. What was decided for
 //! each app is written beside the manifest, so a restore never has to guess.
 //!
+//! One kind of key is left out. What keeps somebody signed in to sites is
+//! sealed on the reader's own partition, and its key is on the card so that
+//! removing Cobalt removes it. A copy of that key would undo the point of
+//! keeping the two apart, and a restored reader asks to sign in again.
+//!
 //! A backup holds the keys and accounts the owner gave their apps, so every
 //! folder of it is readable by this computer's user alone, and every file.
 
@@ -71,6 +76,7 @@ pub const USAGE: &str = concat!(
     "its own, readable only by you, with a manifest of every file, is checked\n",
     "against it after copying, and is never deleted. Nothing on the reader\n",
     "changes except a notice there saying the backup was made.\n",
+    "Copy the Books and Articles folders on the Kobo drive separately.\n",
     "\n",
     "  --volume PATH  A reader plugged in over USB, mounted at PATH\n",
     "  --device IP    A reader on Wi-Fi at this address, over SSH\n",
@@ -516,7 +522,8 @@ pub(crate) fn digest_of(path: &Path) -> io::Result<(u64, String)> {
     Ok((size, hex(context.finish().as_ref())))
 }
 
-/// Writes the manifest, then reads every file back against it.
+/// Publish the manifest only after every folder and file has been checked.
+/// Its presence tells `latest` that this copy is complete.
 fn seal(
     folder: &Path,
     mut entries: Vec<Entry>,
@@ -525,9 +532,6 @@ fn seal(
 ) -> Result<Backup, String> {
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     let folders = every_folder(&entries, named);
-    let manifest = folder.join(MANIFEST);
-    write_private(&manifest, manifest_text(&entries, &folders).as_bytes())
-        .map_err(|error| format!("write {}: {error}", manifest.display()))?;
     for listed in &folders {
         let path = folder.join(listed);
         if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
@@ -550,6 +554,13 @@ fn seal(
             ));
         }
     }
+    // The folder is new for this backup. A partial write or a failed sync
+    // must leave even a concurrent reader looking at the last good backup.
+    let pending = folder.join("manifest.tsv.partial");
+    let manifest = folder.join(MANIFEST);
+    write_private(&pending, manifest_text(&entries, &folders).as_bytes())
+        .and_then(|()| fs::rename(&pending, &manifest))
+        .map_err(|error| format!("write {}: {error}", manifest.display()))?;
     Ok(Backup {
         folder: folder.to_owned(),
         files: entries.len(),
@@ -581,7 +592,7 @@ fn private_file(path: &Path) -> io::Result<fs::File> {
     options.open(path)
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = private_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()
@@ -589,7 +600,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Makes the backup's own folder, which must not exist yet, readable by this
 /// computer's user alone.
-fn new_folder(folder: &Path) -> Result<(), String> {
+pub(crate) fn new_folder(folder: &Path) -> Result<(), String> {
     new_folder_kept_private(folder, keep_private)
 }
 
@@ -743,7 +754,7 @@ pub(crate) fn from_volume_using(
             for item in listing {
                 let item = item.map_err(|error| format!("read {}: {error}", here.display()))?;
                 let inner = relative.join(item.file_name());
-                if skip.contains(&slashed(&inner)) {
+                if skip.contains(&slashed(&inner)) || kobo_policy::private::is_mark(&inner) {
                     continue;
                 }
                 let kind = item
@@ -788,7 +799,7 @@ fn owner_bytes(installation: &Path, skip: &BTreeSet<String>) -> u64 {
         };
         for item in listing.flatten() {
             let inner = relative.join(item.file_name());
-            if skip.contains(&slashed(&inner)) {
+            if skip.contains(&slashed(&inner)) || kobo_policy::private::is_mark(&inner) {
                 continue;
             }
             match item.file_type() {
@@ -1327,6 +1338,7 @@ pub fn over_ssh(remote: &str, folder: &Path) -> Result<Backup, String> {
         entries,
         folders,
         links,
+        left_out,
     } = unpacked?;
     if !status.success() {
         return Err(format!(
@@ -1342,7 +1354,7 @@ pub fn over_ssh(remote: &str, folder: &Path) -> Result<Backup, String> {
         .find_map(|line| line.strip_prefix("kobo-backup: files="))
         .and_then(|count| count.trim().parse::<usize>().ok())
     {
-        if counted != entries.len() {
+        if counted != entries.len() + left_out {
             notes.push(format!(
                 "The reader had {counted} files when the copy began and {} arrived, so \
                  something on it was writing at the time. Run kobo backup again with Cobalt \
@@ -1355,11 +1367,12 @@ pub fn over_ssh(remote: &str, folder: &Path) -> Result<Backup, String> {
 }
 
 /// What a reader's tar stream held: the files written, the folders made,
-/// and the links skipped.
+/// the links skipped, and how many files are kept out of every backup.
 struct Unpacked {
     entries: Vec<Entry>,
     folders: Vec<String>,
     links: Vec<String>,
+    left_out: usize,
 }
 
 /// Unpacks a tar stream of owner folders into `folder`.
@@ -1376,6 +1389,7 @@ fn unpack(
     let mut entries = Vec::new();
     let mut folders = Vec::new();
     let mut links = Vec::new();
+    let mut left_out = 0;
     let mut long_name: Option<String> = None;
     let mut header = [0_u8; 512];
     loop {
@@ -1411,6 +1425,14 @@ fn unpack(
                 let relative = owner_path(&name).ok_or_else(|| {
                     format!("the reader sent {name}, which is not in an owner folder")
                 })?;
+                // Left out here and not on the reader, whose tar may not know
+                // how to leave a file out.
+                if kobo_policy::private::is_mark(&relative) {
+                    skip(&mut stream, size)?;
+                    skip_padding(&mut stream, size)?;
+                    left_out += 1;
+                    continue;
+                }
                 let mut body = (&mut stream).take(size);
                 let (written, sha256) = write_new(&folder.join(&relative), &mut body, progress)
                     .map_err(|error| format!("write {name}: {error}"))?;
@@ -1443,6 +1465,7 @@ fn unpack(
         entries,
         folders,
         links,
+        left_out,
     })
 }
 
@@ -1576,6 +1599,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     for note in &backup.notes {
         println!("note: {note}");
     }
+    println!("The Books and Articles folders on your Kobo drive are outside this backup. Copy them separately.");
     // Said before the result line, which the window reads as the last word.
     if let Err(error) = announce(&source, &backup) {
         println!("note: the reader could not be told about this backup: {error}");
@@ -1963,6 +1987,7 @@ mod tests {
             entries,
             folders,
             links,
+            left_out: _,
         } = unpack(&archive[..], &folder, &mut quiet()).expect("unpacked");
         assert_eq!(entries.len(), 2);
         assert_eq!(folders, vec!["apps".to_owned()]);
@@ -1992,6 +2017,10 @@ mod tests {
         let installation = volume.join(".adds/cobalt");
         fs::create_dir_all(installation.join("apps/feeds")).expect("apps");
         fs::create_dir_all(installation.join("bin")).expect("bin");
+        for folder in ["Books", "Articles"] {
+            fs::create_dir_all(volume.join(folder)).expect("reading folder");
+            fs::write(volume.join(folder).join("reader.epub"), b"book").expect("reading file");
+        }
         fs::write(installation.join("apps/feeds/state.json"), b"kept").expect("state");
         fs::create_dir_all(installation.join("sync")).expect("sync");
         fs::write(installation.join("sync/out.epub"), vec![7_u8; 3000]).expect("sync file");
@@ -2004,6 +2033,8 @@ mod tests {
         let backup = from_volume(&volume, &folder).expect("backup");
         assert_eq!(backup.files, 2);
         assert_eq!(backup.bytes, 3004);
+        assert!(!folder.join("Books").exists());
+        assert!(!folder.join("Articles").exists());
         assert!(
             !folder.join("bin").exists(),
             "program files are not the owner's"
@@ -2157,7 +2188,28 @@ mod tests {
         let folder = scratch("missing-folder");
         let sealed = seal(&folder, Vec::new(), vec!["sync".to_owned()], Vec::new());
         assert!(sealed.is_err());
+        assert!(!folder.join(MANIFEST).exists());
         let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_failed_read_back_does_not_displace_the_last_good_backup() {
+        let root = scratch("failed-read-back");
+        let good = destination(&root, "N418", 1);
+        let bad = destination(&root, "N418", 2);
+        for folder in [&good, &bad] {
+            fs::create_dir_all(folder.join("sync")).expect("sync");
+        }
+        seal(&good, Vec::new(), vec!["sync".to_owned()], Vec::new()).expect("good backup");
+        fs::write(bad.join("sync/book"), b"wrong").expect("book");
+        let entry = Entry {
+            path: "sync/book".to_owned(),
+            size: 5,
+            sha256: "0".repeat(64),
+        };
+        assert!(seal(&bad, vec![entry], Vec::new(), Vec::new()).is_err());
+        assert_eq!(latest(&root, "N418").expect("latest").folder, good);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -2189,6 +2241,86 @@ mod tests {
         let super::Unpacked { entries, .. } =
             unpack(&output.stdout[..], &base.join("copy"), &mut quiet()).expect("archive");
         assert_eq!(entries.len(), 2);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A reader somebody is signed in to sites on: the sealed sign-ins on its
+    /// own partition and the key to them on the card.
+    fn signed_in(name: &str) -> PathBuf {
+        let base = scratch(name);
+        let state = base.join("mnt/onboard/.adds/cobalt/state/browser");
+        fs::create_dir_all(&state).expect("state");
+        fs::write(state.join("history"), b"pages").expect("history");
+        for mark in [".private-browser", ".private-browser-development"] {
+            fs::write(state.join(mark), b"needle").expect("mark");
+        }
+        let private = base.join("usr/local/cobalt/private/browser");
+        fs::create_dir_all(&private).expect("private");
+        fs::write(private.join("cookies"), b"needle").expect("cookies");
+        base
+    }
+
+    /// Neither half is in the backup: not the sign-ins, and not their key,
+    /// which would open them for whoever has the backup and the reader.
+    fn holds_only_the_history(folder: &Path, entries: &[super::Entry]) {
+        let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["state/browser/history"]);
+        let mut pending = vec![folder.to_owned()];
+        while let Some(here) = pending.pop() {
+            for entry in fs::read_dir(here).expect("folder").flatten() {
+                if entry.path().is_dir() {
+                    pending.push(entry.path());
+                    continue;
+                }
+                let name = entry.file_name().into_string().expect("name");
+                assert!(!name.contains("private"), "{name}");
+                let bytes = fs::read(entry.path()).expect("file");
+                assert!(!bytes.windows(6).any(|part| part == b"needle"), "{name}");
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains("private"), "{name} names the key");
+            }
+        }
+    }
+
+    #[test]
+    fn a_backup_over_usb_leaves_out_what_keeps_somebody_signed_in() {
+        let base = signed_in("private-usb");
+        let folder = base.join("copy");
+        super::from_volume_using(&base.join("mnt/onboard"), &folder, &key()).expect("backup");
+        let manifest = fs::read_to_string(folder.join(MANIFEST)).expect("manifest");
+        holds_only_the_history(&folder, &parse_manifest(&manifest).expect("entries"));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_over_wifi_leaves_out_what_keeps_somebody_signed_in() {
+        let base = signed_in("private-wifi");
+        let folders: Vec<String> = crate::setup::OWNER_FOLDERS
+            .iter()
+            .map(|folder| (*folder).to_owned())
+            .collect();
+        let script = super::copy_script(&folders);
+        assert!(!script.contains("/usr/"), "{script}");
+        let output = std::process::Command::new("/bin/sh")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-c")
+            .arg(script.replace("/mnt/", &format!("{}/mnt/", base.to_string_lossy())))
+            .output()
+            .expect("sh");
+        assert!(output.status.success());
+        let folder = base.join("copy");
+        let super::Unpacked {
+            entries, left_out, ..
+        } = unpack(&output.stdout[..], &folder, &mut quiet()).expect("archive");
+        // Said by the reader too, or the owner is told the copy is short.
+        assert_eq!(left_out, 2);
+        let said = String::from_utf8_lossy(&output.stderr);
+        let counted = said
+            .lines()
+            .find_map(|line| line.strip_prefix("kobo-backup: files="));
+        assert_eq!(counted.map(str::trim), Some("3"));
+        holds_only_the_history(&folder, &entries);
         let _ = fs::remove_dir_all(base);
     }
 

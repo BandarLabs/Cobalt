@@ -495,6 +495,21 @@ impl Frame {
         self.load_watch = None;
     }
 
+    /// After an aborted sleep, Resume can arrive before the old timers report
+    /// cancellation. Forget their IDs so those replies cannot stop the new
+    /// timers. Switching back from another app leaves running timers alone.
+    fn start_timers(&mut self, context: &mut Context, after_sleep: bool) {
+        for timer in [&mut self.clock, &mut self.load_watch]
+            .into_iter()
+            .flatten()
+        {
+            if after_sleep {
+                timer.stop(context);
+            }
+            timer.start(context);
+        }
+    }
+
     fn arm_load_watch(&mut self, context: &mut Context) {
         self.stop_load_watch(context);
         let mut watch = Heartbeat::every(LOAD_WATCH_SECS);
@@ -1298,12 +1313,22 @@ impl KoboApp for Frame {
         self.show(context);
     }
 
+    /// A timer that comes back cancelled has not run out. The runtime cancels
+    /// every one when the reader is about to sleep, and refuses new ones until
+    /// it wakes. Taken for a photo that would not load, one cancelled timer
+    /// stepped on to the next photo, whose own timer was refused, and so on
+    /// through the album until Frame said that none of it could be read.
+    /// Both timers start again in [`Self::start_timers`].
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        let cancelled = matches!(outcome, TaskOutcome::Cancelled);
         if self
             .load_watch
             .as_mut()
             .is_some_and(|watch| watch.on_task(context, task, &outcome))
         {
+            if cancelled {
+                return;
+            }
             if let Some(id) = self.photo_load_id.clone() {
                 self.skip_unreadable(
                     context,
@@ -1321,6 +1346,9 @@ impl KoboApp for Frame {
             .as_mut()
             .is_some_and(|clock| clock.on_task(context, task, &outcome))
         {
+            if cancelled {
+                return;
+            }
             if !self.settings.slow {
                 self.advance(context, true);
                 self.apply_power_policy(context);
@@ -1334,6 +1362,7 @@ impl KoboApp for Frame {
         if self.startup.started {
             self.stay_awake(context);
         }
+        self.start_timers(context, true);
         self.reload_shelf(context);
         self.show(context);
     }
@@ -1342,6 +1371,7 @@ impl KoboApp for Frame {
         if self.startup.started {
             self.stay_awake(context);
         }
+        self.start_timers(context, false);
         self.reload_shelf(context);
         self.show(context);
     }
@@ -2224,6 +2254,117 @@ mod tests {
             panel_height: CLARA_BW_METRICS.height as u32,
             ..Frame::default()
         }
+    }
+
+    fn spawned(commands: &[Command]) -> Vec<TaskId> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Spawn { task, .. } => Some(*task),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Puts the reader to sleep under Frame, as the runtime does: every timer
+    /// that is running comes back cancelled, and so does every one asked for
+    /// until the reader wakes. Gives how many that were asked for.
+    fn sleep_under(runner: &mut kobo_sdk::AppRunner<Frame>, mut running: Vec<TaskId>) -> usize {
+        let mut refused = spawned(&runner.suspend());
+        let mut asked = refused.len();
+        running.append(&mut refused);
+        while let Some(task) = running.pop() {
+            let more = spawned(&runner.task_outcome(task, TaskOutcome::Cancelled));
+            asked += more.len();
+            assert!(asked < 100, "a refused timer is asked for again for ever");
+            running.extend(more);
+        }
+        asked
+    }
+
+    #[test]
+    fn a_sleep_leaves_the_photo_and_the_album_as_they_were() {
+        let ids = ["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"];
+        let mut runner = showing_first_of(&ids);
+        // The one after it is read ahead, so nothing is on its way.
+        runner.store_result(shelf_read(&format!("{}.png", ids[1]), &small_png()));
+        let clock = runner.app().clock.clone().expect("the slideshow runs");
+        assert!(clock.is_running());
+        let clock = (0..100)
+            .map(TaskId)
+            .find(|task| {
+                clock
+                    .clone()
+                    .on_task(&mut Context::default(), *task, &TaskOutcome::Cancelled)
+            })
+            .expect("the slideshow's own timer");
+
+        assert_eq!(sleep_under(&mut runner, vec![clock]), 0);
+        assert_eq!(runner.app().settings.position, 0, "nobody turned the page");
+        assert!(runner.app().unreadable.is_empty());
+
+        let running = spawned(&runner.resume());
+        assert_eq!(runner.app().shown_id.as_deref(), Some(ids[0]));
+        assert!(
+            !format!("{:?}", runner.app().home(&Context::default())).contains("could not be read")
+        );
+        assert_eq!(running.len(), 1, "the slideshow goes on");
+        runner.task_outcome(running[0], TaskOutcome::Completed(Vec::new()));
+        assert_eq!(runner.app().shown_id.as_deref(), Some(ids[1]));
+    }
+
+    #[test]
+    fn a_cancelled_sleep_can_resume_before_the_old_timers_answer() {
+        let ids = ["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"];
+        let mut runner = opened_on(&ids);
+        runner.app_mut().panel_width = CLARA_BW_METRICS.width as u32;
+        runner.app_mut().panel_height = CLARA_BW_METRICS.height as u32;
+        sleep_under(&mut runner, (0..100).map(TaskId).collect());
+        let old = spawned(&runner.resume());
+        assert_eq!(old.len(), 2);
+
+        // A busy reader can abandon the next sleep before draining cancellations.
+        runner.suspend();
+        let fresh = spawned(&runner.resume());
+        for task in old {
+            runner.task_outcome(task, TaskOutcome::Cancelled);
+        }
+        assert_eq!(fresh.len(), 2, "both timers start again");
+        assert!(runner
+            .app()
+            .load_watch
+            .as_ref()
+            .is_some_and(Heartbeat::is_running));
+        assert!(runner
+            .app()
+            .clock
+            .as_ref()
+            .is_some_and(Heartbeat::is_running));
+        assert!(spawned(&runner.lifecycle(kobo_sdk::Lifecycle::Foreground)).is_empty());
+        assert!(runner.app().unreadable.is_empty());
+    }
+
+    #[test]
+    fn a_photo_still_being_read_when_the_reader_sleeps_is_shown_all_the_same() {
+        let id = "photo-aaaaaaaaaaaaaaaa";
+        let mut runner = opened_on(&[id, "photo-bbbbbbbbbbbbbbbb"]);
+        runner.app_mut().panel_width = CLARA_BW_METRICS.width as u32;
+        runner.app_mut().panel_height = CLARA_BW_METRICS.height as u32;
+        assert!(runner.app().loading_selected());
+        let timers = (0..100).map(TaskId).collect();
+
+        assert_eq!(sleep_under(&mut runner, timers), 0);
+        assert!(runner.app().loading_selected(), "it is still on its way");
+        assert!(runner.app().unreadable.is_empty());
+
+        let running = spawned(&runner.resume());
+        assert_eq!(
+            running.len(),
+            2,
+            "the slideshow, and the watch on this photo"
+        );
+        runner.store_result(shelf_read(&format!("{id}.png"), &small_png()));
+        assert_eq!(runner.app().shown_id.as_deref(), Some(id));
     }
 
     #[test]

@@ -23,5 +23,28 @@ cargo +nightly fuzz run json_parse -- -max_total_time=60
 on the command line as above. A crashing input is written to `artifacts/`, and
 `cargo +nightly fuzz fmt <target> <file>` shows it as the target saw it.
 
-The Fuzz workflow runs every target for a bounded time on a schedule and keeps
-any crashing input as a run artifact.
+The Fuzz workflow runs every target for a bounded time each night on `beta` and
+keeps any crashing input as a run artifact.
+
+## The browser
+
+Its targets are in `crates/kobo-browser/fuzz`, as they build far more. They
+cover its readers, any text as a script and any bytes as a page:
+
+```sh
+sh crates/kobo-browser/fuzz/smoke.sh 60
+```
+
+Random bytes seldom get past a parser, so the same workflow also makes programs
+and pages out of the language's and the web platform's own tests:
+
+```sh
+tools/js-check/target/checked/js-check fuzz --suite TEST262 --seconds 60
+tools/page-check/target/checked/page-check random --suite WPT SEED 60 FOUND
+```
+
+To try a branch now rather than tonight, with a minute for each target:
+
+```sh
+gh workflow run fuzz.yml --ref BRANCH -f seconds=60
+```

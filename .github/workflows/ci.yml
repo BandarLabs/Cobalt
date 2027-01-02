@@ -142,11 +142,19 @@ jobs:
         with:
           node-version-file: .node-version
       - run: cargo fmt --all -- --check
+      - name: Check local engine dependencies for Browse, Smalt and embedded hosts
+        if: needs.plan.outputs.rust == 'true'
+        run: python3 -B tools/browser-benchmark/engine_sync.py
       - name: Test the POSIX host installer
         run: |
           sh -n install.sh docs/install.sh tools/installer-test.sh tools/build-host-release.sh tools/build-macos-shell.sh
           tools/installer-test.sh
       - run: node --test tools/*.test.mjs
+      - name: Test the web companion in Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/kobo-ui" --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.1
+          "$RUNNER_TEMP/kobo-ui/node_modules/.bin/playwright" install --only-shell chromium
+          NODE_PATH="$RUNNER_TEMP/kobo-ui/node_modules" node tools/kobo-ui-browser.cjs
       - name: Require current generated app pages
         run: |
           node tools/generate-app-pages.mjs
@@ -211,12 +219,26 @@ jobs:
           # The list is one word per package, split on purpose.
           # shellcheck disable=SC2086
           cargo test --locked $TEST_ARGS --all-targets --all-features
+      # With debug assertions, the JS interpreter returns to the dispatch
+      # loop after every instruction. Exercise the chained release path too.
+      - name: Test the release JavaScript interpreter
+        if: needs.plan.outputs.test_args == '--workspace' || contains(format(' {0} ', needs.plan.outputs.test_args), ' -p kobo-js ')
+        run: cargo test --locked --release -p kobo-js --lib
+      - name: Check Browse safety, endurance and benchmark accounting
+        if: contains(needs.plan.outputs.test_args, 'kobo-browser') || contains(needs.plan.outputs.test_args, '--workspace')
+        run: |
+          python3 -B -m unittest discover -s tools/browser-benchmark
+          python3 -B tools/browser-benchmark/bench.py safety
       # The vendored rasteriser is patched in rather than a workspace member,
       # so the workspace run above never builds its tests. Its lazy cache is
       # the reason it is vendored, so it is tested here with its own lockfile,
       # the same way the standalone importer is.
       - name: Test the vendored rasteriser's bounded cache
         run: cargo test --locked --manifest-path vendor/fontdue/Cargo.toml --features std
+      # Patched in the same way. Every piece of memory Browse has on a reader
+      # comes from it.
+      - name: Test the vendored allocator
+        run: cargo test --locked --manifest-path vendor/dlmalloc/Cargo.toml --features global
 
   host:
     needs: [plan, host-checks, host-tests]
@@ -782,6 +804,12 @@ jobs:
           # windows and does its field arithmetic in p256's own limb code.
           # ECDSA there verifies public values. The fix needs p256 0.14 and
           # rustc 1.87, newer than the device toolchain.
+          # kobo-page reaches it through p256, p384 and p521 for the keys that a
+          # page makes with crypto.subtle. P-256 adds and subtracts its scalars
+          # with crypto-bigint; the other two do their arithmetic in code of
+          # their own. Only a script of the site that owns such a key can time
+          # it, and that script can sign with the key anyway. RSA is not in
+          # crypto-bigint here.
           # Re-check when the device toolchain reaches 1.87.
           #
           # slice-ring-buffer has RUSTSEC-2025-0044, with no fixed release: four

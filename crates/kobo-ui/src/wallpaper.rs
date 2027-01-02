@@ -26,6 +26,8 @@
 use super::{draw_text_in, measure_text_in, Face, FontSize, Rect, Surface};
 
 mod almanac;
+mod app;
+pub use app::{AppPage, AppWallpaper, OfferedWallpaper};
 mod edition;
 pub use edition::NewsEdition;
 mod desk;
@@ -38,6 +40,7 @@ mod scene;
 mod seasons;
 mod times;
 
+pub(crate) use scene::{ground, put};
 pub use scene::{SleepMoment, SleepScene};
 
 /// The word under the logo.

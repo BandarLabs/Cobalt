@@ -51,7 +51,8 @@ program. The simulator holds an application to the same rules as far as the
 computer allows, and is stricter in one way: where a reader refuses the call
 and lets the application go on, the simulator stops the application and says
 which rule it broke, so that a route fails instead of passing on work that
-never happens on a reader.
+never happens on a reader. A reader with swap allows 384 MB, but not every
+reader has it, so the simulator keeps to 256 MB.
 
 | Rule | Linux | macOS | Windows |
 | --- | --- | --- | --- |
@@ -210,6 +211,14 @@ in one `input key` step is the quick press that never draws the list.
 both, run by `python3 scripts/quality/check-switcher-sim.py --output DIR`. In
 the browser, the page hears a modifier let go only while it has the keys, and
 most desktops keep Alt and Command with Tab for themselves.
+
+## Links that open in another app
+
+`python3 scripts/quality/check-links-sim.py --output DIR` taps a link to an AO3
+work in Browse and follows it into Fanshelf, back to the page it was tapped on
+and out to Browse again, then taps it with no Fanshelf there. It runs the real
+programs under `kobo dev --runtime`. Both sites are a fixture on this machine,
+and no request leaves it.
 
 ## Extra routes
 

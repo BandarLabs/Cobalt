@@ -24,7 +24,7 @@ use super::desk::{
 use super::moon::{lit_at, phases_between, Phase};
 use super::scene::{day_number, day_of, page_width, put, weekday, MONTHS, WEEKDAYS};
 use super::SleepMoment;
-use crate::{with_typesetter, Face, SerifCut, Surface};
+use crate::{with_typesetter, Cut, Face, Surface};
 
 const NAME: &str = "The Cobalt Times";
 
@@ -52,11 +52,11 @@ struct Story {
 struct Setting {
     cap: i32,
     leading: i32,
-    cut: SerifCut,
+    cut: Cut,
 }
 
 impl Setting {
-    const fn new(cap: i32, leading: i32, cut: SerifCut) -> Self {
+    const fn new(cap: i32, leading: i32, cut: Cut) -> Self {
         Self {
             cap,
             leading: cap * leading / 100,
@@ -87,7 +87,7 @@ impl Set {
 
 fn wide(words: &str, setting: Setting) -> i32 {
     with_typesetter(Face::Reading, |type_| {
-        type_.measure_serif(words, setting.cut, setting.cap)
+        type_.measure_lettering(words, Face::Reading, setting.cut, setting.cap)
     })
     .flatten()
     .unwrap_or(0)
@@ -104,7 +104,7 @@ struct Measured<'a> {
 impl<'a> Measured<'a> {
     const CAP: i32 = 200;
 
-    fn new(words: &'a str, cut: SerifCut) -> Self {
+    fn new(words: &'a str, cut: Cut) -> Self {
         let setting = Setting::new(Self::CAP, 100, cut);
         Self {
             words: words
@@ -239,8 +239,8 @@ impl<'a> Sheet<'a> {
             heavy: measure(4.0).max(2),
             light: measure(1.3).max(1),
             gap: measure(20.0),
-            kicker: Setting::new(measure(19.0).max(4), 100, SerifCut::Italic),
-            small: Setting::new(measure(17.0).max(4), 190, SerifCut::Regular),
+            kicker: Setting::new(measure(19.0).max(4), 100, Cut::Italic),
+            small: Setting::new(measure(17.0).max(4), 190, Cut::Regular),
         }
     }
 
@@ -266,9 +266,10 @@ impl<'a> Sheet<'a> {
     fn say(&mut self, words: &str, (x, base): (i32, i32), setting: Setting, ink: Rgb) {
         let surface = &mut *self.page.surface;
         with_typesetter(Face::Reading, |type_| {
-            type_.draw_serif(
+            type_.draw_lettering(
                 words,
                 (x, base),
+                Face::Reading,
                 setting.cut,
                 setting.cap,
                 &mut |x, y, coverage| {
@@ -305,7 +306,7 @@ impl<'a> Sheet<'a> {
     /// line between two rules. Returns where the news begins.
     fn masthead(&mut self, date: &str, edition: &str) -> i32 {
         let line = self.width - 2 * self.margin;
-        let mut name = Setting::new(self.units(90.0), 100, SerifCut::SemiBold);
+        let mut name = Setting::new(self.units(90.0), 100, Cut::Heavy);
         let across = wide(NAME, name);
         // On an upright page the name fills the measure, less a letter's
         // width at each end. A page lying down has a wider measure than the
@@ -337,7 +338,7 @@ impl<'a> Sheet<'a> {
         if let Some(note) = note {
             let foot = self.height - self.units(24.0);
             self.page.rect(self.margin, rule, line, foot - rule, BLACK);
-            let mut loud = Setting::new(self.units(22.0).max(4), 100, SerifCut::SemiBold);
+            let mut loud = Setting::new(self.units(22.0).max(4), 100, Cut::Heavy);
             let room = line - 2 * self.gap;
             let across = wide(note, loud);
             if across > room {
@@ -417,18 +418,14 @@ impl<'a> Sheet<'a> {
         let start = day_number(date.year, date.month, 1);
         let first = i32::try_from(weekday(start)).unwrap_or(0);
         let days = month_length(start);
-        let title = Setting::new(self.units(28.0), 100, SerifCut::SemiBold);
+        let title = Setting::new(self.units(28.0), 100, Cut::Heavy);
         let name = MONTHS[usize::from(date.month) - 1];
         self.say(name, (x, top + title.cap), title, BLACK);
-        let names = Setting::new(self.units(15.0).max(4), 100, SerifCut::Italic);
+        let names = Setting::new(self.units(15.0).max(4), 100, Cut::Italic);
         let weeks = (first + days + 6) / 7;
         let head = title.cap + self.units(30.0) + names.cap;
         let row = ((height - head) / weeks.max(1)).min(self.units(108.0));
-        let number = Setting::new(
-            (row * 36 / 100).min(self.units(24.0)),
-            100,
-            SerifCut::Regular,
-        );
+        let number = Setting::new((row * 36 / 100).min(self.units(24.0)), 100, Cut::Regular);
         // The first and last figures stand on the edges of the column, as
         // everything else on the page does.
         let cell = |slot: i32| x + width * (2 * slot + 1) / 14;
@@ -446,7 +443,7 @@ impl<'a> Sheet<'a> {
             let today = n + 1 == i32::from(date.date);
             let mut figure = number;
             if today {
-                figure.cut = SerifCut::SemiBold;
+                figure.cut = Cut::Heavy;
                 self.page
                     .dot(centre, middle, (row * 47 / 100).min(width / 14), BLACK);
             }
@@ -790,12 +787,12 @@ fn choices(
 ) -> Vec<Choice> {
     let headlines: Vec<Measured<'_>> = stories
         .iter()
-        .map(|story| Measured::new(&story.headline, SerifCut::SemiBold))
+        .map(|story| Measured::new(&story.headline, Cut::Heavy))
         .collect();
     sizes
         .iter()
         .map(|(cap, most)| {
-            let setting = Setting::new(sheet.units(*cap).max(4), leading, SerifCut::SemiBold);
+            let setting = Setting::new(sheet.units(*cap).max(4), leading, Cut::Heavy);
             let mut cut = 0;
             let sets = headlines
                 .iter()

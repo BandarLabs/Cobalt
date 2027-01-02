@@ -8,268 +8,12 @@
 //! that was lost or could not be read is made again from them and no draft
 //! goes missing with it.
 
-use kobo_json::{ObjectBuilder, Value};
 use kobo_sdk::{Context, MAX_STORE_VALUE};
 use kobo_state::draft::{Draft as Record, Status};
-use kobo_state::record::{self, Schema};
-use std::collections::BTreeMap;
+use kobo_state::record;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The key the list of drafts is kept under.
-pub const LIST_KEY: &str = "drafts";
-
-/// The most keys this application spends on the pieces of drafts.
-///
-/// The store holds a fixed number of keys for an application, and the list,
-/// the settings and a copy being offered to a computer need theirs. At this
-/// many pieces the reader holds several million characters of writing.
-pub const MAX_PIECES: usize = 200;
-
-/// One draft, as the list of drafts shows it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Entry {
-    pub id: u32,
-    /// What the draft's first line calls it.
-    pub title: String,
-    /// The name the writer gave it, which it goes by instead of its first
-    /// line.
-    pub name: Option<String>,
-    pub words: usize,
-    /// When it was last written in, in milliseconds since 1970. Zero when
-    /// that is not known.
-    pub updated: u64,
-}
-
-impl Entry {
-    /// What the draft is called on the list, on its page and on a copy.
-    #[must_use]
-    pub fn shown(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.title)
-    }
-}
-
-/// The drafts on the reader.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Shelf {
-    entries: Vec<Entry>,
-    /// The number the next new draft takes. Never reused, so the pieces of
-    /// a deleted draft can never be read as part of a later one.
-    next: u32,
-}
-
-fn schema() -> Schema {
-    Schema::new("draft.list", 1, MAX_STORE_VALUE).expect("fixed list schema")
-}
-
-impl Shelf {
-    /// Reads the saved list.
-    ///
-    /// # Errors
-    ///
-    /// When the record is damaged or was written by a newer release. The
-    /// caller makes the list again from the keys rather than starting empty.
-    pub fn restore(bytes: Option<&[u8]>) -> Result<Self, record::Error> {
-        let Some(restored) =
-            schema().restore(bytes, |_, _| Err(record::Error::MigrationUnavailable))?
-        else {
-            return Ok(Self::default());
-        };
-        let number = |value: &Value, key: &str| {
-            value
-                .get(key)
-                .and_then(Value::as_str)
-                .and_then(|text| text.parse::<u64>().ok())
-        };
-        let payload = &restored.payload;
-        let mut shelf = Self {
-            entries: Vec::new(),
-            next: number(payload, "next")
-                .and_then(|next| u32::try_from(next).ok())
-                .ok_or(record::Error::Corrupt)?,
-        };
-        for entry in payload
-            .get("drafts")
-            .and_then(Value::as_array)
-            .ok_or(record::Error::Corrupt)?
-        {
-            let id = number(entry, "id")
-                .and_then(|id| u32::try_from(id).ok())
-                .ok_or(record::Error::Corrupt)?;
-            if shelf.entries.iter().any(|known| known.id == id) {
-                return Err(record::Error::Corrupt);
-            }
-            shelf.entries.push(Entry {
-                id,
-                title: entry
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .ok_or(record::Error::Corrupt)?
-                    .to_owned(),
-                // Absent from a list saved before drafts could be renamed,
-                // which a release from then reads past.
-                name: entry.get("name").and_then(Value::as_str).map(str::to_owned),
-                words: number(entry, "words")
-                    .and_then(|words| usize::try_from(words).ok())
-                    .ok_or(record::Error::Corrupt)?,
-                updated: number(entry, "updated").ok_or(record::Error::Corrupt)?,
-            });
-            shelf.next = shelf.next.max(id.saturating_add(1));
-        }
-        Ok(shelf)
-    }
-
-    /// The list as it is saved.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let drafts = self
-            .entries
-            .iter()
-            .map(|entry| {
-                let mut record = ObjectBuilder::new()
-                    .set("id", entry.id.to_string())
-                    .set("title", entry.title.as_str())
-                    .set("words", entry.words.to_string())
-                    .set("updated", entry.updated.to_string());
-                if let Some(name) = &entry.name {
-                    record = record.set("name", name.as_str());
-                }
-                record.build()
-            })
-            .collect::<Vec<_>>();
-        schema()
-            .encode(
-                &ObjectBuilder::new()
-                    .set("next", self.next.to_string())
-                    .set("drafts", Value::Array(drafts))
-                    .build(),
-            )
-            .unwrap_or_default()
-    }
-
-    /// Every draft, the one written in most recently first.
-    #[must_use]
-    pub fn newest_first(&self) -> Vec<&Entry> {
-        let mut entries = self.entries.iter().collect::<Vec<_>>();
-        entries.sort_by(|a, b| b.updated.cmp(&a.updated).then(b.id.cmp(&a.id)));
-        entries
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    #[must_use]
-    pub fn get(&self, id: u32) -> Option<&Entry> {
-        self.entries.iter().find(|entry| entry.id == id)
-    }
-
-    /// Makes room in the list for a new, empty draft and returns its number.
-    pub fn add(&mut self, now: u64) -> u32 {
-        let id = self.next;
-        self.next = self.next.saturating_add(1);
-        self.entries.push(Entry {
-            id,
-            title: crate::manuscript::title_of(""),
-            name: None,
-            words: 0,
-            updated: now,
-        });
-        id
-    }
-
-    /// Records what a draft is now called and how long it is. Returns
-    /// whether anything the list shows changed.
-    pub fn describe(&mut self, id: u32, title: String, words: usize, now: u64) -> bool {
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
-            return false;
-        };
-        let changed = entry.title != title || entry.words != words;
-        if changed {
-            entry.title = title;
-            entry.words = words;
-            entry.updated = now;
-        }
-        changed
-    }
-
-    /// Gives a draft a name of the writer's, or takes it away so the draft
-    /// goes by its first line again. Returns whether the name changed.
-    pub fn rename(&mut self, id: u32, name: Option<String>) -> bool {
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
-            return false;
-        };
-        let changed = entry.name != name;
-        entry.name = name;
-        changed
-    }
-
-    pub fn remove(&mut self, id: u32) {
-        self.entries.retain(|entry| entry.id != id);
-    }
-
-    /// Brings the list into line with the keys actually in the store.
-    ///
-    /// A draft whose pieces are there and whose entry is not is listed
-    /// again, unnamed until it is opened. An entry with no pieces is left
-    /// alone: it is a draft with nothing written in it yet. Returns whether
-    /// the list changed.
-    pub fn reconcile(&mut self, keys: &[String]) -> bool {
-        let mut changed = false;
-        for id in keys
-            .iter()
-            .filter_map(|key| piece_of(key))
-            .map(|(id, _)| id)
-        {
-            self.next = self.next.max(id.saturating_add(1));
-            if self.get(id).is_none() {
-                self.entries.push(Entry {
-                    id,
-                    title: crate::manuscript::title_of(""),
-                    name: None,
-                    words: 0,
-                    updated: 0,
-                });
-                changed = true;
-            }
-        }
-        changed
-    }
-}
-
-/// The key one piece of one draft is kept under.
-#[must_use]
-pub fn piece_key(id: u32, piece: usize) -> String {
-    format!("d{id}.{piece}")
-}
-
-/// The draft and the piece a key holds, if it holds one.
-#[must_use]
-pub fn piece_of(key: &str) -> Option<(u32, usize)> {
-    let (id, piece) = key.strip_prefix('d')?.split_once('.')?;
-    let plain = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    if !plain(id) || !plain(piece) {
-        return None;
-    }
-    Some((id.parse().ok()?, piece.parse().ok()?))
-}
-
-/// How many pieces `id` runs to, going by the last piece of it in the store.
-///
-/// Not how many are there. A draft whose second piece has gone missing and
-/// whose third has not is still three pieces long, and counting up to the
-/// gap would open its first piece as though it were the whole draft, ready
-/// to be written on over what survives after it. Asked for by its true
-/// length, the missing piece comes back as missing and the draft is left
-/// alone.
-#[must_use]
-pub fn pieces_of(id: u32, keys: &[String]) -> usize {
-    keys.iter()
-        .filter_map(|key| piece_of(key))
-        .filter(|(draft, _)| *draft == id)
-        .map(|(_, piece)| piece + 1)
-        .max()
-        .unwrap_or(0)
-}
+pub use kobo_state::writing::{piece_key, piece_of, pieces_of, Shelf, LIST_KEY, MAX_PIECES};
 
 /// Everything waiting to reach storage, and what happened to what was sent.
 ///
@@ -279,22 +23,36 @@ pub fn pieces_of(id: u32, keys: &[String]) -> usize {
 /// the latest words stay here until a write of them is acknowledged.
 #[derive(Debug, Default)]
 pub struct Saver {
+    invalid: BTreeSet<String>,
+    // When erasing across a boundary the shorter index must land first.
+    retired: BTreeSet<String>,
     records: BTreeMap<String, (Record, Option<u64>)>,
 }
 
 impl Saver {
+    pub fn put_index(&mut self, key: &str, bytes: Result<Vec<u8>, record::Error>) {
+        match bytes {
+            Ok(value) => self.put(key, value),
+            Err(_) => {
+                self.invalid.insert(key.to_owned());
+            }
+        }
+    }
+
     /// Sets what `key` should hold. Nothing is written until [`Self::flush`].
     pub fn put(&mut self, key: &str, bytes: Vec<u8>) {
+        self.retired.remove(key);
         let record = self.records.entry(key.to_owned()).or_insert_with(|| {
             (
                 Record::restored(Vec::new(), MAX_STORE_VALUE).expect("an empty record fits"),
                 None,
             )
         });
-        // A value past the store's limit cannot happen: a piece is closed
-        // long before it, and a paragraph is bounded. Were it to, the words
-        // stay in the draft and the last good write stays in the store.
-        let _unchanged_or_refused = record.0.replace(bytes);
+        if record.0.replace(bytes).is_err() {
+            self.invalid.insert(key.to_owned());
+        } else {
+            self.invalid.remove(key);
+        }
     }
 
     /// Notes that `key` already holds `bytes` in the store, so that typing
@@ -327,12 +85,34 @@ impl Saver {
 
     /// Sends every record that has changed and is not already on its way.
     pub fn flush(&mut self, context: &mut Context) {
+        // An index may lag a text write (the stored pieces let us catch
+        // up on open), but it must never promise a piece we failed to save.
+        let pending =
+            self.records.iter().any(|(key, (record, _))| {
+                piece_of(key).is_some() && record.status() != Status::Saved
+            }) || self.invalid.iter().any(|key| piece_of(key).is_some());
         for (key, (record, sent)) in &mut self.records {
+            if key == LIST_KEY && pending {
+                continue;
+            }
             if let Some(write) = record.begin() {
                 *sent = Some(write.revision);
                 context.store().save(key.as_str(), write.bytes);
             }
         }
+        if !pending && !self.invalid.contains(LIST_KEY) && self.unsaved(LIST_KEY).is_none() {
+            for key in std::mem::take(&mut self.retired) {
+                context.store().forget(key);
+            }
+        }
+    }
+
+    /// An interruption before removal leaves the previous, longer draft
+    /// readable. Typing into the same piece again cancels its removal.
+    pub fn retire(&mut self, key: String) {
+        self.records.remove(&key);
+        self.invalid.remove(&key);
+        self.retired.insert(key);
     }
 
     /// Takes the store's answer to a write of `key`. Returns whether the
@@ -349,21 +129,29 @@ impl Saver {
 
     /// Stops keeping `key`, and removes it from the store.
     pub fn forget(&mut self, key: &str, context: &mut Context) {
+        self.invalid.remove(key);
         self.records.remove(key);
+        self.retired.remove(key);
         context.store().forget(key);
     }
 
     /// Whether every word is on storage.
     #[must_use]
     pub fn settled(&self) -> bool {
-        self.records
-            .values()
-            .all(|(record, _)| record.status() == Status::Saved)
+        self.invalid.is_empty()
+            && self.retired.is_empty()
+            && self
+                .records
+                .values()
+                .all(|(record, _)| record.status() == Status::Saved)
     }
 
     /// Why the last write failed, if one did and has not been tried again.
     #[must_use]
     pub fn failure(&self) -> Option<&str> {
+        if !self.invalid.is_empty() {
+            return Some("Draft could not prepare this save.");
+        }
         self.records
             .values()
             .find_map(|(record, _)| match record.status() {
@@ -414,7 +202,7 @@ mod tests {
         let second = shelf.add(2_000);
         assert!(shelf.describe(first, "The harbour".into(), 412, 3_000));
         assert!(!shelf.describe(first, "The harbour".into(), 412, 9_000));
-        let restored = Shelf::restore(Some(&shelf.encode())).expect("a list just written");
+        let restored = Shelf::restore(Some(&shelf.encode().unwrap())).expect("a list just written");
         assert_eq!(restored, shelf);
         let order = restored
             .newest_first()
@@ -432,7 +220,7 @@ mod tests {
         assert!(Shelf::restore(Some(b"{\"drafts\":[]}")).is_err());
         let mut shelf = Shelf::default();
         shelf.add(1);
-        let newer = String::from_utf8(shelf.encode())
+        let newer = String::from_utf8(shelf.encode().unwrap())
             .expect("json")
             .replace("\"version\":1", "\"version\":2");
         assert_eq!(
@@ -447,7 +235,7 @@ mod tests {
         let first = shelf.add(1);
         shelf.remove(first);
         assert_ne!(shelf.add(2), first);
-        let restored = Shelf::restore(Some(&shelf.encode())).expect("a list just written");
+        let restored = Shelf::restore(Some(&shelf.encode().unwrap())).expect("a list just written");
         let mut restored = restored;
         assert!(restored.add(3) > first + 1);
     }
@@ -467,11 +255,11 @@ mod tests {
         let mut shelf = Shelf::default();
         assert!(shelf.reconcile(&keys));
         let ids = shelf
-            .entries
+            .newest_first()
             .iter()
             .map(|entry| entry.id)
             .collect::<Vec<_>>();
-        assert_eq!(ids, [4, 9]);
+        assert_eq!(ids, [9, 4]);
         assert!(!shelf.reconcile(&keys));
         assert_eq!(shelf.add(1), 10);
         assert_eq!(pieces_of(4, &keys), 2);

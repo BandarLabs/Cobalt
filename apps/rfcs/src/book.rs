@@ -249,6 +249,7 @@ impl Binder {
                 self.book.document.links.push(Link {
                     block: at,
                     text: words.to_owned(),
+                    at: None,
                     target,
                 });
             }

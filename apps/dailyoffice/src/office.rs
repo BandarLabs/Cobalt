@@ -19,20 +19,28 @@ use kobo_doc::{Block, Contents, Document, InlineSpan, InlineStyle, RichBlock};
 /// do for.
 const INDENT: &str = "\u{a0}\u{a0}\u{a0}\u{a0}";
 
-const ITALIC: InlineStyle = InlineStyle {
+const PLAIN: InlineStyle = InlineStyle {
+    ruby: None,
+    family: None,
+    strikethrough: false,
+    task: None,
     strong: false,
-    emphasis: true,
+    small_caps: false,
+    code: false,
+    emphasis: false,
     underline: false,
     superscript: false,
     subscript: false,
 };
 
+const ITALIC: InlineStyle = InlineStyle {
+    emphasis: true,
+    ..PLAIN
+};
+
 const RAISED: InlineStyle = InlineStyle {
-    strong: false,
-    emphasis: false,
-    underline: false,
     superscript: true,
-    subscript: false,
+    ..PLAIN
 };
 
 /// The page being set.

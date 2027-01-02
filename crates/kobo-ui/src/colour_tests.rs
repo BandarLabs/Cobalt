@@ -974,26 +974,3 @@ fn notices_carry_text_in_both_schemes() {
         assert!(contrast(sample.rgb_at(0).unwrap(), PAPER) >= 4.5);
     }
 }
-
-#[test]
-fn restart_keeps_blue_at_the_edges_and_the_message_neutral() {
-    for scheme in [Scheme::Light, Scheme::Dark] {
-        let mut grey = Surface::new(1072, 1448);
-        draw_restart(&mut grey, scheme, true);
-        assert!(grey.chroma.is_none());
-        let mut colour = Surface::new(grey.width, grey.height);
-        draw_restart_with_appearance(&mut colour, scheme, true, Appearance::Colour);
-        assert!(colour.has_colour());
-        for (i, &pixel) in grey.pixels.iter().enumerate() {
-            let [r, g, b] = colour.rgb_at(i).unwrap();
-            assert_eq!(colour.pixels[i], luma([r, g, b]));
-            if (500..948).contains(&(i / grey.width)) {
-                assert_eq!([r, g, b], [pixel; 3]);
-            } else if r != b {
-                assert!(b > r);
-            }
-        }
-        draw_restart_with_appearance(&mut colour, scheme, false, Appearance::Colour);
-        assert!(colour.chroma.is_none());
-    }
-}

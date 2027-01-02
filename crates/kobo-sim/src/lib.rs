@@ -1203,7 +1203,7 @@ fn is_picture_message(message: &Message) -> bool {
     )
 }
 
-/// Whether a sweep took a finger's event, and what it sends if it did.
+/// Whether a sweep or a swipe took a finger's event, and what it sends if so.
 enum Swept {
     Taken(Option<Message>),
     Passed,
@@ -1219,6 +1219,9 @@ struct AppState {
     /// A held word being drawn out across more words, as the runtime
     /// follows it.
     sweeper: kobod::sweep::Sweeper,
+    /// The finger that may turn out to be drawn across the page rather than
+    /// tapping it, by the runtime's own rules.
+    swiper: kobod::swipe::Swiper,
     /// The run washed over the screen on the panel, until the application
     /// draws again.
     wash: Option<kobo_ui::TextSweep>,
@@ -1226,6 +1229,12 @@ struct AppState {
     /// back. Kept so the bar can be taken off and put back without asking the
     /// application to draw anything.
     drawn_screen: Screen,
+    /// The application's first screen, kept until it is through the answers
+    /// it asked for. The reader's own rules; see [`kobod::opening`].
+    opening: kobod::opening::Opening<Screen>,
+    /// Whether the panel still holds the screen this application was opened
+    /// from, which is then what `screen` is too. True until it draws.
+    over: bool,
     /// Whether an auto-hiding top bar is currently showing.
     top_bar: kobo_ui::TopBarState,
     app_name: String,
@@ -1263,8 +1272,6 @@ struct AppState {
     reader_scenario: Arc<Mutex<Scenario>>,
     lifecycle: Lifecycle,
     last_touch: Option<SimulatedTouch>,
-    /// Where the finger on the glass came down.
-    finger_landed: Option<(u32, u32)>,
     apps: Arc<Mutex<SimulatedApps>>,
     runtime_navigation: bool,
     /// Restarts asked for by `POST /restart` and not yet carried out by
@@ -1272,6 +1279,11 @@ struct AppState {
     restarts_pending: u8,
     navigation: std::collections::VecDeque<String>,
     back_offer: kobod::navigation::BackOffer,
+    /// Whether the way out just queued was Back, which leads along the links
+    /// that led here, and not the Home shortcut, which always goes Home.
+    leaving: bool,
+    /// The tap the application was last given. See [`kobod::navigation::Tap`].
+    tap: kobod::navigation::Tap,
     hosted: Vec<String>,
     process_id: Option<u32>,
     protocol: u8,
@@ -1383,8 +1395,11 @@ impl AppState {
         Self {
             screen: Screen::new(0, Vec::new()),
             sweeper: kobod::sweep::Sweeper::default(),
+            swiper: kobod::swipe::Swiper::default(),
             wash: None,
             drawn_screen: Screen::new(0, Vec::new()),
+            opening: kobod::opening::Opening::default(),
+            over: false,
             top_bar: kobo_ui::TopBarState::Hidden,
             app_name: "app".into(),
             capture_source: CaptureSource::default(),
@@ -1411,11 +1426,12 @@ impl AppState {
             reader_scenario: Arc::new(Mutex::new(Scenario::starting())),
             lifecycle: Lifecycle::Foreground,
             last_touch: None,
-            finger_landed: None,
             apps,
             runtime_navigation: false,
             navigation: std::collections::VecDeque::new(),
             back_offer: kobod::navigation::BackOffer::default(),
+            leaving: false,
+            tap: kobod::navigation::Tap::default(),
             hosted: Vec::new(),
             process_id: None,
             protocol: kobo_protocol::VERSION,
@@ -1477,6 +1493,15 @@ impl SimulatedApps {
 
 impl Default for SimulatedApps {
     fn default() -> Self {
+        // `KOBO_SIM_NEW_READER=1` is a reader Cobalt was only just put on,
+        // and `KOBO_SIM_APPS` names the few that somebody has chosen since.
+        let nothing_yet = std::env::var_os("KOBO_SIM_NEW_READER").is_some();
+        let chosen = std::env::var("KOBO_SIM_APPS").ok();
+        let installed = |id: &str| match &chosen {
+            Some(names) => names.split(',').any(|name| name.trim() == id),
+            // One is left out for a journey that installs it.
+            None => !nothing_yet && id != "sudoku",
+        };
         let mut catalog = kobo_catalog::bundled()
             .expect("validated bundled app metadata")
             .into_iter()
@@ -1486,8 +1511,7 @@ impl Default for SimulatedApps {
                     .into_iter()
                     .find(|glyph| format!("{glyph:?}").eq_ignore_ascii_case(&wanted))
                     .unwrap_or(kobo_ui::Glyph::App);
-                // Keep one catalog app available for an install/reinstall journey.
-                let installed_version = (entry.id != "sudoku").then(|| entry.version.clone());
+                let installed_version = installed(&entry.id).then(|| entry.version.clone());
                 kobo_protocol::AppInfo {
                     id: entry.id,
                     title: entry.title,
@@ -1706,12 +1730,93 @@ impl AppState {
             .into_iter()
             .filter_map(|(event, held)| {
                 self.ripen(millis);
+                // One application, one screen: whose it was needs no telling
+                // apart here.
+                let swiped = self.swiper.observe(
+                    0,
+                    event,
+                    kobod::swipe::tap_drift(&profile_metrics()),
+                    millis,
+                );
+                if let kobo_hal::TouchEvent::Down { x, y } = event {
+                    self.excuse_a_sliding_finger(x, y);
+                }
                 match self.sweep_event(event, millis) {
                     Swept::Taken(message) => message,
-                    Swept::Passed => self.input_event(event, held),
+                    Swept::Passed => match swiped.map(|travel| self.swiped(travel)) {
+                        Some(Swept::Taken(message)) => message,
+                        Some(Swept::Passed) | None => self.input_event(event, held),
+                    },
                 }
             })
             .collect()
+    }
+
+    /// Leaves a finger alone that landed on the scrollbar or a keyboard, as
+    /// the runtime does.
+    fn excuse_a_sliding_finger(&mut self, x: u32, y: u32) {
+        let physical = profile_metrics();
+        let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+            return;
+        };
+        let (x, y) = kobo_ui::logical_point(self.orientation, physical.width, x, y);
+        let layout = self
+            .screen
+            .layout_with(&physical.oriented(self.orientation), &self.chrome);
+        if kobod::swipe::follows_the_finger(&layout, x, y) {
+            self.swiper.excuse();
+        }
+    }
+
+    /// What a finger drawn across the page sends the application, if anything.
+    ///
+    /// Passed on when the lift is to be read where it is, as the runtime reads
+    /// it: over the list of open applications, over a text field, and
+    /// wherever [`kobod::swipe::meaning`] calls it a touch after all.
+    fn swiped(&mut self, travel: kobod::swipe::Travel) -> Swept {
+        if self.switcher.is_some() || self.typing.is_some() {
+            return Swept::Passed;
+        }
+        let physical = profile_metrics();
+        let logical = |(x, y): (u32, u32)| {
+            Some(kobo_ui::logical_point(
+                self.orientation,
+                physical.width,
+                i32::try_from(x).ok()?,
+                i32::try_from(y).ok()?,
+            ))
+        };
+        let (Some(from), Some(to)) = (logical(travel.from), logical(travel.to)) else {
+            return Swept::Passed;
+        };
+        let metrics = physical.oriented(self.orientation);
+        let read = if travel.flick {
+            kobod::swipe::flicked
+        } else {
+            kobod::swipe::meaning
+        };
+        let meaning = read(
+            &self.drawn_screen,
+            &self.screen.layout_with(&metrics, &self.chrome),
+            &metrics,
+            &self.chrome,
+            self.top_bar,
+            from,
+            to,
+        );
+        self.record(format!("swipe: {meaning:?}"));
+        match meaning {
+            kobod::swipe::Meaning::Touch => Swept::Passed,
+            kobod::swipe::Meaning::Bar(state) => {
+                self.top_bar = state;
+                self.compose_chrome();
+                self.commit_frame();
+                Swept::Taken(None)
+            }
+            kobod::swipe::Meaning::Pan(action) => Swept::Taken(Some(Message::Action { action })),
+            kobod::swipe::Meaning::Turn { forward } => Swept::Taken(self.page_message(forward)),
+            kobod::swipe::Meaning::Nothing => Swept::Taken(None),
+        }
     }
 
     /// Begins a sweep if a resting finger's hold has come due, as the
@@ -1815,14 +1920,6 @@ impl AppState {
         if self.switcher.as_ref().is_some_and(|open| !open.drawn()) {
             self.switcher = None;
         }
-        let landed = match event {
-            kobo_hal::TouchEvent::Down { x, y } => {
-                self.finger_landed = Some((x, y));
-                None
-            }
-            kobo_hal::TouchEvent::Move { .. } => None,
-            _ => self.finger_landed.take(),
-        };
         let (kobo_hal::TouchEvent::Up { x, y } | kobo_hal::TouchEvent::Pinch { x, y, .. }) = event
         else {
             return None;
@@ -1862,34 +1959,15 @@ impl AppState {
             self.settle_switcher(outcome);
             return None;
         }
-        let from = landed.and_then(|(x, y)| {
-            let (x, y) = (i32::try_from(x).ok()?, i32::try_from(y).ok()?);
-            Some(kobo_ui::logical_point(self.orientation, physical.width, x, y).1)
-        });
-        if from.is_some_and(|from| {
-            kobo_ui::top_bar_drawn_down(
-                &self.drawn_screen,
-                &physical.oriented(self.orientation),
-                &self.chrome,
-                self.top_bar,
-                from,
-                y,
-            )
-        }) {
-            self.top_bar = kobo_ui::TopBarState::Shown;
-            self.compose_chrome();
-            self.commit_frame();
-            return None;
-        }
         // Showing and hiding the bar is the shell's, and is answered before
         // anything is offered to the application: the band belongs to the way
         // out, and an application cannot take it.
-        if let Some(state) = kobo_ui::top_bar_touch(
+        if let Some(state) = kobo_ui::top_bar_touch_at(
             &self.drawn_screen,
             &physical.oriented(self.orientation),
             &self.chrome,
             self.top_bar,
-            y,
+            (x, y),
         ) {
             self.top_bar = state;
             self.compose_chrome();
@@ -2313,10 +2391,38 @@ impl AppState {
         }
     }
 
+    /// Asks the runtime to leave this application for the one it came from.
+    fn leave(&mut self) {
+        self.back_offer.clear();
+        self.navigation.clear();
+        self.navigation.push_back("launcher".into());
+        self.leaving = true;
+    }
+
+    /// Draws `screen`, or keeps it as the application's first; see
+    /// [`kobod::opening`]. Returns whether it is the first one kept, which
+    /// somebody then has to draw when it is due.
+    ///
+    /// Only where applications open over one another, as on a reader. One
+    /// application on its own has nothing under it to leave on the panel.
+    fn draw(&mut self, screen: Screen, now: Instant) -> bool {
+        if !self.runtime_navigation || self.app_name == "launcher" {
+            self.set_screen(screen);
+            return false;
+        }
+        let waiting = self.opening.wait(now).is_some();
+        match self.opening.drew(screen, now) {
+            Some(screen) => {
+                self.set_screen(screen);
+                false
+            }
+            None => !waiting,
+        }
+    }
+
     fn set_screen(&mut self, mut screen: Screen) {
-        screen.reading_font = screen
-            .reading_font
-            .and_then(|local| self.fonts.resolve(local));
+        self.input.set_pinch_steps(screen.tracks_picture());
+        self.fonts.resolve_screen(&mut screen);
         self.back_offer.answer(1);
         // Background callbacks can repaint the same page while a reader
         // reaches for Back. Only a different screen dismisses its bar.
@@ -2325,6 +2431,7 @@ impl AppState {
         }
         self.drawn_screen = screen.clone();
         self.screen = screen;
+        self.over = false;
         // The wash stays only if a finger is still drawing it and its words
         // are on the new screen; see [`kobod::sweep::Sweeper::redrawn`].
         self.wash = if self.sweeper.is_drawing() {
@@ -2348,6 +2455,9 @@ impl AppState {
         if self.power_state == kobod::power::State::Suspended
             || self.notice_chores.powered_off
             || (self.runtime_navigation && self.lifecycle == Lifecycle::Background)
+            // An application that has drawn nothing leaves the panel as the
+            // one before it left it.
+            || self.over
         {
             return;
         }
@@ -2455,6 +2565,7 @@ impl AppState {
                             self.back_offer.clear();
                             self.navigation.clear();
                             self.navigation.push_back("launcher".into());
+                            self.leaving = false;
                             if self.app_name != "launcher" {
                                 self.input.drop_gesture();
                             }
@@ -2500,6 +2611,7 @@ impl AppState {
             (Outcome::Switch(_), Some(name)) => {
                 self.back_offer.clear();
                 self.navigation.clear();
+                self.leaving = false;
                 self.record(format!("switcher: {name}"));
                 self.navigation.push_back(name);
             }
@@ -2569,6 +2681,11 @@ impl AppState {
         target.scenario = self.scenario;
         target.input = self.input.clone();
         target.observe_hardware();
+        if target.paints == 0 {
+            target.over = true;
+            target.drawn_screen = self.screen.clone();
+            target.compose_chrome();
+        }
         self.back_offer.clear();
         self.navigation.clear();
     }
@@ -3159,6 +3276,15 @@ impl AppSession {
             .map_err(|_| io::Error::other("app state lock poisoned"))?;
         state.lifecycle = lifecycle;
         state.record(format!("lifecycle: {lifecycle:?}"));
+        let tasks = state.tasks.clone();
+        // Whoever delivers outcomes takes the two locks the other way round.
+        drop(state);
+        if let Some(tasks) = tasks {
+            tasks
+                .lock()
+                .map_err(|_| io::Error::other("task lock poisoned"))?
+                .put_away(lifecycle == Lifecycle::Background);
+        }
         Ok(())
     }
 
@@ -3189,6 +3315,20 @@ impl AppSession {
         state.record(format!("scenario: {}", scenario.name()));
         state.update_chrome();
         state.commit_frame();
+        let tasks = state.tasks.clone();
+        drop(state);
+        // Requests are refused as they come. What is open already has to be
+        // ended here, as it is when a reader loses its network.
+        let is_cut_off = matches!(
+            scenario,
+            Scenario::Offline | Scenario::HostDown | Scenario::PermissionDenied
+        );
+        if let Some(tasks) = tasks.filter(|_| is_cut_off) {
+            tasks
+                .lock()
+                .map_err(|_| io::Error::other("task lock poisoned"))?
+                .close_sockets();
+        }
         Ok(())
     }
 
@@ -4019,6 +4159,38 @@ fn note(state: &Arc<Mutex<AppState>>, line: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// The wallpapers applications have written in the simulator, answered to the
+/// one key a reader answers from the whole of itself, so an application's
+/// wallpaper can be seen in Settings here before it is seen on a reader.
+///
+/// Every application that has run here counts as installed. Only Settings
+/// asks: the key means nothing to the store and no other application uses it.
+fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_protocol::StoreResult> {
+    let kobo_protocol::StoreRequest::Load { key } = request else {
+        return None;
+    };
+    if key != kobo_ui::OfferedWallpaper::KEY {
+        return None;
+    }
+    let state = simulated_state_root("");
+    let now = clock::Time::configured().and_then(|time| time.now()).ok()?;
+    let now = kobo_ui::SleepMoment {
+        unix: i64::try_from(now.unix_millis / 1_000).ok()?,
+        offset_minutes: now.utc_offset_minutes,
+    };
+    let offers: Vec<_> = kobod::desk::offering(&state)
+        .into_iter()
+        .filter_map(|id| {
+            let label = kobo_ui::OfferedWallpaper::label_from_id(&id);
+            kobod::desk::offered(&state, &id, &label, now)
+        })
+        .collect();
+    Some(kobo_protocol::StoreResult::Loaded {
+        key: key.clone(),
+        value: Some(kobo_ui::OfferedWallpaper::encode_all(&offers)),
+    })
+}
+
 fn answer_store(
     writer: &Arc<AppWriter>,
     request_id: u32,
@@ -4032,9 +4204,11 @@ fn answer_store(
     // other's request tags.
     let fault = scenario_refuses_store(current_scenario(state), request)
         .then_some(kobo_policy::WriteFault::NoRoom);
-    let result = shelf
-        .handle_with_write_fault(request, fault)
-        .unwrap_or_else(|| store.handle_with_write_fault(request, fault));
+    let result = offered_wallpapers(request).unwrap_or_else(|| {
+        shelf
+            .handle_with_write_fault(request, fault)
+            .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
+    });
     let outcome = match &result {
         kobo_protocol::StoreResult::Denied(error) => format!("denied {error:?}"),
         _ => "answered".to_owned(),
@@ -4459,12 +4633,20 @@ fn read_app_messages(
     loop {
         let frame = read_protocol_frame(&mut stream)?;
         let request_id = frame.request_id;
+        state
+            .lock()
+            .map_err(|_| io::Error::other("app state lock poisoned"))?
+            .opening
+            .heard(Instant::now());
         match frame.message {
             Message::SetScreen(screen) => {
-                let mut state = state
+                let kept = state
                     .lock()
-                    .map_err(|_| io::Error::other("app state lock poisoned"))?;
-                state.set_screen(screen);
+                    .map_err(|_| io::Error::other("app state lock poisoned"))?
+                    .draw(screen, Instant::now());
+                if kept {
+                    draw_when_due(state);
+                }
             }
             Message::SetOrientation(orientation) => {
                 let mut state = state
@@ -4528,7 +4710,8 @@ fn read_app_messages(
                 if state.runtime_navigation {
                     if state.lifecycle == Lifecycle::Foreground
                         && state.power_state == kobod::power::State::Awake
-                        && (valid_app_name(&name) || kobo_protocol::is_web_url(&name))
+                        && (valid_app_name(&kobo_protocol::place_in(name.clone()).0)
+                            || kobo_protocol::is_web_url(&name))
                         && state.navigation.len() < 8
                     {
                         state.navigation.push_back(name);
@@ -4676,6 +4859,13 @@ fn read_app_messages(
                 }
             }
             Message::StoreRequest(request) => {
+                if kobod::opening::reads_what_was_saved(&request) {
+                    state
+                        .lock()
+                        .map_err(|_| io::Error::other("app state lock poisoned"))?
+                        .opening
+                        .asked();
+                }
                 answer_store(writer, request_id, &store, &shelf, &request, state)?;
             }
             Message::ShellRequest(request) => {
@@ -4761,8 +4951,9 @@ fn submit_simulated_task(
         .lock()
         .map_err(|_| io::Error::other("simulator task lock poisoned"))?;
     let kind = activity::Kind::from(&work);
+    let is_beside = kobo_policy::tasks::is_beside(&work);
     let admitted = tasks.submit_with_fault(task, work, fault);
-    {
+    if !is_beside {
         let mut activity = writer
             .activity
             .lock()
@@ -4932,17 +5123,17 @@ fn simulated_app_request(
         ));
     }
 
-    // Deleting an article is the one library write, and Books the one
-    // application the runtime lets make it.
-    if matches!(request, DeviceRequest::RemoveArticle { .. }) && caller != "books" {
+    // Deleting a book or an article is the one library write, and Books the
+    // one application the runtime lets make it.
+    if matches!(request, DeviceRequest::RemoveDocument { .. }) && caller != "books" {
         return Ok(Some(DeviceResult::Denied(DenyReason::NotDeclared)));
     }
     let authorized = match request {
-        DeviceRequest::ListInstalledApps => matches!(caller, "launcher" | "store"),
-        DeviceRequest::ReadAppCatalog
+        DeviceRequest::ListInstalledApps
+        | DeviceRequest::ReadAppCatalog
         | DeviceRequest::RefreshAppCatalog
-        | DeviceRequest::InstallApp { .. }
-        | DeviceRequest::UninstallApp { .. } => caller == "store",
+        | DeviceRequest::InstallApp { .. } => matches!(caller, "launcher" | "store"),
+        DeviceRequest::UninstallApp { .. } => caller == "store",
         _ => return Ok(None),
     };
     if !authorized || scenario == Scenario::PermissionDenied {
@@ -5059,7 +5250,9 @@ fn deliver_task_outcomes(
             kobo_protocol::TaskOutcome::Failed(error) => format!("failed: {error:?}"),
             kobo_protocol::TaskOutcome::Cancelled => "cancelled".into(),
         };
-        note(state, &format!("task {} -> {summary}", finished.task.0))?;
+        if !finished.is_beside {
+            note(state, &format!("task {} -> {summary}", finished.task.0))?;
+        }
         write_shared(
             writer,
             &Frame {
@@ -5073,6 +5266,27 @@ fn deliver_task_outcomes(
         )?;
     }
     Ok(())
+}
+
+/// Draws the first screen an application's session is keeping, once it is due.
+fn draw_when_due(state: &Arc<Mutex<AppState>>) {
+    let state = Arc::downgrade(state);
+    std::thread::spawn(move || loop {
+        let wait = {
+            let Some(state) = state.upgrade() else { return };
+            let Ok(mut state) = state.lock() else { return };
+            let now = Instant::now();
+            if let Some(screen) = state.opening.due(now) {
+                state.set_screen(screen);
+                return;
+            }
+            let Some(wait) = state.opening.wait(now) else {
+                return;
+            };
+            wait
+        };
+        std::thread::sleep(wait.max(Duration::from_millis(1)));
+    });
 }
 
 fn read_protocol_frame(stream: &mut channel::Stream) -> io::Result<Frame> {
@@ -5177,7 +5391,8 @@ fn simulated_tasks(name: &str, declared: &kobo_policy::Declared) -> TaskRunner {
     let fixture_ready = prepare_simulated_network();
     let runner = TaskRunner::simulated(simulated_data_root(name))
         .with_pdf_roots(simulated_library_roots())
-        .with_app_secrets(simulated_secrets_root(), name);
+        .with_app_secrets(simulated_secrets_root(), name)
+        .for_app(name);
     if std::env::var_os(OFFLINE).is_some() {
         // A reader with no network, not an application without permission.
         // Left without its grants, the runner refused every request as
@@ -5191,6 +5406,8 @@ fn simulated_tasks(name: &str, declared: &kobo_policy::Declared) -> TaskRunner {
             .with_updates(Arc::new(|_, _, _, _, _, _, _, _, _| {
                 Err(TaskError::Offline)
             }))
+            .with_exchanges(Arc::new(|_, _, _, _, _| Err(TaskError::Offline)))
+            .with_sockets(Arc::new(|_, _, _| Err(TaskError::Offline)))
             .with_capabilities(declared.iter());
     }
     if !fixture_ready {
@@ -5206,6 +5423,8 @@ fn simulated_tasks(name: &str, declared: &kobo_policy::Declared) -> TaskRunner {
         .with_fetch(Arc::new(kobo_net::fetch_from_controlled))
         .with_post(Arc::new(kobo_net::post_controlled))
         .with_updates(Arc::new(kobo_net::write_controlled))
+        .with_exchanges(Arc::new(kobo_net::exchange_framed))
+        .with_sockets(Arc::new(kobo_net::sockets::greet))
         .with_line_streams(Arc::new(kobo_net::LineStreams::default()))
         .with_credential_policy(Arc::new(
             move |credential, url, usage, body, content_type, server| {
@@ -5445,7 +5664,7 @@ fn valid_app_name(name: &str) -> bool {
 /// A failure is not fatal: `kobo-ui` keeps its bitmap, so the worst case is a
 /// preview that looks like the old one.
 fn install_typeface() {
-    kobo_text::enable_han_fallback();
+    kobo_text::enable_every_script();
     // The profile's own metrics, not the Clara default: glyph widths scale
     // with the panel's density, so a face built for 300 ppi measures every
     // line a third too wide on a 227 ppi Elipsa and validation rejects
@@ -6228,6 +6447,15 @@ mod tests {
         use kobo_protocol::{DenyReason, DeviceError, DeviceRequest, DeviceResult};
 
         let state = Arc::new(Mutex::new(AppState::default()));
+        assert!(matches!(
+            app_result(
+                &state,
+                "launcher",
+                Scenario::Offline,
+                &DeviceRequest::ReadAppCatalog,
+            ),
+            DeviceResult::Apps { .. }
+        ));
         assert_eq!(
             app_result(
                 &state,
@@ -6310,7 +6538,8 @@ mod tests {
             TaskRunner::simulated(private_temp_dir()).with_manual_clock(clock),
         ));
         writer.activity.lock().unwrap().callback_complete();
-        for id in 1..=4 {
+        // Timers fill the places that fetching has and the four of their own.
+        for id in 1..=16 {
             submit_simulated_task(
                 &tasks,
                 &writer,
@@ -6333,7 +6562,7 @@ mod tests {
             &writer,
             &state,
             TaskId(1),
-            fetch.clone(),
+            fetch,
             Some(TaskError::Offline),
         )
         .unwrap();
@@ -6341,27 +6570,27 @@ mod tests {
             &tasks,
             &writer,
             &state,
-            TaskId(5),
-            fetch,
+            TaskId(17),
+            Task::Sleep { seconds: 300 },
             Some(TaskError::Offline),
         )
         .unwrap();
         assert!(matches!(
             read_protocol_frame(&mut peer).unwrap().message,
             Message::TaskOutcome {
-                task: TaskId(5),
+                task: TaskId(17),
                 outcome: TaskOutcome::Failed(TaskError::Denied),
             }
         ));
         let activity = writer.activity.lock().unwrap().json();
-        assert!(activity.contains("\"sleepingTasks\":4"));
+        assert!(activity.contains("\"sleepingTasks\":16"));
         assert!(activity.contains("\"connected\":true"));
         assert!(activity.contains("\"activeWork\":0"));
         writer.activity.lock().unwrap().callback_complete();
         tasks.lock().unwrap().cancel_all();
         deliver_task_outcomes(&tasks, &writer, &state).unwrap();
         let mut ids = std::collections::BTreeSet::new();
-        for _ in 0..4 {
+        for _ in 0..16 {
             match read_protocol_frame(&mut peer).unwrap().message {
                 Message::TaskOutcome {
                     task,
@@ -6373,7 +6602,7 @@ mod tests {
             }
             writer.activity.lock().unwrap().callback_complete();
         }
-        assert_eq!(ids, [1, 2, 3, 4].into());
+        assert_eq!(ids, (1..=16).collect());
         assert!(
             read_protocol_frame(&mut peer).is_err(),
             "no duplicate completion for task 1"
@@ -7469,6 +7698,64 @@ mod tests {
     }
 
     #[test]
+    fn an_application_that_is_put_away_opens_no_connection_and_listening_is_no_work() {
+        use kobo_protocol::sockets::{SOCKET_ADDRESS, SOCKET_HEADER};
+        use kobo_protocol::{Header, Task, TaskError, TaskId, TaskOutcome};
+        let (mut client, server) = channel::pair().expect("socket pair");
+        let session = AppSession {
+            state: Arc::new(Mutex::new(AppState::default())),
+            writer: AppWriter::spawn_for(server, kobo_protocol::VERSION),
+        };
+        let tasks = Arc::new(Mutex::new(
+            TaskRunner::simulated(private_temp_dir())
+                .with_capabilities([kobo_policy::Capability::Network])
+                .with_sockets(Arc::new(|_, _, _| Err(TaskError::Unreachable))),
+        ));
+        session.state.lock().unwrap().tasks = Some(Arc::clone(&tasks));
+        let about = |url: &str, says: &str, body: &str| Task::Post {
+            url: url.into(),
+            body: body.into(),
+            content_type: kobo_net::exchanged::REQUEST_TYPE.into(),
+            credential: None,
+            headers: vec![Header::new(SOCKET_HEADER, says)],
+            max_bytes: 0,
+        };
+        let mut ended = |work: Task| {
+            submit_simulated_task(
+                &tasks,
+                &session.writer,
+                &session.state,
+                TaskId(1),
+                work,
+                None,
+            )
+            .unwrap();
+            let activity = session.writer.activity.lock().unwrap().json();
+            assert!(activity.contains("\"activeWork\":0"), "{activity}");
+            std::thread::sleep(Duration::from_millis(100));
+            deliver_task_outcomes(&tasks, &session.writer, &session.state).unwrap();
+            loop {
+                let message = read_protocol_frame(&mut client).unwrap().message;
+                if let Message::TaskOutcome { outcome, .. } = message {
+                    return outcome;
+                }
+            }
+        };
+        let greeting = "\0Cobalt-Request GET\n\n";
+        let open = || about("https://a.example/", "open", greeting);
+        let unreachable = TaskOutcome::Failed(TaskError::Unreachable);
+        assert_eq!(ended(open()), unreachable);
+        session.send_lifecycle(Lifecycle::Background).unwrap();
+        assert_eq!(ended(open()), TaskOutcome::Cancelled);
+        assert_eq!(
+            ended(about(SOCKET_ADDRESS, "hear", "")),
+            TaskOutcome::Completed(Vec::new())
+        );
+        session.send_lifecycle(Lifecycle::Foreground).unwrap();
+        assert_eq!(ended(open()), unreachable);
+    }
+
+    #[test]
     fn rendered_landscape_control_accepts_a_tap_at_its_physical_centre() {
         let action = ActionId(77);
         let screen = Screen::new(
@@ -7821,6 +8108,8 @@ mod key_tests;
 
 #[cfg(test)]
 mod sweep_tests;
+#[cfg(test)]
+mod swipe_tests;
 #[cfg(test)]
 mod switcher_tests;
 

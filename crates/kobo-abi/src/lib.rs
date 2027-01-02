@@ -170,6 +170,29 @@ pub fn shared_udp_port(port: u16) -> io::Result<std::net::UdpSocket> {
     std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
 }
 
+/// Lets everything else on the processor go before the calling thread, as far
+/// as `by` steps of niceness do that.
+///
+/// For work nobody touches or hears. A reader has one core, and a dozen
+/// answers being unpacked at once would otherwise each count as much there as
+/// the thread that answers a finger, or the one that feeds the speaker.
+#[cfg(target_os = "linux")]
+pub fn give_way(by: i32) {
+    // SAFETY: Neither call takes a pointer. Linux keeps niceness for each
+    // thread, and 0 names the calling one. A priority of -1 is
+    // indistinguishable from an error here and is as good a start as any.
+    unsafe {
+        let now = libc::getpriority(libc::PRIO_PROCESS, 0);
+        // Failing leaves the thread as it was, which only costs smoothness.
+        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, now.saturating_add(by));
+    }
+}
+
+/// Only a reader has a single core to share, and elsewhere this would slow the
+/// whole process down.
+#[cfg(not(target_os = "linux"))]
+pub fn give_way(_by: i32) {}
+
 /// Waits until this open file holds the exclusive advisory lock on what it
 /// names, and keeps it until the file is closed.
 ///
@@ -1470,8 +1493,25 @@ pub mod sandbox {
     /// the machine is generous: the largest picture an application decodes is
     /// a few tens of megabytes, and applications are single-threaded, so no
     /// thread stacks count against it.
-    #[cfg(target_os = "linux")]
-    const APPLICATION_ADDRESS_SPACE: libc::rlim_t = 256 * 1024 * 1024;
+    #[cfg(any(target_os = "linux", test))]
+    const APPLICATION_ADDRESS_SPACE: u64 = 256 * 1024 * 1024;
+
+    /// The same on a reader that has swap. A web page with many scripts and
+    /// pictures comes to more than the above, and what it has not touched for
+    /// a while is then kept at two fifths of its size, see [`crate::swap`].
+    /// Half as much again still leaves the runtime what it needs.
+    #[cfg(any(target_os = "linux", test))]
+    const WITH_SWAP: u64 = 384 * 1024 * 1024;
+
+    /// What an application may map on a reader whose `/proc/swaps` says this.
+    #[cfg(any(target_os = "linux", test))]
+    fn address_space(swaps: &str) -> u64 {
+        if crate::swap::swap_listed(swaps) {
+            WITH_SWAP
+        } else {
+            APPLICATION_ADDRESS_SPACE
+        }
+    }
 
     /// What the out-of-memory killer is told about an application: the
     /// highest preference there is. When memory runs out anyway it is an
@@ -1489,6 +1529,9 @@ pub mod sandbox {
         /// The user and group id the application runs as.
         #[cfg(target_os = "linux")]
         identity: libc::uid_t,
+        /// The most address space it may map.
+        #[cfg(target_os = "linux")]
+        room: libc::rlim_t,
         /// The seccomp program, assembled before the fork so that entering the
         /// sandbox allocates nothing.
         #[cfg(target_os = "linux")]
@@ -1529,6 +1572,9 @@ pub mod sandbox {
                 Ok(Self {
                     root,
                     identity: IDENTITY_BASE + slot,
+                    room: address_space(
+                        &std::fs::read_to_string("/proc/swaps").unwrap_or_default(),
+                    ) as libc::rlim_t,
                     program,
                     #[cfg(target_arch = "arm")]
                     // Kobo's 4.1 i.MX6SLL kernel exposes neither seccomp BPF
@@ -1626,8 +1672,8 @@ pub mod sandbox {
                 return Err(io::Error::last_os_error());
             }
             let ceiling = libc::rlimit {
-                rlim_cur: APPLICATION_ADDRESS_SPACE,
-                rlim_max: APPLICATION_ADDRESS_SPACE,
+                rlim_cur: self.room,
+                rlim_max: self.room,
             };
             if libc::setrlimit(libc::RLIMIT_AS, &raw const ceiling) < 0 {
                 return Err(io::Error::last_os_error());
@@ -2535,13 +2581,23 @@ pub mod sandbox {
     #[cfg(test)]
     mod tests {
         use super::{
-            advance_syscall_stop, boundary_program, refused, ArmRegisters, DeniedSyscalls,
-            Instruction, Sandbox, SyscallStopState, ALLOW, HARMLESS_SYSCALL, IDENTITY_SLOTS,
-            LOCAL_SOCKET_FAMILY, NO_SUCH_SYSCALL, PROGRAM_LEN, REFUSE,
+            address_space, advance_syscall_stop, boundary_program, refused, ArmRegisters,
+            DeniedSyscalls, Instruction, Sandbox, SyscallStopState, ALLOW, HARMLESS_SYSCALL,
+            IDENTITY_SLOTS, LOCAL_SOCKET_FAMILY, NO_SUCH_SYSCALL, PROGRAM_LEN, REFUSE,
         };
         use std::cell::Cell;
         use std::io;
         use std::path::Path;
+
+        #[test]
+        fn a_reader_with_swap_lets_an_application_have_more_memory() {
+            const HEADING: &str = "Filename\tType\tSize\tUsed\tPriority\n";
+            let with = format!("{HEADING}/dev/zram0  partition  229372  0  -1\n");
+            assert_eq!(address_space(&with), 384 << 20);
+            assert_eq!(address_space(HEADING), 256 << 20);
+            // A kernel that knows no swap has no such file.
+            assert_eq!(address_space(""), 256 << 20);
+        }
 
         /// The numbers 32-bit ARM EABI gives these calls, which is the machine
         /// the program is written for.

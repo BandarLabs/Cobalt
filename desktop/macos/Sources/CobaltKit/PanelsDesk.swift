@@ -181,7 +181,7 @@ extension Companion {
 
     public var toolGroups: [ToolGroup] {
         guard panelReader != nil else { return [] }
-        let connections: [PanelApp] = [.sidekick, .deck, .paperterm, .syncthing, .readlater]
+        let connections: [PanelApp] = [.mirror, .sidekick, .deck, .paperterm, .syncthing, .readlater]
         let installed = panelApps
         let content = installed.filter { !connections.contains($0) }.sorted { $0.title < $1.title }
         return [

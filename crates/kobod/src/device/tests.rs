@@ -134,10 +134,12 @@ fn export_launch_splash_preview() {
 fn export_handoff_previews() {
     kobo_text::install(crate::device_metrics()).expect("interface fonts");
     let root = std::path::PathBuf::from(std::env::var_os("COBALT_HANDOFF_PREVIEW").unwrap());
-    for (name, width, height, colour) in [
-        ("clara", 1072, 1448, true),
-        ("libra", 1264, 1680, true),
-        ("bw", 1072, 1448, false),
+    for (name, width, height, pixels_per_inch, colour) in [
+        ("clara", 1072, 1448, 300, true),
+        ("libra", 1264, 1680, 300, true),
+        ("bw", 1072, 1448, 300, false),
+        ("small", 758, 1024, 212, false),
+        ("large", 1404, 1872, 227, false),
     ] {
         let whole = kobo_hal::Rect {
             x: 0,
@@ -154,18 +156,19 @@ fn export_handoff_previews() {
             std::fs::write(root.join(format!("{name}-{page}.ppm")), bytes).unwrap();
         };
         save(&surface, "launch");
-        for (scheme, page) in [
-            (kobo_ui::Scheme::Light, "restart"),
-            (kobo_ui::Scheme::Dark, "restart-dark"),
-        ] {
-            let appearance = if colour {
-                kobo_ui::Appearance::Colour
-            } else {
-                kobo_ui::Appearance::Grey
-            };
-            kobo_ui::draw_restart_with_appearance(&mut surface, scheme, true, appearance);
-            save(&surface, page);
-        }
+        let appearance = if colour {
+            kobo_ui::Appearance::Colour
+        } else {
+            kobo_ui::Appearance::Grey
+        };
+        let metrics = kobo_ui::DisplayMetrics {
+            width: i32::try_from(width).unwrap(),
+            height: i32::try_from(height).unwrap(),
+            pixels_per_inch,
+            ..crate::device_metrics()
+        };
+        kobo_ui::draw_restart(&mut surface, &metrics, appearance);
+        save(&surface, "restart");
     }
 }
 
@@ -391,7 +394,8 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         .unwrap();
     let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
     let mut apps = vec![Hosted {
-        web_source: None,
+        visit: kobod::navigation::Visit::default(),
+        tap: kobod::navigation::Tap::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol: kobo_protocol::VERSION,
@@ -400,7 +404,7 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         jail: None,
         identity_slot: None,
         child: ApplicationChild::ordinary(child),
-        stream: runtime,
+        outbox: super::outbox(runtime),
         store: kobo_policy::store::Store::new(root.join("state")),
         shelf: kobo_policy::shelf::Shelf::new(root.join("shelf")),
         tasks: TaskRunner::simulated(root.join("data")),
@@ -408,6 +412,8 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         shells: kobo_shell::Shells::new(&[]),
         held_answers: super::HeldAnswers::default(),
         screen: None,
+        opening: kobod::opening::Opening::at_once(),
+        under: None,
         pictures: super::PictureCache::default(),
         fonts: kobod::fonts::FontOwner::default(),
         orientation: kobo_ui::Orientation::Portrait,
@@ -480,10 +486,11 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
 
 #[test]
 fn cancelled_touch_cannot_activate_an_app_control() {
-    let (mut writer, mut reader) = kobo_protocol::channel::pair().unwrap();
+    let (writer, mut reader) = kobo_protocol::channel::pair().unwrap();
+    let writer = super::outbox(writer);
     reader.set_nonblocking(true).unwrap();
     let result = super::deliver_touch(
-        &mut writer,
+        &writer,
         kobo_hal::touch::TouchEvent::Cancel,
         None,
         &kobo_ui::Chrome::default(),
@@ -492,6 +499,7 @@ fn cancelled_touch_cannot_activate_an_app_control() {
         kobo_ui::LandscapeTurn::Clockwise,
         kobo_protocol::VERSION,
         kobo_ui::TopBarState::Hidden,
+        false,
     )
     .unwrap();
     assert!(matches!(result, super::Tap::Handled));
@@ -527,7 +535,9 @@ fn an_application_cannot_change_protocol_version_after_greeting() {
     ));
 }
 
-fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, PathBuf) {
+pub(super) fn hosted_peer(
+    protocol: u8,
+) -> (super::Hosted, kobo_protocol::channel::Stream, PathBuf) {
     use super::{ApplicationChild, Hosted};
     let root = std::env::temp_dir().join(format!(
         "cobalt-protocol-echo-{}-{}-{}",
@@ -545,7 +555,8 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         .spawn()
         .expect("a stand-in process");
     let hosted = Hosted {
-        web_source: None,
+        visit: kobod::navigation::Visit::default(),
+        tap: kobod::navigation::Tap::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol,
@@ -554,7 +565,7 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         jail: None,
         identity_slot: None,
         child: ApplicationChild::ordinary(child),
-        stream: runtime,
+        outbox: super::outbox(runtime),
         store: kobo_policy::store::Store::new(root.join("state")),
         shelf: kobo_policy::shelf::Shelf::new(root.join("shelf")),
         tasks: TaskRunner::simulated(root.join("data")),
@@ -562,6 +573,8 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         shells: kobo_shell::Shells::new(&[]),
         held_answers: super::HeldAnswers::default(),
         screen: None,
+        opening: kobod::opening::Opening::at_once(),
+        under: None,
         pictures: super::PictureCache::default(),
         fonts: kobod::fonts::FontOwner::default(),
         orientation: kobo_ui::Orientation::Portrait,
@@ -675,12 +688,13 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
     let tap = content_tap(&screen);
     let words = selectable_page();
     let word_tap = text_tap(&words);
-    let (mut runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let (runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let runtime = super::outbox(runtime);
     app.set_read_timeout(Some(Duration::from_secs(1)))
         .expect("read timeout");
     assert_eq!(
         super::deliver_touch(
-            &mut runtime,
+            &runtime,
             tap,
             Some(&screen),
             &chrome,
@@ -689,9 +703,10 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
             kobo_ui::LandscapeTurn::Clockwise,
             protocol,
             kobo_ui::TopBarState::Hidden,
+            false,
         )
         .expect("page turn"),
-        super::Tap::Handled
+        super::Tap::Acted
     );
     let turned = kobo_protocol::read_from(&mut app).expect("action");
     assert_eq!(turned.version, protocol);
@@ -705,7 +720,7 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
 
     assert_eq!(
         super::deliver_touch(
-            &mut runtime,
+            &runtime,
             word_tap,
             Some(&words),
             &chrome,
@@ -714,6 +729,7 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
             kobo_ui::LandscapeTurn::Clockwise,
             protocol,
             kobo_ui::TopBarState::Hidden,
+            false,
         )
         .expect("text hold"),
         super::Tap::Handled
@@ -830,7 +846,7 @@ fn a_greeted_protocol_13_app_survives_the_first_runtime_frame() {
     assert_eq!(name, "todo");
     assert_eq!(version, kobo_protocol::SELECTED_GRID_VERSION);
     let (mut hosted, _unused, root) = hosted_peer(version);
-    hosted.stream = stream;
+    hosted.outbox = super::outbox(stream);
     hosted
         .send(Message::Lifecycle(kobo_protocol::Lifecycle::Foreground))
         .expect("foreground");
@@ -1027,25 +1043,32 @@ fn a_named_zone_is_read_from_the_zone_directory_and_cannot_climb_out_of_it() {
 }
 
 #[test]
-fn every_application_is_started_with_the_readers_offset_and_nothing_else_of_ours() {
+fn every_application_is_started_with_the_readers_offset_the_offers_and_nothing_else_of_ours() {
     let socket = std::path::Path::new("/tmp/kobo-session-test.sock");
-    let mut command = super::application_command(std::path::Path::new("/usr/bin/env"), socket, 330);
-    command.stdout(std::process::Stdio::piped());
-    let output = command.output().expect("run env as an application");
-    assert!(output.status.success());
-    let mut seen = String::from_utf8(output.stdout)
-        .expect("env prints text")
-        .lines()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    seen.sort();
-    assert_eq!(
-        seen,
-        [
-            format!("KOBO_SOCKET={}", socket.display()),
-            format!("{}=330", kobo_policy::clock::READER_OFFSET_VARIABLE),
-        ]
-    );
+    for (name, signs_in) in [("rss", 0), (kobo_protocol::WEB_BROWSER, 1)] {
+        let env = std::path::Path::new("/usr/bin/env");
+        let mut command = super::application_command(name, env, socket, 330);
+        command.stdout(std::process::Stdio::piped());
+        let output = command.output().expect("run env as an application");
+        assert!(output.status.success());
+        let mut seen = String::from_utf8(output.stdout)
+            .expect("env prints text")
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        seen.sort();
+        assert_eq!(
+            seen,
+            [
+                format!(
+                    "KOBO_OFFERS=tasks=12 timers=4 answer=16777216 address=16384 sites=1 \
+                     sockets=6 body=16777216 signin={signs_in} way=1"
+                ),
+                format!("KOBO_SOCKET={}", socket.display()),
+                format!("{}=330", kobo_policy::clock::READER_OFFSET_VARIABLE),
+            ]
+        );
+    }
 }
 
 #[test]
@@ -1452,7 +1475,7 @@ fn a_pressed_row_button_covers_the_label_and_ends_at_its_underline() {
             rows: vec![row],
         }],
     )
-    .with_top_bar(kobo_ui::TopBar::new(kobo_ui::NodeId(90), "App Store"));
+    .with_top_bar(kobo_ui::TopBar::new(kobo_ui::NodeId(90), "Store"));
     for scale in [
         kobo_ui::TextScale::Smallest,
         kobo_ui::TextScale::Default,
@@ -1649,6 +1672,68 @@ fn back_is_reported_from_the_chrome_the_frame_was_drawn_with() {
 }
 
 #[test]
+fn a_second_tap_beside_a_menu_reaches_the_application_as_one_back() {
+    let chrome = Chrome::with_back(true);
+    let button = |id, action, label: &str| kobo_ui::Node::Button {
+        id: kobo_ui::NodeId(id),
+        action: ActionId(action),
+        label: label.to_owned(),
+        state: kobo_ui::ControlState::Enabled,
+        emphasis: kobo_ui::Emphasis::Normal,
+    };
+    let screen = Screen::new(1, vec![button(1, 5, "More")])
+        .with_own_back(true)
+        .with_overlay(kobo_ui::Overlay::popover(
+            kobo_ui::NodeId(40),
+            ActionId(5),
+            vec![button(41, 6, "Share")],
+        ));
+    let layout = screen.layout_with(&crate::device_metrics(), &chrome);
+    let y = (0..crate::device_metrics().height)
+        .step_by(20)
+        .rev()
+        .find(|y| layout.hit_test(40, *y) == Some(ActionId::BACK))
+        .expect("room beside the menu");
+    let beside = TouchEvent::Up {
+        x: 40,
+        y: u32::try_from(y).expect("inside the panel"),
+    };
+    let (runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let runtime = super::outbox(runtime);
+    app.set_read_timeout(Some(Duration::from_millis(50)))
+        .expect("read timeout");
+    let tap = |repeats: bool| {
+        deliver_touch(
+            &runtime,
+            beside,
+            Some(&screen),
+            &chrome,
+            false,
+            kobo_ui::Orientation::Portrait,
+            kobo_ui::LandscapeTurn::Clockwise,
+            kobo_protocol::VERSION,
+            kobo_ui::TopBarState::Hidden,
+            repeats,
+        )
+        .expect("route the tap")
+    };
+    assert_eq!(tap(false), Tap::OfferedBack);
+    assert_eq!(tap(true), Tap::Handled);
+    assert!(matches!(
+        kobo_protocol::read_from(&mut app)
+            .expect("the application is told")
+            .message,
+        Message::Action {
+            action: ActionId::BACK
+        }
+    ));
+    assert!(
+        kobo_protocol::read_from(&mut app).is_err(),
+        "the page under the menu was told to go back as well"
+    );
+}
+
+#[test]
 fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
     // The defect this covers: the runtime swallowed Back entirely, so an
     // application with screens of its own could not return to the one the
@@ -1669,10 +1754,11 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
         y: u32::try_from(back.y + back.height / 2).expect("inside the panel"),
     };
 
-    let (mut runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let (runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    let runtime = super::outbox(runtime);
     assert_eq!(
         deliver_touch(
-            &mut runtime,
+            &runtime,
             tap,
             Some(&screen),
             &chrome,
@@ -1681,6 +1767,7 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
             kobo_ui::LandscapeTurn::Clockwise,
             kobo_protocol::VERSION,
             kobo_ui::TopBarState::Hidden,
+            false,
         )
         .expect("route the tap"),
         Tap::Leave,
@@ -1690,7 +1777,7 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
     let owning = screen.clone().with_own_back(true);
     assert_eq!(
         deliver_touch(
-            &mut runtime,
+            &runtime,
             tap,
             Some(&owning),
             &chrome,
@@ -1699,6 +1786,7 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
             kobo_ui::LandscapeTurn::Clockwise,
             kobo_protocol::VERSION,
             kobo_ui::TopBarState::Hidden,
+            false,
         )
         .expect("route the tap"),
         Tap::OfferedBack
@@ -1721,7 +1809,8 @@ fn overlay_close_is_delivered_before_a_root_back_leaves() {
         "Settings",
         vec![],
     ));
-    let (mut runtime, mut app) = kobo_protocol::channel::pair().unwrap();
+    let (runtime, mut app) = kobo_protocol::channel::pair().unwrap();
+    let runtime = super::outbox(runtime);
     app.set_read_timeout(Some(Duration::from_millis(20)))
         .unwrap();
     for (screen, kind, expected) in [
@@ -1745,7 +1834,7 @@ fn overlay_close_is_delivered_before_a_root_back_leaves() {
         };
         assert_eq!(
             deliver_touch(
-                &mut runtime,
+                &runtime,
                 tap,
                 Some(screen),
                 &chrome,
@@ -1754,6 +1843,7 @@ fn overlay_close_is_delivered_before_a_root_back_leaves() {
                 kobo_ui::LandscapeTurn::Clockwise,
                 kobo_protocol::VERSION,
                 kobo_ui::TopBarState::Hidden,
+                false,
             )
             .unwrap(),
             expected,
@@ -1924,7 +2014,8 @@ fn a_tap_on_each_protocol_16_control_reaches_the_application_as_its_action() {
     let chrome = kobo_ui::Chrome::default();
     let metrics = super::metrics_for(&screen);
     let layout = screen.layout_with(&metrics, &chrome);
-    let (mut runtime, mut app) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    let (runtime, mut app) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    let runtime = super::outbox(runtime);
     app.set_read_timeout(Some(Duration::from_secs(1)))
         .expect("read timeout");
     for action in [30, 31, 32, 33, 35].map(kobo_ui::ActionId) {
@@ -1940,7 +2031,7 @@ fn a_tap_on_each_protocol_16_control_reaches_the_application_as_its_action() {
         };
         assert_eq!(
             super::deliver_touch(
-                &mut runtime,
+                &runtime,
                 tap,
                 Some(&screen),
                 &chrome,
@@ -1949,9 +2040,10 @@ fn a_tap_on_each_protocol_16_control_reaches_the_application_as_its_action() {
                 kobo_ui::LandscapeTurn::Clockwise,
                 kobo_protocol::CONTROLS_VERSION,
                 kobo_ui::TopBarState::Hidden,
+                false,
             )
             .expect("tap"),
-            super::Tap::Handled
+            super::Tap::Acted
         );
         let frame = kobo_protocol::read_from(&mut app).expect("action");
         assert_eq!(frame.version, kobo_protocol::CONTROLS_VERSION);
@@ -2318,18 +2410,51 @@ fn a_grabbed_scrollbar_keeps_the_release_even_beyond_the_track() {
 #[test]
 fn only_a_foreground_network_app_can_forward_a_web_address() {
     let network = kobo_policy::Declared::parse(["network"]).unwrap();
-    assert!(super::may_open_web_link(true, "news", &network));
-    assert!(!super::may_open_web_link(false, "news", &network));
+    assert!(super::may_open_web_link(true, &network));
+    assert!(!super::may_open_web_link(false, &network));
     assert!(!super::may_open_web_link(
         true,
-        kobo_protocol::WEB_BROWSER,
-        &network
-    ));
-    assert!(!super::may_open_web_link(
-        true,
-        "notes",
         &kobo_policy::Declared::default()
     ));
+}
+
+#[test]
+fn back_leads_to_the_app_a_link_was_tapped_in_and_home_once_that_has_gone() {
+    use kobod::navigation::Visit;
+    let (mut home, _home_peer, home_root) = hosted_peer(kobo_protocol::VERSION);
+    let (mut browser, _browser_peer, browser_root) = hosted_peer(kobo_protocol::VERSION);
+    let (mut reader, _reader_peer, reader_root) = hosted_peer(kobo_protocol::VERSION);
+    (home.id, browser.id, reader.id) = (1, 2, 3);
+    let launcher = home.path.clone();
+    browser.path = browser_root.join("browser");
+    reader.path = reader_root.join("reader");
+    let mut apps = vec![home, browser, reader];
+    // Another app opened the browser, and a link there opened the reader.
+    let before = Visit::default().onward(9, 2);
+    super::resume_visit(&mut apps, 3, before.onward(2, 3));
+    let visit = apps[2].visit.clone();
+    assert_eq!(
+        super::return_target(&apps, &launcher, &visit),
+        Some((2, before))
+    );
+    apps.remove(1);
+    assert_eq!(
+        super::return_target(&apps, &launcher, &visit),
+        Some((1, Visit::default()))
+    );
+    for root in [home_root, browser_root, reader_root] {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn an_app_older_than_link_messages_is_not_handed_one() {
+    let (current, _peer, root) = hosted_peer(kobo_protocol::VERSION);
+    assert!(super::takes_links(&[current], 1));
+    let (old, _old_peer, old_root) = hosted_peer(kobo_protocol::BROWSER_BAR_VERSION - 1);
+    assert!(!super::takes_links(&[old], 1));
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(old_root);
 }
 
 #[test]

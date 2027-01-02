@@ -11,6 +11,10 @@ pub(super) fn fonts() -> Arc<usvg::fontdb::Database> {
         .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_font_data(kobo_text::SERIF_FONT.to_vec());
+            // For the letters a label needs and a book does not: Greek,
+            // script and arrows. Without a second face to look in they were
+            // left out, and a map out of `Diff(M, Σ)` went out of `Diff(M, )`.
+            db.load_font_data(kobo_text::MONO_FONT.to_vec());
             db.set_serif_family("Literata");
             Arc::new(db)
         })
@@ -49,11 +53,7 @@ fn label(out: &mut String, tag: &str, body: &str) -> Option<()> {
         .clamp(3.0, 16.0);
     out.push_str("<text fill=\"black\" stroke=\"none\"");
     copy_attribute(out, tag, "transform")?;
-    let escaped = text
-        .trim()
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+    let escaped = in_two_faces(text.trim());
     write!(
         out,
         " font-size=\"{em}\" text-anchor=\"middle\" x=\"{}\" y=\"{}\">{escaped}</text>",
@@ -61,6 +61,37 @@ fn label(out: &mut String, tag: &str, body: &str) -> Option<()> {
         height * 0.5 + em * 0.32
     )
     .ok()
+}
+
+/// The words of a label, with the letters the serif lacks sent to the face
+/// that has them.
+///
+/// Left to find that face itself, the renderer sets the whole label in it,
+/// and one `Σ` turned the words beside it into typewriting.
+fn in_two_faces(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut away = false;
+    for character in text.chars() {
+        let elsewhere = character > '\u{36f}' && !('\u{2010}'..='\u{2044}').contains(&character);
+        if elsewhere != away {
+            out.push_str(if elsewhere {
+                "<tspan font-family=\"DejaVu Sans Mono\">"
+            } else {
+                "</tspan>"
+            });
+            away = elsewhere;
+        }
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(character),
+        }
+    }
+    if away {
+        out.push_str("</tspan>");
+    }
+    out
 }
 
 fn static_svg(mut input: &str) -> Option<String> {
@@ -140,6 +171,12 @@ pub(super) fn draw(bytes: &[u8], bounds: (u32, u32)) -> Option<Vec<u8>> {
     let options = usvg::Options {
         fontdb: fonts(),
         font_family: "Literata".into(),
+        // Every letter has already been given a face that has it. Left to look
+        // for one, the renderer moves the whole label to it.
+        font_resolver: usvg::FontResolver {
+            select_font: usvg::FontResolver::default_font_selector(),
+            select_fallback: Box::new(|_, _, _| None),
+        },
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
             resolve_string: Box::new(|_, _| None),
@@ -182,6 +219,31 @@ pub(super) fn draw(bytes: &[u8], bounds: (u32, u32)) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::draw;
+
+    #[test]
+    fn a_greek_or_script_letter_in_a_label_is_drawn() {
+        let labelled = |letter: &str| {
+            draw(
+                format!(
+                    r#"<svg width="60" height="20" viewBox="0 0 60 20"><path d="M 0 0 L 60 0 L 60 20" fill="none" stroke="black"/><foreignObject width="40" height="14" transform="translate(8,3)"><span>{letter}</span></foreignObject></svg>"#
+                )
+                .as_bytes(),
+                (240, 80),
+            )
+            .expect("a diagram")
+        };
+        let blank = labelled(" ");
+        let words = |label: &str| super::in_two_faces(label);
+        assert_eq!(
+            words("Diff(M,Σ)"),
+            "Diff(M,<tspan font-family=\"DejaVu Sans Mono\">Σ</tspan>)"
+        );
+        assert_eq!(words("a<b"), "a&lt;b");
+        for letter in ["Σ", "δ", "∂", "↦", "⊗"] {
+            assert!(labelled(letter) != blank, "{letter} left a gap");
+        }
+    }
+
     #[test]
     fn overflow_is_fitted_and_document_resources_are_never_loaded() {
         let svg=br#"<svg width="10" height="10"><g transform="translate(100,100)"><path d="M0 0H40V40H0Z"/></g></svg>"#;

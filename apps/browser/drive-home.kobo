@@ -1,5 +1,7 @@
 # sweep: offline
-wait-for www.bing.com
+wait-for Browse is still new
+tap-id knows-new
+wait-for html.duckduckgo.com
 expect-missing Sample pages
 expect-missing Available offline
 shot browse-home

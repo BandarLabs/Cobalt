@@ -22,11 +22,14 @@
 //! rows to the reader. Keep the source text and the runs in lockstep so a
 //! saved selection still addresses the same bytes after a page turn.
 
+mod raw;
+
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::{Block, Builder, Document, InlineSpan, InlineStyle, RichBlock};
 
-/// Reads a Markdown document.
+/// Reads extended Markdown, including GitHub tables, tasks and raw HTML rules.
+/// Use [`parse_commonmark`] for documents that request the core grammar.
 #[must_use]
 pub fn parse(source: &str) -> Document {
     let mut options = Options::empty();
@@ -44,9 +47,31 @@ pub fn parse(source: &str) -> Document {
     // The front matter of a static-site page is metadata, not the first
     // paragraph of the article. Turning this on is what makes it a block
     // this parser can recognise and skip rather than a table it draws.
-    options.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
+    // A thematic break followed by a setext heading also starts and
+    // ends with "---". Require a mapping before consuming the words.
+    let mut lines = source.lines();
+    if lines.next().is_some_and(|line| line.trim_end() == "---")
+        && lines
+            .take_while(|line| line.trim_end() != "---")
+            .any(|line| {
+                line.split_once(':')
+                    .is_some_and(|(key, _)| !key.trim().is_empty())
+            })
+    {
+        options.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
+    }
 
-    let mut state = State::new();
+    read_events(source, options, raw::Dialect::Extended)
+}
+
+/// Reads `CommonMark` without the extensions used for ordinary Markdown files.
+#[must_use]
+pub fn parse_commonmark(source: &str) -> Document {
+    read_events(source, Options::empty(), raw::Dialect::CommonMark)
+}
+
+fn read_events(source: &str, options: Options, dialect: raw::Dialect) -> Document {
+    let mut state = State::new(dialect);
     for event in Parser::new_ext(source, options) {
         state.take(event);
     }
@@ -77,6 +102,12 @@ struct State {
     inside: Inside,
     text: String,
     spans: Vec<InlineSpan>,
+    strike: usize,
+    html: String,
+    dialect: raw::Dialect,
+    language: Option<String>,
+    alignments: Vec<pulldown_cmark::Alignment>,
+    styles: Vec<RichBlock>,
     strong: usize,
     emphasis: usize,
     link: Option<(usize, String)>,
@@ -103,22 +134,27 @@ struct State {
     /// Pushed straight into `text` it would be flushed as a paragraph of its
     /// own the moment that paragraph started, leaving `[a]` sitting alone
     /// above the note it labels.
-    prefix: String,
-    /// Set when the metadata block at the top of the file has been seen, so a
-    /// horizontal rule further down is not mistaken for more of it.
-    seen_metadata: bool,
+    note: Option<String>,
+    note_start: Option<usize>,
+    nested_images: usize,
     /// The picture being read, if one is open: the name the document gave it
     /// and the caption words collected so far.
     image: Option<(String, String)>,
 }
 
 impl State {
-    fn new() -> Self {
+    fn new(dialect: raw::Dialect) -> Self {
         Self {
             builder: Builder::keeping_line_breaks(),
             formulae: std::collections::BTreeMap::new(),
             spans: Vec::new(),
             link: None,
+            strike: 0,
+            html: String::new(),
+            dialect,
+            language: None,
+            alignments: Vec::new(),
+            styles: Vec::new(),
             strong: 0,
             emphasis: 0,
             header: false,
@@ -128,26 +164,39 @@ impl State {
             lists: Vec::new(),
             owed: None,
             cells: Vec::new(),
-            prefix: String::new(),
-            seen_metadata: false,
+            note: None,
+            note_start: None,
+            nested_images: 0,
             image: None,
         }
     }
 
     fn write(&mut self, value: &str) {
+        self.write_run(value, false);
+    }
+
+    fn write_run(&mut self, value: &str, code: bool) {
+        self.styled(
+            value,
+            InlineStyle {
+                code,
+                strikethrough: self.strike != 0,
+                strong: self.strong != 0,
+                emphasis: self.emphasis != 0,
+                ..InlineStyle::default()
+            },
+        );
+    }
+
+    fn styled(&mut self, value: &str, style: InlineStyle) {
         if let Some((_, alt)) = &mut self.image {
             alt.push_str(value);
             return;
         }
         self.text.push_str(value);
-        if matches!(self.inside, Inside::Code | Inside::Metadata | Inside::Row) {
+        if matches!(self.inside, Inside::Code | Inside::Metadata) {
             return;
         }
-        let style = InlineStyle {
-            strong: self.strong != 0,
-            emphasis: self.emphasis != 0,
-            ..InlineStyle::default()
-        };
         if let Some(last) = self
             .spans
             .last_mut()
@@ -167,7 +216,8 @@ impl State {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
-            Event::Text(text) | Event::Code(text) => self.write(&text),
+            Event::Text(text) => self.write(&text),
+            Event::Code(text) => self.write_run(&text, true),
             Event::InlineMath(text) => self.math(&text, false),
             Event::DisplayMath(text) => self.math(&text, true),
             Event::SoftBreak => self.write(" "),
@@ -178,11 +228,26 @@ impl State {
             }
             Event::FootnoteReference(name) => {
                 let mark = format!("[{name}]");
-                self.builder.record_link(&mark, &format!("#fn-{name}"));
-                self.write(&mark);
+                self.builder
+                    .record_link(&self.text, &mark, &format!("#fn-{name}"));
+                self.builder.mark_anchor(&format!("fnref-{name}"));
+                self.styled(
+                    &mark,
+                    InlineStyle {
+                        superscript: true,
+                        ..Default::default()
+                    },
+                );
             }
             Event::TaskListMarker(done) => {
-                self.write(if done { "[x] " } else { "[ ] " });
+                self.styled(
+                    if done { "[x]" } else { "[ ]" },
+                    InlineStyle {
+                        task: Some(done),
+                        ..Default::default()
+                    },
+                );
+                self.write(" ");
             }
             // Preserve explicit line breaks without printing raw HTML tags.
             Event::InlineHtml(tag)
@@ -193,7 +258,17 @@ impl State {
             {
                 self.write("\u{2028}");
             }
-            Event::Html(_) | Event::InlineHtml(_) => {}
+            Event::Html(raw) => self.html.push_str(&raw),
+            Event::InlineHtml(raw) if self.dialect.literal_inline(&raw) => self.write(&raw),
+            Event::InlineHtml(raw) => match raw.to_ascii_lowercase().as_str() {
+                "<b>" | "<strong>" => self.strong += 1,
+                "</b>" | "</strong>" => self.strong = self.strong.saturating_sub(1),
+                "<em>" | "<i>" => self.emphasis += 1,
+                "</em>" | "</i>" => self.emphasis = self.emphasis.saturating_sub(1),
+                "<s>" | "<del>" => self.strike += 1,
+                "</s>" | "</del>" => self.strike = self.strike.saturating_sub(1),
+                _ => {}
+            },
         }
     }
 
@@ -247,8 +322,15 @@ impl State {
                 self.flush();
                 self.quoted += 1;
             }
-            Tag::CodeBlock(CodeBlockKind::Indented | CodeBlockKind::Fenced(_)) => {
+            Tag::CodeBlock(kind) => {
                 self.open(Inside::Code);
+                if let CodeBlockKind::Fenced(info) = kind {
+                    self.language = info
+                        .split_whitespace()
+                        .next()
+                        .filter(|s| s.len() <= 32)
+                        .map(str::to_ascii_lowercase);
+                }
             }
             Tag::List(first) => {
                 self.flush();
@@ -286,12 +368,14 @@ impl State {
             Tag::FootnoteDefinition(name) => {
                 self.flush();
                 self.builder.mark_anchor(&format!("fn-{name}"));
-                self.prefix = format!("[{name}] ");
+                self.note = Some(name.into_string());
+                self.note_start = Some(self.builder.len());
             }
             // The picture stands where it was written, so it keeps its place
             // among the paragraphs. The name is left exactly as the document
             // wrote it -- resolving it against where the bytes live needs to
             // know what supplied the document, which only the caller does.
+            Tag::Image { .. } if self.image.is_some() => self.nested_images += 1,
             Tag::Image { dest_url, .. } => {
                 if self.inside != Inside::Row {
                     self.flush();
@@ -303,11 +387,11 @@ impl State {
             }
             Tag::Emphasis => self.emphasis += 1,
             Tag::Strong => self.strong += 1,
-            Tag::Strikethrough
-            | Tag::Superscript
+            Tag::Strikethrough => self.strike += 1,
+            Tag::Table(alignments) => self.alignments = alignments,
+            Tag::HtmlBlock => self.flush(),
+            Tag::Superscript
             | Tag::Subscript
-            | Tag::Table(_)
-            | Tag::HtmlBlock
             | Tag::DefinitionList
             | Tag::DefinitionListTitle
             | Tag::DefinitionListDefinition => {}
@@ -315,6 +399,16 @@ impl State {
     }
 
     fn end(&mut self, tag: TagEnd) {
+        // Markdown closes its own emphasis. An unmatched inline HTML tag
+        // must not restyle subsequent paragraphs, list items or table cells.
+        if matches!(
+            tag,
+            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell
+        ) {
+            self.strong = 0;
+            self.emphasis = 0;
+            self.strike = 0;
+        }
         match tag {
             TagEnd::BlockQuote(_) => {
                 self.flush();
@@ -326,6 +420,19 @@ impl State {
             }
             TagEnd::TableCell => {
                 let cell = std::mem::take(&mut self.text);
+                let alignment = match self.alignments.get(self.cells.len()) {
+                    Some(pulldown_cmark::Alignment::Center) => crate::TextAlignment::Center,
+                    Some(pulldown_cmark::Alignment::Right) => crate::TextAlignment::End,
+                    _ => crate::TextAlignment::Start,
+                };
+                self.styles.push(RichBlock {
+                    spans: crate::html::normalise_spans(std::mem::take(&mut self.spans)),
+                    style: crate::BlockStyle {
+                        alignment,
+                        authored_alignment: true,
+                        ..Default::default()
+                    },
+                });
                 self.cells.push(crate::collapse(&cell));
             }
             TagEnd::TableHead | TagEnd::TableRow => self.flush_row(),
@@ -333,7 +440,8 @@ impl State {
                 self.flush();
                 // A definition with nothing in it must not leave its mark to
                 // be picked up by whatever paragraph comes next.
-                self.prefix.clear();
+                self.note = None;
+                self.note_start = None;
             }
             TagEnd::Item => {
                 self.flush();
@@ -345,6 +453,7 @@ impl State {
             | TagEnd::Heading(_)
             | TagEnd::CodeBlock
             | TagEnd::MetadataBlock(_) => self.flush(),
+            TagEnd::Image if self.nested_images > 0 => self.nested_images -= 1,
             TagEnd::Image => {
                 if let Some((name, alt)) = self.image.take() {
                     if self.inside == Inside::Row {
@@ -361,18 +470,18 @@ impl State {
             }
             TagEnd::Link => {
                 if let Some((start, target)) = self.link.take() {
-                    if let Some(words) = self.text.get(start..) {
-                        self.builder.record_link(words, &target);
+                    if let Some((before, words)) = self.text.split_at_checked(start) {
+                        self.builder.record_link(before, words, &target);
                     }
                 }
             }
             TagEnd::Emphasis => self.emphasis = self.emphasis.saturating_sub(1),
             TagEnd::Strong => self.strong = self.strong.saturating_sub(1),
+            TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
+            TagEnd::HtmlBlock => self.flush_html(),
             TagEnd::Table
-            | TagEnd::Strikethrough
             | TagEnd::Superscript
             | TagEnd::Subscript
-            | TagEnd::HtmlBlock
             | TagEnd::DefinitionList
             | TagEnd::DefinitionListTitle
             | TagEnd::DefinitionListDefinition => {}
@@ -387,9 +496,18 @@ impl State {
     fn open(&mut self, kind: Inside) {
         self.flush();
         self.inside = kind;
-        if !self.prefix.is_empty() {
-            let prefix = std::mem::take(&mut self.prefix);
-            self.write(&prefix);
+        if let Some(name) = self.note.take() {
+            let mark = &format!("[{name}]");
+            self.builder
+                .record_link("", mark, &format!("#fnref-{name}"));
+            self.styled(
+                mark,
+                InlineStyle {
+                    strong: true,
+                    ..Default::default()
+                },
+            );
+            self.write(" ");
         }
     }
 
@@ -402,9 +520,9 @@ impl State {
             return;
         }
         match inside {
-            Inside::Nothing => {}
+            // A tight list can resume with bare text after a heading.
+            Inside::Nothing => self.push(Block::Paragraph(text), spans),
             Inside::Metadata => {
-                self.seen_metadata = true;
                 // The title in the front matter is the page's title, and it is
                 // more reliable than the first heading, which is often the
                 // site's name rather than the article's.
@@ -424,6 +542,13 @@ impl State {
                 if level == 1 {
                     self.builder.set_title(&text);
                 }
+                let slug: String = text
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+                    .map(|c| if c == ' ' { '-' } else { c })
+                    .collect();
+                self.builder.mark_anchor(&slug);
                 self.push(Block::Heading { level, text }, spans);
             }
             // A fenced or indented block is a listing, and is marked as one
@@ -438,6 +563,7 @@ impl State {
                     }],
                     style: crate::BlockStyle {
                         fixed_pitch: true,
+                        code_language: self.language.take(),
                         ..crate::BlockStyle::default()
                     },
                 },
@@ -487,7 +613,14 @@ impl State {
                 block,
                 RichBlock {
                     spans: crate::html::normalise_spans(spans),
-                    style: crate::BlockStyle::default(),
+                    style: crate::BlockStyle {
+                        margin_before_em: if self.note_start == Some(self.builder.len()) {
+                            40
+                        } else {
+                            0
+                        },
+                        ..Default::default()
+                    },
                 },
             );
         } else {
@@ -497,17 +630,65 @@ impl State {
 
     fn flush_row(&mut self) {
         self.inside = Inside::Nothing;
+        let at = self.builder.len();
         self.builder.push(Block::Row {
             header: self.header,
             cells: std::mem::take(&mut self.cells),
         });
+        let mut styles = std::mem::take(&mut self.styles);
+        if let Some(Block::Row { cells, .. }) = self.builder.blocks().get(at) {
+            styles.truncate(cells.len());
+            for (style, cell) in styles.iter_mut().zip(cells) {
+                crate::bound_rich_spans(&mut style.spans, cell);
+            }
+            self.builder.document.table_styles.insert(at, styles);
+        }
+    }
+
+    // Parse the entire fragment together so that invisible elements can
+    // span lines. Only import local text, links and structure.
+    fn flush_html(&mut self) {
+        let html = std::mem::take(&mut self.html);
+        let mut fragment = crate::html::parse_within(
+            &self.dialect.fragment(&html),
+            "",
+            crate::html::Allowance { pictures: 0 },
+        );
+        self.builder.document.truncated |= fragment.truncated;
+        let mut positions = Vec::new();
+        for (at, block) in fragment.blocks.into_iter().enumerate() {
+            positions.push(self.builder.len());
+            if let Some(rich) = fragment.rich.remove(&at) {
+                self.builder.push_rich(block, rich);
+            } else {
+                self.builder.push(block);
+            }
+        }
+        let doc = &mut self.builder.document;
+        for (id, at) in fragment.anchors {
+            if doc.anchors.len() >= crate::MAX_ANCHORS {
+                break;
+            }
+            if let Some(&block) = positions.get(at) {
+                doc.anchors.entry(id).or_insert(block);
+            }
+        }
+        for mut link in fragment.links {
+            if doc.links.len() >= crate::MAX_LINKS {
+                break;
+            }
+            if let Some(&block) = positions.get(link.block) {
+                link.block = block;
+                doc.links.push(link);
+            }
+        }
     }
 
     fn finish(mut self) -> Document {
         self.flush();
         let mut doc = self.builder.finish();
         doc.formulae = self.formulae;
-        doc
+        doc.text_book()
     }
 }
 
@@ -750,6 +931,10 @@ mod tests {
         assert_eq!(doc.anchors["fn-a"], 2);
         assert_eq!(doc.links[0].target, "#opening");
         assert_eq!(doc.links[1].target, "#fn-a");
+        assert_eq!(doc.destination(&doc.links[0]), Some(0));
+        assert_eq!(doc.destination(&doc.links[1]), Some(2));
+        assert_eq!(doc.destination(&doc.links[2]), Some(1));
+        assert!(spans.iter().any(|s| s.style.superscript && s.text == "[a]"));
     }
 
     #[test]
@@ -792,6 +977,29 @@ mod tests {
     }
 
     #[test]
+    fn html_keeps_visible_blocks_and_local_destinations() {
+        let doc = parse("<div id='start'><b>Harbour</b> notes.</div>\n\n<script>hidden()</script>\n\n[Return](#start)");
+        assert_eq!(doc.blocks.len(), 2);
+        assert_eq!(doc.blocks[0].text(), Some("Harbour notes."));
+        assert!(doc.rich[&0].spans[0].style.strong);
+        assert_eq!(doc.destination(&doc.links[0]), Some(0));
+    }
+
+    #[test]
+    fn ambiguous_blocks_and_nested_images_keep_their_words() {
+        let doc = parse("---\nFoo\n---\nBar\n---\nBaz\n");
+        assert_eq!(doc.blocks[0].text(), Some("Foo"));
+        let doc = parse("- # Foo\n- Bar\n  ---\n  baz\n");
+        assert_eq!(doc.blocks.last().and_then(Block::text), Some("baz"));
+        let doc = parse("![foo ![bar](/url)](/url2)");
+        assert!(
+            matches!(&doc.blocks[0], Block::Picture { name, alt, .. } if name == "/url2" && alt == "foo bar")
+        );
+        let doc = parse("[Go](#the-pier)\n\n## The pier");
+        assert_eq!(doc.destination(&doc.links[0]), Some(1));
+    }
+
+    #[test]
     fn raw_html_does_not_leak_its_tags_into_the_words() {
         let document = parse("A <b>bold</b> word.\n\n<div align=\"center\">Centred.</div>\n");
         for block in &document.blocks {
@@ -809,6 +1017,8 @@ mod tests {
         let document = parse("- [x] done\n- [ ] not\n");
         assert_eq!(document.blocks[0].text(), Some("[x] done"));
         assert_eq!(document.blocks[1].text(), Some("[ ] not"));
+        assert_eq!(document.rich[&0].spans[0].style.task, Some(true));
+        assert_eq!(document.rich[&1].spans[0].style.task, Some(false));
     }
 
     #[test]

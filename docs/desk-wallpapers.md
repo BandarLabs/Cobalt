@@ -22,12 +22,17 @@ and the pages filled by apps.
 Through the day shows moons before 06:00, weather from 06:00, art from
 10:00, daylight from 16:00 and the sky from 19:00.
 
+Apps can add wallpapers of their own to **Dynamic**. Install Verses from the
+App Store and open it once, and **Poem of the day** appears there with a new
+poem each day. It works without Wi-Fi.
+
 | Scene | Auto on external power | On battery or Battery saver |
 | --- | --- | --- |
 | Weather window, The day ahead | 30 minutes | 3 hours |
 | Family frame, Daylight | Hourly | 6 hours |
 | The Cobalt Times, NASA News | Midnight and noon | Midnight and noon |
-| Both moon calendars, The daily print, Space archive, Astronomy, Earth from space, On this day, Botanical almanac, Year in dots, Reading life, Tonight’s sky, Postcards, Poem of the day, Front page, Chess puzzle | Local midnight | Local midnight |
+| Both moon calendars, The daily print, Space archive, Astronomy, Earth from space, On this day, Botanical almanac, Year in dots, Reading life, Tonight’s sky, Postcards, Front page, Chess puzzle | Local midnight | Local midnight |
+| Poem of the day, from Verses | Local midnight | Local midnight |
 
 Auto switches to the slower schedule when unplugged. Battery saver keeps
 it even on power. Scheduled wakes stop on low battery. On readers without
@@ -81,12 +86,11 @@ city, file or quotation to remove it.
 
 ## Pages from your apps
 
-Three scenes are filled by an app from the Store. Each is off until you
+Two scenes are filled by an app from the Store. Each is off until you
 choose it, and Random and Through the day never pick one.
 
 | Scene | App | What to do first |
 | --- | --- | --- |
-| Poem of the day | Verses | Open Verses once. |
 | Front page | Read Later | Sign in, sync, and open the articles whose text you want printed. |
 | Chess puzzle | Lichess | Download puzzles. |
 
@@ -95,13 +99,14 @@ while the reader sleeps, and these scenes make no request over Wi-Fi: the
 reader reads the record and sets the page itself. A record covers up to 31
 days, one page a day, and then starts again from its first page.
 
-**Poem of the day** shows a whole poem. One that does not fit the page is
-not offered, and none is ever cut. **Front page** leads with a different
-unread article each day. The article’s opening is printed if you have
-opened it in Read Later, and its title alone if you have not. The titles
-are visible to anyone who can see the reader. **Chess puzzle** shows the
-board from the side to move, with the answer to the day before’s puzzle at
-the foot. The answer to today’s is never on the page.
+**Front page** leads with a different unread article each day. The
+article’s opening is printed if you have opened it in Read Later, and its
+title alone if you have not. The titles are visible to anyone who can see
+the reader.
+
+**Chess puzzle** shows the board from the side to move, with the answer to
+the day before’s puzzle at the foot. The answer to today’s is never on the
+page.
 
 If the app is not installed, has not been opened yet, or left a record the
 reader cannot use, the moon calendar takes its place.
@@ -128,7 +133,6 @@ or a plan. The record carries words and positions and no layout.
 
 | Kind | Fields of an entry |
 | --- | --- |
-| `poem` | `title`, `by`, `source`, and a `line` for each line, empty between stanzas |
 | `front-page` | `title`, `by`, `minutes`, and a `text` for each opening paragraph |
 | `chess` | `title`, `fen`, `answer` |
 
@@ -193,11 +197,10 @@ Switching wallpapers stops those requests.
 
 ## Example pages
 
-The picker’s examples of the app pages are real ones: Thomas Hardy’s “In
-Time of ‘The Breaking of Nations’” (1917), the opening of Henry David
-Thoreau’s “Walking” (1862) with three essays from G. K. Chesterton’s *All
-Things Considered* (1908), all out of copyright in the United States, and
-Lichess puzzles uy83z and 00sHx, which Lichess publishes under CC0.
+The picker’s examples of the app pages are real ones: the opening of Henry
+David Thoreau’s “Walking” (1862) with three essays from G. K. Chesterton’s
+*All Things Considered* (1908), all out of copyright in the United States,
+and Lichess puzzles uy83z and 00sHx, which Lichess publishes under CC0.
 
 ## Online sources
 

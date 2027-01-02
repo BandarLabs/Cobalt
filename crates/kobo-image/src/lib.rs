@@ -11,8 +11,13 @@
 //! takes the reader's memory and, on a device with no swap and no fan, the
 //! reader with it.
 
+#[cfg(feature = "avif")]
+mod avif;
 mod resample;
 pub mod sleep;
+
+#[cfg(feature = "avif")]
+pub use kobo_avif::is_avif;
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, RgbImage};
@@ -565,6 +570,10 @@ pub fn size(bytes: &[u8]) -> Result<(u32, u32), ImageError> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(ImageError::TooManyBytes { bytes: bytes.len() });
     }
+    #[cfg(feature = "avif")]
+    if kobo_avif::is_avif(bytes) {
+        return avif::size(bytes);
+    }
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| ImageError::Undecodable(error.to_string()))?;
@@ -630,6 +639,10 @@ pub fn fitted_size(source: (u32, u32), width: u32, height: u32) -> (u32, u32) {
 /// its header. False for one that cannot be read.
 #[must_use]
 pub fn stands_upright(bytes: &[u8]) -> bool {
+    #[cfg(feature = "avif")]
+    if kobo_avif::is_avif(bytes) {
+        return kobo_avif::Avif::open(bytes).is_ok_and(|picture| picture.way == 1);
+    }
     ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()
@@ -711,10 +724,39 @@ fn opaque(image: &DynamicImage) -> bool {
     )
 }
 
-fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
+/// A picture of `CHANNELS` bytes to a pixel made `to` pixels large, with the
+/// filter that every picture here goes through and no more memory than one of
+/// its rows takes.
+///
+/// # Panics
+///
+/// When `pixels` has not all the pixels that `from` says.
+#[must_use]
+pub fn scaled<const CHANNELS: usize>(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    let all = from.0 as usize * from.1 as usize * CHANNELS;
+    assert_eq!(pixels.len(), all, "a picture has all its pixels");
+    let window = Window {
+        left: 0,
+        top: 0,
+        width: to.0,
+        height: to.1,
+    };
+    resample::<CHANNELS>(pixels, from, to, window)
+}
+
+/// The pixels of a picture the way up it is to be seen, after every check that
+/// can be made before there are any. With `greys` its colours are not needed,
+/// and may be left out where that is quicker.
+fn pixels_of(bytes: &[u8], greys: bool) -> Result<DynamicImage, ImageError> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(ImageError::TooManyBytes { bytes: bytes.len() });
     }
+    #[cfg(feature = "avif")]
+    if kobo_avif::is_avif(bytes) {
+        return avif::decode(bytes, greys);
+    }
+    #[cfg(not(feature = "avif"))]
+    let _ = greys;
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| ImageError::Undecodable(error.to_string()))?;
@@ -741,7 +783,11 @@ fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
     let mut image = DynamicImage::from_decoder(decoder)
         .map_err(|error| ImageError::Undecodable(error.to_string()))?;
     image.apply_orientation(orientation);
+    Ok(image)
+}
 
+fn decode_grey(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
+    let image = pixels_of(bytes, true)?;
     // Transparency is composited onto the same white paper the renderer
     // clears to. Discarding alpha first turns a transparent black logo into a
     // black rectangle. Luminance uses perceptual channel weights rather than
@@ -788,34 +834,7 @@ pub fn decode_colour(bytes: &[u8]) -> Result<Picture, ImageError> {
 }
 
 fn decode_rgb(bytes: &[u8], contrast: bool) -> Result<Picture, ImageError> {
-    if bytes.len() > MAX_SOURCE_BYTES {
-        return Err(ImageError::TooManyBytes { bytes: bytes.len() });
-    }
-    let reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| ImageError::Undecodable(error.to_string()))?;
-    if reader.format().is_none() {
-        return Err(ImageError::UnknownFormat);
-    }
-    let (width, height) = reader
-        .into_dimensions()
-        .map_err(|error| ImageError::Undecodable(error.to_string()))?;
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > MAX_PIXELS {
-        return Err(ImageError::TooManyPixels { pixels });
-    }
-    let mut decoder = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| ImageError::Undecodable(error.to_string()))?
-        .into_decoder()
-        .map_err(|error| ImageError::Undecodable(error.to_string()))?;
-    let orientation = decoder
-        .orientation()
-        .map_err(|error| ImageError::Undecodable(error.to_string()))?;
-    let mut image = DynamicImage::from_decoder(decoder)
-        .map_err(|error| ImageError::Undecodable(error.to_string()))?;
-    image.apply_orientation(orientation);
-
+    let image = pixels_of(bytes, false)?;
     if opaque(&image) {
         let grey = image.to_luma8().into_raw();
         let rgb = image.into_rgb8();
@@ -904,6 +923,24 @@ mod tests {
             "x8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APn+v//Z"
         );
         decode_base64(BASE64)
+    }
+
+    /// Fuzzing found that such a picture was never done: the decoder handled its
+    /// last marker again and again. A page or a book may hold one.
+    #[test]
+    fn a_jpeg_that_ends_after_a_restart_marker_is_shown_as_far_as_it_goes() {
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+        jpeg.extend([1; 64]);
+        // Eight by eight in greys, progressive.
+        jpeg.extend([0xff, 0xc2, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]);
+        // A table with one code, for no difference to the block before.
+        jpeg.extend([0xff, 0xc4, 0, 20, 0, 1]);
+        jpeg.extend([0; 16]);
+        jpeg.extend([0xff, 0xda, 0, 8, 1, 1, 0, 0, 0, 0, 0x7f]);
+        jpeg.extend([0xff, 0xd0]);
+        let picture = decode(&jpeg).expect("what there is of it");
+        assert_eq!((picture.width(), picture.height()), (8, 8));
+        assert!(picture.grey().iter().all(|grey| *grey == picture.grey()[0]));
     }
 
     fn decode_base64(text: &str) -> Vec<u8> {

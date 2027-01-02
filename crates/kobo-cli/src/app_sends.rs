@@ -25,7 +25,7 @@
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use super::clip_delivery::{self as delivery, AppSend, KeptForApp, Missed, Parcel, Reader, Saved};
@@ -763,7 +763,7 @@ fn reason(said: &str) -> String {
 /// What it prints is read as it goes, so a command that says a great deal
 /// never stops for want of somebody reading.
 fn run(program: &Path, line: &[String], patience: Duration) -> Ran {
-    let mut command = Command::new(program);
+    let mut command = crate::console::background_command(program);
     command
         .args(line)
         .stdin(Stdio::null())
@@ -848,11 +848,11 @@ fn drain(stream: Option<Box<dyn std::io::Read + Send>>) -> (Heard, std::thread::
     (heard, reader)
 }
 
-/// Stops a command that ran past its time, and everything it started.
-fn stop_group(child: &mut std::process::Child) {
+/// Stops a child started in its own process group, including its helpers.
+pub(crate) fn stop_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
+        let _ = std::process::Command::new("kill")
             .args(["-KILL", "--", &format!("-{}", child.id())])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

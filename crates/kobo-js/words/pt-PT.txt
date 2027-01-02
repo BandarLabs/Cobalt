@@ -1,0 +1,157 @@
+pt||PT AO CV MZ GW|pt
+%locale
+group  
+least 2
+money # ¤
+accounts # ¤;(# ¤)
+compact 3=~mil 6=~M 9=~mM 12=~Bi
+compact-long 3=_mil 6=1_milhão|5_milhões 9=_mil_milhões 12=1_bilião|5_biliões
+am da manhã
+pm da tarde
+dates dd/MM/y|MM/y|dd/MM|d/MM/y|MM/y|d/MM|d 'de' MMMM 'de' y|MMMM 'de' y|d 'de' MMMM|EEEE, d 'de' MMMM 'de' y|dd/MM/y|dd/MM/yy
+short-days domingo,segunda,terça,quarta,quinta,sexta,sábado
+%lists
+_e_;_e_;,_
+=
+,_;,_;,_
+_ou_;_ou_;,_
+=
+=
+_e_;_e_;,_
+=
+=
+%relative
+0=agora;1dentro de # segundo|5dentro de # segundos;1há # segundo|5há # segundos
+0=agora;dentro de # s;há # s
+0=agora;+# s;-# s
+0=este minuto;1dentro de # minuto|5dentro de # minutos;1há # minuto|5há # minutos
+0=este minuto;dentro de # min;há # min
+0=este minuto;+# min;-# min
+0=esta hora;1dentro de # hora|5dentro de # horas;1há # hora|5há # horas
+0=esta hora;dentro de # h;há # h
+0=esta hora;+# h;-# h
+-2=anteontem|-1=ontem|0=hoje|1=amanhã|2=depois de amanhã;1dentro de # dia|5dentro de # dias;1há # dia|5há # dias
+-2=anteontem|-1=ontem|0=hoje|1=amanhã|2=depois de amanhã;1dentro de # dia|5dentro de # dias;1há # dia|5há # dias
+-2=anteontem|-1=ontem|0=hoje|1=amanhã|2=depois de amanhã;1+# dia|5+# dias;1-# dia|5-# dias
+-1=semana passada|0=esta semana|1=próxima semana;1dentro de # semana|5dentro de # semanas;1há # semana|5há # semanas
+-1=semana passada|0=esta semana|1=próxima semana;dentro de # sem.;há # sem.
+-1=semana passada|0=esta semana|1=próxima semana;+# sem.;-# sem.
+-1=mês passado|0=este mês|1=próximo mês;1dentro de # mês|5dentro de # meses;1há # mês|5há # meses
+-1=mês passado|0=este mês|1=próximo mês;1dentro de # mês|5dentro de # meses;1há # mês|5há # meses
+-1=mês passado|0=este mês|1=próximo mês;1+# mês|5+# meses;1-# mês|5-# meses
+-1=trimestre passado|0=este trimestre|1=próximo trimestre;1dentro de # trimestre|5dentro de # trimestres;1há # trimestre|5há # trimestres
+-1=trim. passado|0=este trim.|1=próximo trim.;dentro de # trim.;há # trim.
+-1=trim. passado|0=este trim.|1=próximo trim.;+# trim.;-# trim.
+-1=ano passado|0=este ano|1=próximo ano;1dentro de # ano|5dentro de # anos;1há # ano|5há # anos
+-1=ano passado|0=este ano|1=próximo ano;1dentro de # ano|5dentro de # anos;1há # ano|5há # anos
+-1=ano passado|0=este ano|1=próximo ano;1+# ano|5+# anos;1-# ano|5-# anos
+%units
+1# acre|5# acres
+1# bit|5# bits;# bit;1# bit|5# bits
+1# byte|5# bytes;# byte;# B
+1# grau Celsius|5# graus Celsius;# °C;#°C
+
+
+1# grau|5# graus;1#°|5# °;#°
+
+1# onça fluida|5# onças fluidas;# fl oz
+
+
+
+
+1# grama|5# gramas;# g
+
+
+
+
+
+1# quilograma|5# quilogramas;# kg
+1# quilómetro|5# quilómetros;# km
+1# litro|5# litros;# l
+
+
+
+
+1# milha|5# milhas;;# mi
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+%per
+
+=;@/acre;@/acre
+
+
+
+
+=;@/dia;@/d
+
+
+
+=;=;@/pé
+
+
+
+
+
+@/h;=;=
+
+
+
+
+
+
+
+
+
+
+=;@/milha;=
+
+
+
+
+
+
+
+
+
+
+
+@/s;=;=
+
+
+
+
+
+
+%speeds
+1# quilómetro por hora|5# quilómetros por hora;# km/h
+1# litro por quilómetro|5# litros por quilómetro;# l/km
+
+
+1# milha por hora|5# milhas por hora;# mi/h
+%dates
+islamic.short=01,02,03,04,05,06,07,08,09,10,11,12
+hebrew.short=01,02,03,04,05,06,06,07,08,09,10,11,12,07
+persian.short=01,02,03,04,05,06,07,08,09,10,11,12
+coptic.short=01,02,03,04,05,06,07,08,09,10,11,12,13
+ethiopic.short=01,02,03,04,05,06,07,08,09,10,11,12,13
+indian.short=01,02,03,04,05,06,07,08,09,10,11,12
+%names
+;;;;;Bangladeche;;;;;;;;;;Chéquia;;;;Estónia;;;;;;;;;;;;;;;;Irão;;;;Quénia;;Sri Lanca;;;Letónia;;;;;;;;;;;;Polónia;;Roménia;;;;;;Eslovénia;;;;;;;;;;Vietname;
+africanês;;;;bengalês;;checo;;;;;inglês britânico;inglês americano;;estónio;;;;;;;hindi;;;;;;;;;;;marata;;norueguês bokmål;neerlandês;;polaco;;português do Brasil;português europeu;;;;;;;;;telugu;;;;;;;;
+1dólar australiano|5dólares australianos;1real brasileiro|5reais brasileiros;1dólar canadiano|5dólares canadianos;1franco suíço|5francos suíços;1yuan|5yuans;1euro|5euros;1libra esterlina britânica|5libras esterlinas britânicas;1rupia indiana|5rupias indianas;1iene japonês|5ienes japoneses;1won sul-coreano|5wons sul-coreano;1rublo russo|5rublos russos;1coroa sueca|5coroas suecas;1lira turca|5liras turcas;1dólar dos Estados Unidos|5dólares dos Estados Unidos

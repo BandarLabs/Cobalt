@@ -1,0 +1,4 @@
+::scroll-marker-group { display: block; contain: layout size !important; }
+::scroll-marker, ::column::scroll-marker { color: linktext; text-decoration-line: underline; cursor: pointer; }
+::scroll-button(*) { display: inline-block; box-sizing: border-box; font: 13.3333px Arial; letter-spacing: normal; word-spacing: normal; line-height: normal; text-transform: none; text-indent: 0; text-shadow: none; text-align: center; cursor: default; margin: 0; border: 2px outset buttonborder; padding: 1px 6px; background-color: buttonface; color: buttontext; appearance: auto; user-select: none; }
+::scroll-button(*):disabled { color: rgba(16, 16, 16, 0.3); }

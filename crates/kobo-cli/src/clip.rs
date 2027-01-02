@@ -658,48 +658,15 @@ fn sync(arguments: &[String]) -> Result<(), String> {
             delivery::Reader::Device(super::targets::resolve_nickname(&name)?)
         }
     };
-    let queue = delivery::queue_folder();
-    // A book kept for one reader must not land on another. The reader is
-    // asked who it is only when something waiting is particular about that,
-    // so a queue of articles, which go to whichever reader is named, costs
-    // the same one connection it always has.
-    let serial = match &reader {
-        delivery::Reader::Device(host)
-            if saved_only
-                || delivery::waiting(&queue)
-                    .iter()
-                    .any(|entry| entry.reader.is_some()) =>
-        {
-            super::targets::probe_serial(host)
-        }
-        _ => None,
-    };
-    if saved_only {
-        if let delivery::Reader::Device(host) = &reader {
-            if let Err(problem) = saved_reader_proven(host, serial.as_deref()) {
-                let report = delivery::Report {
-                    waiting: delivery::waiting(&queue).len(),
-                    problem: Some(problem.clone()),
-                    ..delivery::Report::default()
-                };
-                if json {
-                    println!("{}", report.to_json());
-                    return Ok(());
-                }
-                return Err(problem);
-            }
-        }
-    }
-    let report = delivery::sync_for(
-        &queue,
-        &reader,
-        SYNC_PATIENCE,
-        delivery::Addressed {
-            serial: serial.as_deref(),
-            unnamed: true,
-            again: false,
+    let report = match sync_to(&reader, saved_only) {
+        Err(problem) if !json => return Err(problem),
+        Err(problem) => delivery::Report {
+            waiting: delivery::waiting(&delivery::queue_folder()).len(),
+            problem: Some(problem),
+            ..delivery::Report::default()
         },
-    );
+        Ok(report) => report,
+    };
     if json {
         println!("{}", report.to_json());
         return Ok(());
@@ -732,6 +699,49 @@ fn sync(arguments: &[String]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Sends what is waiting to `reader`, which with `saved_only` has to prove
+/// that it is one saved on this computer.
+///
+/// # Errors
+///
+/// When it does not, in words for the owner. Nothing was sent then.
+pub(crate) fn sync_to(
+    reader: &delivery::Reader,
+    saved_only: bool,
+) -> Result<delivery::Report, String> {
+    let queue = delivery::queue_folder();
+    // A book kept for one reader must not land on another. The reader is
+    // asked who it is only when something waiting is particular about that,
+    // so a queue of articles, which go to whichever reader is named, costs
+    // the same one connection it always has.
+    let serial = match reader {
+        delivery::Reader::Device(host)
+            if saved_only
+                || delivery::waiting(&queue)
+                    .iter()
+                    .any(|entry| entry.reader.is_some()) =>
+        {
+            super::targets::probe_serial(host)
+        }
+        _ => None,
+    };
+    if saved_only {
+        if let delivery::Reader::Device(host) = reader {
+            saved_reader_proven(host, serial.as_deref())?;
+        }
+    }
+    Ok(delivery::sync_for(
+        &queue,
+        reader,
+        SYNC_PATIENCE,
+        delivery::Addressed {
+            serial: serial.as_deref(),
+            unnamed: true,
+            again: false,
+        },
+    ))
 }
 
 /// Whether the reader at `host`, which said `serial` and proved it with its

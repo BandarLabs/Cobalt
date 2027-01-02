@@ -1,61 +1,8 @@
-use super::{
-    called_back, hand_to, input_waiting, Applied, CoverWatch, Event, HeldAnswers, STOPPING,
-};
+use super::{called_back, input_waiting, Applied, CoverWatch, Event, HeldAnswers, STOPPING};
 use kobo_hal::touch::TouchEvent;
-use kobo_protocol::{Frame, Message, UpdateChannel};
-use std::io::Read;
+use kobo_protocol::{Message, UpdateChannel};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-
-fn told_to_prepare() -> Frame {
-    Frame {
-        version: kobo_protocol::VERSION,
-        request_id: 0,
-        message: Message::PrepareSuspend { generation: 1 },
-    }
-}
-
-#[test]
-fn an_application_that_stops_reading_is_closed_and_the_caller_carries_on() {
-    let (mut ours, mut theirs) = kobo_protocol::channel::pair().expect("a socket pair");
-    ours.set_write_timeout(Some(Duration::from_millis(50)))
-        .expect("a write limit");
-    let mut look = ours.try_clone().expect("a second handle");
-    look.set_read_timeout(Some(Duration::from_millis(1)))
-        .expect("a read limit");
-    // Nothing reads the other end, so the socket fills and a write times
-    // out. From then on the socket is closed, which reads as its end.
-    let frame = told_to_prepare();
-    let mut closed = false;
-    'filling: for _ in 0..2_000 {
-        for _ in 0..500 {
-            hand_to(&mut ours, "a stuck application", &frame);
-        }
-        if matches!(look.read(&mut [0_u8; 1]), Ok(0)) {
-            closed = true;
-            break 'filling;
-        }
-    }
-    assert!(closed, "the socket was never closed");
-    // The application's side sees the end too once it has read what was
-    // sent, which is what tells the thread reading for it that it has gone.
-    theirs
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("a read limit");
-    let mut sent = Vec::new();
-    theirs
-        .read_to_end(&mut sent)
-        .expect("the end of the stream");
-    assert!(!sent.is_empty());
-}
-
-#[test]
-fn a_message_for_an_application_that_has_gone_ends_nothing() {
-    let (mut ours, theirs) = kobo_protocol::channel::pair().expect("a socket pair");
-    drop(theirs);
-    hand_to(&mut ours, "a gone application", &told_to_prepare());
-    hand_to(&mut ours, "a gone application", &told_to_prepare());
-}
 
 #[test]
 fn looking_for_input_spends_touches_and_keeps_everything_else_for_the_loop() {

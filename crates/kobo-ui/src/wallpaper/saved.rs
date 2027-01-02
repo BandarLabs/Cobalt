@@ -21,20 +21,8 @@ const LONGEST: usize = 64 * 1024;
 const MOST_ENTRIES: usize = 31;
 /// The longest single field: an opening paragraph, with room to spare.
 const LONGEST_FIELD: usize = 4096;
-/// More lines than any poem that fits a page has.
-const MOST_LINES: usize = 80;
 /// The titles under a lead article.
 const MOST_OTHERS: usize = 6;
-
-/// One whole poem. An empty line is the space between two stanzas.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Poem {
-    pub title: String,
-    pub poet: String,
-    /// The book and its year, or empty when the application does not say.
-    pub source: String,
-    pub lines: Vec<String>,
-}
 
 /// One saved article, with as much of its opening as was saved with it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,7 +51,6 @@ pub struct Chess {
 /// The day's page, picked out of a record and checked.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SavedPage {
-    Poem(Poem),
     /// The lead article, then the ones that follow it in the owner's list.
     FrontPage(Article, Vec<Article>),
     Chess(Box<Chess>),
@@ -79,7 +66,6 @@ impl SleepScene {
     #[must_use]
     pub const fn page_app(self) -> Option<&'static str> {
         match self {
-            Self::Poem => Some("verses"),
             Self::FrontPage => Some("readlater"),
             Self::Chess => Some("lichess"),
             _ => None,
@@ -99,8 +85,7 @@ impl DeskData {
     pub(super) fn has_page(&self, scene: SleepScene) -> bool {
         matches!(
             (scene, &self.page),
-            (SleepScene::Poem, Some(SavedPage::Poem(_)))
-                | (SleepScene::FrontPage, Some(SavedPage::FrontPage(..)))
+            (SleepScene::FrontPage, Some(SavedPage::FrontPage(..)))
                 | (SleepScene::Chess, Some(SavedPage::Chess(_)))
         )
     }
@@ -134,7 +119,6 @@ fn page(scene: SleepScene, record: &str, today: i64) -> Option<SavedPage> {
     let entries = entries(record, scene.name(), today)?;
     let shown = place(&entries, today);
     match scene {
-        SleepScene::Poem => poem(&entries[shown]).map(SavedPage::Poem),
         SleepScene::FrontPage => {
             let lead = article(&entries[shown])?;
             // The rest of the page is the rest of the list, from the next
@@ -160,7 +144,7 @@ fn page(scene: SleepScene, record: &str, today: i64) -> Option<SavedPage> {
     }
 }
 
-/// The entry for `today`. Poems, positions and saved articles do not go
+/// The entry for `today`. Positions and saved articles do not go
 /// false, so a record that has run out starts again from the beginning.
 fn place(entries: &[Entry<'_>], today: i64) -> usize {
     entries
@@ -207,20 +191,6 @@ fn entries<'a>(record: &'a str, kind: &str, today: i64) -> Option<Vec<Entry<'a>>
     entries.sort_by_key(|entry| entry.day);
     let repeated = entries.windows(2).any(|pair| pair[0].day == pair[1].day);
     (!entries.is_empty() && entries.len() <= MOST_ENTRIES && !repeated).then_some(entries)
-}
-
-fn poem(entry: &Entry<'_>) -> Option<Poem> {
-    let lines: Vec<String> = entry
-        .all("line")
-        .map(|line| line.trim_end().to_owned())
-        .collect();
-    let written = lines.first().is_some_and(|line| !line.is_empty()) && lines.len() <= MOST_LINES;
-    written.then_some(Poem {
-        title: entry.title()?,
-        poet: entry.text("by"),
-        source: entry.text("source"),
-        lines,
-    })
 }
 
 fn article(entry: &Entry<'_>) -> Option<Article> {
@@ -280,7 +250,7 @@ fn position(entry: &Entry<'_>) -> Option<Chess> {
 }
 
 /// Sample pages for the picker and the preview command. Each is a real page:
-/// a poem and essays long out of copyright, and two puzzles from Lichess,
+/// essays long out of copyright, and two puzzles from Lichess,
 /// which gives its puzzles away under CC0.
 pub(super) fn sample(scene: SleepScene) -> Option<SavedPage> {
     let essay = |title: &str, site: &str, minutes| Article {
@@ -290,29 +260,6 @@ pub(super) fn sample(scene: SleepScene) -> Option<SavedPage> {
         paragraphs: Vec::new(),
     };
     match scene {
-        SleepScene::Poem => Some(SavedPage::Poem(Poem {
-            title: "In Time of “The Breaking of Nations”".into(),
-            poet: "Thomas Hardy".into(),
-            source: "Moments of Vision, 1917".into(),
-            lines: [
-                "Only a man harrowing clods",
-                "In a slow silent walk",
-                "With an old horse that stumbles and nods",
-                "Half asleep as they stalk.",
-                "",
-                "Only thin smoke without flame",
-                "From the heaps of couch-grass;",
-                "Yet this will go onward the same",
-                "Though Dynasties pass.",
-                "",
-                "Yonder a maid and her wight",
-                "Come whispering by:",
-                "War’s annals will cloud into night",
-                "Ere their story die.",
-            ]
-            .map(String::from)
-            .to_vec(),
-        })),
         SleepScene::FrontPage => {
             let mut lead = essay("Walking", "theatlantic.com", 61);
             lead.paragraphs = [
@@ -393,25 +340,27 @@ mod tests {
 
     const BACK_RANK: &str = "2r3k1/5ppp/8/8/8/8/4RPPP/4R1K1 w - - 0 1";
 
-    fn poems(days: std::ops::Range<i64>) -> String {
+    fn articles(days: std::ops::Range<i64>) -> String {
         days.fold(
-            "sleep-page-v1\nkind\tpoem\n".to_owned(),
+            "sleep-page-v1\nkind\tfront-page\n".to_owned(),
             |record, day| {
-                format!("{record}day\t{day}\ntitle\tNumber {day}\nby\tA poet\nline\tOne\nline\t\nline\tTwo\n")
+                format!(
+                    "{record}day\t{day}\ntitle\tNumber {day}\nby\tA site\ntext\tOne\ntext\tTwo\n"
+                )
             },
         )
     }
 
     fn title(record: &str, today: i64) -> Option<String> {
-        match page(SleepScene::Poem, record, today)? {
-            SavedPage::Poem(poem) => Some(poem.title),
-            _ => None,
+        match page(SleepScene::FrontPage, record, today)? {
+            SavedPage::FrontPage(lead, _) => Some(lead.title),
+            SavedPage::Chess(_) => None,
         }
     }
 
     #[test]
     fn a_page_turns_with_the_date_and_goes_round_again_when_the_month_is_up() {
-        let record = poems(100..131);
+        let record = articles(100..131);
         assert_eq!(title(&record, 100).as_deref(), Some("Number 100"));
         assert_eq!(title(&record, 130).as_deref(), Some("Number 130"));
         assert_eq!(title(&record, 131).as_deref(), Some("Number 100"));
@@ -421,30 +370,20 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_line_of_a_poem_is_kept_as_the_space_between_stanzas() {
-        let Some(SavedPage::Poem(poem)) = page(SleepScene::Poem, &poems(5..6), 5) else {
-            panic!("no poem");
-        };
-        assert_eq!(poem.lines, ["One", "", "Two"]);
-        assert_eq!(poem.poet, "A poet");
-        assert!(poem.source.is_empty());
-    }
-
-    #[test]
     fn a_damaged_or_foreign_record_is_refused_whole() {
-        let good = poems(1..3);
+        let good = articles(1..3);
         assert!(title(&good, 1).is_some());
         for bad in [
             String::new(),
             good.replace("sleep-page-v1", "sleep-page-v2"),
-            good.replace("kind\tpoem", "kind\tcrossword"),
+            good.replace("kind\tfront-page", "kind\tcrossword"),
             good.replace("day\t2", "day\ttwo"),
             good.replace("day\t2", "day\t1"),
             good.replace("Two", "T\u{7}wo"),
-            good.replace("by\tA poet", "by A poet"),
+            good.replace("by\tA site", "by A site"),
             good.replace("Two", &"x".repeat(LONGEST_FIELD + 1)),
-            "sleep-page-v1\nkind\tpoem\n".to_owned(),
-            poems(0..32),
+            "sleep-page-v1\nkind\tfront-page\n".to_owned(),
+            articles(0..32),
             format!("{good}{}", "note\tx\n".repeat(LONGEST / 7)),
         ] {
             assert!(title(&bad, 1).is_none(), "{}", &bad[..bad.len().min(60)]);
@@ -455,17 +394,16 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_without_a_title_or_a_line_shows_nothing_rather_than_half_a_page() {
-        let good = poems(1..2);
+    fn an_entry_without_a_title_shows_nothing_rather_than_half_a_page() {
+        let good = articles(1..2);
         assert!(title(&good.replace("title\tNumber 1", "title\t"), 1).is_none());
-        assert!(title(&good.replace("line\t", "note\t"), 1).is_none());
         // A field from a newer application is passed over.
         assert!(title(&format!("{good}mood\tcalm\n"), 1).is_some());
     }
 
     #[test]
     fn content_that_goes_false_is_not_shown_after_the_day_it_names() {
-        let dated = poems(1..3).replace("day\t1", "until\t2\nday\t1");
+        let dated = articles(1..3).replace("day\t1", "until\t2\nday\t1");
         assert!(title(&dated, 2).is_some());
         assert!(title(&dated, 3).is_none());
     }
@@ -482,7 +420,7 @@ mod tests {
     fn chess(record: &str, today: i64) -> Option<Chess> {
         match page(SleepScene::Chess, record, today)? {
             SavedPage::Chess(chess) => Some(*chess),
-            _ => None,
+            SavedPage::FrontPage(..) => None,
         }
     }
 

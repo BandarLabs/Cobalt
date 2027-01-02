@@ -7,7 +7,7 @@ fn folio_card_tile_keeps_its_body_label_caption_and_live_value() {
         vec![Node::TileGrid {
             id: NodeId(1),
             shape: TileShape::Card,
-            tiles: vec![Tile::new(ActionId(7), "App Store", Glyph::Download)
+            tiles: vec![Tile::new(ActionId(7), "Store", Glyph::Download)
                 .with_caption("Updates")
                 .with_value("3")],
         }],
@@ -87,6 +87,62 @@ fn the_way_back_the_shell_draws_can_actually_be_reached_by_a_finger() {
         layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
         Some(ActionId::BACK)
     );
+}
+
+/// A page drawn to the top of the panel, with `links` on it.
+fn drawn_page(links: Vec<PictureLink>) -> Screen {
+    let nodes = vec![Node::Picture {
+        id: NodeId(2),
+        handle: PictureHandle(1),
+        source: (1072, 1448),
+        max_height_tenths_mm: 5000,
+        framed: false,
+        bleed: true,
+        links,
+    }];
+    Screen::new(1, nodes)
+        .with_reading(true)
+        .with_auto_hidden_top_bar(true)
+}
+
+fn part(x: u32, y: u32, width: u32, height: u32) -> PictureLink {
+    PictureLink {
+        action: ActionId(9),
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn a_control_drawn_under_a_hidden_bar_keeps_its_own_taps() {
+    let metrics = &CLARA_BW_METRICS;
+    let chrome = Chrome::with_back(true);
+    let page = drawn_page(vec![part(560, 14, 180, 126), part(0, 150, 1072, 600)]);
+    let asked = |at| top_bar_touch_at(&page, metrics, &chrome, TopBarState::Hidden, at);
+    assert_eq!(asked((650, 70)), None, "the control was tapped");
+    assert_eq!(asked((900, 70)), Some(TopBarState::Shown), "bare page");
+    assert_eq!(
+        asked((650, 155)),
+        Some(TopBarState::Shown),
+        "a cover that begins under the bar is not a control of it"
+    );
+    assert_eq!(asked((650, 400)), None, "below the band");
+}
+
+#[test]
+fn no_page_can_keep_the_way_out_from_coming_back() {
+    let metrics = &CLARA_BW_METRICS;
+    let chrome = Chrome::with_back(true);
+    let greedy = drawn_page(vec![part(0, 0, 1072, 150)]);
+    for x in [0, 60, 200, 420] {
+        assert_eq!(
+            top_bar_touch_at(&greedy, metrics, &chrome, TopBarState::Hidden, (x, 40)),
+            Some(TopBarState::Shown),
+            "{x}"
+        );
+    }
 }
 
 #[test]
@@ -169,7 +225,7 @@ fn only_a_hidden_bar_extends_its_reach_below_the_visible_controls() {
         Some(TopBarState::Shown),
         "touching where the bar would be asks for it back"
     );
-    let limit = metrics.tenth_mm(135);
+    let limit = metrics.tenth_mm(149);
     for y in [92, 95, 99, 125, limit - 1] {
         assert_eq!(
             top_bar_touch(&asking, metrics, &bare, TopBarState::Hidden, y),
@@ -882,4 +938,88 @@ fn a_line_that_starts_at_the_bars_foot_is_left_whole() {
     };
     assert!(bar_cuts_a_line(&page, top, strip, true));
     assert!(!bar_cuts_a_line(&page, top, strip, false));
+}
+
+/// Drawn with nothing but greys under a status row, as home is.
+///
+/// Mixing the row's ground in as a colour gave the whole surface a colour
+/// plane, and the page after it was then drawn a pixel at a time.
+#[test]
+fn a_grey_page_under_the_status_row_leaves_the_surface_grey() {
+    let metrics = &CLARA_BW_METRICS;
+    let (across, band) = (metrics.width, metrics.status_band_height());
+    let down = metrics.height - band;
+    let size = usize::try_from(across * down).expect("a panel");
+    let mut shown = Screen {
+        reading: false,
+        auto_hide_top_bar: false,
+        ..drawn_page(Vec::new())
+    };
+    if let Some(Node::Picture { source, .. }) = shown.nodes.first_mut() {
+        *source = (across.unsigned_abs(), down.unsigned_abs());
+    }
+    let chrome = Chrome::with_back(false).with_status(Status::default());
+    for ground in [255_u8, 0, 120] {
+        let mut pictures = PictureCache::default();
+        let (wide, high) = (across.unsigned_abs(), down.unsigned_abs());
+        assert!(pictures.put(PictureHandle(1), wide, high, vec![ground; size]));
+        let mut surface = Surface::new(
+            usize::try_from(across).expect("a width"),
+            usize::try_from(metrics.height).expect("a height"),
+        );
+        surface.clear(tone::PAPER);
+        render_all(&shown, metrics, &chrome, &pictures, &mut surface, None);
+        assert!(surface.chroma.is_none(), "{ground}");
+        assert_eq!(surface.grey_at(2, 2), Some(ground), "the row's ground");
+        assert_eq!(surface.grey_at(2, band + 2), Some(ground), "the page's");
+    }
+}
+
+/// Rows are copied when a picture is as large as its place. What that gives is
+/// what working out every pixel gives.
+#[test]
+fn a_colour_page_copied_by_the_row_is_the_page_drawn_by_the_pixel() {
+    let (width, height) = (9_i32, 7_i32);
+    let rgb: Vec<u8> = (0..9 * 7 * 3).map(|n| (n * 37 % 251) as u8).collect();
+    let grey: Vec<u8> = (0..9 * 7).map(|n| (n * 11 % 251) as u8).collect();
+    let place = Rect {
+        x: 2,
+        y: 1,
+        width,
+        height,
+    };
+    let clip = Rect {
+        x: 4,
+        y: 0,
+        width: 5,
+        height: 6,
+    };
+    for colour in [true, false] {
+        let mut cache = PictureCache::new(4096);
+        let handle = PictureHandle(1);
+        assert!(cache.put(handle, 9, 7, grey.clone()));
+        if colour {
+            assert!(cache
+                .put_report_with(handle, 9, 7, PictureFormat::Rgb, rgb.clone())
+                .is_some());
+        }
+        let mut copied = Surface::new(12, 10);
+        copied.blend_colour(0, 0, [200, 10, 10], 255);
+        let mut by_pixel = copied.clone();
+        let held = cache.get(handle).expect("held");
+        draw_picture(&mut copied, place, held, clip);
+        for y in 1..6 {
+            for x in 4..9 {
+                let at = usize::try_from((y - 1) * 9 + (x - 2)).expect("inside");
+                let ink = if colour {
+                    [rgb[at * 3], rgb[at * 3 + 1], rgb[at * 3 + 2]]
+                } else {
+                    [grey[at]; 3]
+                };
+                by_pixel.blend_colour(x, y, ink, 255);
+            }
+        }
+        assert!(copied.chroma == by_pixel.chroma, "colour {colour}");
+        assert!(copied.pixels == by_pixel.pixels, "grey {colour}");
+    }
 }

@@ -43,29 +43,6 @@ pub struct SleepEntry {
 }
 
 impl SleepEntry {
-    /// A whole poem, stanza by stanza. The runtime shows it whole or not at
-    /// all, so offer only poems that fit a page: about twenty lines.
-    #[must_use]
-    pub fn poem<'a, S, L>(title: &str, poet: &str, source: &str, stanzas: S) -> Self
-    where
-        S: IntoIterator<Item = L>,
-        L: IntoIterator<Item = &'a str>,
-    {
-        let mut entry = Self::default()
-            .with("title", title)
-            .with("by", poet)
-            .with("source", source);
-        for (n, stanza) in stanzas.into_iter().enumerate() {
-            if n > 0 {
-                entry = entry.with("line", "");
-            }
-            for line in stanza {
-                entry = entry.with("line", line);
-            }
-        }
-        entry
-    }
-
     /// A saved article: where it is from, how many minutes it takes, or zero
     /// when nobody has said, and its opening paragraphs when they are on the
     /// reader. The runtime prints as many whole sentences as the page holds.
@@ -114,7 +91,7 @@ impl SleepEntry {
 /// The record itself: one kind of page, and an entry for each day it covers.
 ///
 /// When the last day has passed the runtime goes round again from the first,
-/// because a poem or a puzzle does not go out of date. Content that does is
+/// because a puzzle does not go out of date. Content that does is
 /// given a last day with [`Self::until`], after which it is not shown.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SleepPage {
@@ -261,15 +238,14 @@ mod tests {
         )
     }
 
-    fn poem(title: &str) -> SleepEntry {
-        SleepEntry::poem(title, "A poet", "", [vec!["One", "two"], vec!["three"]])
+    fn piece(title: &str) -> SleepEntry {
+        SleepEntry::article(title, "a.org", 0, ["One", "two"])
     }
 
     #[test]
     fn the_runtime_reads_every_kind_of_page_an_application_can_leave() {
         let fen = "6k1/6b1/pp4R1/3Pp2p/1P2N2q/P2QBK2/7r/4R3 b - - 0 1";
         for (scene, entry) in [
-            (SleepScene::Poem, poem("Whole")),
             (
                 SleepScene::FrontPage,
                 SleepEntry::article("A piece", "example.org", 7, ["It began.", "It went on."]),
@@ -287,7 +263,7 @@ mod tests {
         }
         // A scene no application fills has no record to write.
         let mut page = SleepPage::new(SleepScene::Weather);
-        page.add(1, poem("No"));
+        page.add(1, piece("No"));
         assert!(page.encode().is_none());
     }
 
@@ -314,7 +290,7 @@ mod tests {
                 SleepEntry::article("Long", "a.org", 9, [opening.as_str()])
             ));
         }
-        assert!(!page.add(31, poem("One too many")));
+        assert!(!page.add(31, piece("One too many")));
         let kept = SleepPage::decode(&page.encode().unwrap()).unwrap();
         assert!(kept.entries.len() < 31 && kept.entries[0].0 == 0);
         assert!(read(&page, 0));
@@ -322,15 +298,15 @@ mod tests {
 
     #[test]
     fn a_day_has_one_entry_and_the_days_go_round_when_they_run_out() {
-        let mut page = SleepPage::new(SleepScene::Poem);
-        page.add(11, poem("B"));
-        page.add(10, poem("first try"));
-        page.add(10, poem("A"));
+        let mut page = SleepPage::new(SleepScene::FrontPage);
+        page.add(11, piece("B"));
+        page.add(10, piece("first try"));
+        page.add(10, piece("A"));
         for (day, title) in [(10, "A"), (11, "B"), (12, "A"), (13, "B")] {
-            assert_eq!(page.on(day), Some(&poem(title)), "{day}");
+            assert_eq!(page.on(day), Some(&piece(title)), "{day}");
         }
         assert_eq!(page.on(9), None);
-        assert_eq!(SleepPage::new(SleepScene::Poem).on(1), None);
+        assert_eq!(SleepPage::new(SleepScene::FrontPage).on(1), None);
         assert!(!read(&page.clone().until(11), 12));
         assert!(read(&page.until(11), 11));
     }
@@ -338,7 +314,7 @@ mod tests {
     #[test]
     fn nothing_to_show_takes_the_last_record_away() {
         let mut context = Context::default();
-        SleepPage::new(SleepScene::Poem).leave(&mut context);
+        SleepPage::new(SleepScene::FrontPage).leave(&mut context);
         assert!(context.take_commands().iter().any(|command| matches!(
             command,
             Command::Store(StoreRequest::Forget { key }) if key == SleepPage::KEY
@@ -349,10 +325,10 @@ mod tests {
     fn a_stored_record_that_is_not_one_is_not_carried_on_from() {
         for bad in [
             &b""[..],
-            b"sleep-page-v2\nkind\tpoem\nday\t1\n",
+            b"sleep-page-v2\nkind\tfront-page\nday\t1\n",
             b"sleep-page-v1\nkind\tweather\nday\t1\n",
-            b"sleep-page-v1\nkind\tpoem\n",
-            b"sleep-page-v1\nkind\tpoem\nday\tone\n",
+            b"sleep-page-v1\nkind\tfront-page\n",
+            b"sleep-page-v1\nkind\tfront-page\nday\tone\n",
             &[0xFF, 0xFE],
         ] {
             assert!(SleepPage::decode(bad).is_none());

@@ -96,3 +96,4 @@ Photo               photo
 Keyboard            keyboard
 Sunrise             sunrise
 Bell                bell
+Screens             devices

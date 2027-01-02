@@ -1,0 +1,89 @@
+[package]
+name = "page-check"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "Runs web pages and the web-platform-tests in the page engine behind Browse."
+
+# Build the same visual renderer with the optimized, checked engine.
+[[example]]
+name = "browse_visual"
+path = "../../apps/browser/examples/browse_visual.rs"
+
+[features]
+# Keep this out of the standard WPT run. See tools/browser-benchmark/wasm_memory.py.
+wasm-memory = ["kobo-page/wasm-memory"]
+# What a program with a large screen has beside what a reader has.
+large = ["kobo-page/wasm", "kobo-page/movement", "kobo-page/large", "kobo-page/gl", "kobo-page/streams"]
+
+[dependencies]
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+# The processor's clock and the memory of a process, for `speed`.
+nix = { version = "0.31", default-features = false, features = ["resource", "time"] }
+# Pictures for `paint`, as whoever shows pages decodes them.
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+# Speaks with the test server's safe ports, as the runtime does with others.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+kobo-flow = { path = "../../crates/kobo-flow" }
+kobo-dom = { path = "../../crates/kobo-dom" }
+kobo-js = { path = "../../crates/kobo-js" }
+kobo-paint = { path = "../../crates/kobo-paint", features = ["drawings", "files", "compare"] }
+kobo-page = { path = "../../crates/kobo-page", features = ["offline", "rare-keys", "sound"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# As in Browse, so that a reader takes as long here as there.
+[target.'cfg(target_env = "musl")'.dependencies]
+dlmalloc = { version = "=0.2.14", features = ["global"] }
+
+# The repository's own release settings, because the speed of a differently
+# tuned engine would be that of something nobody ships.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"
+strip = "none"
+
+# The checks run with assertions and overflow checks on, and are quick to build
+# again after a change.
+[profile.checked]
+inherits = "release"
+opt-level = 1
+codegen-units = 64
+incremental = true
+lto = false
+debug = false
+debug-assertions = true
+overflow-checks = true
+strip = "none"
+
+# The drawing library asserts that its colors are numbers. Where it does not,
+# one that is none becomes black, and the checks are to run what readers run.
+[profile.checked.package.resvg]
+debug-assertions = false
+
+# Its sums for colors that are lighter than their alpha by a rounding go below
+# zero and come back, which gives the right color where that is not checked.
+[profile.checked.package.tiny-skia]
+overflow-checks = false
+
+[patch.crates-io]
+# The allocator of Browse on the reader. See vendor/dlmalloc/COBALT-CHANGES.md.
+dlmalloc = { path = "../../vendor/dlmalloc" }
+# The shapes under every drawing (SVG), with the unwraps a number in a file can
+# reach made safe: release builds end at a panic. See
+# vendor/tiny-skia-path/COBALT-CHANGES.md.
+tiny-skia-path = { path = "../../vendor/tiny-skia-path" }
+# The HTML reader, with a set of names for tags that have very many attributes.
+# See vendor/html5ever/COBALT-CHANGES.md.
+html5ever = { path = "../../vendor/html5ever" }
+# The decoder of AVIF pictures, made to build with this compiler. See
+# vendor/heifer-av1-dec/COBALT-CHANGES.md.
+heifer-av1-dec = { path = "../../vendor/heifer-av1-dec" }
+# The JPEG decoder under most pictures, which went on without end with a damaged
+# one. See vendor/zune-jpeg/COBALT-CHANGES.md.
+zune-jpeg = { path = "../../vendor/zune-jpeg" }
+
+[workspace]

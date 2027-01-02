@@ -1,5 +1,7 @@
 # Use Cobalt from your computer
 
+For typing, MIDI and display sharing on a Mac, see [Live Tools](live-tools.md).
+
 Run `kobo` in a terminal to choose an owner task by number:
 
 1. Set up a reader over USB. Connect the reader and choose **Connect** on its
@@ -64,17 +66,97 @@ update, stop and reopen the service to use the new build. Stopping the web
 service leaves separately configured queue, Sidekick, Sync and Birds
 processes alone.
 
-- **Reader** shows your connection and battery. Pick a saved reader here.
-- **Apps** uses the mounted reader or the selected reader over Wi-Fi.
-- **Send to Kobo** accepts files and article links and shows recent transfers.
-- **Settings** has display, sleep, wallpaper, Wi-Fi, time zone, dictionary,
-  update and backup controls for a saved reader.
+- **Reader** shows your connection, address and battery. Pick a saved reader
+  or add one by its Wi-Fi or Tailscale address if you already set it up.
+  Check the name and address on the Kobo before saving. Use **Check connection**
+  to run reader diagnostics.
+- **Apps** lets you search the catalog, see what's installed and filter for
+  updates. Check the destination before changing apps, especially if you
+  have another Kobo connected by USB.
+- **Send to Kobo** accepts dropped files and article links. You can queue a
+  book for later, review recent transfers and set up browser shortcuts.
+  When the Mac PDF helper is available, you can send a PDF as an EPUB.
+  Sending the original PDF keeps the page layout. If a book says
+  **Previously sent** after you removed it from the Kobo, use **Check and
+  resend** or run `kobo send FILE --to books --resend`. An identical copy is
+  left alone. A different file with the same name can be replaced.
+  Books reads `.md` and `.markdown` with tables, task lists and footnotes.
+  Use `.commonmark` for the core grammar and its HTML comment rules.
+- **Reader Settings** has display, sleep, wallpaper, Wi-Fi, time zone,
+  dictionary, update and backup controls. Check release notes before
+  requesting an update. With a Kobo mounted over USB you can also manage
+  dictionaries, back up data and review repairs without Wi-Fi.
 - **Reader tools** has the Deck editor, app accounts, keys, certificates,
   imports, file exports and controls for Sidekick, Sync, Paperterm and Birds.
-  Select a tool and then an action. For folders and generated files, enter a
-  full path under your home folder. Give new output files a fresh name.
-- **Service** has the command reference, local diagnostics and login controls.
-- **Browsers** sets up the Send to Kobo extension.
+  Select a tool and then an action. Use **File Tools** to check a dictionary
+  or save an article or HTML file as an EPUB. For folders and generated files,
+  enter a full path under your home folder. Give new output files a fresh name.
+- **Service** has the command reference, version details, local diagnostics
+  and login controls.
+
+#### Reader preferences
+
+In **General**, pick a city and UTC offset or apply this computer’s time zone
+if your Kobo supports it. Dictionaries are available while Wi-Fi status loads.
+
+In **Display & Sleep**, choose a static picture or a dynamic scene. Use
+**Add wallpapers** for one or more JPEG or PNG files. Pictures with the
+same name are replaced. Open **Weather, Reading Life and agenda** to set or
+clear a weather location, favourite line or schedule. Weather sends the
+coordinates to Open-Meteo. An agenda is a tab-separated text file of up to
+64 KiB with a local date, time and event title on each line.
+
+#### Restore a backup
+
+A Cobalt backup includes saved app data, settings, app accounts, dictionaries
+and Sync folders. Keep the backup private. Store apps may need to download
+again, and websites in Browse may ask you to sign in again.
+
+**Copy your reading files separately.** The `Books` and `Articles` folders
+at the top of the Kobo drive are outside the backup. Keep those files with
+their original names and paths so Books can find your reading positions.
+
+These commands make a backup, show the newest copy and preview a restore.
+Close Cobalt on the reader before the preview.
+
+```sh
+kobo backup
+kobo backup last
+kobo restore --dry-run
+```
+
+In the browser companion, open **Backups** for the saved reader or **Restore**
+on the mounted Kobo. Close Cobalt on the reader. Leave the folder blank
+for the latest backup or enter the full path to a specific backup folder
+under your home folder.
+Choose **Preview Restore** and check the target and planned changes. The
+preview leaves reader data alone. Confirm **Restore** to back up the current
+data and replace it with the saved app data, accounts and settings.
+
+#### Working with files and connections
+
+Select multiple photos for Frame or page images for one Music Stand score.
+Name the pages in order (for example, `01.png`, `02.png`, `10.png`). Review
+the preview before sending. In Vault, review excluded folders and any notes
+that would be removed before replacing a collection.
+
+In **Fieldbook**, use **Inspect pack folder** or **Send pack with photos**
+for a folder containing `packs.v1`, `attribution.json` and pictures. For a
+single JSON file, use **Inspect pack** or **Send to reader**. Switching
+between related actions keeps the selected source while you stay on the
+same tool and reader.
+
+You can prepare files before saving a reader. In **Music Stand**, choose a
+recording or MIDI file, or use **Record microphone** and give the browser
+permission. Keep the tab visible and stop within five minutes. Leaving the
+panel or hiding the tab during capture discards the take. Choose **Make
+score** to pass it to the local CLI. To use audio from another application,
+choose a saved file. Direct capture from individual apps is available in
+the native Mac companion.
+
+The browser uses the CLI on this computer. Availability depends on the
+installed helpers and operating system. For interactive Paperterm sessions,
+run the command shown in the panel in a terminal on this computer.
 
 #### Deck, Flashcards and app accounts
 
@@ -91,6 +173,11 @@ Open **Reader tools → Flashcards** to import an Anki deck. A regular
 `.apkg` adds cards. A `.colpkg` or `collection.apkg` replaces every deck
 after confirmation and keeps your review log. After sending, open Flashcards
 on the Kobo, select your decks and tap **Start review**.
+
+Use **Collection tools** to preview a card by number or merge a deck into
+a copy of an existing collection. Choose a new output file under your
+home folder. With a Kobo mounted over USB, you can stage a collection or
+save the review log without pairing over Wi-Fi.
 
 **Search AnkiWeb** opens the shared deck catalog in a new tab.
 **Suggest decks from Downloads** offers new Anki files in the Downloads
@@ -114,6 +201,11 @@ output. Standard account forms come from `account::ACCOUNTS`.
 
 Run `node --test tools/kobo-ui*.mjs` and `cargo test -p kobo-cli --locked`.
 The panel tests compare the browser destinations with Swift’s panel ids.
+For actions that work before pairing, include the id in `offlineActions`
+and test it with no saved reader.
+With Playwright and its Chromium browser installed, run
+`node tools/kobo-ui-browser.cjs` for responsive navigation, reader selection,
+transfers and recovery with simulated devices. All requests are intercepted.
 Add a fixture that checks the actual arguments and rejected inputs for a new
 kind of operation.
 
@@ -280,6 +372,10 @@ run the selected command. Control-C cancels the prompt.
 | Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
 | See which apps a reader has over Wi-Fi, for the app panels (Mac app) | `kobo apps installed --reader NAME --json` |
 | Check Sidekick, pair a reader and connect a coding tool | `kobo sidekick status --json`, `init`, `setup claude`, `setup codex`, `run`, `stop`, `test` |
+| Show what is open on this computer in Mirror | `kobo mirror on`, `off`, `status` |
+| Keep the page that is on the reader, and follow again | `kobo mirror hold`, `follow` |
+| Leave an app out of Mirror | `kobo mirror never APP`, `allow APP` |
+| Download, stop or remove the OCR model Mirror reads PDFs with | `kobo mirror ocr get`, `remove`, `ocr` to see whether it is here |
 | Edit a Deck page and send its layout | `kobo deck add-page --preset home`, `icons`, `set`, `show --editor`, `push` |
 | Create or send a Fieldbook pack and save checklists | `kobo fieldbook new`, `photos`, `inspect`, `push`, `ls`, `export` |
 | Make a photo puzzle | `kobo nonograms preview IMAGE --out DIRECTORY --json`, `push IMAGE --name NAME --size N` |
@@ -594,7 +690,7 @@ in kilobytes, up to 262144, and `keep` is `many`, or `one` for an app that
 keeps a single file of that kind. The files arrive on the app's shelf with the
 list `kobo-inbox` reads. The block stays on this side: it is left out of the
 signed package and of the published catalog. An app with one needs Cobalt
-0.3.90, the first whose `kobo` reads it.
+0.3.101, the first whose `kobo` reads it.
 
 ## Printing pages from another app
 
@@ -747,10 +843,14 @@ that answers and is not the reader is left alone for an hour. A book is
 never delivered on the strength of an address: the reader has to give its
 own serial.
 
-A book sent to a named reader, with `--reader NAME`, goes only to that
-reader. An article goes to the reader a command with no target goes to: the
-one saved reader, or the one `KOBO_READER` names. With several saved and no
-`KOBO_READER`, `kobo queue send --reader NAME` says where.
+A file or article sent with `--reader NAME` waits for that particular Kobo.
+If you forget the reader, pair the same Kobo again to resume delivery.
+To cancel the send, check the number with `kobo queue list` and run
+`kobo queue remove NUMBER`.
+
+An item without a named destination goes to the only saved reader or the
+one `KOBO_READER` names. With several saved and no `KOBO_READER`, choose
+one with `kobo queue send --reader NAME`.
 
 Articles go before books and each kind goes oldest first, so a large book
 does not hold up something clipped to read tonight. A sync with a short
@@ -811,7 +911,7 @@ unless you name another target.
 | [Flashcards](../apps/flashcards/README.md) | `kobo flashcards add`, `import`, `verify`, `preview`, `push`, `stage`, `status`, `export-review-log` | Adds an Anki deck to the reader's collection over Wi-Fi, or converts Anki packages and sends them over Wi-Fi or USB |
 | [Frame](../apps/frame/README.md) | `kobo frame preview`, `init`, `plan`, `push`, `restore`, `ls`, `rm` | Prepares and sends photo albums |
 | [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm`, `score`, `models` | Sends scores from PDF or images, and writes scores from recordings |
-| [Needles](../apps/needles/README.md) | `kobo needles setup`, `converter`, `preview`, `prepare`, `push` | Converts and sends knitting patterns |
+| [Needles](../apps/needles/README.md) | `kobo needles preview`, `push`, `prepare`, `converter`, `setup` | Sends knitting patterns, PDFs as their own pages, or converts them to Markdown |
 | [Nonograms](../apps/nonograms/README.md) | `kobo nonograms preview`, `push` | Turns photos into puzzles |
 | [Panels](../apps/panels/README.md) | `kobo panels inspect`, `preview`, `push` | Checks and sends CBZ comics |
 | [Paperterm](../apps/paperterm/README.md) | `kobo stream init`, `demo`, `pairing`, `terminal`, `monitor` | Shares a terminal session with the reader |

@@ -9,12 +9,15 @@
 //! than the device it asked for.
 
 pub mod audio_library;
+pub mod awake;
 pub mod clock;
 pub mod credentials;
 pub mod exports;
 pub mod library;
+pub mod offers;
 mod pdf;
 mod persistence;
+pub mod private;
 pub mod services;
 pub mod shelf;
 pub mod storage;

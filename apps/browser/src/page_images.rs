@@ -1,5 +1,6 @@
 //! Bounded native image decoding for Page view. Data images come from the page itself; external images arrive as
 //! already-fetched bytes (see `image_supply`). This module never touches the network.
+use kobo_paint::careful::or_none;
 use kobo_web_document::{basic_page::PartialStats, box_tree::BoxTree};
 use std::collections::BTreeMap;
 
@@ -13,7 +14,7 @@ fn raster_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if !crate::image_supply::supported_raster(bytes) {
         return None;
     }
-    kobo_image::size(bytes).ok()
+    crate::decoder::size(bytes)
 }
 
 /// Decode each static SVG icon once, even when a page repeats the same logo.
@@ -99,7 +100,7 @@ pub(super) fn prepare(
         let (red, green, blue) = kobo_web_document::basic_page::image_sentinel(index);
         index += 1;
         let marker = kobo_web_document::display_list::Rgb(red, green, blue);
-        let result = (|| {
+        let result = or_none(|| {
             let source = node.source?;
             let facts = node.image.as_ref()?;
             let bytes: std::borrow::Cow<'_, [u8]> = if let Some(uri) = facts.src_data_uri.as_deref()
@@ -127,7 +128,7 @@ pub(super) fn prepare(
             let picture = kobo_image::decode_colour(&bytes).ok()?;
             pixels_left -= pixels;
             Some((source, picture))
-        })();
+        });
         if let Some((source, picture)) = result {
             images.insert(source, (marker, Some(picture)));
             *stats
@@ -276,7 +277,7 @@ pub(crate) fn bg_bitmaps(
             .or_default() += requests.len() - 256;
     }
     for request in requests.into_iter().take(256) {
-        let bitmap = (|| {
+        let bitmap = or_none(|| {
             let owned;
             let bytes = if request.url.starts_with("data:") {
                 owned = decode_background_uri(&request.url, bytes_left)?;
@@ -315,7 +316,7 @@ pub(crate) fn bg_bitmaps(
             let pixels = u64::from(bitmap.width) * u64::from(bitmap.height);
             pixels_left = pixels_left.checked_sub(pixels)?;
             Some(bitmap)
-        })();
+        });
         if let Some(bitmap) = bitmap {
             out.insert(request.node, bitmap);
         } else {
@@ -375,6 +376,7 @@ fn decode_uri(uri: &str, budget: usize) -> Option<Vec<u8>> {
         "data:image/png;base64",
         "data:image/jpeg;base64",
         "data:image/webp;base64",
+        "data:image/avif;base64",
     ]
     .iter()
     .any(|h| header.eq_ignore_ascii_case(h))

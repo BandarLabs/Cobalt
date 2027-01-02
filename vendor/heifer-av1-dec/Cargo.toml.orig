@@ -1,0 +1,20 @@
+[package]
+name = "heifer-av1-dec"
+description = "Pure-Rust AV1 decoder for AVIF, close to dav1d in speed — no C/dav1d dependency, no unsafe code, MIT/Apache-2.0"
+version = "1.10.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["av1", "avif", "decoder", "image"]
+categories = ["multimedia::images", "parser-implementations"]
+exclude = ["tests/streams/**"]
+
+[dependencies]
+
+[dev-dependencies]
+heifer-isobmff.workspace = true
+
+[lints]
+workspace = true

@@ -19,8 +19,10 @@ use std::cell::Cell;
 use std::fmt::Write as _;
 
 use dom_query::NodeRef;
+use kobo_doc::epub::Section;
 
 use crate::address;
+use crate::matching::Matching;
 
 /// Elements whose content is never part of the article.
 const DROPPED: [&str; 31] = [
@@ -157,7 +159,10 @@ const COOKIE_NOTICES: [&str; 11] = [
 
 /// Whole lines a page puts between paragraphs that say nothing about the
 /// story. Compared lowercased, without trailing punctuation.
-const FURNITURE_LINES: [&str; 34] = [
+const FURNITURE_LINES: [&str; 37] = [
+    "keep screen awake",
+    "cook mode",
+    "jump to recipe",
     "advertisement",
     "advertisements",
     "ad",
@@ -197,7 +202,15 @@ const FURNITURE_LINES: [&str; 34] = [
 /// Phrases in which a publication asks its own reader to pay or sign up.
 /// Prose may mention subscribing, but "subscribe to our" or "sign up for it
 /// here" is the publication speaking, wherever it falls in a short line.
-const PITCHES: [&str; 5] = [
+///
+/// The same goes for what it says of its own shop links, and of the terms
+/// that come with leaving an address.
+const PITCHES: [&str; 10] = [
+    "we may earn a commission",
+    "we may earn an affiliate commission",
+    "may earn a commission. see our",
+    "by submitting your information",
+    "you agree to our terms",
     "subscribe to our",
     "please subscribe",
     "sign up for our",
@@ -432,6 +445,11 @@ const PROSE_LETTERS: usize = 120;
 pub enum Names {
     Trusted,
     Ignored,
+    /// There is no page around the words to be cleared away: they are a
+    /// document somebody wrote, and every line in it is theirs. A heading
+    /// with another under it is a title over its authors and not what is
+    /// left of a list, and a line said twice was meant twice.
+    Own,
 }
 
 /// One node of the rebuilt body.
@@ -507,6 +525,8 @@ struct Walk<'a> {
     left_to_kind: Cell<usize>,
     /// The `img` elements that became pictures of the book.
     shown: Vec<dom_query::NodeId>,
+    /// Whether formulas keep their markup, for a reader that typesets it.
+    formulas: bool,
 }
 
 /// Rebuilds the article at `root` for a book.
@@ -515,7 +535,8 @@ struct Walk<'a> {
 /// resolved against. `title`, `byline` and `dek` are what the opening will
 /// say, so that a heading, a credit line or a standfirst that only repeats
 /// them is not printed twice. `names` says whether classes and ids are
-/// believed.
+/// believed, and `formulas` whether a formula keeps its markup or becomes
+/// the line of text it says.
 #[must_use]
 pub fn rebuild(
     root: &NodeRef<'_>,
@@ -524,6 +545,7 @@ pub fn rebuild(
     byline: Option<&str>,
     dek: Option<&str>,
     names: Names,
+    formulas: bool,
 ) -> Body {
     let mut walk = Walk {
         page,
@@ -536,6 +558,7 @@ pub fn rebuild(
         left_to_names: Cell::new(0),
         left_to_kind: Cell::new(0),
         shown: Vec::new(),
+        formulas,
     };
     let mut nodes = walk.flow(&root.children(), 0);
     place_captions(&mut nodes);
@@ -548,8 +571,13 @@ pub fn rebuild(
         credit: None,
     };
     drop_repeated_pictures(&mut body.nodes, body.pictures.len());
-    tidy(&mut body.nodes);
+    tidy(&mut body.nodes, names);
     caption_lone_pictures(&mut body.nodes, &body.pictures);
+    if names == Names::Own {
+        lift_bold_headings(&mut body.nodes);
+        mark_opening_pictures(&body.nodes, &mut body.pictures);
+        return body;
+    }
     drop_pull_quotes(&mut body.nodes);
     drop_repeated_lines(&mut body.nodes);
     drop_furniture_figures(&mut body.nodes);
@@ -1363,7 +1391,7 @@ fn is_block(name: &str) -> bool {
 }
 
 /// Lowercased words of text with whitespace collapsed, for comparing.
-fn comparable(text: &str) -> String {
+pub(crate) fn comparable(text: &str) -> String {
     text.split_whitespace()
         .map(str::to_lowercase)
         .collect::<Vec<_>>()
@@ -1669,15 +1697,34 @@ fn is_a_pitch(key: &str) -> bool {
             })
 }
 
+/// The button that asks a search engine to show more of a publication, which
+/// each words in its own way: "Add as a preferred source on Google".
+const PREFERRED: &str = "preferred source";
+
+/// The longest such a button is, with what it says of opening a new tab.
+const PREFERRED_BYTES: usize = 90;
+
+/// Whether a line on the screen is the site speaking around its story: an
+/// advertisement, a label or a pitch. Told by its words alone, for a line
+/// that is not known by the element it stands in.
+pub(crate) fn is_said_by_the_site(text: &str) -> bool {
+    let key = line_key(text);
+    let label = FURNITURE_LINES.contains(&key.as_str()) || is_reading_time(&key);
+    label
+        || key.starts_with("sponsored by")
+        || (text.len() <= PITCH_BYTES && is_a_pitch(&key))
+        || (text.len() <= PREFERRED_BYTES && key.contains(PREFERRED))
+}
+
 /// Whether a block is a single line of text: not a caption, which carries
 /// the picture's credit beside whatever else the page put in it, and not a
 /// box of several lines, where a note that the story is an excerpt from a
 /// book can sit beside the pitch and would go with it.
 fn is_one_line(node: &NodeRef<'_>) -> bool {
-    !node.is("figcaption, figure")
-        && !node.ancestors_it(None).any(|outer| outer.is("figcaption, figure"))
+    !node.is_any_of("figcaption, figure")
+        && !node.ancestors_it(None).any(|outer| outer.is_any_of("figcaption, figure"))
         && !node.descendants().iter().any(|inner| {
-            inner.is("p, div, li, ul, ol, figure, figcaption, section, blockquote, h1, h2, h3, h4, h5, h6")
+            inner.is_any_of("p, div, li, ul, ol, figure, figcaption, section, blockquote, h1, h2, h3, h4, h5, h6")
         })
 }
 
@@ -1695,7 +1742,13 @@ fn is_furniture_line(node: &NodeRef<'_>) -> bool {
     if FURNITURE_LINES.contains(&key.as_str()) || is_reading_time(&key) {
         return true;
     }
-    if text.len() <= PITCH_BYTES && is_a_pitch(&key) && is_one_line(node) {
+    let asks = (text.len() <= PITCH_BYTES && is_a_pitch(&key))
+        || (text.len() <= PREFERRED_BYTES && key.contains(PREFERRED));
+    let owns = ["copyright \u{a9}", "copyright (c)", "\u{a9}"]
+        .iter()
+        .any(|start| key.starts_with(start))
+        && key.contains("all rights reserved");
+    if (asks || owns) && is_one_line(node) {
         return true;
     }
     if text.len() <= 240
@@ -1784,6 +1837,64 @@ fn source_set(value: &str, drawn_width: Option<u32>) -> Vec<(String, u32)> {
     out
 }
 
+/// Every source the page offers for an `img`, with the width each stands for,
+/// and apart from them those that are taken only when there are no others.
+/// Earlier entries win ties, so a lazy page's real source beats the
+/// placeholder in `src`.
+fn sources(
+    image: &NodeRef<'_>,
+    picture: Option<&NodeRef<'_>>,
+    width: Option<u32>,
+) -> [Vec<(String, u32)>; 2] {
+    let mut candidates: Vec<(String, u32)> = Vec::new();
+    let mut slow: Vec<(String, u32)> = Vec::new();
+    if let Some(picture) = picture {
+        for source in picture.children() {
+            if source.node_name().as_deref() != Some("source") {
+                continue;
+            }
+            let kind = source.attr("type");
+            let kind = kind.map(|kind| kind.trim().to_ascii_lowercase());
+            let into = match kind.as_deref() {
+                None
+                | Some("image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif") => {
+                    &mut candidates
+                }
+                Some("image/avif") => &mut slow,
+                Some(_) => continue,
+            };
+            for set in SOURCE_SETS {
+                if let Some(value) = source.attr(set) {
+                    into.extend(source_set(&value, width));
+                }
+            }
+        }
+    }
+    for lazy in LAZY_SOURCES {
+        if let Some(value) = image.attr(lazy) {
+            candidates.push((value.trim().to_owned(), width.unwrap_or(1)));
+        }
+    }
+    for set in SOURCE_SETS {
+        if let Some(value) = image.attr(set) {
+            candidates.extend(source_set(&value, width));
+        }
+    }
+    if let Some(value) = image.attr("src") {
+        candidates.push((value.trim().to_owned(), width.unwrap_or(1)));
+    }
+    [candidates, slow]
+}
+
+/// Whether an address names the format that takes a reader longest, so that any
+/// other one is taken before it.
+fn slow_format(address: &str) -> bool {
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("avif"))
+}
+
 /// Whether an address names a format the pipeline cannot decode.
 fn unreadable_format(address: &str) -> bool {
     let path = address.split(['?', '#']).next().unwrap_or(address);
@@ -1791,7 +1902,7 @@ fn unreadable_format(address: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            ["svg", "svgz", "avif"]
+            ["svg", "svgz"]
                 .iter()
                 .any(|unreadable| extension.eq_ignore_ascii_case(unreadable))
         })
@@ -2444,6 +2555,12 @@ impl Walk<'_> {
         out
     }
 
+    /// Whether a block is a line the page says around its story. Nobody's
+    /// own document has any.
+    fn is_said_around(&self, node: &NodeRef<'_>) -> bool {
+        self.names != Names::Own && is_furniture_line(node)
+    }
+
     fn dropped(&self, node: &NodeRef<'_>, name: &str) -> bool {
         if DROPPED.contains(&name) {
             if DROPPED_WORDS.contains(&name) {
@@ -2505,7 +2622,7 @@ impl Walk<'_> {
     ///   story in `p class="paywall"` puts its subscribe prompt in
     ///   `div class="paywall-barrier"`.
     fn furniture(&self, node: &NodeRef<'_>, name: &str) -> bool {
-        if self.names == Names::Ignored {
+        if self.names != Names::Trusted {
             return false;
         }
         let class = node.attr("class");
@@ -2595,7 +2712,7 @@ impl Walk<'_> {
         }
         match name {
             "p" | "summary" | "address" => {
-                if is_furniture_line(node) {
+                if self.is_said_around(node) {
                     return;
                 }
                 if holds_blocks(node) {
@@ -2612,7 +2729,7 @@ impl Walk<'_> {
                 push_paragraph(inline, out);
             }
             heading if is_heading(heading) => {
-                if comparable(&node.text()) == self.title || is_furniture_line(node) {
+                if comparable(&node.text()) == self.title || self.is_said_around(node) {
                     return;
                 }
                 // The headline is the one first-level heading.
@@ -2629,7 +2746,7 @@ impl Walk<'_> {
                 )));
             }
             "ul" | "ol" => {
-                if !is_furniture_line(node) {
+                if !self.is_said_around(node) {
                     out.push(self.list(node, name == "ol", depth));
                 }
             }
@@ -2668,7 +2785,7 @@ impl Walk<'_> {
             _ => {
                 // div, section, article and the other wrappers: their content
                 // without them, unless the whole wrapper is a furniture line.
-                if is_furniture_line(node) {
+                if self.is_said_around(node) {
                     return;
                 }
                 if self.is_caption(node) && !holds_blocks(node) && !holds(node, &["img"]) {
@@ -2705,7 +2822,7 @@ impl Walk<'_> {
                 before = sibling.prev_element_sibling();
             }
             match node.parent() {
-                Some(parent) if !parent.is("body, article, main") => node = parent,
+                Some(parent) if !parent.is_any_of("body, article, main") => node = parent,
                 _ => break,
             }
         }
@@ -2730,7 +2847,9 @@ impl Walk<'_> {
                 .filter(|child| !(child.is_text() && child.text().trim().is_empty()))
                 .collect();
             match worded.as_slice() {
-                [only] if only.is_element() && only.is("span, div, p") && !is_unread(only) => {
+                [only]
+                    if only.is_element() && only.is_any_of("span, div, p") && !is_unread(only) =>
+                {
                     children = only.children();
                 }
                 _ => break,
@@ -2863,6 +2982,40 @@ impl Walk<'_> {
         Some(arranged_figure(content, caption))
     }
 
+    /// Sets the pictures a box of facts opens with above it, and answers how
+    /// many of its rows that took.
+    ///
+    /// The box at the side of an encyclopedia's article starts with the
+    /// article's name again and then its pictures, each in a row across the
+    /// whole of it. In a cell a picture is as small as the cell is and its
+    /// caption is one more line of the table.
+    fn opening_of_a_box(
+        &mut self,
+        rows: &[NodeRef<'_>],
+        depth: usize,
+        out: &mut Vec<Node>,
+    ) -> usize {
+        let mut taken = 0;
+        let mut pictures = 0;
+        for row in rows {
+            let cells = cells(row);
+            let [cell] = cells.as_slice() else { break };
+            if holds(cell, &["img", "picture"]) && letters(cell) < CAPTION_LETTERS {
+                out.extend(self.mixed(&cell.children(), depth + 2));
+                pictures += 1;
+            } else if taken > 0 || squashed(&cell.text()) != squashed(&self.title) {
+                break;
+            }
+            taken += 1;
+        }
+        // The name alone says what the table is of.
+        if pictures == 0 {
+            0
+        } else {
+            taken
+        }
+    }
+
     fn table(&mut self, node: &NodeRef<'_>, depth: usize, out: &mut Vec<Node>) {
         let mut caption = None;
         let mut rows: Vec<NodeRef<'_>> = Vec::new();
@@ -2907,6 +3060,8 @@ impl Walk<'_> {
             }
             return;
         }
+        let lifted = self.opening_of_a_box(&rows, depth, out);
+        let rows = &rows[lifted..];
         let mut body = Vec::new();
         if let Some(caption) = caption {
             let text = self.phrasing(&caption.children(), depth + 1);
@@ -2915,7 +3070,7 @@ impl Walk<'_> {
             }
         }
         let mut table_rows = Vec::new();
-        for row in &rows {
+        for row in rows {
             let mut row_cells = Vec::new();
             for cell in cells(row) {
                 let header = cell.node_name().as_deref() == Some("th");
@@ -3021,7 +3176,7 @@ impl Walk<'_> {
                 // page or on a line of its own, is that furniture: "Skip to
                 // main content" was the only text on a page that filled
                 // itself in with scripts, and went out as its book.
-                if marker || ((in_page || has_its_line(node)) && is_furniture_line(node)) {
+                if marker || ((in_page || has_its_line(node)) && self.is_said_around(node)) {
                     return Vec::new();
                 }
                 let inner = self.phrasing(&children, depth);
@@ -3079,13 +3234,7 @@ impl Walk<'_> {
                 inner.push(Node::Text("\u{201d}".to_owned()));
                 inner
             }
-            "math" => {
-                // A formula's written form, where the page gave one.
-                let text = node
-                    .attr("alttext")
-                    .map_or_else(|| node.text().to_string(), |alt| alt.to_string());
-                vec![Node::Text(collapse_whitespace(&text))]
-            }
+            "math" => vec![formula(node, &children, self.formulas)],
             _ => self.phrasing(&children, depth),
         }
     }
@@ -3132,52 +3281,21 @@ impl Walk<'_> {
             return None;
         }
 
-        // Every source the page offers, with the width each stands for.
-        // Earlier entries win ties, so a lazy page's real source beats the
-        // placeholder in `src`.
-        let mut candidates: Vec<(String, u32)> = Vec::new();
-        if let Some(picture) = picture {
-            for source in picture.children() {
-                if source.node_name().as_deref() != Some("source") {
-                    continue;
-                }
-                let acceptable = source.attr("type").is_none_or(|kind| {
-                    matches!(
-                        kind.trim().to_ascii_lowercase().as_str(),
-                        "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif"
-                    )
-                });
-                if !acceptable {
-                    continue;
-                }
-                for set in SOURCE_SETS {
-                    if let Some(value) = source.attr(set) {
-                        candidates.extend(source_set(&value, width));
-                    }
-                }
-            }
+        let [candidates, slow] = sources(image, picture, width);
+        let usable = |all: Vec<(String, u32)>| -> Vec<(String, u32)> {
+            all.into_iter()
+                .filter_map(|(source, width)| {
+                    address::resolve(self.page, &source).map(|address| (address, width))
+                })
+                .filter(|(address, _)| !is_no_picture(address, &alt))
+                .collect()
+        };
+        let mut resolved = usable(candidates);
+        if resolved.iter().any(|(address, _)| !slow_format(address)) {
+            resolved.retain(|(address, _)| !slow_format(address));
+        } else {
+            resolved.extend(usable(slow));
         }
-        for lazy in LAZY_SOURCES {
-            if let Some(value) = image.attr(lazy) {
-                candidates.push((value.trim().to_owned(), width.unwrap_or(1)));
-            }
-        }
-        for set in SOURCE_SETS {
-            if let Some(value) = image.attr(set) {
-                candidates.extend(source_set(&value, width));
-            }
-        }
-        if let Some(value) = image.attr("src") {
-            candidates.push((value.trim().to_owned(), width.unwrap_or(1)));
-        }
-
-        let resolved: Vec<(String, u32)> = candidates
-            .into_iter()
-            .filter_map(|(source, width)| {
-                address::resolve(self.page, &source).map(|address| (address, width))
-            })
-            .filter(|(address, _)| !is_no_picture(address, &alt))
-            .collect();
         let large_enough = resolved
             .iter()
             .filter(|(_, width)| *width >= WANTED_WIDTH)
@@ -3332,7 +3450,7 @@ fn has_content(nodes: &[Node]) -> bool {
 }
 
 /// Removes what the rebuild left empty and trims the edges of each block.
-fn tidy(nodes: &mut Vec<Node>) {
+fn tidy(nodes: &mut Vec<Node>, names: Names) {
     join_text(nodes);
     for node in nodes.iter_mut() {
         if let Node::Text(text) = node {
@@ -3344,7 +3462,7 @@ fn tidy(nodes: &mut Vec<Node>) {
     for node in nodes.iter_mut() {
         if let Node::Element(element) = node {
             if !matches!(element.name, "pre" | "code") {
-                tidy(&mut element.children);
+                tidy(&mut element.children, names);
             }
             if matches!(
                 element.name,
@@ -3371,7 +3489,9 @@ fn tidy(nodes: &mut Vec<Node>) {
             matches!(element.name, "br" | "hr" | "td" | "th") || has_content(&element.children)
         }
     });
-    drop_empty_sections(nodes);
+    if names != Names::Own {
+        drop_empty_sections(nodes);
+    }
 }
 
 /// The rank of a heading, 2 for `h2` through 6, or none.
@@ -3570,6 +3690,100 @@ pub fn escape(text: &str) -> String {
     out
 }
 
+/// The attribute a formula's markup is kept under between being read and
+/// being written. It never reaches the book: the markup is written inside the
+/// element, and the words the element holds until then are for counting its
+/// letters by, like any other text's.
+const FORMULA: &str = "markup";
+
+/// The parts a formula is built of. Anything else in one is a page's own
+/// addition, such as the source it was made from, and only what is inside it
+/// is kept.
+const FORMULA_PARTS: [&str; 23] = [
+    "mrow",
+    "mi",
+    "mn",
+    "mo",
+    "mtext",
+    "ms",
+    "mspace",
+    "mfrac",
+    "msqrt",
+    "mroot",
+    "msub",
+    "msup",
+    "msubsup",
+    "munder",
+    "mover",
+    "munderover",
+    "mtable",
+    "mtr",
+    "mtd",
+    "mstyle",
+    "mpadded",
+    "menclose",
+    "mphantom",
+];
+
+/// A formula: its markup when that is wanted and there is any, and otherwise
+/// the line of words it says.
+fn formula(node: &NodeRef<'_>, children: &[NodeRef<'_>], markup_wanted: bool) -> Node {
+    // A formula's written form, where the page gave one.
+    let written = node.attr("alttext").map(|alt| alt.to_string());
+    let text = written.clone().unwrap_or_else(|| node.text().to_string());
+    let words = Node::Text(collapse_whitespace(&text));
+    let mut markup = String::new();
+    if markup_wanted {
+        formula_markup(children, 0, &mut markup);
+    }
+    if markup.is_empty() {
+        return words;
+    }
+    let mut formula = Element::new("math", vec![words]);
+    if node.attr("display").is_some_and(|shown| &*shown == "block") {
+        formula.attributes.push(("display", "block".to_owned()));
+    }
+    if let Some(written) = written {
+        formula.attributes.push(("alttext", written));
+    }
+    formula.attributes.push((FORMULA, markup));
+    Node::Element(formula)
+}
+
+/// Writes a formula's own markup, without attributes: what a formula says is
+/// all in what is inside what.
+fn formula_markup(children: &[NodeRef<'_>], depth: usize, out: &mut String) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for child in children {
+        if child.is_text() {
+            out.push_str(&escape(child.text().trim()));
+            continue;
+        }
+        let name = child
+            .node_name()
+            .map(|name| name.to_string())
+            .unwrap_or_default();
+        if name.starts_with("annotation") {
+            continue;
+        }
+        let known = FORMULA_PARTS.contains(&name.as_str());
+        if known {
+            let _ = write!(out, "<{name}>");
+        }
+        // Words keep the spaces between them and the formula.
+        if matches!(name.as_str(), "mtext" | "ms") {
+            out.push_str(&escape(&child.text()));
+        } else {
+            formula_markup(&child.children(), depth + 1, out);
+        }
+        if known {
+            let _ = write!(out, "</{name}>");
+        }
+    }
+}
+
 /// Writes nodes as XHTML. `names` gives each picture's file name, and
 /// `pictures` its description.
 pub fn render(nodes: &[Node], names: &[Option<String>], pictures: &[Picture], out: &mut String) {
@@ -3591,8 +3805,20 @@ pub fn render(nodes: &[Node], names: &[Option<String>], pictures: &[Picture], ou
             }
             Node::Element(element) => {
                 let _ = write!(out, "<{}", element.name);
+                let mut formula = None;
                 for (name, value) in &element.attributes {
-                    let _ = write!(out, " {name}=\"{}\"", escape(value));
+                    if *name == FORMULA {
+                        formula = Some(value);
+                    } else {
+                        let _ = write!(out, " {name}=\"{}\"", escape(value));
+                    }
+                }
+                if let Some(markup) = formula {
+                    let _ = write!(
+                        out,
+                        " xmlns=\"http://www.w3.org/1998/Math/MathML\">{markup}</math>"
+                    );
+                    continue;
                 }
                 if matches!(element.name, "br" | "hr") {
                     out.push_str("/>");
@@ -3610,6 +3836,68 @@ pub fn render(nodes: &[Node], names: &[Option<String>], pictures: &[Picture], ou
             }
         }
     }
+}
+
+/// The most headings one article has in its contents list. Past this it is a
+/// reference work, and a list of all of them would take as long to look
+/// through as the pages.
+const MOST_SECTIONS: usize = 96;
+
+/// Names the headings of an article, and lists them for its contents.
+///
+/// Sites use whatever level of heading has the size they want, so how deep one
+/// is set is counted from the levels this article uses. Two of them are
+/// listed: under those a page of a small screen would be all indent.
+pub fn sections(nodes: &mut [Node], title: &str) -> Vec<Section> {
+    fn gather<'a>(nodes: &'a mut [Node], found: &mut Vec<(&'a mut Element, String)>) {
+        for node in nodes {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            if is_heading(element.name) {
+                let mut text = String::new();
+                plain_text(&element.children, &mut text);
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !text.is_empty() {
+                    found.push((element, text));
+                }
+            } else if !matches!(
+                element.name,
+                "blockquote" | "table" | "ul" | "ol" | "figure"
+            ) {
+                gather(&mut element.children, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    gather(nodes, &mut found);
+    let title = squashed(title);
+    found.retain(|(_, text)| squashed(text) != title);
+    let mut levels: Vec<&str> = found.iter().map(|(element, _)| element.name).collect();
+    levels.sort_unstable();
+    levels.dedup();
+    found.retain(|(element, _)| levels.iter().take(2).any(|level| *level == element.name));
+    found.truncate(MOST_SECTIONS);
+    let top = levels.first().copied().unwrap_or_default();
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(index, (element, text))| {
+            let named = element.attributes.iter().find(|(name, _)| *name == "id");
+            let id = if let Some((_, id)) = named {
+                id.clone()
+            } else {
+                let id = format!("section-{}", index + 1);
+                element.attributes.push(("id", id.clone()));
+                id
+            };
+            Section {
+                id,
+                title: text.chars().take(120).collect(),
+                depth: if element.name == top { 1 } else { 2 },
+            }
+        })
+        .collect()
 }
 
 /// Writes the body, setting a picture that stands alone between blocks in a
@@ -3643,6 +3931,7 @@ mod tests {
             Some("Jane Doe"),
             Some("What the tide left behind."),
             Names::Trusted,
+            false,
         )
     }
 
@@ -3661,7 +3950,44 @@ mod tests {
             None,
             None,
             Names::Ignored,
+            false,
         ))
+    }
+
+    /// A formula is only as good as what sets it. A reader that typesets one
+    /// is given its markup and nothing of the page's round it, and any other
+    /// gets the line it says.
+    #[test]
+    fn a_formula_keeps_its_markup_only_for_a_reader_that_typesets_it() {
+        let html = "<body><p>We take <math display=\"inline\" class=\"x\"><semantics><mrow>\
+             <mi id=\"a\">x</mi> <mo>&lt;</mo> <mfrac><mn>1</mn><mn>2</mn></mfrac></mrow>\
+             <annotation encoding=\"application/x-tex\">x&lt;\\frac12</annotation></semantics>\
+             </math> as given.</p><math display=\"block\" alttext=\"y=1\"><mi>y</mi>\
+             <mo>=</mo><mn>1</mn></math></body>";
+        let document = dom_query::Document::from(html);
+        let bodies = document.select("body");
+        let root = bodies.nodes().first().expect("a body");
+        let set = |formulas| {
+            let body = rebuild(root, PAGE, "", None, None, Names::Ignored, formulas);
+            written_from(&body)
+        };
+        let open = "xmlns=\"http://www.w3.org/1998/Math/MathML\">";
+        let typeset = set(true);
+        assert!(
+            typeset.contains(&format!(
+                "<p>We take <math {open}<mrow><mi>x</mi><mo>&lt;</mo>\
+                 <mfrac><mn>1</mn><mn>2</mn></mfrac></mrow></math> as given.</p>"
+            )),
+            "{typeset}"
+        );
+        assert!(
+            typeset.contains(&format!(
+                "<math display=\"block\" alttext=\"y=1\" {open}<mi>y</mi>"
+            )),
+            "{typeset}"
+        );
+        let words = set(false);
+        assert!(!words.contains("<math") && words.contains("y=1"), "{words}");
     }
 
     fn written_from(body: &Body) -> String {
@@ -3819,6 +4145,29 @@ mod tests {
     }
 
     #[test]
+    fn a_format_the_reader_is_slow_with_is_taken_only_where_there_is_no_other() {
+        for (sources, wanted) in [
+            (
+                r#"<source type="image/avif" srcset="p.avif 1600w"><img src="p.jpg" width="400" height="300">"#,
+                "p.jpg",
+            ),
+            (
+                r#"<source type="image/avif" srcset="p.avif 1600w"><img alt="A pier" width="400" height="300">"#,
+                "p.avif",
+            ),
+            (
+                r#"<img src="p.avif" srcset="small.jpg 300w, large.avif 1600w" width="400" height="300">"#,
+                "small.jpg",
+            ),
+            (r#"<img src="p.avif" width="400" height="300">"#, "p.avif"),
+        ] {
+            let body = rebuilt(&format!("<body><picture>{sources}</picture></body>"));
+            let wanted = format!("https://example.org/news/{wanted}");
+            assert_eq!(body.pictures[0].address, wanted, "{sources}");
+        }
+    }
+
+    #[test]
     fn tracking_pixels_icons_and_emoji_are_not_pictures() {
         let body = rebuilt(
             r#"<body><p>Hi <img class="emoji" alt="🙂" src="/e.png"> there<img src="/t.gif" width="1" height="1"><img src="/edit.png" width="15" height="15"><img src="https://px.example/pixel.gif?id=1"><img class="author-avatar" src="/me.jpg"></p></body>"#,
@@ -3869,6 +4218,49 @@ mod tests {
         assert_eq!(
             out,
             "<p>First paragraph.</p>\n<p>Related: the tide was higher than forecast on Tuesday, as the harbour master noted.</p>\n"
+        );
+    }
+
+    #[test]
+    fn what_a_site_says_of_its_shop_links_goes_and_a_story_about_commission_stays() {
+        let out = written(
+            "<body><p>An agent may earn a commission on every boat sold in the harbour.</p>\
+             <p>If you buy something from a link, Tide Weekly may earn a commission. See our \
+             <a href=\"/ethics\">ethics statement</a>.</p>\
+             <p>By submitting your information you agree to the Terms and Conditions.</p></body>",
+        );
+        assert_eq!(
+            out,
+            "<p>An agent may earn a commission on every boat sold in the harbour.</p>\n"
+        );
+    }
+
+    #[test]
+    fn the_line_that_says_who_owns_the_page_goes_and_a_story_about_copyright_stays() {
+        let out = written(
+            "<body><p>Copyright law gave the author all rights reserved to him in 1910.</p>\
+             <p>Copyright \u{a9} 2026 Tide Weekly. All rights reserved. See our \
+             <a href=\"/terms\">terms of use</a>.</p></body>",
+        );
+        assert_eq!(
+            out,
+            "<p>Copyright law gave the author all rights reserved to him in 1910.</p>\n"
+        );
+    }
+
+    #[test]
+    fn the_button_that_prefers_a_publication_goes_and_a_sentence_about_one_stays() {
+        let out = written(
+            "<body><p>First paragraph.</p>\
+             <div>9 <a href=\"/p\">Add as Preferred Source<span>(opens in a new tab)</span></a></div>\
+             <p>Add Tide Weekly as a preferred source on Google</p>\
+             <p>The river was the preferred source of water for the town, which had three wells \
+             of its own and a spring besides.</p></body>",
+        );
+        assert_eq!(
+            out,
+            "<p>First paragraph.</p>\n<p>The river was the preferred source of water for the \
+             town, which had three wells of its own and a spring besides.</p>\n"
         );
     }
 
@@ -3996,6 +4388,33 @@ mod tests {
             out,
             "<p>One.</p>\n<p>Two.</p>\n<p>Three.</p>\n<ul><li>Four</li>\n</ul>\n"
         );
+    }
+
+    #[test]
+    fn the_headings_of_an_article_are_named_and_listed_by_the_levels_it_uses() {
+        let mut body = rebuilt(&format!(
+            "<body><h3>Springs</h3><p>{PROSE}</p><h5>At the <em>full</em> moon</h5><p>{PROSE}</p>\
+             <h6>Too deep</h6><p>{PROSE}</p><blockquote><h3>Quoted</h3><p>{PROSE}</p></blockquote>\
+             <h3>Neaps</h3><p>{PROSE}</p></body>"
+        ));
+        let sections = sections(&mut body.nodes, "The Story");
+        let lines: Vec<(&str, u8)> = sections
+            .iter()
+            .map(|section| (section.title.as_str(), section.depth))
+            .collect();
+        assert_eq!(
+            lines,
+            [("Springs", 1), ("At the full moon", 2), ("Neaps", 1)]
+        );
+        let written = written_from(&body);
+        for section in &sections {
+            assert_eq!(
+                written.matches(&format!("id=\"{}\"", section.id)).count(),
+                1,
+                "{} is a place in the page",
+                section.title
+            );
+        }
     }
 
     #[test]
@@ -4180,7 +4599,7 @@ mod tests {
         let document = dom_query::Document::from(html.as_str());
         let root = document.select("body");
         let root = *root.nodes().first().expect("a body");
-        let body = rebuild(&root, PAGE, "The Story", None, None, Names::Trusted);
+        let body = rebuild(&root, PAGE, "The Story", None, None, Names::Trusted, false);
         assert_eq!(body.credit.as_deref(), Some("Jane Doe"));
         assert_eq!(body.dateline.as_deref(), Some("July 2023"));
         assert_eq!(written_from(&body), format!("<p>{PROSE}</p>\n"));
@@ -4357,6 +4776,39 @@ mod tests {
             out.contains("<figcaption><em>The Harbour</em>, 1920.</figcaption>"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn the_pictures_a_box_of_facts_opens_with_stand_above_it_with_their_captions() {
+        let figure = |name: &str, words: &str| {
+            format!(
+                "<tr><td><figure><img src=\"/{name}.jpg\" width=\"250\" height=\"250\">\
+                 <figcaption>{words}</figcaption></figure></td></tr>"
+            )
+        };
+        let facts = "<tr><td>Order</td><td>Coraciiformes</td></tr>\
+                     <tr><td>Family</td><td>Alcedinidae</td></tr>";
+        let out = written(&format!(
+            "<body><p>{PROSE}</p><table><tr><td>The Story</td></tr>{}{}{facts}</table><p>{PROSE}</p></body>",
+            figure("male", "Male, England"),
+            figure("female", "Female, Hungary"),
+        ));
+        let at = |words: &str| {
+            out.find(words)
+                .unwrap_or_else(|| panic!("{words} in {out}"))
+        };
+        assert!(at("<figcaption>Male, England") < at("<figcaption>Female, Hungary"));
+        assert!(at("<figcaption>Female, Hungary") < at("<table>"));
+        assert!(at("<table>") < at("Coraciiformes"));
+        assert!(
+            !out.contains("The Story"),
+            "its name is over the page: {out}"
+        );
+        // With no picture the first row says what the table is of.
+        let out = written(&format!(
+            "<body><p>{PROSE}</p><table><tr><td>The Story</td></tr>{facts}</table></body>"
+        ));
+        assert!(out.contains("The Story"), "{out}");
     }
 
     /// A magazine lays out its opening in a grid: the picture in one cell

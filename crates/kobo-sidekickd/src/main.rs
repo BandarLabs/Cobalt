@@ -26,6 +26,7 @@ mod browser;
 mod deck;
 mod hooks;
 mod http;
+mod mirror;
 mod server;
 mod state;
 

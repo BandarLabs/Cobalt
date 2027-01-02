@@ -1,0 +1,167 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Library</title>
+<style>
+    body { margin: 1em; font: 16px sans-serif; color: #213447; background: #fefbf8 }
+    header { display: flex; gap: 1rem; align-items: center }
+    h1, h2 { font: 600 1.2em serif }
+    main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px }
+    main section { border: 1px solid #ccc; padding: 5px; display: flex; align-items: center }
+    section:nth-child(odd) { background: white }
+    section[data-read=yes] h2 { color: teal }
+    section .cover { width: 40px; height: 70px; background: linear-gradient(135deg, #369, #789977); margin-right: 1em }
+    .author { font-style: italic }
+    .compact .summary { display: none }
+    article { max-width: 45em; line-height: 1.5 }
+    svg { height: 90px; width: 300px }
+</style>
+<header>
+    <h1>Library</h1>
+    <input type="search" aria-label="Search">
+    <output></output>
+    <canvas width="300" height="90"></canvas>
+</header>
+<svg viewBox="0 0 300 90" aria-label="Publication years">
+    <defs><clipPath id="plot"><rect x="0" y="0" width="300" height="80"/></clipPath></defs>
+    <g clip-path="url(#plot)">
+        <path stroke="#245" stroke-width="2" fill="none"/>
+        <g id="years" fill="#167867" opacity="0.7"></g>
+    </g>
+    <text x="0" y="90" font-size="9">1860</text>
+    <text x="274" y="90" font-size="9">2013</text>
+</svg>
+<main></main>
+<article></article>
+<script>
+const catalog = document.querySelector('main');
+const search = document.querySelector('input');
+const entry = document.querySelector('article');
+const graph = document.querySelector('canvas').getContext('2d');
+const titles = [
+    'Forests and lakes', 'Maps of the coast', 'Cloud formations', 'Exploring the Arctic',
+    'How birds migrate', 'Alpine wildflowers', 'Bees in the garden', 'Rivers of Asia'
+];
+const authors = ['T. Bell', 'R. Shaw', 'A. Taylor', 'K. Han', 'F. Wilson'];
+
+class Book {
+    constructor(id) {
+        this.id = id;
+        this.title = titles[id % titles.length];
+        this.year = 1860 + (id * 11) % 154;
+        this.author = authors[id % authors.length];
+        this.rating = id * 31 % 7;
+        this.read = false;
+    }
+
+    label() {
+        return this.title + ' · ' + this.year;
+    }
+
+    card() {
+        return '<section data-book="' + this.id + '"><div class="cover"></div><div><h2>' +
+            this.label() + '</h2><p class="author">' + this.author +
+            '</p><p class="summary">Volume ' + (this.id % 10 + 1) +
+            ' of the illustrated collection.</p></div></section>';
+    }
+}
+
+const books = Array.from({length: 1800}, (_, i) => new Book(i));
+const byId = new Map(books.map(b => [b.id, b]));
+let round = 0, errors = 0;
+
+// Group matches by author and show progress as the selection changes.
+function groupBy(items, key) {
+    const groups = new Map();
+    for (const item of items) {
+        const name = key(item);
+        if (!groups.has(name)) groups.set(name, []);
+        groups.get(name).push(item);
+    }
+    return Array.from(groups, ([name, items]) => ({name, items}));
+}
+
+function summarize(groups) {
+    return groups.map(group => {
+        const read = group.items.filter(book => book.read);
+        return {name: group.name, read: read.length, total: group.items.length};
+    });
+}
+
+function showProgress(groups) {
+    document.querySelector('output').textContent = summarize(groups)
+        .map(author => author.name + ' ' + author.read + '/' + author.total).join(' · ');
+}
+
+function ratings(data) {
+    const bins = data.reduce((counts, book) => {
+        counts[book.rating]++;
+        return counts;
+    }, Array(7).fill(0));
+    graph.clearRect(0, 0, 300, 90);
+    graph.fillStyle = '#167867';
+    for (const [i, count] of bins.entries()) {
+        graph.fillRect(42 * i, 90, 36, -count / 4);
+    }
+    graph.beginPath();
+    for (const book of data) {
+        const x = (book.year - 1860) * 1.9;
+        const y = 86 - book.rating * 13;
+        graph.moveTo(x + 1, y);
+        graph.arc(x, y, 1, 0, 2 * Math.PI);
+    }
+    graph.fillStyle = '#213447';
+    graph.fill();
+}
+
+function refresh() {
+    const query = search.value;
+    const data = books.filter(b => b.title.toLowerCase().includes(query))
+        .sort((a, b) => b.rating - a.rating || b.year - a.year || a.id - b.id);
+    const groups = groupBy(data, book => book.author);
+    showProgress(groups);
+    const start = round % 4 * 35;
+    const subset = data.slice(start, start + 98);
+    catalog.innerHTML = subset.map(book => book.card()).join('');
+    for (const row of catalog.querySelectorAll('[data-book]')) {
+        const book = byId.get(+row.getAttribute('data-book'));
+        if (book.read) row.dataset.read = 'yes';
+        row.addEventListener('click', () => {
+            book.read = !book.read;
+            row.dataset.read = book.read ? 'yes' : 'no';
+            showProgress(groups);
+        });
+    }
+    catalog.classList.toggle('compact', round % 3 === 0);
+    if (catalog.children.length !== 98) errors++;
+    const years = new Uint16Array(154);
+    for (const book of data) years[book.year - 1860]++;
+    const chart = Array.from(years, (count, i) => [i * 2, 80 - count * 6].join(','));
+    const bars = Array.from(years, (count, i) =>
+        '<rect x="' + i * 2 + '" y="' + (80 - count * 5) + '" width="1" height="' + count * 5 + '"/>');
+    document.querySelector('#years').innerHTML = bars.join('');
+    document.querySelector('path').setAttribute('d', 'M' + chart.join('L'));
+    ratings(data);
+}
+
+function next() {
+    if (round === 26) {
+        document.title = 'RESULT ' + JSON.stringify({errors, round});
+        return;
+    }
+    search.value = ['', 'e', 'a', 'i'][round % 4];
+    search.dispatchEvent(new Event('input'));
+    for (const row of catalog.querySelectorAll('section:nth-child(4n)')) row.click();
+    if (catalog.offsetHeight <= 0) errors++;
+    if (round % 5 === 0) {
+        entry.innerHTML = '<h2>Reading list</h2>' + books.slice(0, 120)
+            .map(b => '<p>' + b.label() + ' by ' + b.author +
+                '. Read the description and add a bookmark to your collection.</p>').join('');
+    }
+    if (round % 2 === 0) window.scrollTo(0, round * 37);
+    round++;
+    requestAnimationFrame(next);
+}
+
+search.addEventListener('input', refresh);
+requestAnimationFrame(next);
+</script>

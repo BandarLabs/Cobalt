@@ -1,3 +1,5 @@
+wait-for Browse is still new
+tap-id knows-new
 wait-for Search the web
 tap-id samples
 wait-for Sample pages
@@ -45,6 +47,9 @@ clean
 shot browser-links-page-2
 tap-id return
 tap-id back
+tap-id edit-address
+expect Selected ·
+wait-for-id url-clear
 tap-id edit-address
 expect browse.invalid/|
 clean

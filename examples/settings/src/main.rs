@@ -12,6 +12,7 @@ use kobo_sdk::{
 };
 use std::process::ExitCode;
 
+mod awake_apps;
 mod release_notes;
 mod sleep_picture;
 mod storage;
@@ -50,6 +51,8 @@ const SLEEP_IN_PLACE_DEFAULT: &str = "sleep-in-place-default";
 /// every command a computer sends, so the switch needs no request of its
 /// own and turning it off counts at once.
 const DEVELOPER_MODE: &str = "developer-mode";
+const LIVE: &str = "live-tools";
+const PREVIEW_WELCOME: &str = "preview-welcome";
 /// The two answers to the question turning developer mode on asks first.
 const CONFIRM_DEVELOPER: &str = "confirm-developer";
 const CANCEL_DEVELOPER: &str = "cancel-developer";
@@ -278,6 +281,8 @@ enum View {
     TimeZoneCities(usize),
     /// The pictures a sleeping reader may show, under Battery.
     SleepPicture,
+    /// The applications let keep the reader awake, under Battery.
+    AwakeApps,
 }
 
 /// What the owner's kept word for sleeping in place says.
@@ -703,6 +708,8 @@ enum AboutPart {
     Text(&'static str, &'static str),
     /// The developer mode switch: its summary and whether it is on.
     DeveloperMode(&'static str, bool),
+    Live(bool),
+    PreviewWelcome,
 }
 
 /// Whether the reader is in use, or getting ready to sleep or asleep.
@@ -726,6 +733,7 @@ struct Settings {
     storage: storage::Storage,
     view: View,
     sleep_picture: sleep_picture::Picker,
+    awake_apps: awake_apps::AwakeApps,
     home_page: usize,
     bluetooth_state: RadioState,
     devices: Vec<BluetoothDevice>,
@@ -829,6 +837,8 @@ struct Settings {
     /// answered, so the switch is drawn from what is kept, as the sleep
     /// switch is.
     developer_mode: Option<bool>,
+    live: Option<bool>,
+    preview: Option<Box<kobo_bundles::welcome::Welcome>>,
     /// Where the last tap on the developer mode switch stands.
     developer_step: DeveloperStep,
     /// This reader's address on the local network, when the runtime said.
@@ -907,6 +917,11 @@ fn reading_status(
 
 impl Settings {
     fn show(&mut self, context: &mut Context) {
+        if let Some(welcome) = &mut self.preview {
+            let screen = welcome.screen(context);
+            context.set_screen(screen);
+            return;
+        }
         self.keep_clocks(context);
         self.clamp_page(context);
         let screen = match self.view {
@@ -924,6 +939,7 @@ impl Settings {
             View::TimeZone => self.time_zones(),
             View::TimeZoneCities(region) => self.region_screen(context, region),
             View::SleepPicture => self.sleep_picture.screen(),
+            View::AwakeApps => self.awake_apps.screen(context),
         };
         context.set_screen(screen);
     }
@@ -1526,11 +1542,11 @@ impl Settings {
             // The staged release only takes over at the next start.
             UpdateFlow::Installed { version } => {
                 let instructions = format!(
-                    "Close Cobalt, then reopen it from the menu to switch from {VERSION} to {version}."
+                    "Restart Cobalt, then reopen it from the menu to switch from {VERSION} to {version}."
                 );
                 return screen
                     .splash(Some(Glyph::Check), "Update ready", instructions)
-                    .primary_button(CLOSE, "Close Cobalt")
+                    .primary_button(CLOSE, "Restart Cobalt")
                     .build();
             }
             UpdateFlow::Offline => {
@@ -2213,8 +2229,9 @@ impl Settings {
         // Only while sleeping in place: a reader that goes back to the Kobo
         // reader to sleep waits the hour leaving Cobalt deserves, and a
         // choice that changed nothing would mislead.
+        // An application that keeps the reader awake does so either way.
         let Some(minutes) = self.sleep_after.filter(|_| on) else {
-            return screen;
+            return self.awake_apps.row(screen);
         };
         if header {
             screen = screen.section("Sleep after");
@@ -2231,12 +2248,12 @@ impl Settings {
         );
         // Only while sleeping in place too: a reader that goes back to the
         // Kobo reader to sleep shows the Kobo reader's own picture.
-        screen.rows([(
+        self.awake_apps.row(screen.rows([(
             SLEEP_PICTURE,
             "Sleep wallpaper",
             self.sleep_picture.summary(),
             RowLead::Icon(Glyph::Photo),
-        )])
+        )]))
     }
 
     /// Keeps a new wait before sleeping. The segment moves on the tap and
@@ -2751,6 +2768,9 @@ impl Settings {
         ];
         // Last, under everything an owner comes to this page to read: it is
         // a switch almost nobody turns.
+        if let Some(on) = self.live {
+            parts.push(AboutPart::Live(on));
+        }
         if let Some(on) = self.developer_mode {
             let summary = if self.developer_step == DeveloperStep::Refused {
                 "Could not be saved"
@@ -2760,6 +2780,9 @@ impl Settings {
                 "Lets a computer drive this reader over SSH."
             };
             parts.push(AboutPart::DeveloperMode(summary, on));
+            if on && self.developer_step != DeveloperStep::Refused {
+                parts.push(AboutPart::PreviewWelcome);
+            }
         }
         parts
     }
@@ -2847,6 +2870,15 @@ impl Settings {
             screen = match part {
                 AboutPart::Facts(title, facts) => screen.section(*title).facts(facts.clone()),
                 AboutPart::Text(title, text) => screen.section(*title).text(*text),
+                AboutPart::Live(on) => screen.toggle(
+                    LIVE,
+                    "Live tools",
+                    "File transfer, USB keyboard and MIDI.",
+                    *on,
+                ),
+                AboutPart::PreviewWelcome => {
+                    screen.outlined_button(PREVIEW_WELCOME, "Preview onboarding")
+                }
                 AboutPart::DeveloperMode(summary, on) => {
                     screen.toggle(DEVELOPER_MODE, "Developer mode", *summary, *on)
                 }
@@ -3520,7 +3552,13 @@ impl KoboApp for Settings {
     fn on_foreground(&mut self, context: &mut Context) {
         match self.view {
             View::Storage => self.storage.open(context),
-            View::Battery => context.device().read_battery_detail(),
+            View::Battery => {
+                context.device().read_battery_detail();
+                awake_apps::AwakeApps::load(context);
+            }
+            // An app may have gained permission or been removed while
+            // Settings was away. The next switch saves the whole list.
+            View::AwakeApps => awake_apps::AwakeApps::load(context),
             View::Light => self.read_light(context),
             _ => {}
         }
@@ -3559,6 +3597,26 @@ impl KoboApp for Settings {
         reason = "one explicit dispatch table for every screen"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(welcome) = &mut self.preview {
+            use kobo_bundles::welcome::Outcome;
+            match welcome.act(context, action) {
+                Outcome::Stay => return,
+                Outcome::Show => {}
+                Outcome::Finished(_) | Outcome::Books | Outcome::Settings => self.preview = None,
+            }
+            self.show(context);
+            return;
+        }
+        if action == action_id(PREVIEW_WELCOME)
+            && self.view == View::About
+            && self.developer_mode == Some(true)
+            && self.developer_step != DeveloperStep::Refused
+            && self.developer_step != DeveloperStep::Asking
+        {
+            self.preview = Some(Box::new(kobo_bundles::welcome::Welcome::preview()));
+            self.show(context);
+            return;
+        }
         if self.view == View::Storage {
             if !self.storage.action(context, action) {
                 self.view = View::Home;
@@ -3605,7 +3663,7 @@ impl KoboApp for Settings {
                 View::UpdateChannelConfirm => View::UpdateOptions,
                 View::UpdateOptions => View::Update,
                 View::Wifi => self.wifi_back,
-                View::SleepPicture => View::Battery,
+                View::SleepPicture | View::AwakeApps => View::Battery,
                 _ => View::Home,
             };
             self.show(context);
@@ -3627,6 +3685,9 @@ impl KoboApp for Settings {
             context.store().load(SLEEP_IN_PLACE);
             context.store().load(SLEEP_AFTER);
             context.store().load(sleep_picture::CHOICE);
+            // For the name of one an application added.
+            context.store().load(kobo_sdk::OfferedWallpaper::KEY);
+            awake_apps::AwakeApps::load(context);
             self.show(context);
         } else if action == action_id(SLEEP_PICTURE) && self.view == View::Battery {
             self.view = View::SleepPicture;
@@ -3637,6 +3698,12 @@ impl KoboApp for Settings {
             }
             self.show(context);
         } else if self.view == View::SleepPicture && self.sleep_picture.on_action(context, action) {
+            self.show(context);
+        } else if action == action_id(awake_apps::OPEN) && self.view == View::Battery {
+            self.view = View::AwakeApps;
+            self.awake_apps.open(context);
+            self.show(context);
+        } else if self.view == View::AwakeApps && self.awake_apps.on_action(context, action) {
             self.show(context);
         } else if action == action_id(LIGHT) {
             self.view = View::Light;
@@ -3667,6 +3734,7 @@ impl KoboApp for Settings {
             self.view = View::About;
             self.about_page = 0;
             context.device().read_identity();
+            context.store().load(LIVE);
             context.store().load(DEVELOPER_MODE);
             self.show(context);
         } else if action == action_id(UPDATE) {
@@ -3694,6 +3762,10 @@ impl KoboApp for Settings {
             self.flip_auto_update(context, AUTO_APPS);
         } else if action == action_id(SLEEP_IN_PLACE) && self.view == View::Battery {
             self.flip_sleep_in_place(context);
+        } else if action == action_id(LIVE) && self.view == View::About {
+            if let Some(on) = self.live.take() {
+                context.store().save(LIVE, if on { "off" } else { "on" });
+            }
         } else if action == action_id(DEVELOPER_MODE) && self.view == View::About {
             self.tap_developer_mode(context);
         } else if action == action_id(PRINTER) && self.view == View::Wifi {
@@ -3744,7 +3816,8 @@ impl KoboApp for Settings {
                 | View::TimeZone
                 | View::TimeZoneCities(_)
                 | View::Storage
-                | View::SleepPicture => {}
+                | View::SleepPicture
+                | View::AwakeApps => {}
             }
         } else if action == action_id(RESCAN) {
             match self.view {
@@ -3772,7 +3845,8 @@ impl KoboApp for Settings {
                 | View::TimeZone
                 | View::TimeZoneCities(_)
                 | View::Storage
-                | View::SleepPicture => {}
+                | View::SleepPicture
+                | View::AwakeApps => {}
             }
             self.show(context);
         } else if action == action_id(MORE) {
@@ -3958,7 +4032,7 @@ impl KoboApp for Settings {
             }
             return;
         }
-        if self.sleep_picture.on_load(key, &result) {
+        if self.sleep_picture.on_load(key, &result) || self.awake_apps.on_load(key, &result) {
             self.show(context);
             return;
         }
@@ -4022,11 +4096,16 @@ impl KoboApp for Settings {
             // Only the word the runtime takes for on is on, and a choice
             // that could not be read draws no switch, so the switch never
             // says anything the reader would not do.
-            (DEVELOPER_MODE, StoreResult::Loaded { value, .. }) => {
-                self.developer_mode =
-                    Some(value.is_some_and(|kept| String::from_utf8_lossy(&kept).trim() == "on"));
-                if self.developer_step == DeveloperStep::Refused {
-                    self.developer_step = DeveloperStep::Settled;
+            (LIVE | DEVELOPER_MODE, StoreResult::Loaded { value, .. }) => {
+                let on =
+                    Some(value.is_some_and(|word| String::from_utf8_lossy(&word).trim() == "on"));
+                if key == LIVE {
+                    self.live = on;
+                } else {
+                    self.developer_mode = on;
+                    if self.developer_step == DeveloperStep::Refused {
+                        self.developer_step = DeveloperStep::Settled;
+                    }
                 }
                 if self.view == View::About {
                     self.show(context);
@@ -4077,6 +4156,11 @@ impl KoboApp for Settings {
         if key == sleep_picture::CHOICE {
             return;
         }
+        if key == kobo_policy::awake::KEY {
+            self.awake_apps.saved(&result);
+            self.show(context);
+            return;
+        }
         if key == APPEARANCE {
             if matches!(result, StoreResult::Saved { .. }) {
                 self.appearance_save = SleepSave::Settled;
@@ -4095,6 +4179,10 @@ impl KoboApp for Settings {
                 self.sleep_after_save = SleepSave::Refused;
             }
             self.show(context);
+            return;
+        }
+        if key == LIVE {
+            context.store().load(LIVE);
             return;
         }
         if key == DEVELOPER_MODE {
@@ -6315,7 +6403,7 @@ mod tests {
         )));
         let words = drawn_words(&screen);
         assert!(
-            words.contains("Update ready") && words.contains("Close Cobalt, then reopen it"),
+            words.contains("Update ready") && words.contains("Restart Cobalt, then reopen it"),
             "{words}"
         );
         assert!(screen.nodes.iter().any(|node| matches!(
@@ -6325,13 +6413,15 @@ mod tests {
                 label,
                 emphasis: Emphasis::Primary,
                 ..
-            } if *action == action_id(super::CLOSE) && label == "Close Cobalt"
+            } if *action == action_id(super::CLOSE) && label == "Restart Cobalt"
         )));
     }
 
-    /// The button says Close Cobalt, and the staged release only takes over
-    /// once Cobalt is gone, so it asks the runtime to end the session. Closing
-    /// only Settings, as it once did, left the owner on the Apps tab.
+    /// The button says Restart Cobalt, the word its owner has for it, and the
+    /// line above says that Cobalt is opened again from the menu. The staged
+    /// release only takes over once Cobalt is gone, so the button asks the
+    /// runtime to end the session. Closing only Settings, as it once did,
+    /// left the owner on the Apps tab.
     #[test]
     fn closing_under_a_staged_update_asks_to_return_to_the_reader_and_closes_settings_if_refused() {
         use kobo_sdk::{AppRunner, Command, DenyReason, DeviceRequest, DeviceResult};
@@ -6636,7 +6726,55 @@ mod tests {
     }
 
     #[test]
-    fn the_developer_mode_switch_is_the_last_thing_on_about() {
+    fn preview_requires_developer_mode_and_can_only_draw() {
+        use kobo_bundles::welcome::{
+            APPS, BACK, BOOKS, DONE, INSTALL, INTERESTS, NEXT, SAMPLE, SKIP,
+        };
+        use kobo_sdk::{Command, KoboApp};
+        for kept in [None, Some("off")] {
+            let (mut settings, mut context) = about_with_developer_mode(kept);
+            settings.on_action(&mut context, action_id(super::PREVIEW_WELCOME));
+            assert!(settings.preview.is_none());
+        }
+        let (mut settings, mut context) = about_with_developer_mode(Some("on"));
+        for path in [
+            &[SKIP][..],
+            &[NEXT, BOOKS],
+            &[NEXT, SAMPLE, NEXT, NEXT, INSTALL],
+            &[NEXT, APPS, "set-puzzles", "welcome-app-sudoku", DONE],
+            &[
+                NEXT,
+                APPS,
+                INTERESTS,
+                "welcome-bundle-news",
+                NEXT,
+                BACK,
+                BACK,
+                SKIP,
+            ],
+        ] {
+            for name in std::iter::once(super::PREVIEW_WELCOME).chain(path.iter().copied()) {
+                settings.on_action(&mut context, action_id(name));
+                let commands = context.take_commands();
+                assert!(
+                    commands.iter().any(|c| matches!(c, Command::SetScreen(_))),
+                    "{name}"
+                );
+                assert!(
+                    commands
+                        .iter()
+                        .all(|c| matches!(c, Command::SetScreen(_) | Command::PutPicture { .. })),
+                    "unexpected side effect from {name}"
+                );
+            }
+            assert!(settings.preview.is_none());
+            assert!(settings.view == super::View::About);
+            assert_eq!(settings.developer_mode, Some(true));
+        }
+    }
+
+    #[test]
+    fn the_developer_mode_switch_is_last_when_preview_is_disabled() {
         let (settings, _context) = about_with_developer_mode(None);
         let screen = settings.about();
         assert!(matches!(
@@ -6952,6 +7090,21 @@ mod tests {
             assert!(storage.action(&mut context, kobo_sdk::ActionId::BACK));
             assert_eq!(storage.screen(&context), second);
             assert!(!storage.action(&mut context, kobo_sdk::ActionId::BACK));
+        }
+    }
+
+    #[test]
+    fn the_apps_that_stay_awake_are_in_reach_on_every_panel_at_every_text_size() {
+        on_every_panel_in_a_process_of_its_own(
+            "the_apps_that_stay_awake_are_in_reach_on_this_panel_at_every_text_size",
+        );
+    }
+
+    #[test]
+    #[ignore = "started once for each panel by the test above"]
+    fn the_apps_that_stay_awake_are_in_reach_on_this_panel_at_every_text_size() {
+        for metrics in this_panel_at_every_size() {
+            crate::awake_apps_tests::everything_is_in_reach(metrics);
         }
     }
 
@@ -9900,7 +10053,9 @@ mod tests {
                 "sleep-in-place-default",
                 "sleep-in-place",
                 "sleep-after",
-                "sleep-picture-choice"
+                "sleep-picture-choice",
+                "app-wallpapers-v1",
+                "awake-apps"
             ]
         );
         load_sleep(
@@ -10176,6 +10331,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod awake_apps_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]

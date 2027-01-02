@@ -3,6 +3,7 @@
 mod amounts;
 mod cache;
 mod mealie;
+mod times;
 
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::snapshot::{Snapshot, SnapshotEvent};
@@ -51,6 +52,8 @@ enum Shape {
 enum View {
     Tonight,
     Browse,
+    /// What a search found.
+    Found,
     Cook,
     Ingredients,
     Finished,
@@ -59,23 +62,24 @@ enum View {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Setting {
     Server,
+    /// Not a setting: the words to look for.
+    Search,
 }
 /// A cooking timer, counted against the clock rather than by the ticks that
 /// redraw it, so time spent asleep or in another app still counts.
 ///
-/// The ticks are short sleeps that end on each minute boundary while the app
-/// is in front. A scheduled wake is asked for as well, for a reader that goes
-/// to sleep mid-cook; the runtime may grant it later than asked, so whichever
-/// comes first ends the timer and the clock says how late that was.
+/// The ticks are short sleeps that end when the time left reads differently,
+/// while the app is in front. A scheduled wake is asked for as well, for a
+/// reader that goes to sleep mid-cook; the runtime may grant it later than
+/// asked, so whichever comes first ends the timer and the clock says how late
+/// that was.
 #[derive(Clone, Debug)]
 struct Timer {
     step: usize,
-    minutes: u32,
+    /// Which of the waits its step names, counted from the first.
+    place: usize,
+    seconds: u32,
     ends: SystemTime,
-    tick: Option<TaskId>,
-    /// The reader would not wake for the timer, so it only ends while
-    /// Kitchen Card is open.
-    wake_refused: bool,
 }
 
 impl Timer {
@@ -83,35 +87,50 @@ impl Timer {
         self.ends.duration_since(now).unwrap_or_default()
     }
 
-    /// Seconds to the next whole minute left, or to the end, whichever is
-    /// first, so the banner changes when its number does.
+    /// Seconds until the time left reads differently: at each whole minute,
+    /// and in the last one every ten seconds, which is as often as a panel
+    /// can be redrawn beside somebody cooking without catching their eye.
     fn next_tick(&self, now: SystemTime) -> u32 {
-        let left = u32::try_from(self.left(now).as_secs()).unwrap_or(u32::MAX);
-        (left.saturating_sub(1) % 60) + 1
+        let left = self.whole_seconds_left(now);
+        let every = if left <= 60 { 10 } else { 60 };
+        (left.saturating_sub(1) % every) + 1
     }
 
-    fn banner(&self, now: SystemTime) -> String {
-        let left = self.left(now).as_secs();
-        let left = if left < 60 {
-            "under a minute left".to_owned()
+    fn says(&self, now: SystemTime) -> String {
+        let left = self.whole_seconds_left(now);
+        let shown = if left < 60 {
+            left.div_ceil(10) * 10
         } else {
-            format!("{} min left", left.div_ceil(60))
+            left.div_ceil(60) * 60
         };
-        let mut text = format!("Timer: {left}, set on step {}.", self.step + 1);
-        if self.wake_refused {
-            text.push_str(" Keep Kitchen Card open: this reader cannot wake itself for it.");
-        }
-        text
+        format!("{} left", times::said(shown))
     }
+
+    /// Rounded up, so a timer just started has all of its time left.
+    fn whole_seconds_left(&self, now: SystemTime) -> u32 {
+        let left = self.left(now);
+        let whole = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        u32::try_from(whole).unwrap_or(u32::MAX)
+    }
+}
+
+/// The action of the timer beside the `place`th wait of step `step`.
+fn timer_name(step: usize, place: usize) -> String {
+    format!("timer-{step}-{place}")
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PendingTask {
     List,
     Detail(usize),
+    Search,
+    /// One recipe picked from what a search found.
+    Chosen,
 }
 
 #[derive(Default)]
+// Each is a fact of its own, not a state the others exclude.
+#[allow(clippy::struct_excessive_bools)]
 struct Kitchen {
     snapshot: Option<Snapshot>,
     cache_dirty: bool,
@@ -128,11 +147,20 @@ struct Kitchen {
     servings: u32,
     step: usize,
     browse_page: usize,
+    /// What was searched for, and what matched.
+    found: Option<(String, Vec<mealie::Stub>)>,
+    found_page: usize,
     ingredients_page: usize,
     /// Which half of tonight's recipe is shown where it takes two pages.
     tonight_page: usize,
     checked: Vec<usize>,
-    timer: Option<Timer>,
+    /// Every timer running, in the order they were started.
+    timers: Vec<Timer>,
+    /// The sleep that ends when the first of their lines has to change.
+    tick: Option<TaskId>,
+    /// The reader would not wake for a timer, so they only end while
+    /// Kitchen Card is open.
+    wake_refused: bool,
     /// What the last timer did, said on the cooking pages where the timer
     /// was, since the note at the top of the home page is not seen there.
     timer_note: Option<(bool, String)>,
@@ -317,7 +345,7 @@ impl Kitchen {
         else {
             return;
         };
-        self.stop_timer(context);
+        self.stop_timers(context);
         self.tonight = Some(slug);
         self.servings = servings;
         self.step = 0;
@@ -347,6 +375,63 @@ impl Kitchen {
             headers: Vec::new(),
         }) {
             self.task = Some((id, PendingTask::List));
+            self.task_origin = Some((self.server.clone(), self.credential.clone()));
+        }
+    }
+
+    /// Looks for `words` on the whole server, not only among the recipes kept
+    /// here. Those that are kept show at once, and stay if Mealie is away.
+    fn search(&mut self, context: &mut Context, words: &str) {
+        let wanted = words.to_lowercase();
+        let saved = self
+            .recipes
+            .iter()
+            .filter(|recipe| recipe.name.to_lowercase().contains(&wanted))
+            .map(|recipe| mealie::Stub {
+                slug: recipe.slug.clone(),
+                name: recipe.name.clone(),
+            })
+            .collect();
+        self.found = Some((words.to_owned(), saved));
+        self.found_page = 0;
+        self.view = Some(View::Found);
+        if self.task.is_some() {
+            self.info("Recipes are updating. Search again when they are in.");
+            return;
+        }
+        self.info("Searching Mealie…");
+        self.ask(
+            context,
+            mealie::search_url(&self.server, words),
+            PendingTask::Search,
+        );
+    }
+
+    /// Opens a match: at once if it is kept here, else from Mealie.
+    fn choose(&mut self, context: &mut Context, stub: &mealie::Stub) {
+        if self.recipes.iter().any(|recipe| recipe.slug == stub.slug) {
+            self.select(context, &stub.slug);
+        } else if self.task.is_some() {
+            self.info("Mealie is still answering. Try again in a moment.");
+        } else {
+            self.info(format!("Fetching {}…", stub.name));
+            self.ask(
+                context,
+                mealie::detail_url(&self.server, &stub.slug),
+                PendingTask::Chosen,
+            );
+        }
+    }
+
+    fn ask(&mut self, context: &mut Context, url: String, kind: PendingTask) {
+        if let Some(id) = context.spawn_retrying(Task::Fetch {
+            url,
+            offset: 0,
+            max_bytes: 256 * 1024,
+            credential: Some(Credential::bearer(&self.credential)),
+            headers: Vec::new(),
+        }) {
+            self.task = Some((id, kind));
             self.task_origin = Some((self.server.clone(), self.credential.clone()));
         }
     }
@@ -424,88 +509,196 @@ impl Kitchen {
         }
     }
 
-    fn start_timer(&mut self, context: &mut Context, minutes: u32, now: SystemTime) {
-        let length = Duration::from_secs(u64::from(minutes) * 60);
-        context.device().schedule_wake(length);
-        self.timer = Some(Timer {
-            step: self.step,
-            minutes,
-            ends: now + length,
-            tick: None,
-            wake_refused: false,
+    fn start_timer(
+        &mut self,
+        context: &mut Context,
+        step: usize,
+        place: usize,
+        seconds: u32,
+        now: SystemTime,
+    ) {
+        self.timers.push(Timer {
+            step,
+            place,
+            seconds,
+            ends: now + Duration::from_secs(u64::from(seconds)),
         });
         self.timer_note = None;
+        self.wake_refused = false;
+        self.wait_for_timers(context, now);
+    }
+
+    /// Asks for the wake and the tick the running timers need, or gives both
+    /// back when there are none.
+    fn wait_for_timers(&mut self, context: &mut Context, now: SystemTime) {
+        if let Some(tick) = self.tick.take() {
+            context.cancel(tick);
+        }
+        let Some(first) = self.timers.iter().map(|timer| timer.left(now)).min() else {
+            context.device().cancel_wake();
+            return;
+        };
+        context.device().schedule_wake(first);
         self.arm_tick(context, now);
     }
 
     fn arm_tick(&mut self, context: &mut Context, now: SystemTime) {
-        if let Some(timer) = self.timer.as_mut().filter(|timer| timer.tick.is_none()) {
-            timer.tick = context.spawn(Task::Sleep {
-                seconds: timer.next_tick(now),
-            });
+        if self.tick.is_some() {
+            return;
+        }
+        if let Some(seconds) = self.timers.iter().map(|timer| timer.next_tick(now)).min() {
+            self.tick = context.spawn(Task::Sleep { seconds });
         }
     }
 
-    /// Ends the timer once its time has come, or keeps it ticking.
-    fn check_timer(&mut self, context: &mut Context, now: SystemTime) {
-        let Some(timer) = &self.timer else {
-            return;
-        };
-        if timer.left(now) > Duration::ZERO {
+    /// Ends the timers whose time has come, and keeps the rest ticking.
+    fn check_timers(&mut self, context: &mut Context, now: SystemTime) {
+        let (over, running): (Vec<Timer>, Vec<Timer>) = std::mem::take(&mut self.timers)
+            .into_iter()
+            .partition(|timer| timer.left(now) == Duration::ZERO);
+        self.timers = running;
+        if over.is_empty() {
             self.arm_tick(context, now);
             return;
         }
-        let late = now.duration_since(timer.ends).unwrap_or_default().as_secs() / 60;
-        let what = format!(
-            "the {} min timer from step {}",
-            timer.minutes,
-            timer.step + 1
-        );
-        self.timer_note = Some((
-            true,
-            if late >= 2 {
+        let mut said: Vec<String> = match self.timer_note.take() {
+            Some((true, earlier)) => vec![earlier],
+            _ => Vec::new(),
+        };
+        for timer in over {
+            let late = now.duration_since(timer.ends).unwrap_or_default().as_secs() / 60;
+            let what = format!(
+                "the {} timer from step {}",
+                times::said(timer.seconds),
+                timer.step + 1
+            );
+            said.push(if late >= 2 {
                 format!("Time was up {late} min ago: {what}.")
             } else {
                 format!("Time is up: {what}.")
-            },
-        ));
-        self.stop_timer(context);
+            });
+        }
+        self.timer_note = Some((true, said.join(" ")));
+        self.wait_for_timers(context, now);
     }
 
     /// The last step done. A timer still running keeps running: it is for
     /// something still in the oven, and Finish used to stop it without a
-    /// word, so the rice it was for burnt. Dinner's ready carries its banner,
-    /// as the cooking pages do.
+    /// word, so the rice it was for burnt. Dinner's ready carries its line, as
+    /// the cooking pages do.
     fn finish(&mut self, context: &mut Context) {
         self.view = Some(View::Finished);
         self.step = 0;
         self.persist_tonight(context);
     }
 
-    /// Back in front, the timer may have run out while away.
-    fn resume_timer(&mut self, context: &mut Context) {
-        if self.timer.is_some() {
-            self.check_timer(context, SystemTime::now());
+    /// Back in front, a timer may have run out while away.
+    fn resume_timers(&mut self, context: &mut Context) {
+        if !self.timers.is_empty() {
+            self.check_timers(context, SystemTime::now());
             self.show(context);
         }
     }
 
-    fn stop_timer(&mut self, context: &mut Context) {
-        if let Some(timer) = self.timer.take() {
-            context.device().cancel_wake();
-            if let Some(tick) = timer.tick {
-                context.cancel(tick);
-            }
+    fn stop_timers(&mut self, context: &mut Context) {
+        if !self.timers.is_empty() {
+            self.timers.clear();
+            self.wait_for_timers(context, SystemTime::now());
         }
     }
 
-    /// The timer's banner on the cooking pages: how long is left while it
-    /// runs, then what it did.
-    fn timer_banner(&self, screen: ScreenBuilder) -> ScreenBuilder {
-        match &self.timer {
-            Some(timer) => screen.banner(BannerLevel::Info, timer.banner(SystemTime::now())),
-            None => Self::banner(screen, self.timer_note.as_ref()),
+    /// Starts the timer named `action`, or stops it if it is running. Says
+    /// whether it was one.
+    fn toggle_timer(&mut self, context: &mut Context, action: ActionId, now: SystemTime) -> bool {
+        if let Some(running) = self
+            .timers
+            .iter()
+            .position(|timer| action == action_id(&timer_name(timer.step, timer.place)))
+        {
+            self.timers.remove(running);
+            self.wait_for_timers(context, now);
+            return true;
         }
+        let step = self.step;
+        let wait = self
+            .recipe()
+            .and_then(|recipe| recipe.steps.get(step))
+            .and_then(|text| {
+                times::waits(text)
+                    .into_iter()
+                    .enumerate()
+                    .find(|(place, _)| action == action_id(&timer_name(step, *place)))
+            });
+        let Some((place, seconds)) = wait else {
+            return false;
+        };
+        self.start_timer(context, step, place, seconds, now);
+        true
+    }
+
+    /// A line for every wait `step` names, and under them one for every timer
+    /// still running from another step: the time, which counts down once it
+    /// is started, and Start or Stop at the end of the line.
+    fn timer_lines(&self, screen: ScreenBuilder, step: Option<(usize, &str)>) -> ScreenBuilder {
+        let now = SystemTime::now();
+        let running = |step: usize, place: usize| {
+            self.timers
+                .iter()
+                .find(|timer| timer.step == step && timer.place == place)
+        };
+        let warning = if self.wake_refused {
+            "Keep Kitchen Card open for this timer."
+        } else {
+            ""
+        };
+        let mut lines = Vec::new();
+        if let Some((step, text)) = step {
+            for (place, seconds) in times::waits(text).into_iter().enumerate() {
+                let timer = running(step, place);
+                lines.push((
+                    timer_name(step, place),
+                    timer.map_or_else(|| times::said(seconds), |timer| timer.says(now)),
+                    timer.map_or_else(String::new, |_| warning.to_owned()),
+                    timer.is_some(),
+                ));
+            }
+        }
+        for timer in &self.timers {
+            if step.map(|(step, _)| step) != Some(timer.step) {
+                lines.push((
+                    timer_name(timer.step, timer.place),
+                    timer.says(now),
+                    format!("Step {}. {warning}", timer.step + 1)
+                        .trim_end()
+                        .to_owned(),
+                    true,
+                ));
+            }
+        }
+        if lines.is_empty() {
+            return screen;
+        }
+        let screen = screen.rows(lines.iter().map(|(name, title, summary, _)| {
+            (name.clone(), title.clone(), summary.clone(), Glyph::Clock)
+        }));
+        lines.iter().fold(screen, |screen, (name, _, _, running)| {
+            screen.row_button(name, name, if *running { "Stop" } else { "Start" })
+        })
+    }
+
+    /// The timers over the ingredients, where a line each would take the room
+    /// the list needs: how long each has left, or what the last one did.
+    fn timer_banner(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let now = SystemTime::now();
+        let running: Vec<String> = self
+            .timers
+            .iter()
+            .map(|timer| format!("Step {}: {}", timer.step + 1, timer.says(now)))
+            .collect();
+        if running.is_empty() {
+            return Self::banner(screen, self.timer_note.as_ref());
+        }
+        screen.banner(BannerLevel::Info, format!("{}.", running.join(", ")))
     }
 
     fn show(&self, context: &mut Context) {
@@ -546,7 +739,12 @@ impl Kitchen {
                 .top_bar_action("sync", "Sync")
                 .top_bar_glyph("settings", "Settings", Glyph::Settings)
         };
-        Self::banner(screen, self.note.as_ref())
+        let screen = Self::banner(screen, self.note.as_ref());
+        if self.recipes.is_empty() {
+            screen
+        } else {
+            screen.field("search", "", "Search all your recipes")
+        }
     }
 
     fn browse_order(&self) -> Vec<usize> {
@@ -621,6 +819,55 @@ impl Kitchen {
         let pages = self.browse_pages(context);
         let page = self.browse_page.min(pages.len().saturating_sub(1));
         self.browse_slice(&pages[page], page, pages.len())
+    }
+
+    fn found_slice(&self, shown: std::ops::Range<usize>, page: usize, count: usize) -> Screen {
+        let (words, stubs) = self
+            .found
+            .as_ref()
+            .map_or(("", &[][..]), |(words, stubs)| (words.as_str(), &stubs[..]));
+        let mut screen = Self::banner(
+            ScreenBuilder::new("kitchencard").top_bar("Search"),
+            self.note.as_ref(),
+        )
+        .field("search", words, "Search all your recipes");
+        if stubs.is_empty() {
+            if self.task.is_none() {
+                screen = screen.empty_state("No recipes match.");
+            }
+            return screen.build();
+        }
+        screen = screen.rows(shown.map(|index| {
+            let stub = &stubs[index];
+            let saved = self.recipes.iter().any(|recipe| recipe.slug == stub.slug);
+            (
+                format!("found-{index}"),
+                stub.name.clone(),
+                if saved { "On this reader" } else { "" },
+                Glyph::Reader,
+            )
+        }));
+        Self::page_controls(screen, page, count).build()
+    }
+
+    fn found_pages(&self, context: &Context) -> Vec<std::ops::Range<usize>> {
+        let total = self.found.as_ref().map_or(0, |(_, stubs)| stubs.len());
+        let mut pages = Vec::new();
+        let mut start = 0;
+        for end in 1..=total {
+            if end - start > 1
+                && !self
+                    .found_slice(start..end, 0, 2)
+                    .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
+                    .issues
+                    .is_empty()
+            {
+                pages.push(start..end - 1);
+                start = end - 1;
+            }
+        }
+        pages.push(start..total);
+        pages
     }
 
     fn ingredients_prefix(&self) -> ScreenBuilder {
@@ -854,12 +1101,13 @@ impl Kitchen {
     #[allow(clippy::too_many_lines)] // Each arm is a distinct, small screen.
     fn screen(&self, context: &Context) -> Screen {
         if let Some(setting) = self.editing {
-            let prompt = match setting {
-                Setting::Server => "Mealie HTTPS address",
+            let (title, prompt, submit) = match setting {
+                Setting::Server => ("Kitchen Card settings", "Mealie HTTPS address", "Save"),
+                Setting::Search => ("Find a recipe", "Name or ingredient", "Search"),
             };
             return ScreenBuilder::new("kitchencard")
-                .top_bar("Kitchen Card settings")
-                .text_entry(&self.entry, prompt, "Save")
+                .top_bar(title)
+                .text_entry(&self.entry, prompt, submit)
                 .build();
         }
         let view = self.view.unwrap_or(View::Tonight);
@@ -894,6 +1142,11 @@ impl Kitchen {
                 self.tonight_screen(context, recipe)
             }
             View::Browse => self.browse_screen(context),
+            View::Found => {
+                let pages = self.found_pages(context);
+                let page = self.found_page.min(pages.len() - 1);
+                self.found_slice(pages[page].clone(), page, pages.len())
+            }
             View::Cook => {
                 let Some(recipe) = self.recipe() else {
                     return ScreenBuilder::new("kitchencard")
@@ -940,16 +1193,20 @@ impl Kitchen {
                 let name = self
                     .recipe()
                     .map_or("Dinner", |recipe| recipe.name.as_str());
-                let mut screen = self
-                    .timer_banner(ScreenBuilder::new("kitchencard").top_bar("Kitchen Card"))
-                    .splash(Some(Glyph::Check), "Dinner's ready", name);
+                let mut screen = Self::banner(
+                    ScreenBuilder::new("kitchencard").top_bar("Kitchen Card"),
+                    self.timer_note.as_ref(),
+                )
+                .splash(Some(Glyph::Check), "Dinner's ready", name);
                 if let Some(recipe) = self.recipe() {
                     screen = screen.facts([
                         ("Serves", self.servings.to_string()),
                         ("Steps", recipe.steps.len().to_string()),
                     ]);
                 }
-                screen.button("again", "Cook again").build()
+                self.timer_lines(screen, None)
+                    .button("again", "Cook again")
+                    .build()
             }
             // The address is all there is to type here. The API token is
             // long and secret, so it comes from the computer with the same
@@ -979,24 +1236,13 @@ impl Kitchen {
             .top_bar(format!("Cooking · {} of {}", step + 1, recipe.steps.len()))
             .tabs(0, [("cook", "Steps"), ("ingredients", "Ingredients")])
             .secondary(&recipe.name);
-        screen = self.timer_banner(screen);
+        screen = Self::banner(screen, self.timer_note.as_ref());
         screen = if large {
             screen.heading_at_level(2, &recipe.steps[step])
         } else {
             screen.text(&recipe.steps[step])
         };
-        if self.timer.is_none() {
-            if let Some(minutes) = step_timer(&recipe.steps[step]) {
-                screen = if last {
-                    screen.button("timer", format!("Start {minutes} min timer"))
-                } else {
-                    screen.primary_button("timer", format!("Start {minutes} min timer"))
-                };
-            }
-        }
-        if self.timer.is_some() {
-            screen = screen.button("stop-timer", "Stop the timer");
-        }
+        screen = self.timer_lines(screen, Some((step, &recipe.steps[step])));
         // The right side of the page is the next step, as it is the next page
         // of a book. A Next step button said the same under every step and
         // took the room a long step needs.
@@ -1010,38 +1256,15 @@ impl Kitchen {
     }
 }
 
-/// The first duration a step names, in minutes: "20 minutes", "5 min",
-/// "30-35 minutes" (the start of a range).
-fn step_timer(step: &str) -> Option<u32> {
-    let words: Vec<&str> = step
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    for (index, word) in words.iter().enumerate() {
-        let lower = word.to_lowercase();
-        if lower.starts_with("min") {
-            for candidate in words[..index].iter().rev().take(2).rev() {
-                if let Ok(minutes) = candidate.parse::<u32>() {
-                    if minutes > 0 {
-                        return Some(minutes);
-                    }
-                }
-            }
-            return None;
-        }
-    }
-    None
-}
-
 impl KoboApp for Kitchen {
     fn on_foreground(&mut self, context: &mut Context) {
         self.reload_config(context);
-        self.resume_timer(context);
+        self.resume_timers(context);
     }
 
     fn on_resume(&mut self, context: &mut Context) {
         self.reload_config(context);
-        self.resume_timer(context);
+        self.resume_timers(context);
     }
 
     fn on_start(&mut self, context: &mut Context) {
@@ -1157,8 +1380,9 @@ impl KoboApp for Kitchen {
         if let Some(setting) = self.editing {
             match self.entry.handle(action) {
                 Some(Typing::Submitted(value)) => {
-                    if !value.is_empty() {
+                    if !value.trim().is_empty() {
                         match setting {
+                            Setting::Search => self.search(context, value.trim()),
                             Setting::Server => {
                                 if value.starts_with("https://") {
                                     self.server = value;
@@ -1205,9 +1429,12 @@ impl KoboApp for Kitchen {
         } else if action == action_id("back") || action == ActionId::BACK {
             if self.view == Some(View::Ingredients) {
                 self.view = Some(View::Cook);
+            } else if self.view == Some(View::Found) {
+                self.note = None;
+                self.view = Some(View::Browse);
             } else {
                 if matches!(self.view, Some(View::Cook | View::Finished)) {
-                    self.stop_timer(context);
+                    self.stop_timers(context);
                 }
                 self.view = Some(View::Tonight);
             }
@@ -1221,9 +1448,25 @@ impl KoboApp for Kitchen {
         } else if action == action_id("browse") {
             self.browse_page = 0;
             self.view = Some(View::Browse);
+        } else if action == action_id("search") {
+            self.entry = TextEntry::new();
+            // Searched again, the words are there to be changed.
+            match (&self.found, self.view) {
+                (Some((words, _)), Some(View::Found)) => self.entry.open_with(words),
+                _ => self.entry.open(),
+            }
+            self.editing = Some(Setting::Search);
+        } else if let Some(stub) = self.found.as_ref().and_then(|(_, stubs)| {
+            stubs
+                .iter()
+                .enumerate()
+                .find(|(index, _)| action == action_id(&format!("found-{index}")))
+                .map(|(_, stub)| stub.clone())
+        }) {
+            self.choose(context, &stub);
         } else if action == action_id("tonight") {
             if self.view == Some(View::Cook) || self.view == Some(View::Finished) {
-                self.stop_timer(context);
+                self.stop_timers(context);
             }
             self.view = Some(View::Tonight);
         } else if action == action_id("cook") {
@@ -1231,7 +1474,7 @@ impl KoboApp for Kitchen {
             // restarted, carries on where they were. Finishing starts the
             // next cook at the top.
             self.view = Some(View::Cook);
-            if self.timer.is_none() {
+            if self.timers.is_empty() {
                 self.timer_note = None;
             }
             context.device().keep_awake(Duration::from_secs(3600));
@@ -1245,6 +1488,7 @@ impl KoboApp for Kitchen {
                 Some(View::Ingredients) => {
                     (self.ingredients_page, self.ingredients_pages(context).len())
                 }
+                Some(View::Found) => (self.found_page, self.found_pages(context).len()),
                 _ => return,
             };
             let last = count.saturating_sub(1);
@@ -1256,6 +1500,8 @@ impl KoboApp for Kitchen {
             };
             if browsing {
                 self.browse_page = next;
+            } else if self.view == Some(View::Found) {
+                self.found_page = next;
             } else {
                 self.ingredients_page = next;
             }
@@ -1288,15 +1534,7 @@ impl KoboApp for Kitchen {
             self.checked.clear();
             self.view = Some(View::Cook);
             self.persist_tonight(context);
-        } else if action == action_id("timer") {
-            if let Some(recipe) = self.recipe() {
-                if let Some(minutes) = recipe.steps.get(self.step).and_then(|s| step_timer(s)) {
-                    self.start_timer(context, minutes, SystemTime::now());
-                }
-            }
-        } else if action == action_id("stop-timer") {
-            self.stop_timer(context);
-            self.timer_note = Some((false, "Timer stopped.".to_owned()));
+        } else if self.toggle_timer(context, action, SystemTime::now()) {
         } else if let Some(index) =
             (0..self.recipes.len()).find(|index| action == action_id(&format!("recipe-{index}")))
         {
@@ -1318,8 +1556,8 @@ impl KoboApp for Kitchen {
     }
 
     fn on_scheduled_wake(&mut self, context: &mut Context) {
-        if self.timer.is_some() {
-            self.check_timer(context, SystemTime::now());
+        if !self.timers.is_empty() {
+            self.check_timers(context, SystemTime::now());
             self.show(context);
         }
     }
@@ -1331,20 +1569,21 @@ impl KoboApp for Kitchen {
         result: DeviceResult,
     ) {
         if let (DeviceRequest::ScheduleWake { .. }, DeviceResult::Denied(_)) = (request, result) {
-            if let Some(timer) = &mut self.timer {
-                timer.wake_refused = true;
+            if !self.timers.is_empty() {
+                self.wake_refused = true;
                 self.show(context);
             }
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One arm for each kind of answer.
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
-        if let Some(timer) = self.timer.as_mut().filter(|timer| timer.tick == Some(task)) {
-            timer.tick = None;
+        if self.tick == Some(task) {
+            self.tick = None;
             // A tick cut short by the app going to the back is armed again
             // when it comes to the front.
             if matches!(outcome, TaskOutcome::Completed(_)) {
-                self.check_timer(context, SystemTime::now());
+                self.check_timers(context, SystemTime::now());
                 self.show(context);
             }
             return;
@@ -1378,6 +1617,20 @@ impl KoboApp for Kitchen {
                     }
                     Some(mut stubs) => {
                         let overflow = stubs.len().saturating_sub(mealie::MAX_RECIPES);
+                        // Tonight's recipe may be an old one a search found.
+                        // Not being among the newest does not mean it is gone,
+                        // so it takes the last place rather than being dropped.
+                        if let Some(recipe) = self.recipe().filter(|recipe| {
+                            overflow > 0
+                                && !stubs[..mealie::MAX_RECIPES]
+                                    .iter()
+                                    .any(|stub| stub.slug == recipe.slug)
+                        }) {
+                            stubs[mealie::MAX_RECIPES - 1] = mealie::Stub {
+                                slug: recipe.slug.clone(),
+                                name: recipe.name.clone(),
+                            };
+                        }
                         stubs.truncate(mealie::MAX_RECIPES);
                         if overflow > 0 {
                             self.info(format!(
@@ -1404,8 +1657,36 @@ impl KoboApp for Kitchen {
                 }
                 self.fetch_detail(context);
             }
+            (PendingTask::Search, TaskOutcome::Completed(bytes)) => {
+                self.offline = false;
+                match (mealie::parse_list(&bytes), &mut self.found) {
+                    (Some(stubs), Some((_, found))) => {
+                        self.note = None;
+                        *found = stubs;
+                    }
+                    (None, _) => self.problem("Mealie's answer was not a recipe list."),
+                    (Some(_), None) => {}
+                }
+            }
+            (PendingTask::Chosen, TaskOutcome::Completed(bytes)) => {
+                match mealie::parse_detail(&bytes) {
+                    Some(recipe) => {
+                        // It takes the place of the oldest kept.
+                        let slug = recipe.slug.clone();
+                        self.recipes.insert(0, recipe);
+                        self.recipes.truncate(mealie::MAX_RECIPES);
+                        self.recipes_origin = Some((self.server.clone(), self.credential.clone()));
+                        self.keep_recipes(context);
+                        self.select(context, &slug);
+                    }
+                    None => self.problem("That recipe arrived unreadable."),
+                }
+            }
             (_, TaskOutcome::Cancelled) => {}
-            (PendingTask::List, TaskOutcome::Failed(error)) => self.fail(error),
+            (
+                PendingTask::List | PendingTask::Search | PendingTask::Chosen,
+                TaskOutcome::Failed(error),
+            ) => self.fail(error),
             (PendingTask::Detail(_), TaskOutcome::Failed(error)) => {
                 if self.imported.is_empty() {
                     self.importing = None;
@@ -1472,15 +1753,6 @@ mod tests {
     }
 
     #[test]
-    fn step_timers_are_found_in_plain_words() {
-        assert_eq!(step_timer("Simmer for 20 minutes."), Some(20));
-        assert_eq!(step_timer("rest 5 min"), Some(5));
-        assert_eq!(step_timer("Bake 30-35 minutes until golden."), Some(30));
-        assert_eq!(step_timer("Warm the oil."), None);
-        assert_eq!(step_timer("Add 2 tins of tomatoes."), None);
-    }
-
-    #[test]
     fn step_navigation_stays_in_range() {
         let mut app = cooking();
         app.step = app.recipe().unwrap().steps.len() - 1;
@@ -1537,15 +1809,12 @@ mod tests {
         };
         let mut context = Context::default();
         let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-        app.start_timer(&mut context, minutes, start);
+        app.start_timer(&mut context, 1, 0, minutes * 60, start);
         (app, context, start)
     }
 
-    #[test]
-    fn a_timer_asks_for_a_wake_and_ticks_on_the_next_minute_boundary() {
-        let (app, context, start) = timing(20);
-        let asked: Vec<_> = context
-            .commands()
+    fn wakes(commands: &[kobo_sdk::Command]) -> Vec<u32> {
+        commands
             .iter()
             .filter_map(|command| match command {
                 kobo_sdk::Command::Device(DeviceRequest::ScheduleWake { seconds }) => {
@@ -1553,29 +1822,206 @@ mod tests {
                 }
                 _ => None,
             })
-            .collect();
-        assert_eq!(asked, [1200]);
-        let timer = app.timer.as_ref().unwrap();
-        assert!(timer.tick.is_some());
-        assert_eq!(timer.next_tick(start), 60);
-        assert_eq!(timer.next_tick(start + Duration::from_secs(90)), 30);
-        assert_eq!(timer.banner(start), "Timer: 20 min left, set on step 2.");
+            .collect()
+    }
+
+    #[test]
+    fn a_timer_asks_for_a_wake_and_ticks_when_its_line_changes() {
+        let (app, context, start) = timing(20);
+        assert_eq!(wakes(context.commands()), [1200]);
+        assert!(app.tick.is_some());
+        let timer = &app.timers[0];
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(
+            (timer.next_tick(start), timer.says(start)),
+            (60, "20 min left".into())
+        );
+        assert_eq!(timer.next_tick(after(90)), 30);
+        assert_eq!(timer.says(after(90)), "19 min left");
+        // By the ten seconds in the last minute.
+        assert_eq!(timer.says(after(19 * 60)), "1 min left");
+        assert_eq!(timer.next_tick(after(19 * 60)), 10);
+        assert_eq!(timer.says(after(19 * 60 + 10)), "50 sec left");
+        assert_eq!(timer.says(after(20 * 60 - 3)), "10 sec left");
+        assert_eq!(timer.next_tick(after(20 * 60 - 3)), 3);
     }
 
     #[test]
     fn a_timer_keeps_counting_until_its_time_and_then_says_time_is_up() {
         let (mut app, mut context, start) = timing(20);
-        app.timer.as_mut().unwrap().tick = None;
-        app.check_timer(&mut context, start + Duration::from_secs(5 * 60));
-        let timer = app.timer.as_ref().expect("still running at five minutes");
-        assert!(timer.tick.is_some(), "the next tick is armed");
-        app.check_timer(&mut context, start + Duration::from_secs(20 * 60));
-        assert!(app.timer.is_none());
+        app.tick = None;
+        app.check_timers(&mut context, start + Duration::from_secs(5 * 60));
+        assert_eq!(app.timers.len(), 1, "still running at five minutes");
+        assert!(app.tick.is_some(), "the next tick is armed");
+        app.check_timers(&mut context, start + Duration::from_secs(20 * 60));
+        assert!(app.timers.is_empty());
         assert_eq!(
             app.timer_note,
             Some((true, "Time is up: the 20 min timer from step 2.".to_owned()))
         );
         assert!(drawn(&app).contains("Time is up"), "{}", drawn(&app));
+    }
+
+    /// The line says the step's own time with Start at its end, then counts
+    /// down in the same place with Stop there.
+    #[test]
+    fn the_line_under_a_step_starts_counts_and_stops_its_timer() {
+        let mut runner = kobo_sdk::AppRunner::new(Kitchen {
+            view: Some(View::Cook),
+            step: 1,
+            ..cooking()
+        });
+        let line = |app: &Kitchen| {
+            let screen = app.screen(&Context::default());
+            screen
+                .nodes
+                .iter()
+                .find_map(|node| match node {
+                    kobo_ui::Node::Rows { rows, .. } => Some(
+                        rows.iter()
+                            .map(|row| {
+                                let button = row.button.as_ref().expect("a button on the line");
+                                (row.title.clone(), button.label.clone())
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(line(runner.app()), [("10 min".into(), "Start".into())]);
+        let commands = runner.action(action_id("timer-1-0"));
+        assert_eq!(wakes(&commands), [600]);
+        assert_eq!(line(runner.app()), [("10 min left".into(), "Stop".into())]);
+        let commands = runner.action(action_id("timer-1-0"));
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            kobo_sdk::Command::Device(DeviceRequest::CancelWake)
+        )));
+        assert_eq!(line(runner.app()), [("10 min".into(), "Start".into())]);
+    }
+
+    /// Mealie's answer to a search, and to the request for one recipe.
+    fn answered(runner: &mut kobo_sdk::AppRunner<Kitchen>, bytes: &[u8]) -> String {
+        let (task, _) = runner.app().task.expect("a request is out");
+        let _ = runner.task_outcome(task, TaskOutcome::Completed(bytes.to_vec()));
+        drawn(runner.app())
+    }
+
+    fn searching(words: &str) -> kobo_sdk::AppRunner<Kitchen> {
+        let mut app = Kitchen {
+            view: Some(View::Browse),
+            ..cooking()
+        };
+        let mut context = Context::default();
+        app.search(&mut context, words);
+        assert!(context.commands().iter().any(|command| matches!(
+            command,
+            kobo_sdk::Command::Spawn { work: Task::Fetch { url, .. }, .. }
+                if url.contains("&search=")
+        )));
+        kobo_sdk::AppRunner::new(app)
+    }
+
+    #[test]
+    fn a_search_reaches_the_server_with_its_words_made_safe_for_an_address() {
+        assert_eq!(
+            mealie::search_url("https://mealie.example/", " crème & rice "),
+            "https://mealie.example/api/recipes?perPage=24&page=1&search=cr%C3%A8me%20%26%20rice"
+        );
+    }
+
+    #[test]
+    fn a_match_that_is_not_kept_here_is_fetched_kept_and_opened() {
+        let mut runner = searching("ri");
+        assert!(drawn(runner.app()).contains("Searching Mealie"));
+        let screen = answered(
+            &mut runner,
+            br#"{"items":[{"slug":"risotto","name":"Mushroom risotto"},{"slug":"lemon-chickpeas","name":"Lemon chickpeas"}]}"#,
+        );
+        for words in ["Mushroom risotto", "Lemon chickpeas", "On this reader"] {
+            assert!(screen.contains(words), "{words}: {screen}");
+        }
+        runner.action(action_id("found-0"));
+        answered(
+            &mut runner,
+            br#"{"slug":"risotto","name":"Mushroom risotto","recipeIngredient":[],"recipeInstructions":[{"text":"Stir for 18 minutes."}]}"#,
+        );
+        let app = runner.app();
+        assert_eq!(app.tonight.as_deref(), Some("risotto"));
+        assert_eq!(app.recipes[0].slug, "risotto");
+        assert!(app.recipes.len() <= mealie::MAX_RECIPES);
+        assert_eq!(app.view, Some(View::Tonight));
+    }
+
+    #[test]
+    fn a_search_without_mealie_still_finds_what_is_kept_here() {
+        let mut runner = searching("CHICK");
+        let (task, _) = runner.app().task.expect("a request is out");
+        let _ = runner.task_outcome(task, TaskOutcome::Failed(kobo_sdk::TaskError::Offline));
+        let screen = drawn(runner.app());
+        assert!(screen.contains("Lemon chickpeas"), "{screen}");
+        assert!(screen.contains("Saved recipes still cook."), "{screen}");
+        runner.action(action_id("found-0"));
+        assert_eq!(runner.app().tonight.as_deref(), Some("lemon-chickpeas"));
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_says_so_and_goes_back_to_the_list() {
+        let mut runner = searching("xyz");
+        let screen = answered(&mut runner, br#"{"items":[]}"#);
+        assert!(screen.contains("No recipes match."), "{screen}");
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, Some(View::Browse));
+    }
+
+    /// A sync brings the newest twelve. An old recipe being cooked tonight is
+    /// not among them and is not gone either.
+    #[test]
+    fn a_sync_keeps_tonights_recipe_when_it_is_older_than_the_newest() {
+        let mut app = cooking();
+        let mut context = Context::default();
+        app.sync(&mut context);
+        let items: Vec<String> = (0..20)
+            .map(|n| format!(r#"{{"slug":"new-{n}","name":"New {n}"}}"#))
+            .collect();
+        let mut runner = kobo_sdk::AppRunner::new(app);
+        answered(
+            &mut runner,
+            format!(r#"{{"items":[{}]}}"#, items.join(",")).as_bytes(),
+        );
+        let (stubs, _) = runner.app().importing.as_ref().expect("importing");
+        assert_eq!(stubs.len(), mealie::MAX_RECIPES);
+        assert_eq!(stubs.last().unwrap().slug, "lemon-chickpeas");
+    }
+
+    /// Something in the oven from one step, and the next step's own time.
+    #[test]
+    fn two_timers_run_together_and_the_reader_wakes_for_the_first() {
+        let mut runner = kobo_sdk::AppRunner::new(Kitchen {
+            view: Some(View::Cook),
+            step: 1,
+            ..cooking()
+        });
+        runner.action(action_id("timer-1-0"));
+        runner.action(action_id("next"));
+        let commands = runner.action(action_id("timer-2-0"));
+        assert_eq!(wakes(&commands), [300], "the shorter one");
+        let app = runner.app();
+        assert_eq!(app.timers.len(), 2);
+        let screen = drawn(app);
+        for words in ["5 min left", "10 min left", "Step 2"] {
+            assert!(screen.contains(words), "{words}: {screen}");
+        }
+        let (mut app, mut context, start) = timing(10);
+        app.start_timer(&mut context, 2, 0, 300, start);
+        app.check_timers(&mut context, start + Duration::from_secs(300));
+        assert_eq!(app.timers.len(), 1, "the longer one goes on");
+        app.check_timers(&mut context, start + Duration::from_secs(600));
+        assert_eq!(
+            app.timer_note.as_ref().map(|(_, said)| said.as_str()),
+            Some("Time is up: the 5 min timer from step 3. Time is up: the 10 min timer from step 2.")
+        );
     }
 
     /// Finish is the end of the steps, not of whatever is still in the
@@ -1587,7 +2033,7 @@ mod tests {
             step: 1,
             ..cooking()
         });
-        runner.action(action_id("timer"));
+        runner.action(action_id("timer-1-0"));
         let commands = runner.action(action_id("finish"));
         assert!(
             !commands.iter().any(|command| matches!(
@@ -1598,25 +2044,22 @@ mod tests {
         );
         let app = runner.app();
         assert_eq!(app.view, Some(View::Finished));
-        let timer = app.timer.as_ref().expect("the timer is still running");
-        assert_eq!(timer.step, 1);
+        assert_eq!(app.timers.len(), 1, "the timer is still running");
         let screen = drawn(app);
         assert!(screen.contains("Dinner's ready"), "{screen}");
-        assert!(
-            screen.contains("Timer: 10 min left, set on step 2."),
-            "{screen}"
-        );
-        // Cook again carries it to the first step, where Stop the timer is.
+        assert!(screen.contains("10 min left"), "{screen}");
+        assert!(screen.contains("Step 2"), "{screen}");
+        // Cook again carries it to the first step, and Stop with it.
         runner.action(action_id("again"));
         let app = runner.app();
         assert_eq!(app.view, Some(View::Cook));
-        assert!(app.timer.is_some(), "Cook again stopped the timer");
+        assert!(!app.timers.is_empty(), "Cook again stopped the timer");
         let screen = drawn(app);
-        assert!(screen.contains("set on step 2"), "{screen}");
-        assert!(screen.contains("Stop the timer"), "{screen}");
+        assert!(screen.contains("Step 2"), "{screen}");
+        assert!(screen.contains("Stop"), "{screen}");
     }
 
-    /// Dinner's ready with the timer's banner over it, the long one a reader
+    /// Dinner's ready with a timer's line on it, the long one a reader
     /// that cannot wake itself gives, still fits at every text size.
     #[test]
     fn dinners_ready_with_a_running_timer_fits_at_every_text_size() {
@@ -1627,7 +2070,7 @@ mod tests {
             };
             let runner = kobo_sdk::AppRunner::with_metrics(Kitchen::default(), metrics);
             let (mut app, mut context, _) = timing(20);
-            app.timer.as_mut().unwrap().wake_refused = true;
+            app.wake_refused = true;
             app.finish(&mut context);
             let diagnostics = app
                 .screen(&runner.context())
@@ -1643,7 +2086,7 @@ mod tests {
     #[test]
     fn a_timer_that_ran_out_while_the_reader_slept_says_how_long_ago() {
         let (mut app, mut context, start) = timing(5);
-        app.check_timer(&mut context, start + Duration::from_secs(15 * 60));
+        app.check_timers(&mut context, start + Duration::from_secs(15 * 60));
         assert_eq!(
             app.timer_note,
             Some((
@@ -1660,12 +2103,12 @@ mod tests {
             step: 1,
             ..cooking()
         });
-        runner.action(action_id("timer"));
+        runner.action(action_id("timer-1-0"));
         runner.device_result(DeviceResult::Denied(kobo_sdk::DenyReason::Unsupported));
         let app = runner.app();
-        assert!(app.timer.as_ref().is_some_and(|timer| timer.wake_refused));
+        assert!(app.wake_refused);
         assert!(
-            drawn(app).contains("this reader cannot wake itself for it"),
+            drawn(app).contains("Keep Kitchen Card open for this timer"),
             "{}",
             drawn(app)
         );
@@ -1743,17 +2186,32 @@ mod tests {
             ),
             (Some(View::Tonight), cooking()),
             (Some(View::Browse), cooking()),
+            (
+                Some(View::Found),
+                Kitchen {
+                    found: Some((
+                        "rice".to_owned(),
+                        (0..24)
+                            .map(|n| mealie::Stub {
+                                slug: format!("rice-{n}"),
+                                name: format!("Rice with something else, number {n}"),
+                            })
+                            .collect(),
+                    )),
+                    ..cooking()
+                },
+            ),
             (Some(View::Cook), cooking()),
             (
                 Some(View::Cook),
                 Kitchen {
-                    timer: Some(Timer {
+                    timers: vec![Timer {
                         step: 1,
-                        minutes: 10,
+                        place: 0,
+                        seconds: 600,
                         ends: SystemTime::now() + Duration::from_secs(600),
-                        tick: None,
-                        wake_refused: true,
-                    }),
+                    }],
+                    wake_refused: true,
                     step: 1,
                     ..cooking()
                 },

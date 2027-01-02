@@ -9,15 +9,21 @@ use crate::{with_typesetter, Face, Surface};
 macro_rules! scenes {
     ($($variant:ident => ($id:literal, $title:literal, $hint:literal)),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub enum SleepScene { $($variant),+ }
+        pub enum SleepScene {
+            $($variant,)+
+            /// A page an application wrote. Which application is in the kept
+            /// choice and what it wrote in the caller's [`super::DeskData`],
+            /// so it is offered beside [`Self::ALL`] and is not in it.
+            App,
+        }
         impl SleepScene {
             pub const ALL: [Self; [$(Self::$variant),+].len()] = [$(Self::$variant),+];
             #[must_use]
-            pub const fn name(self) -> &'static str { match self { $(Self::$variant => $id),+ } }
+            pub const fn name(self) -> &'static str { match self { $(Self::$variant => $id,)+ Self::App => "app" } }
             #[must_use]
-            pub const fn title(self) -> &'static str { match self { $(Self::$variant => $title),+ } }
+            pub const fn title(self) -> &'static str { match self { $(Self::$variant => $title,)+ Self::App => "From an app" } }
             #[must_use]
-            pub const fn hint(self) -> &'static str { match self { $(Self::$variant => $hint),+ } }
+            pub const fn hint(self) -> &'static str { match self { $(Self::$variant => $hint,)+ Self::App => "Written by an app on this reader." } }
         }
     };
 }
@@ -42,7 +48,6 @@ scenes! {
     Reading => ("reading", "Reading life", "Your Books cover, progress, streak and chosen line. Visible while asleep."),
     Sky => ("sky", "Tonight’s sky", "Stars and planets at 9 pm, with approximate local moonrise."),
     Postcards => ("postcards", "Postcards", "A new landscape and place each day."),
-    Poem => ("poem", "Poem of the day", "A whole poem from Verses each day. Open Verses once first."),
     FrontPage => ("front-page", "Front page", "Saved articles from Read Later. Open it once first. Visible while asleep."),
     Chess => ("chess", "Chess puzzle", "A Lichess puzzle and yesterday’s answer. Download puzzles in Lichess first."),
     Schedule => ("schedule", "Through the day", "06:00 weather, 10:00 art, 16:00 daylight, 19:00 stars, midnight moons."),
@@ -137,6 +142,9 @@ impl SleepScene {
     /// The scene `name` names, if it names one.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
+        if super::OfferedWallpaper::app_of(name).is_some() {
+            return Some(Self::App);
+        }
         Self::ALL.into_iter().find(|scene| scene.name() == name)
     }
 
@@ -172,6 +180,12 @@ impl SleepScene {
         let ground = match self {
             Self::MoonsNight => Ground::Night,
             Self::MoonsPaper => Ground::Paper,
+            // An app that was removed, or whose record cannot be read,
+            // leaves the reader a calendar and never a blank page.
+            Self::App => match &data.app {
+                Some(offer) => return offer.draw(surface, colour, moment, note),
+                None => Ground::Paper,
+            },
             _ => return super::desk::draw(self, surface, colour, moment, note, data),
         };
         draw_almanac(surface, colour, moment, note, ground);
@@ -332,7 +346,7 @@ pub(super) struct Palette {
 
 /// Fills the whole of `surface` with `rgb`, with a colour plane when
 /// `colour`, so that every later mark lands in both.
-pub(super) fn ground(surface: &mut Surface, colour: bool, rgb: [u8; 3]) {
+pub(crate) fn ground(surface: &mut Surface, colour: bool, rgb: [u8; 3]) {
     surface.clear(luminance(rgb));
     surface.chroma = colour.then(|| {
         let mut plane = Vec::with_capacity(surface.width * surface.height * 3);
@@ -344,7 +358,7 @@ pub(super) fn ground(surface: &mut Surface, colour: bool, rgb: [u8; 3]) {
 }
 
 /// Mixes `rgb` into one pixel by `coverage`, in grey on a grey panel.
-pub(super) fn put(surface: &mut Surface, x: i32, y: i32, rgb: [u8; 3], coverage: u8) {
+pub(crate) fn put(surface: &mut Surface, x: i32, y: i32, rgb: [u8; 3], coverage: u8) {
     if surface.chroma.is_some() {
         surface.blend_colour(x, y, rgb, coverage);
     } else {
@@ -492,11 +506,10 @@ mod tests {
     /// Scenes made of what the owner reads, plays or has planned. An
     /// application's page is one only when it is picked by name, whether or
     /// not its words are private.
-    const PICKED_BY_NAME: [SleepScene; 6] = [
+    const PICKED_BY_NAME: [SleepScene; 5] = [
         SleepScene::Agenda,
         SleepScene::Family,
         SleepScene::Reading,
-        SleepScene::Poem,
         SleepScene::FrontPage,
         SleepScene::Chess,
     ];

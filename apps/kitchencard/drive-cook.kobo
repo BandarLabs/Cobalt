@@ -27,27 +27,26 @@ tap Start cooking
 wait-for Cooking · 1 of 4
 expect Heat the oven to 220C
 # Step one names no time, so it offers no timer.
-expect-missing min timer
+expect-missing Start
 expect-missing Finish
 clean
 shot kitchen-cook-step-one
 tap-id next
 wait-for Cooking · 2 of 4
-expect Start 20 min timer
-tap Start 20 min timer
-wait-for Timer: 20 min left, set on step 2.
+expect 20 min
+tap Start
+wait-for 20 min left
 # The simulator has no wake service, so the timer says it only ends while
 # the app is open, as it would on a reader that refused the wake.
-expect this reader cannot wake itself for it.
-expect Stop the timer
-expect-missing Start 20 min timer
+expect Keep Kitchen Card open for this timer.
+expect Stop
+expect-missing Start
 clean
 shot kitchen-cook-timer-running
 # The timer ending needs the clock to pass 20 minutes, which only a reader
 # or a simulator started with a manual clock can do.
-tap Stop the timer
-wait-for Start 20 min timer
-expect Timer stopped.
+tap Stop
+wait-for Start
 expect-missing min left
 # Ticking off ingredients: each line toggles, and the boxes are read from
 # the layout because a tick has no words.
@@ -74,7 +73,7 @@ wait-for Lemon Herb Roasted Chicken
 expect Serves 3
 tap Continue from step 2
 wait-for Cooking · 2 of 4
-expect-missing Timer stopped.
+expect-missing min left
 tap Ingredients
 wait-for Serves 3 · tap a line to check it off
 expect-state /layout#/nodes/13/kind "RowCheck(Checked)"
@@ -85,10 +84,10 @@ wait-for Cooking · 2 of 4
 tap-id next
 wait-for Cooking · 3 of 4
 # A range such as 45-50 minutes starts the timer at its first number.
-expect Start 45 min timer
+expect 45 min
 tap-id next
 wait-for Cooking · 4 of 4
-expect Start 15 min timer
+expect 15 min
 expect Finish
 clean
 shot kitchen-cook-last-step
@@ -105,24 +104,24 @@ shot kitchen-cook-finished
 tap Cook again
 wait-for Cooking · 1 of 4
 # Finish ends the steps, not a timer still running for the oven: Dinner's
-# ready carries its banner, and Cook again carries the timer back.
+# ready carries its line, and Cook again carries the timer back.
 tap-id next
 wait-for Cooking · 2 of 4
 tap-id next
 wait-for Cooking · 3 of 4
 tap-id next
 wait-for Cooking · 4 of 4
-tap Start 15 min timer
-wait-for Stop the timer
+tap Start
+wait-for 15 min left
 tap Finish
 wait-for Dinner's ready
-expect set on step 4.
+expect Step 4.
 clean
 shot kitchen-cook-finished-timer
 tap Cook again
 wait-for Cooking · 1 of 4
-expect set on step 4.
-expect Stop the timer
+expect Step 4.
+expect Stop
 tap-id 4294967295
 wait-for Start cooking
 expect-missing Continue from
@@ -141,7 +140,11 @@ tap Start cooking
 wait-for Cooking · 1 of 3
 tap-id next
 wait-for Cooking · 2 of 3
-expect Start 2 min timer
+# Two times in one step, so two lines, each with its own Start.
+expect 2 min
+expect 8 min
+clean
+shot kitchen-cook-two-timers
 tap-id 4294967295
 wait-for Continue from step 2
 # Settings shows the synced address and how the token arrives.

@@ -93,6 +93,8 @@ pub struct DeskData {
     /// The day's page from an application's own content, for the scenes that
     /// show one. Read with [`Self::take_page`].
     pub page: Option<SavedPage>,
+    /// The page an application wrote for today, for [`SleepScene::App`].
+    pub app: Option<super::OfferedWallpaper>,
     pub sample: bool,
 }
 
@@ -111,7 +113,7 @@ impl DeskData {
             S::History => self.history.is_some(),
             S::Reading => self.book.is_some(),
             S::Family => self.image.is_some(),
-            S::Poem | S::FrontPage | S::Chess => self.has_page(scene),
+            S::FrontPage | S::Chess => self.has_page(scene),
             // The photo editions have a complete, credited local set.
             _ => true,
         }
@@ -200,6 +202,7 @@ impl DeskData {
             },
             licence: String::new(),
             page: super::saved::sample(scene),
+            app: None,
         }
     }
 }
@@ -1006,9 +1009,8 @@ pub(super) fn draw(
                 p.label(&credit, 1312, 19, TEAL);
             }
         }
-        S::Poem | S::FrontPage | S::Chess => {
+        S::FrontPage | S::Chess => {
             let set = match &data.page {
-                Some(SavedPage::Poem(poem)) => super::pages::poem(&mut p, poem),
                 Some(SavedPage::FrontPage(lead, others)) => {
                     super::pages::front(&mut p, lead, others, &format!("{dateline} {}", d.year));
                     true
@@ -1024,7 +1026,7 @@ pub(super) fn draw(
                 return;
             }
         }
-        S::MoonsNight | S::MoonsPaper => scene.draw(p.surface, colour, at, None),
+        S::MoonsNight | S::MoonsPaper | S::App => scene.draw(p.surface, colour, at, None),
         S::Newspaper => unreachable!("the newspaper is a page of its own"),
         S::Schedule | S::Random => unreachable!("a rotation resolves to a scene"),
     }
@@ -1137,7 +1139,6 @@ mod tests {
             SleepScene::Family,
             SleepScene::Daylight,
             SleepScene::Sky,
-            SleepScene::Poem,
             SleepScene::FrontPage,
             SleepScene::Chess,
         ] {

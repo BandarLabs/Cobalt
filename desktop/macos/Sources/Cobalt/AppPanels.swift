@@ -55,6 +55,8 @@ private struct ToolHeader: View {
 
     private var introduction: (title: String, detail: String) {
         switch app {
+        case .mirror:
+            return ("Screen mirroring", "Articles, documents and PDFs open on this Mac appear on your Kobo as pages.")
         case .frame:
             return ("Photo albums", "Create an album and choose how photos fit your Kobo’s screen.")
         case .musicstand:
@@ -81,7 +83,7 @@ private struct ToolHeader: View {
         case .parser: return ("Interactive fiction", "Check whether a story plays in Parser before sending it.")
         case .readlater: return ("Sign in to Wallabag", "Find your client ID and secret in Wallabag under Settings → API clients.")
         case .access: return ("App access", "Manage the keys and trusted certificates stored on your Kobo.")
-        case .receive: return ("Save a copy on this Mac", "Choose Export in the app on your Kobo first. The original stays on your reader.")
+        case .receive: return ("Save a copy on this Mac", "Sync your Draft library or receive a copy prepared on your Kobo. Originals stay on your reader.")
         }
     }
 

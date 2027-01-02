@@ -3580,6 +3580,7 @@ impl ScreenBuilder {
             reading_font: self.reading_font,
             accent: self.accent,
             runs: self.runs,
+            book: std::collections::BTreeMap::new(),
         }
     }
 

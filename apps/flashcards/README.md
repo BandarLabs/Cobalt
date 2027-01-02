@@ -6,7 +6,11 @@ computer and send them to the reader over Wi-Fi.
 <table>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/first-use.png" alt="First launch offers a sample deck"><br>First launch offers a sample deck</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/complete.png" alt="A finished review and the cards due tomorrow"><br>A finished review and the cards due tomorrow</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/complete.png" alt="A finished review and when the next cards are due"><br>A finished review and when the next cards are due</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/question.png" alt="Read the prompt"><br>Read the prompt</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/answer.png" alt="Reveal the answer and rate the card"><br>Reveal the answer and rate the card</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/japanese.png" alt="A Japanese card"><br>A Japanese card</td>

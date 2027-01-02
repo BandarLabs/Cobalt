@@ -73,12 +73,9 @@ tree tests11.dat#3
 tree tests11.dat#4
 
 # Not yet: html5ever 0.39 predates these rules of the current standard
-# (annotation-xml as an HTML integration point for XHTML and NUL, frameset
-# after template, form inside a template's table, selectedcontent).
+# (annotation-xml as an HTML integration point for XHTML and NUL,
+# form inside a template's table, selectedcontent).
 tree plain-text-unsafe.dat#37
-tree template.dat#44
-tree template.dat#45
-tree template.dat#46
 tree template.dat#117
 tree tests20.dat#55
 tree tests20.dat#56

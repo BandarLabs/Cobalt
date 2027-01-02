@@ -49,3 +49,6 @@ resolver = "2"
 # This standalone workspace also builds kobo-text's lazy glyph loader.
 [patch.crates-io]
 fontdue = { path = "../../vendor/fontdue" }
+# The JPEG decoder under most pictures, which went on without end with a damaged
+# one. See vendor/zune-jpeg/COBALT-CHANGES.md.
+zune-jpeg = { path = "../../vendor/zune-jpeg" }

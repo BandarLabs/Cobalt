@@ -720,6 +720,9 @@ impl Reader {
                 }
             },
         };
+        if !self.offers_marks {
+            return screen.button(action::BOOK, "Back to the page").build();
+        }
         // The verbs sit in the band at the foot, which the layout reserves
         // before it places a line of the definition, so a long entry loses
         // its last words rather than the way to keep the one it defines.

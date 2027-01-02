@@ -938,7 +938,6 @@ mod tests {
             Scene::Agenda,
             Scene::Family,
             Scene::Reading,
-            Scene::Poem,
             Scene::FrontPage,
             Scene::Chess,
             Scene::MoonsPaper,

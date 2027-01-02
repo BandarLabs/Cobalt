@@ -1,11 +1,10 @@
 //! Daily public-domain poetry with an offline shelf and `PoetryDB` search.
 use kobo_sdk::clock::{Clock, Snapshot, SystemClock};
 use kobo_sdk::keyboard::{TextEntry, Typing};
-use kobo_sdk::sleep_page::SleepPage;
 use kobo_sdk::verse::VerseSetting;
 use kobo_sdk::{
-    action_id, ActionId, BannerLevel, Context, Glyph, Header, KoboApp, Screen, ScreenBuilder,
-    StoreResult, Task, TaskError, TaskId, TaskOutcome,
+    action_id, ActionId, AppPage, AppWallpaper, BannerLevel, Context, Glyph, Header, KoboApp,
+    Screen, ScreenBuilder, StoreResult, Task, TaskError, TaskId, TaskOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -17,7 +16,7 @@ const SETTINGS: &str = "settings";
 /// The search box, which raises the reader's keyboard when it is tapped.
 const SEARCH_FIELD: &str = "search-field";
 const SEARCH_LIMIT: u32 = 512 * 1024;
-const USER_AGENT: &str = "Cobalt Verses/0.1 (https://github.com/BandarLabs/Cobalt)";
+const USER_AGENT: &str = "Cobalt Verses/0.1";
 /// The quote card as it is shown while it is saved, in pixels and in the
 /// millimetres of panel it may take: half the panel, so its words still
 /// read and the line saying where it goes fits under it.
@@ -77,8 +76,6 @@ impl Poem {
 }
 
 mod corpus;
-mod sleep;
-mod sleep_order;
 use corpus::CORPUS;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Hash)]
@@ -479,6 +476,9 @@ struct Verses {
     writes: u8,
     /// Whether the panel a tap in the middle of a poem opens is up.
     poem_menu: bool,
+    /// The day the wallpaper was last written from, and whether that day's
+    /// poem had come by then.
+    wallpaper: Option<((u16, u8, u8), bool)>,
 }
 
 impl Default for Verses {
@@ -522,6 +522,7 @@ impl Default for Verses {
             before_write: None,
             writes: 0,
             poem_menu: false,
+            wallpaper: None,
         }
     }
 }
@@ -531,8 +532,80 @@ fn surname(author: &str) -> &str {
     author.rsplit(' ').next().unwrap_or(author)
 }
 
+/// How many days of poems the wallpaper is given at a time. After the last of
+/// them the reader goes through the same ones again.
+const WALLPAPER_DAYS: u64 = 120;
+/// The longest poem, with the spaces between its stanzas, and the longest
+/// line that read from across a table.
+const WALLPAPER_LINES: usize = 24;
+const WALLPAPER_LETTERS: usize = 48;
+
+fn fits_wallpaper<'a>(mut lines: impl Iterator<Item = &'a str>) -> bool {
+    let mut count = 0;
+    lines.all(|line| {
+        count += 1;
+        count <= WALLPAPER_LINES && line.chars().count() <= WALLPAPER_LETTERS
+    })
+}
+
+/// A poem's lines with an empty one between stanzas.
+fn spaced_lines(poem: &Poem) -> impl Iterator<Item = &'static str> {
+    poem.stanzas.iter().enumerate().flat_map(|(at, stanza)| {
+        let space = (at > 0).then_some("");
+        space.into_iter().chain(stanza.iter().copied())
+    })
+}
+
+/// The poem of a day, among those short enough to be set whole on the
+/// sleeping reader, so what it showed overnight is what opens in the morning.
 fn daily_index(year: u16, month: u8, day: u8) -> usize {
-    ((year as usize * 372) + (month as usize * 31) + day as usize) % CORPUS.len()
+    static SHORT: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+    let short = SHORT.get_or_init(|| {
+        (0..CORPUS.len())
+            .filter(|&at| fits_wallpaper(spaced_lines(&CORPUS[at])))
+            .collect()
+    });
+    let day = (year as usize * 372) + (month as usize * 31) + day as usize;
+    short[day % short.len()]
+}
+
+/// The wallpaper from `now` on: a page for each day, today's being `fetched`
+/// when a poem has come for it that can be set whole.
+fn wallpaper(now: Snapshot, fetched: Option<&OnlinePoem>) -> AppWallpaper {
+    let pages = (0..WALLPAPER_DAYS)
+        .filter_map(|ahead| {
+            let date = Snapshot {
+                unix_millis: now.unix_millis + ahead * 86_400_000,
+                ..now
+            }
+            .date()?;
+            let day = format!("{}-{:02}-{:02}", date.year, date.month, date.day);
+            let fetched = fetched
+                .filter(|_| ahead == 0)
+                .filter(|poem| fits_wallpaper(poem.lines.iter().map(String::as_str)));
+            Some(if let Some(poem) = fetched {
+                AppPage {
+                    date: Some(day),
+                    heading: poem.title.clone(),
+                    lines: poem.lines.clone(),
+                    credit: poem.author.clone(),
+                }
+            } else {
+                let poem = &CORPUS[daily_index(date.year, date.month, date.day)];
+                AppPage {
+                    date: Some(day),
+                    heading: poem.title.to_owned(),
+                    lines: spaced_lines(poem).map(str::to_owned).collect(),
+                    credit: poem.author.to_owned(),
+                }
+            })
+        })
+        .collect();
+    AppWallpaper {
+        title: "Poem of the day".to_owned(),
+        hint: "A new poem each day.".to_owned(),
+        pages,
+    }
 }
 
 /// The poem for the day the reader is actually holding the device on.
@@ -1776,6 +1849,23 @@ impl Verses {
             .map(|daily| &daily.poem)
     }
 
+    /// Writes the wallpaper once a day, and again when the day's own poem
+    /// arrives. Nothing is said when it cannot be kept: the reader goes on
+    /// showing the pages it has.
+    fn offer_wallpaper(&mut self, context: &mut Context) {
+        let Some(day) = self.day.filter(|_| self.loaded) else {
+            return;
+        };
+        let from = (day, self.daily_poem().is_some());
+        let Ok(now) = reader_clock().now() else {
+            return;
+        };
+        if self.wallpaper != Some(from) {
+            context.offer_wallpaper(&wallpaper(now, self.daily_poem()));
+            self.wallpaper = Some(from);
+        }
+    }
+
     /// Whether today's poem is on screen, itself or as the card made of it.
     fn showing_today(&self) -> bool {
         self.view == View::Today || (self.view == View::Card && self.card_from == View::Today)
@@ -1894,28 +1984,7 @@ fn title_rank(title: &str, query: &str) -> u8 {
 impl KoboApp for Verses {
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(SETTINGS);
-        context.store().load(SleepPage::KEY);
         self.show(context);
-    }
-
-    /// The poems left for the sleeping reader are read back only to see
-    /// whether they already start today.
-    fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
-        if key != SleepPage::KEY {
-            self.on_store(context, result);
-        } else if let (StoreResult::Loaded { value, .. }, Some(today)) =
-            (result, SleepPage::today())
-        {
-            sleep::leave(context, value.as_deref(), today);
-        }
-    }
-
-    /// `on_store` takes any refusal for a favourite that was not kept, and a
-    /// sleep page that was not kept is no loss to the poem on screen.
-    fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
-        if key != SleepPage::KEY {
-            self.on_store(context, result);
-        }
     }
 
     /// The blob a card is written into answers here rather than in `on_store`,
@@ -1926,6 +1995,14 @@ impl KoboApp for Verses {
             if export.on_shelf(context, name, &result) {
                 self.show(context);
             }
+        }
+    }
+
+    /// The wallpaper's own answer is kept from [`Self::on_store`], where a
+    /// refusal means a favourite was not kept.
+    fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key != AppWallpaper::KEY {
+            self.on_store(context, result);
         }
     }
 
@@ -2000,6 +2077,7 @@ impl KoboApp for Verses {
         }
         self.loaded = true;
         self.fetch_daily(context);
+        self.offer_wallpaper(context);
         self.show(context);
     }
 
@@ -2007,6 +2085,7 @@ impl KoboApp for Verses {
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
         self.advance_day(reader_clock().as_ref());
         self.fetch_daily(context);
+        self.offer_wallpaper(context);
         // The search box first: while it is open the runtime holds the panel,
         // and its answer arrives as an action like any other. Backing out of
         // it leaves the search screen as it was.
@@ -2211,6 +2290,7 @@ impl KoboApp for Verses {
                     self.online_page = 0;
                 }
                 self.save(context);
+                self.offer_wallpaper(context);
                 self.show(context);
             }
             return;
@@ -2441,6 +2521,68 @@ mod tests {
     fn daily_choice_is_deterministic_and_leap_day_safe() {
         assert_eq!(daily_index(2028, 2, 29), daily_index(2028, 2, 29));
         assert_ne!(daily_index(2026, 9, 1), CORPUS.len());
+    }
+
+    #[test]
+    fn the_wallpaper_has_a_whole_poem_for_every_day_and_is_the_one_verses_opens() {
+        let now = clock_on(2026, 12, 30).now().expect("a time");
+        let written = wallpaper(now, None);
+        assert_eq!(written.pages.len(), 120);
+        assert_eq!(written.pages[0].date.as_deref(), Some("2026-12-30"));
+        assert_eq!(written.pages[2].date.as_deref(), Some("2027-01-01"));
+        assert_eq!(
+            written.pages[0].heading,
+            CORPUS[poem_for_today(&clock_on(2026, 12, 30))].title
+        );
+        for page in &written.pages {
+            assert!(
+                page.lines.len() <= AppWallpaper::MOST_LINES,
+                "{}",
+                page.heading
+            );
+        }
+        let kept = written.encode();
+        assert!(kept.len() < kobo_sdk::MAX_STORE_VALUE, "{}", kept.len());
+        assert_eq!(AppWallpaper::decode(&kept), Some(written));
+    }
+
+    #[test]
+    fn a_poem_fetched_for_today_is_on_todays_page_only_when_it_can_be_set_whole() {
+        let now = clock_on(2026, 12, 30).now().expect("a time");
+        let mut poem = OnlinePoem {
+            title: "A Fetched Poem".into(),
+            author: "A Poet".into(),
+            lines: vec!["One line,".into(), String::new(), "another.".into()],
+            linecount: "2".into(),
+        };
+        let written = wallpaper(now, Some(&poem));
+        assert_eq!(written.pages[0].heading, "A Fetched Poem");
+        assert_ne!(written.pages[1].heading, "A Fetched Poem");
+        poem.lines = vec!["A line.".into(); WALLPAPER_LINES + 1];
+        assert_ne!(
+            wallpaper(now, Some(&poem)).pages[0].heading,
+            "A Fetched Poem"
+        );
+    }
+
+    #[test]
+    fn the_wallpaper_is_written_once_a_day_and_its_refusal_blames_no_favourite() {
+        let mut runner = AppRunner::new(Verses::default());
+        runner.start();
+        let written = |commands: &[kobo_sdk::Command]| {
+            commands.iter().any(|command| {
+                matches!(command, kobo_sdk::Command::Store(
+                    kobo_sdk::StoreRequest::Save { key, .. }) if key == AppWallpaper::KEY)
+            })
+        };
+        let loaded = runner.store_result(StoreResult::Loaded {
+            key: SETTINGS.into(),
+            value: None,
+        });
+        assert!(written(&loaded));
+        runner.store_result(StoreResult::Denied(kobo_sdk::StoreError::TooFull));
+        assert!(runner.app().notice.is_none());
+        assert!(!written(&runner.action(action_id("poem-next"))));
     }
 
     /// A clock stopped at a given civil day, at UTC.

@@ -1,0 +1,133 @@
+es||AR|es-419
+%locale
+decimal ,
+group .
+money ¤ #
+accounts ¤ #;(¤ #)
+signs * USD=US$ XPF=CFPF ARS=$
+am a. m.
+pm p. m.
+dates d/M/y|M-y|d/M|d 'de' MMM 'de' y|MMM y|d MMM|d 'de' MMMM 'de' y|MMMM 'de' y|d 'de' MMMM|EEEE, d 'de' MMMM 'de' y|d MMM y|d/M/yy
+weekday E, @^n2=E d-M^s3S=E, d MMM y^d=E d
+%relative
+
+0=ahora;dentro de # seg.;hace # seg.
+0=ahora;dentro de # seg.;hace # seg.
+
+
+
+
+
+
+
+-2=anteayer|-1=ayer|0=hoy|1=mañana|2=pasado mañana;dentro de # días;hace # días
+-2=anteayer|-1=ayer|0=hoy|1=mañana|2=pasado mañana;dentro de # días;hace # días
+
+
+
+
+
+
+
+
+
+
+
+
+%units
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+1# segundo|5# segundos;# seg.;#seg.
+
+
+
+
+
+1# año|5# años;;#a.
+%per
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+@/año;@/a;@/a
+%names
+;;;;Bosnia y Herzegovina;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;punyabí;;;;;;;;;;;suajili;;;;;;;;;;
+

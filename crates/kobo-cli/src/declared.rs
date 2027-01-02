@@ -469,6 +469,7 @@ fn keep_for_a_retry(request: &Request<'_>, app: &App) -> bool {
     }
     receipts::Pending {
         as_epub: false,
+        resend: false,
         file: file.display().to_string(),
         app: Some(app.id.clone()),
         target: request.target_words.to_owned(),

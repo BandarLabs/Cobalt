@@ -1,14 +1,12 @@
 //! What came back from a fetch, and what to tell the reader when nothing did.
 //!
-//! The runtime hands an application the body of a response and nothing else:
-//! no status line, no `Content-Type`, no final address after redirects. So
-//! the kind of document is read from the bytes, the way browsers sniff a
-//! response that arrived without a type, and relative links are resolved
-//! against the address that was asked for.
+//! Prefer the final response headers. Only legacy body-only replies and
+//! responses with no declared type or sniffing restriction need detection.
 
-/// The most of a page that is read. Larger pages are cut here and say so;
-/// a page this size is hundreds of screens on a reader.
-pub const MAX_PAGE_BYTES: u32 = 2 * 1024 * 1024;
+/// The most of a page that is read, where the runtime sends that much. The
+/// longest articles of an encyclopaedia are three megabytes, and whoever wants
+/// to read one has nothing from being told that it is long.
+pub const MAX_PAGE_BYTES: u32 = 16 * 1024 * 1024;
 
 /// Sent as `Accept`. Only what this browser can set as pages.
 pub const ACCEPT: &str = "text/html,application/xhtml+xml,text/plain;q=0.9";
@@ -22,6 +20,88 @@ pub enum Kind {
     Plain,
     /// Something this browser cannot show, named for the reader.
     Unsupported(&'static str),
+}
+
+/// A combined field can have a second type after the first type's
+/// parameters. Commas in a quoted parameter belong to its value.
+fn single_value(value: &str) -> bool {
+    let mut quoted = false;
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b',' if !quoted => return false,
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => {
+                bytes.next();
+            }
+            _ => {}
+        }
+    }
+    !quoted
+}
+
+/// A declared response type takes precedence over its bytes. A missing
+/// type permits inspection only when the server has not opted out.
+#[must_use]
+pub fn declared(headers: &[(String, String)]) -> Option<Kind> {
+    let mut kind = None;
+    let mut nosniff = false;
+    for (name, value) in headers {
+        let token = value.split(';').next().unwrap_or_default().trim();
+        if name.eq_ignore_ascii_case("Content-Disposition") {
+            if !token.eq_ignore_ascii_case("inline") || !single_value(value) {
+                return Some(Kind::Unsupported("a download"));
+            }
+        } else if name.eq_ignore_ascii_case("X-Content-Type-Options") {
+            nosniff |= token
+                .split(',')
+                .any(|s| s.trim().eq_ignore_ascii_case("nosniff"));
+        } else if name.eq_ignore_ascii_case("Content-Type") {
+            if !single_value(value) {
+                return Some(Kind::Unsupported("a file with conflicting types"));
+            }
+            let ty = token.to_ascii_lowercase();
+            let found = match ty.as_str() {
+                "text/html" | "application/xhtml+xml" => Kind::Html,
+                "application/json" | "application/xml" | "application/javascript" => Kind::Plain,
+                _ if ty.starts_with("text/") || ty.ends_with("+json") || ty.ends_with("+xml") => {
+                    Kind::Plain
+                }
+                _ => Kind::Unsupported("a file of another type"),
+            };
+            if kind.is_some_and(|before| before != found) {
+                return Some(Kind::Unsupported("a file with conflicting types"));
+            }
+            kind = Some(found);
+        }
+    }
+    kind.or(nosniff.then_some(Kind::Plain))
+}
+
+/// The elements a page may begin with. Pages leave out everything above the
+/// first one they need, so any of them can be the start of a file.
+const TAGS: &str = " a abbr address article aside audio b base big blockquote body br button \
+    canvas center code dd del details dialog div dl dt em fieldset figure font footer form \
+    frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins label li link \
+    main marquee math menu meta nav noscript object ol p picture pre s script search section \
+    select small span strong style sub sup svg table template textarea time title tt u ul var \
+    video ";
+
+/// Whether lower case text begins with the tag of an element there is. What
+/// follows the name matters: a text may well begin with `<mathematical ...>`.
+fn opens_a_tag(text: &[u8]) -> bool {
+    let Some(text) = text.strip_prefix(b"<") else {
+        return false;
+    };
+    let name: &[u8] = text
+        .split(|byte| !byte.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    let ends = text
+        .get(name.len())
+        .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'));
+    let known = std::str::from_utf8(name).is_ok_and(|name| TAGS.split(' ').any(|tag| tag == name));
+    ends && !name.is_empty() && known
 }
 
 /// Reads the kind of a response from its first bytes.
@@ -54,32 +134,8 @@ pub fn sniff(body: &[u8]) -> Kind {
         .position(|byte| !byte.is_ascii_whitespace())
         .map_or(&[][..], |at| &head[at..]);
     let lower: Vec<u8> = start.iter().take(512).map(u8::to_ascii_lowercase).collect();
-    let markup = [
-        &b"<!doctype html"[..],
-        b"<html",
-        b"<head",
-        b"<body",
-        b"<form",
-        b"<title",
-        b"<meta",
-        b"<p",
-        b"<div",
-        b"<h1",
-        b"<!--",
-        b"<?xml",
-        b"<table",
-        b"<a ",
-        b"<br",
-        b"<script",
-        b"<style",
-    ];
-    let math_or_quote = [&b"<math"[..], b"<blockquote"].iter().any(|tag| {
-        lower
-            .strip_prefix(*tag)
-            .and_then(|s| s.first())
-            .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'))
-    });
-    if math_or_quote || markup.iter().any(|tag| lower.starts_with(tag)) {
+    let markup = ["<!doctype html", "<!--", "<?xml"];
+    if markup.iter().any(|tag| lower.starts_with(tag.as_bytes())) || opens_a_tag(&lower) {
         return Kind::Html;
     }
     if lower
@@ -169,6 +225,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn final_headers_decide_whether_a_page_can_be_markup() {
+        let header = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        let html = header("content-type", "TEXT/HTML; charset=utf-8");
+        let text = header("Content-Type", "text/plain");
+        let no = header("X-Content-Type-Options", "noSniff");
+        let file = header("Content-Disposition", "Attachment; filename=readme");
+        assert_eq!(declared(&[]), None);
+        assert_eq!(declared(std::slice::from_ref(&no)), Some(Kind::Plain));
+        assert_eq!(declared(&[html.clone(), no]), Some(Kind::Html));
+        assert_eq!(declared(std::slice::from_ref(&text)), Some(Kind::Plain));
+        assert!(matches!(
+            declared(&[text, html.clone()]),
+            Some(Kind::Unsupported(_))
+        ));
+        assert!(matches!(
+            declared(&[html, file]),
+            Some(Kind::Unsupported(_))
+        ));
+        assert!(matches!(
+            declared(&[header("Content-Type", "application/octet-stream")]),
+            Some(Kind::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn type_parameters_keep_quoted_commas_but_not_a_second_type() {
+        let kind = |v: &str| declared(&[("Content-Type".into(), v.into())]);
+        for value in [
+            "text/html; charset=utf-8, text/plain",
+            r#"text/html; x="a,b", text/plain"#,
+            r#"text/html; x="unfinished"#,
+        ] {
+            assert!(matches!(kind(value), Some(Kind::Unsupported(_))), "{value}");
+        }
+        assert_eq!(kind(r#"text/html; x="a\",b""#), Some(Kind::Html));
+        assert_eq!(kind(r#"text/plain; x="a,b""#), Some(Kind::Plain));
+    }
+
+    #[test]
     fn markup_is_html_wherever_the_page_starts() {
         for body in [
             &b"<!DOCTYPE html><html><body>hi"[..],
@@ -180,6 +275,11 @@ mod tests {
             b"<math display='block'><mi>x</mi></math>",
             b"<BLOCKQUOTE>Given a number</BLOCKQUOTE>",
             b"Server banner\n<html><body>late start",
+            b"<button onclick='go()'>Go</button>",
+            b"<link rel=stylesheet href=a.css><main>",
+            b"<svg viewBox='0 0 9 9'></svg>",
+            b"<h2>Second</h2>",
+            b"<hr/>",
         ] {
             assert_eq!(
                 sniff(body),
@@ -193,6 +293,8 @@ mod tests {
     #[test]
     fn text_without_markup_is_plain() {
         assert_eq!(sniff(b"<mathematical expression>"), Kind::Plain);
+        assert_eq!(sniff(b"<p.name@example.com> wrote:"), Kind::Plain);
+        assert_eq!(sniff(b"<> is not equal to ="), Kind::Plain);
         assert_eq!(sniff(b"RFC 9110\n\nHTTP Semantics"), Kind::Plain);
         assert_eq!(sniff(b"{\"ok\": true}"), Kind::Plain);
         assert_eq!(sniff(b""), Kind::Plain);

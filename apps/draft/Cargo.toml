@@ -10,9 +10,8 @@ publish = false
 kobo-json = { path = "../../crates/kobo-json" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
 kobo-state = { path = "../../crates/kobo-state" }
-
-[dev-dependencies]
 kobo-ui = { path = "../../crates/kobo-ui" }
+unicode-normalization = "0.1"
 
 [lints]
 workspace = true

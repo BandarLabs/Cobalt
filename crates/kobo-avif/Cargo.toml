@@ -1,0 +1,18 @@
+[package]
+name = "kobo-avif"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Reads AVIF pictures: their size from the first bytes, and their pixels row by row."
+
+[dependencies]
+# Patched in from vendor/heifer-av1-dec, made to build with this compiler.
+heifer-av1-dec = "=1.10.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

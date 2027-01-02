@@ -1,6 +1,8 @@
 //! Sleep pictures never run application code. Keep private inputs local,
 //! read only the chosen source, and keep the network off the paint path.
-use kobo_ui::{DeskData, DeskPlace, SleepMoment, SleepScene as Scene};
+use kobo_ui::{
+    AppWallpaper, DeskData, DeskPlace, OfferedWallpaper, SleepMoment, SleepScene as Scene,
+};
 use std::{
     fs,
     io::Read,
@@ -74,6 +76,18 @@ pub fn place(root: &Path) -> Option<DeskPlace> {
         .filter_map(|row| row.split_once(' '))
         .find(|(id, _)| *id == zone.id)?;
     DeskPlace::parse(&format!("{coords},{}", zone.city))
+}
+
+/// Only the signed Browse app gets a suggestion, and only the rounded
+/// coordinates of the city. Neither the private label nor the precise point
+/// belongs in the application environment.
+#[must_use]
+pub fn browser_city(root: &Path, app: &str, verified: bool) -> Option<String> {
+    if app != "browser" || !verified {
+        return None;
+    }
+    let city = place(root)?;
+    Some(format!("{:.1},{:.1}", city.latitude, city.longitude))
 }
 
 fn books(root: &Path, now: SleepMoment, data: &mut DeskData) {
@@ -265,6 +279,62 @@ fn page(root: &Path, scene: Scene, now: SleepMoment, data: &mut DeskData) {
     }
 }
 
+/// The wallpaper `id` offers for the day it is, from the record it keeps in
+/// its own store under `state`.
+#[must_use]
+pub fn offered(state: &Path, id: &str, label: &str, now: SleepMoment) -> Option<OfferedWallpaper> {
+    let record = read(&state.join(id).join(AppWallpaper::KEY), 256 * 1024)?;
+    OfferedWallpaper::of(id, label, &record, now)
+}
+
+/// Every wallpaper an installed application offers, for Settings to list.
+///
+/// The records are looked for first, so a reader with fifty applications and
+/// one of these checks one signature and not fifty.
+#[must_use]
+pub fn all_offered(root: &Path, now: SleepMoment) -> Vec<OfferedWallpaper> {
+    let state = root.join("state");
+    offering(&state)
+        .into_iter()
+        .filter_map(|id| {
+            let label = crate::app_store::installed_label_of(root, &id)?;
+            offered(&state, &id, &label, now)
+        })
+        .collect()
+}
+
+/// The applications with a wallpaper record under `state`, by id, installed
+/// or not: a removed application's record stays with the rest of its data.
+#[must_use]
+pub fn offering(state: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = fs::read_dir(state)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|id| kobo_protocol::valid_app_id(id))
+        .filter(|id| {
+            state
+                .join(id)
+                .join(AppWallpaper::KEY)
+                .symlink_metadata()
+                .is_ok_and(|record| record.is_file())
+        })
+        .take(64)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The wallpaper of the application the owner chose one from. Nothing when
+/// it has been removed or its record cannot be read.
+fn chosen_app(root: &Path, now: SleepMoment) -> Option<OfferedWallpaper> {
+    let choice = record(&root.join("state/settings/sleep-picture-choice"))?;
+    let id = OfferedWallpaper::app_of(&choice)?;
+    let label = crate::app_store::installed_label_of(root, id)?;
+    offered(&root.join("state"), id, &label, now)
+}
+
 /// Choose an available offline alternative if the owner has no saved city.
 #[must_use]
 pub fn resolve(root: &Path, choice: Scene, now: SleepMoment, desk: bool) -> Scene {
@@ -316,7 +386,8 @@ pub fn local(root: &Path, scene: Scene, now: SleepMoment, desk: bool) -> DeskDat
         Scene::Sky | Scene::Weather | Scene::Daylight | Scene::Newspaper => {
             data.place = place(root);
         }
-        Scene::Poem | Scene::FrontPage | Scene::Chess => page(root, scene, now, &mut data),
+        Scene::FrontPage | Scene::Chess => page(root, scene, now, &mut data),
+        Scene::App => data.app = chosen_app(root, now),
         _ => {}
     }
     data
@@ -324,6 +395,26 @@ pub fn local(root: &Path, scene: Scene, now: SleepMoment, desk: bool) -> DeskDat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_city_is_local_rounded_and_only_for_verified_browse() {
+        let root = std::env::temp_dir().join(format!("desk-city-{}", std::process::id()));
+        let settings = root.join("state/settings");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&settings).unwrap();
+        let suggestion = || browser_city(&root, "browser", true);
+        assert_eq!(suggestion(), None);
+        fs::write(root.join("state/time-zone"), "Europe/London").unwrap();
+        assert_eq!(suggestion().as_deref(), Some("51.5,-0.1"));
+        let path = settings.join("desk-location");
+        fs::write(&path, "-33.867,151.213,Private label").unwrap();
+        assert_eq!(suggestion().as_deref(), Some("-33.9,151.2"));
+        assert_eq!(browser_city(&root, "browser", false), None);
+        assert_eq!(browser_city(&root, "another", true), None);
+        fs::write(&path, "NaN,181,Wrong").unwrap();
+        assert_eq!(suggestion(), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn reading_and_appointments_stay_local_and_follow_the_clock() {
         let root = std::env::temp_dir().join(format!("desk-inputs-{}", std::process::id()));
@@ -372,46 +463,49 @@ mod tests {
             offset_minutes: 330,
         };
         let shown = |scene: Scene| local(&root, scene, at, false).page.is_some();
-        let kept = root.join("state/verses");
+        let kept = root.join("state/readlater");
         fs::create_dir_all(&kept).unwrap();
         let path = kept.join(Scene::PAGE_KEY);
-        let poem = format!(
-            "sleep-page-v1\nkind\tpoem\nday\t{}\ntitle\tShort\nby\tA poet\nline\tOne line\n",
+        let front = format!(
+            "sleep-page-v1\nkind\tfront-page\nday\t{}\ntitle\tShort\nby\tA site\ntext\tOne line\n",
             at.day_number()
         );
-        fs::write(&path, &poem).unwrap();
-        assert!(!shown(Scene::Poem), "a removed application keeps its state");
+        fs::write(&path, &front).unwrap();
+        assert!(
+            !shown(Scene::FrontPage),
+            "a removed application keeps its state"
+        );
 
-        let bin = root.join("apps/verses/bin");
+        let bin = root.join("apps/readlater/bin");
         fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("kobo-verses"), "").unwrap();
-        assert!(shown(Scene::Poem));
+        fs::write(bin.join("kobo-readlater"), "").unwrap();
+        assert!(shown(Scene::FrontPage));
         // Nothing but the scene that asked for it gets the page.
-        for other in [Scene::Chess, Scene::FrontPage, Scene::Reading, Scene::Year] {
+        for other in [Scene::Chess, Scene::Reading, Scene::Year] {
             assert!(!shown(other), "{other:?}");
         }
 
-        let removed = root.join("apps/verses.uninstalled");
+        let removed = root.join("apps/readlater.uninstalled");
         fs::write(&removed, "committed\n").unwrap();
-        assert!(!shown(Scene::Poem));
+        assert!(!shown(Scene::FrontPage));
         fs::remove_file(&removed).unwrap();
 
-        for bad in ["", "sleep-page-v1\n", &poem[..poem.len() / 2]] {
+        for bad in ["", "sleep-page-v1\n", &front[..front.len() / 2]] {
             fs::write(&path, bad).unwrap();
-            assert!(!shown(Scene::Poem), "{bad}");
+            assert!(!shown(Scene::FrontPage), "{bad}");
         }
         fs::write(&path, [0xFF, 0xFE]).unwrap();
-        assert!(!shown(Scene::Poem));
+        assert!(!shown(Scene::FrontPage));
         fs::write(&path, vec![b'a'; 300 * 1024]).unwrap();
-        assert!(!shown(Scene::Poem));
+        assert!(!shown(Scene::FrontPage));
         fs::remove_file(&path).unwrap();
-        assert!(!shown(Scene::Poem));
+        assert!(!shown(Scene::FrontPage));
         #[cfg(unix)]
         {
             let elsewhere = root.join("elsewhere");
-            fs::write(&elsewhere, &poem).unwrap();
+            fs::write(&elsewhere, &front).unwrap();
             std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-            assert!(!shown(Scene::Poem), "a link is not followed");
+            assert!(!shown(Scene::FrontPage), "a link is not followed");
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -444,5 +538,41 @@ mod tests {
         ] {
             assert!(event(row).is_none());
         }
+    }
+
+    #[test]
+    fn a_wallpaper_is_read_from_its_own_application_and_only_while_that_is_installed() {
+        let root = std::env::temp_dir().join(format!("desk-apps-{}", std::process::id()));
+        let state = root.join("state");
+        for app in ["verses", "todo", "settings"] {
+            fs::create_dir_all(state.join(app)).unwrap();
+        }
+        let written = AppWallpaper {
+            title: "Poem of the day".into(),
+            hint: "A new poem each day.".into(),
+            pages: vec![kobo_ui::AppPage {
+                heading: "Hope".into(),
+                lines: vec!["Hope is the thing with feathers".into()],
+                ..kobo_ui::AppPage::default()
+            }],
+        };
+        fs::write(
+            state.join("verses").join(AppWallpaper::KEY),
+            written.encode(),
+        )
+        .unwrap();
+        fs::write(state.join("settings/sleep-picture-choice"), "app.verses").unwrap();
+        let now = SleepMoment {
+            unix: 1_797_413_400,
+            offset_minutes: 0,
+        };
+        assert_eq!(offering(&state), ["verses"]);
+        let offer = offered(&state, "verses", "Verses", now).unwrap();
+        assert_eq!(offer.page.heading, "Hope");
+        // Nothing is installed under this root, so the record left behind is
+        // neither listed nor shown.
+        assert!(all_offered(&root, now).is_empty());
+        assert_eq!(local(&root, Scene::App, now, false).app, None);
+        fs::remove_dir_all(root).unwrap();
     }
 }

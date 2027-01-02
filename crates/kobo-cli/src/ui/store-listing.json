@@ -100,6 +100,7 @@
         "deck",
         "frame",
         "homepanel",
+        "mirror",
         "morse",
         "paperterm",
         "syncthing",
@@ -121,6 +122,18 @@
     "arxiv": [
       {
         "name": "arxiv.png",
+        "caption": "Browse papers by field",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "arxiv/group.png",
+        "caption": "Choose a subject in Computer Science",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "arxiv/listing.png",
         "caption": "Recent Artificial Intelligence papers",
         "width": 1072,
         "height": 1448
@@ -239,18 +252,49 @@
     "brief": [
       {
         "name": "brief.png",
-        "caption": "The week's best stories, numbered, with what is ready offline",
+        "caption": "Twelve stories from the sources you choose, ready offline",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "brief/sources.png",
-        "caption": "Choosing which Hacker News lists feed the brief",
+        "caption": "Tick any mix of sources, or add a site or feed of your own",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "brief/story.png",
+        "caption": "A story opens cut to the article, with its picture",
         "width": 1072,
         "height": 1448
       }
     ],
-    "browser": [],
+    "browser": [
+      {
+        "name": "browser.png",
+        "caption": "Browse showing the Wikipedia article on Earthrise, with its photograph and navigation controls below.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "browser/section.png",
+        "caption": "Turn through a web page a screen at a time. Text from Wikipedia, CC BY-SA 4.0",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "browser/reader.png",
+        "caption": "The same article in Reader mode",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "browser/links.png",
+        "caption": "Pick a link from the current page",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "calendar": [
       {
         "name": "calendar.png",
@@ -554,7 +598,7 @@
     "deck": [
       {
         "name": "deck.png",
-        "caption": "Deck paired with a computer, showing Test, Format, Lint, Docs and Deploy command pads.",
+        "caption": "Deck paired with a computer, showing twelve pads such as Play or pause, Timer, Mail and Desk lamp.",
         "width": 1072,
         "height": 1448
       },
@@ -669,26 +713,32 @@
         "height": 1448
       },
       {
+        "name": "fanshelf/shelf.png",
+        "caption": "Check the shelf for new chapters",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "fanshelf/updates.png",
+        "caption": "See which works have updates",
+        "width": 1072,
+        "height": 1448
+      },
+      {
         "name": "fanshelf/fandom-filter.png",
-        "caption": "Fandom filter",
+        "caption": "Filter the shelf by fandom",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "fanshelf/manage.png",
-        "caption": "Manage",
+        "caption": "Choose downloads to remove",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "fanshelf/reading.png",
-        "caption": "Reading",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "fanshelf/shelf.png",
-        "caption": "Shelf",
+        "caption": "Reading Old Friends and New Fancies, a 1913 sequel to Jane Austen",
         "width": 1072,
         "height": 1448
       }
@@ -754,13 +804,19 @@
     "flashcards": [
       {
         "name": "flashcards.png",
-        "caption": "Reveal and rate an answer",
+        "caption": "Reveal the answer and rate the card",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "flashcards/first-use.png",
         "caption": "Start with a sample or import a deck",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "flashcards/question.png",
+        "caption": "Read the prompt before revealing the answer",
         "width": 1072,
         "height": 1448
       },
@@ -786,13 +842,25 @@
     "frame": [
       {
         "name": "frame.png",
-        "caption": "Ansel Adams's The Tetons and the Snake River filling the Frame screen on a Kobo Clara BW.",
+        "caption": "A photo fills the screen",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "frame/settings.png",
+        "caption": "Choose a slideshow mode and interval",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "frame/details.png",
+        "caption": "Check the album and transfer status",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "frame/companion-preview.png",
-        "caption": "Companion preview",
+        "caption": "Compare crop and pad on the computer",
         "width": 1066,
         "height": 1337
       }
@@ -884,13 +952,13 @@
       },
       {
         "name": "gutenbird/reading.png",
-        "caption": "A downloaded text with its title above the first paragraph",
+        "caption": "Reading The Adventures of Sherlock Holmes offline",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "gutenbird/bookmarks.png",
-        "caption": "Return to a bookmarked page",
+        "caption": "Bookmarks with the words on each page",
         "width": 1072,
         "height": 1448
       }
@@ -955,8 +1023,32 @@
         "height": 1448
       },
       {
+        "name": "homepanel/light.png",
+        "caption": "Light",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "homepanel/needs-attention.png",
+        "caption": "Needs attention",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "homepanel/on-now.png",
+        "caption": "On now",
+        "width": 1072,
+        "height": 1448
+      },
+      {
         "name": "homepanel/setup.png",
         "caption": "Setup",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "homepanel/speaker.png",
+        "caption": "Speaker",
         "width": 1072,
         "height": 1448
       }
@@ -1158,7 +1250,7 @@
       },
       {
         "name": "linkwarden/reader.png",
-        "caption": "The opening of Thoreau's Walden, a public-domain text, open in the Linkwarden reader on a Kobo.",
+        "caption": "The opening of Hazlitt's essay On the Pleasure of Hating, a public-domain text, open in the Linkwarden reader on a Kobo.",
         "width": 1072,
         "height": 1448
       }
@@ -1225,6 +1317,20 @@
       {
         "name": "mahjong/tiles.png",
         "caption": "The tiles, and which of them match",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "mirror": [
+      {
+        "name": "mirror.png",
+        "caption": "Read the selected story on the Kobo",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "mirror/desktop.png",
+        "caption": "Pick a browser page on the computer",
         "width": 1072,
         "height": 1448
       }
@@ -1304,19 +1410,25 @@
     "needles": [
       {
         "name": "needles.png",
-        "caption": "Row counter and repeat progress",
+        "caption": "Row 18 of the heel of a 1917 sock pattern",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "needles/pattern.png",
-        "caption": "Reading a pattern sent from the computer",
+        "caption": "A pattern from the Khaki Knitting Book, 1917, with its photograph",
         "width": 1072,
         "height": 1448
       },
       {
-        "name": "needles/section.png",
-        "caption": "A pattern opened at its section",
+        "name": "needles/patterns.png",
+        "caption": "Your patterns and the included ones",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "needles/ravelry.png",
+        "caption": "Patterns synced from a Ravelry library",
         "width": 1072,
         "height": 1448
       }
@@ -1774,7 +1886,7 @@
     "rss": [
       {
         "name": "feeds.png",
-        "caption": "Unread articles from one feed",
+        "caption": "Unread articles from The Public Domain Review",
         "width": 1072,
         "height": 1448
       },
@@ -2040,7 +2152,7 @@
       },
       {
         "name": "syncthing/conflict.png",
-        "caption": "A conflict, retried on the next sync",
+        "caption": "Files changed on both sides, kept as copies",
         "width": 1072,
         "height": 1448
       }
@@ -2174,7 +2286,19 @@
     "zotero-reader": [
       {
         "name": "zotero-reader.png",
-        "caption": "The opening of Darwin's On the Origin of Species, read from a Zotero library's indexed text on a Kobo",
+        "caption": "Reading a paper: Mora et al., PLOS Biology, 2011, CC BY",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "zotero-reader/papers.png",
+        "caption": "Open access papers in a Zotero collection",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "zotero-reader/paper.png",
+        "caption": "A paper’s details and abstract: Mora et al., PLOS Biology, 2011, CC BY",
         "width": 1072,
         "height": 1448
       }

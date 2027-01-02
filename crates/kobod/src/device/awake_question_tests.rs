@@ -10,12 +10,18 @@ use kobo_hal::touch::TouchEvent;
 use kobo_policy::{Backends, Capability, Declared, DeviceServices, PowerPolicy};
 use kobo_protocol::{DenyReason, DeviceRequest, DeviceResult, Message};
 use kobo_ui::{ActionId, Chrome};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Taps the centre of what sends `action` on the question as the panel
 /// shows it, bar and all, or the top left corner of the panel when `action`
 /// is `None`.
-fn tap(app: &mut Hosted, holds: &mut kobod::awake::Holds, action: Option<ActionId>) -> Tap {
+fn tap(
+    app: &mut Hosted,
+    root: &Path,
+    holds: &mut kobod::awake::Holds,
+    action: Option<ActionId>,
+) -> Tap {
     let drawn = visible(app).expect("the question is drawn");
     let chrome = Chrome::for_screen(&drawn, false, None);
     let screen = shown_screen(app, drawn, &chrome);
@@ -36,6 +42,7 @@ fn tap(app: &mut Hosted, holds: &mut kobod::awake::Holds, action: Option<ActionI
         Some(&screen),
         &chrome,
         kobo_ui::LandscapeTurn::Clockwise,
+        root,
         holds,
     )
     .expect("the tap is routed")
@@ -61,7 +68,10 @@ fn ok_lets_the_application_keep_the_reader_awake_and_answers_it_once() {
     let drawn = format!("{:?}", visible(&app));
     assert!(drawn.contains("Turn off auto-sleep?"));
     assert!(drawn.contains("Auto-sleep will be off while Frame is in use."));
-    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_OK)), Tap::Redraw);
+    assert_eq!(
+        tap(&mut app, &root, &mut holds, Some(AWAKE_OK)),
+        Tap::Redraw
+    );
     assert_eq!(
         answer(&mut client, 7),
         DeviceResult::Granted { seconds: 960 }
@@ -99,7 +109,10 @@ fn cancel_leaves_sleep_as_it_was_and_says_no_to_the_application() {
     let (mut app, mut client, root) = hosted("tailscale");
     let mut holds = kobod::awake::Holds::default();
     ask_to_keep_awake(&mut app, 3, 3600);
-    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_CANCEL)), Tap::Redraw);
+    assert_eq!(
+        tap(&mut app, &root, &mut holds, Some(AWAKE_CANCEL)),
+        Tap::Redraw
+    );
     assert_eq!(
         answer(&mut client, 3),
         DeviceResult::Denied(DenyReason::PolicyRejected)
@@ -114,7 +127,7 @@ fn a_tap_beside_the_answers_leaves_the_question_up() {
     let (mut app, _client, root) = hosted("birds");
     let mut holds = kobod::awake::Holds::default();
     ask_to_keep_awake(&mut app, 5, 60);
-    assert_eq!(tap(&mut app, &mut holds, None), Tap::Handled);
+    assert_eq!(tap(&mut app, &root, &mut holds, None), Tap::Handled);
     assert!(app.asking_awake.is_some());
     let _ = std::fs::remove_dir_all(root);
 }
@@ -131,7 +144,10 @@ fn asks_renewed_while_the_question_is_up_join_it_and_share_the_answer() {
         first,
         "the question stays put"
     );
-    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_OK)), Tap::Redraw);
+    assert_eq!(
+        tap(&mut app, &root, &mut holds, Some(AWAKE_OK)),
+        Tap::Redraw
+    );
     assert_eq!(
         answer(&mut client, 1),
         DeviceResult::Granted { seconds: 90 }
@@ -193,6 +209,7 @@ fn a_question_asked_before_the_application_drew_answers_where_its_buttons_are_dr
         Some(&shown),
         &chrome,
         kobo_ui::LandscapeTurn::Clockwise,
+        &root,
         &mut holds,
     )
     .expect("the tap is routed");
@@ -209,7 +226,10 @@ fn cancel_is_remembered_so_the_next_renewal_does_not_ask_again() {
     let (mut app, mut client, root) = hosted("birds");
     let mut holds = kobod::awake::Holds::default();
     ask_to_keep_awake(&mut app, 2, 60);
-    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_CANCEL)), Tap::Redraw);
+    assert_eq!(
+        tap(&mut app, &root, &mut holds, Some(AWAKE_CANCEL)),
+        Tap::Redraw
+    );
     assert_eq!(
         answer(&mut client, 2),
         DeviceResult::Denied(DenyReason::PolicyRejected)
@@ -236,6 +256,7 @@ fn services() -> DeviceServices {
 fn renew(
     app: &mut Hosted,
     client: &mut std::os::unix::net::UnixStream,
+    root: &Path,
     holds: &mut kobod::awake::Holds,
     request_id: u32,
     now: Instant,
@@ -245,6 +266,7 @@ fn renew(
         request_id,
         &DeviceRequest::KeepAwake { seconds: 960 },
         &services(),
+        root,
         holds,
         now,
     )
@@ -269,13 +291,17 @@ fn frame_held_at_23_percent() -> (
             1,
             &DeviceRequest::KeepAwake { seconds: 960 },
             &services(),
+            &root,
             &mut holds,
             Instant::now(),
         ),
         None,
         "the owner is asked first"
     );
-    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_OK)), Tap::Redraw);
+    assert_eq!(
+        tap(&mut app, &root, &mut holds, Some(AWAKE_OK)),
+        Tap::Redraw
+    );
     assert_eq!(
         answer(&mut client, 1),
         DeviceResult::Granted { seconds: 960 }
@@ -295,7 +321,7 @@ fn a_hold_granted_at_23_percent_ends_at_the_floor_on_battery_and_the_app_is_told
     );
     assert!(!holds.holds("frame", now), "auto-sleep counts again");
     assert_eq!(
-        renew(&mut app, &mut client, &mut holds, 2, now),
+        renew(&mut app, &mut client, &root, &mut holds, 2, now),
         DeviceResult::Denied(DenyReason::WithheldForBattery),
         "told as a request refused for the battery is, which is what Frame's low battery line reads"
     );
@@ -310,7 +336,7 @@ fn a_hold_ended_for_the_battery_comes_back_when_charging_starts_and_the_app_is_t
     let now = Instant::now();
     let _ = holds.observe_battery(14, false);
     assert_eq!(
-        renew(&mut app, &mut client, &mut holds, 2, now),
+        renew(&mut app, &mut client, &root, &mut holds, 2, now),
         DeviceResult::Denied(DenyReason::WithheldForBattery)
     );
     assert_eq!(
@@ -319,7 +345,7 @@ fn a_hold_ended_for_the_battery_comes_back_when_charging_starts_and_the_app_is_t
     );
     assert!(holds.holds("frame", now));
     assert_eq!(
-        renew(&mut app, &mut client, &mut holds, 3, now),
+        renew(&mut app, &mut client, &root, &mut holds, 3, now),
         DeviceResult::Granted { seconds: 960 }
     );
     assert!(app.asking_awake.is_none(), "no second question");
@@ -373,6 +399,7 @@ fn letting_go_on_a_low_battery_is_honoured_so_a_charger_does_not_bring_the_hold_
         2,
         &DeviceRequest::AllowSleep,
         &services(),
+        &root,
         &mut holds,
         now,
     )
@@ -390,7 +417,7 @@ fn a_first_ask_below_the_floor_is_refused_for_the_battery_without_asking_the_own
     let mut holds = kobod::awake::Holds::default();
     let _ = holds.observe_battery(13, false);
     assert_eq!(
-        renew(&mut app, &mut client, &mut holds, 1, Instant::now()),
+        renew(&mut app, &mut client, &root, &mut holds, 1, Instant::now()),
         DeviceResult::Denied(DenyReason::WithheldForBattery)
     );
     assert!(app.asking_awake.is_none());
@@ -404,12 +431,101 @@ fn a_yes_tapped_after_the_battery_fell_is_answered_as_a_low_battery_and_kept_for
     let _ = holds.observe_battery(16, false);
     ask_to_keep_awake(&mut app, 1, 960);
     let _ = holds.observe_battery(14, false);
-    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_OK)), Tap::Redraw);
+    assert_eq!(
+        tap(&mut app, &root, &mut holds, Some(AWAKE_OK)),
+        Tap::Redraw
+    );
     assert_eq!(
         answer(&mut client, 1),
         DeviceResult::Denied(DenyReason::WithheldForBattery)
     );
     let _ = holds.observe_battery(14, true);
     assert!(holds.holds("frame", Instant::now()));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The application's first ask since it was opened, as the runtime answers
+/// it: at once, or `None` when the owner has to be asked.
+fn first_ask(
+    app: &mut Hosted,
+    root: &Path,
+    holds: &mut kobod::awake::Holds,
+) -> Option<DeviceResult> {
+    answer_keep_awake(
+        app,
+        9,
+        &DeviceRequest::KeepAwake { seconds: 960 },
+        &services(),
+        root,
+        holds,
+        Instant::now(),
+    )
+}
+
+#[test]
+fn an_application_the_owner_said_yes_to_is_not_asked_about_when_it_is_opened_again() {
+    let (mut app, mut client, root) = hosted("frame");
+    let mut holds = kobod::awake::Holds::default();
+    assert_eq!(first_ask(&mut app, &root, &mut holds), None);
+    assert_eq!(
+        tap(&mut app, &root, &mut holds, Some(AWAKE_OK)),
+        Tap::Redraw
+    );
+    let _ = answer(&mut client, 9);
+    // Closed, and the whole session with it.
+    holds.forget("frame");
+    let mut holds = kobod::awake::Holds::default();
+    assert_eq!(
+        first_ask(&mut app, &root, &mut holds),
+        Some(DeviceResult::Granted { seconds: 960 })
+    );
+    assert!(app.asking_awake.is_none(), "nothing covers the page");
+    assert!(holds.holds("frame", Instant::now()));
+    // A yes to one application is no yes to another.
+    let (mut other, _other_client, other_root) = hosted("birds");
+    assert_eq!(first_ask(&mut other, &root, &mut holds), None);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(other_root);
+}
+
+#[test]
+fn cancel_is_not_written_down_so_the_next_time_it_is_opened_the_owner_can_say_yes() {
+    let (mut app, mut client, root) = hosted("frame");
+    let mut holds = kobod::awake::Holds::default();
+    assert_eq!(first_ask(&mut app, &root, &mut holds), None);
+    let _ = tap(&mut app, &root, &mut holds, Some(AWAKE_CANCEL));
+    let _ = answer(&mut client, 9);
+    assert!(kobod::awake::agreed(&root).is_empty());
+    holds.forget("frame");
+    assert_eq!(first_ask(&mut app, &root, &mut holds), None);
+    assert!(app.asking_awake.is_some());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_yes_that_is_written_down_still_waits_for_the_battery() {
+    let (mut app, _client, root) = hosted("frame");
+    kobod::awake::agree(&root, "frame", "Frame").expect("written down");
+    let mut holds = kobod::awake::Holds::default();
+    let _ = holds.observe_battery(13, false);
+    assert_eq!(
+        first_ask(&mut app, &root, &mut holds),
+        Some(DeviceResult::Denied(DenyReason::WithheldForBattery))
+    );
+    assert!(!holds.holds("frame", Instant::now()));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_yes_taken_back_in_settings_ends_the_hold_of_an_application_that_is_still_open() {
+    let (mut app, mut client, root) = hosted("frame");
+    let mut holds = kobod::awake::Holds::default();
+    assert_eq!(first_ask(&mut app, &root, &mut holds), None);
+    let _ = tap(&mut app, &root, &mut holds, Some(AWAKE_OK));
+    let _ = answer(&mut client, 9);
+    assert!(holds.holds("frame", Instant::now()));
+    // Settings writes the list without it.
+    holds.settle(&[]);
+    assert!(!holds.holds("frame", Instant::now()));
     let _ = std::fs::remove_dir_all(root);
 }

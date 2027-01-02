@@ -1,0 +1,7 @@
+en||NZ|en-001
+%locale
+accounts ¤#;(¤#)
+signs USD=US$ JPY=JP¥ NZD=$
+twelve yes
+dates d/MM/y|MM/y|d/M|d MMM y|MMM y|d MMM|d MMMM y|MMMM y|d MMMM|EEEE, d MMMM y|d MMM y|dd/MM/y
+weekday E, @^n3=E, dd/MM/y^n2=E, dd/MM^d=E d

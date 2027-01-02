@@ -2,6 +2,24 @@ use super::*;
 use std::io::Cursor;
 
 #[test]
+fn a_page_of_an_application_is_split_from_its_name_and_nothing_else_is() {
+    let (app, page) = place_in("books#shelf-library".into());
+    assert_eq!(
+        (app.as_str(), page.as_deref()),
+        ("books", Some("place:shelf-library"))
+    );
+    for whole in [
+        "books",
+        "books#",
+        "#recent",
+        "books#../x",
+        "https://a.example/b#c",
+    ] {
+        assert_eq!(place_in(whole.into()), (whole.to_owned(), None));
+    }
+}
+
+#[test]
 fn a_shared_failure_code_never_blames_a_part_of_the_system_it_cannot_know_about() {
     // These seven codes answer for the radio, the Store, the app link and
     // the platform updater alike, so each sentence has to be true of all
@@ -188,7 +206,7 @@ fn every_device_request_round_trips() {
         DeviceRequest::MarkNoticesRead,
         DeviceRequest::ClearNotices,
         DeviceRequest::OpenNotice { id: 7 },
-        DeviceRequest::RemoveArticle {
+        DeviceRequest::RemoveDocument {
             id: "0/Articles/River.epub".to_owned(),
         },
     ];
@@ -1516,7 +1534,7 @@ fn version_12_folio_fields_round_trip() {
             Node::TileGrid {
                 id: NodeId(2),
                 shape: TileShape::Card,
-                tiles: vec![Tile::new(ActionId(5), "App Store", Glyph::Download)
+                tiles: vec![Tile::new(ActionId(5), "Store", Glyph::Download)
                     .with_caption("Updates")
                     .with_value("3")
                     .with_menu(ActionId(6))],
@@ -1985,8 +2003,10 @@ fn listed_at(version: u8, glyph: Glyph) -> Glyph {
 
 #[test]
 fn the_glyphs_added_with_protocol_eighteen_are_the_thirty_four_application_marks_and_the_bell() {
-    assert_eq!(app_marks().count(), 35);
-    assert!(app_marks().any(|glyph| glyph == Glyph::Bell));
+    let later = [Glyph::Screens];
+    let marks: Vec<Glyph> = app_marks().filter(|mark| !later.contains(mark)).collect();
+    assert_eq!(marks.len(), 35);
+    assert!(marks.contains(&Glyph::Bell));
 }
 
 #[test]
@@ -2117,7 +2137,7 @@ fn notices_cannot_be_sent_or_asked_for_at_a_protocol_from_before_them() {
         Message::DeviceRequest(DeviceRequest::MarkNoticesRead),
         Message::DeviceRequest(DeviceRequest::ClearNotices),
         Message::DeviceRequest(DeviceRequest::OpenNotice { id: 1 }),
-        Message::DeviceRequest(DeviceRequest::RemoveArticle {
+        Message::DeviceRequest(DeviceRequest::RemoveDocument {
             id: "0/Articles/River.epub".to_owned(),
         }),
     ] {
@@ -2140,7 +2160,7 @@ fn an_article_removal_naming_no_library_document_is_refused_at_the_encoder() {
         let frame = Frame {
             version: VERSION,
             request_id: 0,
-            message: Message::DeviceRequest(DeviceRequest::RemoveArticle { id: id.to_owned() }),
+            message: Message::DeviceRequest(DeviceRequest::RemoveDocument { id: id.to_owned() }),
         };
         assert!(encode(&frame).is_err(), "{id:?} was encoded");
     }

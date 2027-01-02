@@ -82,7 +82,7 @@ test("an app that takes files is not offered before the command that sends them"
   // Never before that command, and never before the format the app is built in.
   const format = deriveMinimumCobalt([]);
   const order = (left, right) => left.localeCompare(right, "en", { numeric: true });
-  assert.equal(app.minimum_cobalt_version, ["0.3.90", format].sort(order)[1]);
+  assert.equal(app.minimum_cobalt_version, ["0.3.101", format].sort(order)[1]);
   const later = normalizeContribution(
     manifest({ minimum_cobalt_version: "0.4.0", companion: { receives: [RECEIVES] } }),
     "notes"
@@ -209,4 +209,34 @@ test("no workflow checks the empty base catalog instead of the collected registr
       );
     }
   }
+});
+
+test("an app's links are checked and stay out of the catalog readers download", () => {
+  const app = {
+    id: "stories",
+    display_name: "Stories",
+    short_label: "Stories",
+    summary: "Keep stories from the web to read offline.",
+    version: "1.2.0",
+    release_notes: "Opens links to stories tapped anywhere.",
+    glyph: "book",
+    capabilities: ["network"],
+    opens_links: {
+      since: "1.2.0",
+      links: [{ hosts: ["stories.example"], paths: ["/works/{number}"] }]
+    }
+  };
+  // An installed reader refuses a whole catalog over a field it does not know.
+  assert.equal(normalizeContribution(app, "stories").opens_links, undefined);
+  assert.ok(collectRegistry().apps.every(entry => entry.opens_links === undefined));
+
+  const refused = (opens_links, why, more = {}) =>
+    assert.throws(() => normalizeContribution({ ...app, ...more, opens_links }, "stories"), why);
+  const { links } = app.opens_links;
+  refused({ since: "1.3.0", links }, /later than version/);
+  refused({ since: "soon", links }, /since/);
+  refused({ since: "1.2.0", links: [] }, /hosts and paths/);
+  refused({ since: "1.2.0", links: [{ hosts: ["stories.example"] }] }, /hosts and paths/);
+  refused({ since: "1.2.0", links, redirects: true }, /unknown field 'redirects'/);
+  refused(app.opens_links, /network capability/, { capabilities: [] });
 });
