@@ -6,7 +6,7 @@ clean
 shot libraries
 tap Add
 expect Library address
-expect https://
+expect Library address
 clean
 shot address
 type library.example/opds

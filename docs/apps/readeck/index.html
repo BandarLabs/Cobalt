@@ -22,7 +22,7 @@
 <meta name="twitter:description" content="Read and search your saved Readeck articles on your Kobo. Needs an account. This is an unofficial client, not affiliated with or endorsed by Readeck. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/readeck/inbox.png">
 <meta name="twitter:image:alt" content="Readeck inbox on a Kobo listing four public-domain essays with their reading times.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-MgE6hfkpnDtLbdtudg8NXqMFNhX1OS5prNIrWlxh5QM='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-SkZ8H0aa9DY6YSwtqrdfb+oy+6lD7xiEDExEBqFc00c='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -41,7 +41,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "ReferenceApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "0.1.16",
+      "softwareVersion": "0.1.17",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -103,7 +103,7 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/readeck">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>0.1.16</dd></div>
+        <div><dt>Version</dt><dd>0.1.17</dd></div>
         <div><dt>Needs</dt><dd>Cobalt 0.3.94 or newer</dd></div>
         <div><dt>May use</dt><dd>The network, the front light</dd></div>
       </dl>
@@ -126,7 +126,7 @@
   <section class="section prerequisites" aria-labelledby="prerequisites-title">
     <h2 id="prerequisites-title">Before you install</h2>
     <ol>
-      <li>Set up the reader once over USB, if you have not already. Readeck must be reachable over HTTPS.
+      <li>Set up the reader once over USB, if you have not already. Readeck must be reachable over HTTPS, or over plain http on your home network.
         <code class="setup-command">kobo setup</code></li>
       <li>In Readeck, create an API token that can read and update bookmarks (Settings, API tokens).</li>
       <li>Connect Readeck from your computer. It asks for the server and the token, checks them, and saves both on the reader while Cobalt runs. Open Readeck, or tap Check again if it is already open.
@@ -168,8 +168,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 0.1.16</h2>
-    <p>Show large photographs in articles. They were left out before.</p>
+    <h2>New in 0.1.17</h2>
+    <p>A Readeck at home can now use a plain http address, with the latest Cobalt.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>

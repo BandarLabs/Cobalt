@@ -180,7 +180,7 @@ impl ProviderSetup {
     }
 
     /// Validate before replacing the previous address; never silently downgrade
-    /// HTTPS or accept credentials/query tokens in a base URL.
+    /// HTTPS away from home or accept credentials/query tokens in a base URL.
     ///
     /// # Errors
     /// Returns owner-facing guidance without echoing entered credentials.
@@ -236,7 +236,7 @@ impl ProviderSetup {
             return ScreenBuilder::new("provider-address")
                 .top_bar("Server address")
                 .owns_back(true)
-                .text_entry(&self.entry, "HTTPS address", "Use address")
+                .text_entry(&self.entry, "Address", "Use address")
                 .build();
         }
         let mut screen = ScreenBuilder::new("provider-setup")
@@ -406,15 +406,16 @@ impl ProviderSetup {
 }
 
 fn normalize_address(address: &str) -> Result<String, String> {
-    let address = address.trim().trim_end_matches('/');
+    let address = crate::server_address(address);
+    let address = address.trim_end_matches('/');
     if address.len() > 512
         || address.contains(['?', '#', '\\'])
         || address.chars().any(char::is_whitespace)
     {
-        return Err("Use the server's HTTPS address without a sign-in link or query.".into());
+        return Err("Use the server's address without a sign-in link or query.".into());
     }
-    kobo_net::parse(address).map_err(|_| {
-        "Enter an HTTPS server address. Keep account details in Account details.".to_string()
+    kobo_net::parse_server(address).map_err(|_| {
+        "Enter an address that starts with https://, or http:// for a server at home. Keep account details in Account details.".to_string()
     })?;
     Ok(address.to_owned())
 }

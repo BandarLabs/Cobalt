@@ -83,7 +83,9 @@ fn parse_options(arguments: &[String]) -> Result<Options, String> {
     }
     let target = target.ok_or_else(|| USAGE.to_owned())?;
     let gateway = gateway.ok_or_else(|| USAGE.to_owned())?;
-    if !kobo_sdk::permissions::credentials::servers::valid_server(&gateway) {
+    if !gateway.starts_with("https://")
+        || !kobo_sdk::permissions::credentials::servers::valid_server(&gateway)
+    {
         return Err("the gateway must be a valid HTTPS server address".to_owned());
     }
     let token_file = token_file.ok_or_else(|| USAGE.to_owned())?;

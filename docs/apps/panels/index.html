@@ -22,7 +22,7 @@
 <meta name="twitter:description" content="Read CBZ comics on your Kobo with zoom, spreads and right-to-left reading. Add comics over USB or download them from your Komga library. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/panels.png">
 <meta name="twitter:image:alt" content="The Panels comic shelf with a cover and saved progress, page 3 of 4.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-Mtqeh9GW88LbC8fGjMiOyYSS8pLA8wOAR5qtHnpXa04='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-nOrzRFshLyOigeoP9rBQ7oajyLVEaDudz2GEnRr2TsM='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -41,7 +41,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "ReferenceApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "0.1.15",
+      "softwareVersion": "0.1.16",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -103,7 +103,7 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/panels">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>0.1.15</dd></div>
+        <div><dt>Version</dt><dd>0.1.16</dd></div>
         <div><dt>Needs</dt><dd>Cobalt 0.3.94 or newer</dd></div>
         <div><dt>May use</dt><dd>The network</dd></div>
       </dl>
@@ -133,7 +133,7 @@
         <code class="setup-command">kobo setup</code></li>
       <li>Send one or more comics. Each push adds to what you sent before, and Panels puts them on its shelf under their own titles the next time you open it.
         <code class="setup-command">kobo panels push ~/Comics/garden.cbz ~/Comics/harbour.cbz</code></li>
-      <li>To use Komga, choose Browse and enter your HTTPS server address. Add your username and password in Account details, then check the connection.</li>
+      <li>To use Komga, choose Browse and enter your server's address. Add your username and password in Account details, then check the connection.</li>
       <li>Open Download on your shelf to retry a paused transfer. A completed download can be added to the shelf offline; saved comics remain available.</li>
     </ol>
     <p class="setup-tool">Commands need the <code>kobo</code> command on macOS, Linux or Windows WSL. This installs it ready-built, without touching the reader:
@@ -171,8 +171,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 0.1.15</h2>
-    <p>The next page is prepared while you read, so turning to it is quicker.</p>
+    <h2>New in 0.1.16</h2>
+    <p>Download comics of any length from Komga, up to 32 MB. Longer ones used to fail. A server at home can now use a plain http address, with the latest Cobalt.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>

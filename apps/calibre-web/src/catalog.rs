@@ -6,8 +6,12 @@ pub const LIMIT: usize = 256 * 1024;
 pub const HISTORY: usize = 12;
 
 pub fn endpoint(input: &str) -> Option<String> {
-    let input = input.trim();
-    let rest = input.strip_prefix("https://")?;
+    let input = kobo_sdk::server_address(input);
+    let input = input.as_str();
+    if !kobo_sdk::is_server_address(input) {
+        return None;
+    }
+    let (scheme, rest) = input.split_once("://")?;
     if input.len() > 2048
         || input.chars().any(|c| c.is_whitespace() || c.is_control())
         || input.contains(['\\', '#', '|'])
@@ -53,7 +57,7 @@ pub fn endpoint(input: &str) -> Option<String> {
     }
     let suffix = &rest[authority.len()..];
     Some(if suffix.is_empty() || suffix == "/" {
-        format!("https://{authority}/opds")
+        format!("{scheme}://{authority}/opds")
     } else {
         input.to_owned()
     })
@@ -122,8 +126,15 @@ mod tests {
             Some("https://library.local/books/opds?page=2")
         );
         assert!(endpoint("https://[::1]:8443/opds").is_some());
+        // A server at home is reached as it is, with or without the scheme.
+        for input in ["http://192.168.1.20:8083", "192.168.1.20:8083"] {
+            assert_eq!(
+                endpoint(input).as_deref(),
+                Some("http://192.168.1.20:8083/opds")
+            );
+        }
         for input in [
-            "http://library",
+            "http://library.example",
             "https://",
             "https://u:p@library/opds",
             "https://library\\evil",

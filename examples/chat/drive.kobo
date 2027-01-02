@@ -48,7 +48,7 @@ tap Back
 expect A reply long enough
 tap Service
 expect OpenAI
-expect gpt-4o-mini
+expect gpt-6-luna
 expect Anthropic
 # The retired model answered every question with a 404.
 expect claude-haiku-5-5

@@ -1062,7 +1062,7 @@ fn every_application_is_started_with_the_readers_offset_the_offers_and_nothing_e
             [
                 format!(
                     "KOBO_OFFERS=tasks=12 timers=4 answer=16777216 address=16384 sites=1 \
-                     sockets=6 body=16777216 signin={signs_in} way=1"
+                     sockets=6 body=16777216 signin={signs_in} way=1 home=1"
                 ),
                 format!("KOBO_SOCKET={}", socket.display()),
                 format!("{}=330", kobo_policy::clock::READER_OFFSET_VARIABLE),

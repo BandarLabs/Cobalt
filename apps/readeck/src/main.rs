@@ -401,8 +401,7 @@ impl Readeck {
             if let Some(error) = &self.address_error {
                 screen = screen.field_error(error);
             } else if shape < ServerShape::WithoutHint {
-                screen =
-                    screen.field_hint("The address you open Readeck at, starting with https://");
+                screen = screen.field_hint("The address you open Readeck at");
             }
             screen
                 .outlined_button("saved-token", "Use saved token")
@@ -1299,8 +1298,8 @@ fn valid_server(server: &str) -> bool {
     // The network parser defaults an invalid explicit port to 443. Do not
     // save an address whose written port differs from the connection target.
     let authority = server
-        .strip_prefix("https://")
-        .unwrap_or("")
+        .split_once("://")
+        .map_or("", |(_, rest)| rest)
         .split('/')
         .next()
         .unwrap_or("");
@@ -1310,36 +1309,25 @@ fn valid_server(server: &str) -> bool {
             .is_none_or(|(_, port)| port.parse::<u16>().is_ok());
     valid_port
         && kobo_protocol::valid_secret_server(server)
-        && kobo_net::parse(server).is_ok()
+        && kobo_net::parse_server(server).is_ok()
         && !server.contains('%')
         && !server.contains('\\')
         && !server.split('/').any(|s| matches!(s, "." | ".."))
 }
 /// The server address the owner typed, as it is saved, or why it cannot be.
 ///
-/// An address typed without a scheme is taken as https, which is the only
-/// one Readeck on the reader can use; the field also opens with it typed.
+/// An address typed without a scheme is taken as http at home and as https
+/// anywhere else.
 fn typed_server(typed: &str) -> Result<String, &'static str> {
     let typed = typed.trim().trim_end_matches('/');
     if typed.is_empty() || typed == "https:" {
         return Err("Type the address you open Readeck at.");
     }
-    // An address typed after a scheme that was already there, or pasted
-    // twice, still means the one server.
-    let mut typed = typed;
-    while let Some(rest) = typed
-        .strip_prefix("https://")
-        .filter(|rest| rest.starts_with("https://") || rest.starts_with("http://"))
-    {
-        typed = rest;
-    }
-    let server = if typed.contains("://") {
-        typed.to_owned()
-    } else {
-        format!("https://{typed}")
-    };
-    if !server.starts_with("https://") {
-        return Err("Readeck needs an address that starts with https://.");
+    let server = kobo_sdk::server_address(typed);
+    if !kobo_sdk::is_server_address(&server) {
+        return Err(
+            "Readeck needs an address that starts with https://, or http:// for a server at home.",
+        );
     }
     // Exactly the origin and base path the runtime will store a key for.
     if valid_server(&server) {

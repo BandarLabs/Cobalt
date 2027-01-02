@@ -12,7 +12,7 @@ appear.
 ## Requirements
 
 Works with Linkwarden Cloud (`https://cloud.linkwarden.app`) and self-hosted
-Linkwarden over HTTPS. It uses the `/api/v1/search` and `/api/v1/archives`
+Linkwarden, over HTTPS or, on your home network, plain http. It uses the `/api/v1/search` and `/api/v1/archives`
 routes, not the deprecated `/api/v1/links` list, so it keeps working when a
 server sets `DISABLE_DEPRECATED_ROUTES=true`.
 
@@ -26,7 +26,7 @@ server sets `DISABLE_DEPRECATED_ROUTES=true`.
    kobo connect linkwarden
    ```
 
-   It asks for the HTTPS server (subpaths work) and the token, typed without
+   It asks for the server (subpaths work) and the token, typed without
    being shown. It checks the token against Linkwarden, installs it bound to
    that one server, and saves the server in the app. Open Linkwarden, or tap
    **Check again** if it is already open.

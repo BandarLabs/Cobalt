@@ -4,8 +4,8 @@
   "short_label": "Panels",
   "summary": "Read comics added from your computer or Komga library.",
   "page_description": "Read CBZ comics on your Kobo with zoom, spreads and right-to-left reading. Add comics over USB or download them from your Komga library.",
-  "version": "0.1.15",
-  "release_notes": "The next page is prepared while you read, so turning to it is quicker.",
+  "version": "0.1.16",
+  "release_notes": "Download comics of any length from Komga, up to 32 MB. Longer ones used to fail. A server at home can now use a plain http address, with the latest Cobalt.",
   "glyph": "comic-panels",
   "capabilities": [
     "network"
@@ -24,7 +24,7 @@
         "command": "kobo panels push ~/Comics/garden.cbz ~/Comics/harbour.cbz"
       },
       {
-        "text": "To use Komga, choose Browse and enter your HTTPS server address. Add your username and password in Account details, then check the connection."
+        "text": "To use Komga, choose Browse and enter your server's address. Add your username and password in Account details, then check the connection."
       },
       {
         "text": "Open Download on your shelf to retry a paused transfer. A completed download can be added to the shelf offline; saved comics remain available."

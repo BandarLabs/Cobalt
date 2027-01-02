@@ -262,7 +262,7 @@ impl Calibre {
                         // the reason under its prompt.
                         self.address.open_with(url);
                         self.notice =
-                            "Use an address that starts with https:// and has no username or password in it.".into();
+                            "Use an address that starts with https://, or http:// for a server at home, and has no username or password in it.".into();
                     }
                 }
                 Some(Typing::Cancelled) => {
@@ -275,7 +275,7 @@ impl Calibre {
                 if a == action_id("add") {
                     self.view = View::Url;
                     self.notice.clear();
-                    self.address.open_with("https://");
+                    self.address.open();
                 } else if a == action_id("library") {
                     self.view = View::Library;
                     self.page = None;
@@ -295,8 +295,15 @@ impl Calibre {
         if self.view == View::Credential {
             if a == action_id("sign-in") {
                 let origin = self.url.split('/').take(3).collect::<Vec<_>>().join("/");
-                if self.account.bind_server(&origin).is_ok() {
-                    self.account.open();
+                match self.account.bind_server(&origin) {
+                    Ok(()) => self.account.open(),
+                    // The address is what has to change, so it is shown with
+                    // the reason under it.
+                    Err(problem) => {
+                        self.view = View::Url;
+                        self.address.open_with(self.url.clone());
+                        self.notice = problem;
+                    }
                 }
                 return true;
             }
@@ -1118,7 +1125,7 @@ mod tests {
                     initial,
                     submit,
                     ..
-                }) if initial == "https://" && submit == "Continue"
+                }) if initial.is_empty() && submit == "Continue"
             )),
             "{commands:?}"
         );

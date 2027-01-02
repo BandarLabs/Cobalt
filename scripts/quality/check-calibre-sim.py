@@ -161,7 +161,7 @@ def main():
                 capture('11-repaired-download')
                 # Reconfigure through the actual keyboard; checked setup survives a failed write.
                 old_settings = (state/'catalog').read_bytes()
-                drive('tap Back', 'tap-id add', 'tap-id kb.layer', 'type '+root.removeprefix('https://').removesuffix('opds'), 'tap-id kb.layer', 'type opds', 'tap Continue')
+                drive('tap Back', 'tap-id add', 'type '+root, 'tap Continue')
                 drive('scenario storage-full', 'tap-id public-library', 'wait-for-id settings-save', 'wait-idle')
                 assert (state/'catalog').read_bytes()==old_settings
                 capture('12-setup-save-failed')
@@ -184,7 +184,7 @@ def main():
                 (state/'catalog').write_text(root+'|')
                 (state/'books-v1').unlink()
                 restart()
-                drive('tap-id add', 'tap-id kb.layer', 'type '+root.removeprefix('https://').removesuffix('opds'), 'tap-id kb.layer', 'type opds', 'tap Continue')
+                drive('tap-id add', 'type '+root, 'tap Continue')
                 authentication['required'] = True
                 drive('tap-id sign-in', 'tap-id credential.enter', 'type reader', 'tap Next', 'type sample',
                       'expect 6 characters entered', 'tap-id kb.reveal', 'expect sample', 'tap Save', 'wait-for-id entry-0', 'wait-idle')

@@ -37,22 +37,25 @@ fn clean_path(path: &str) -> bool {
 #[must_use]
 pub fn valid_server(server: &str) -> bool {
     kobo_protocol::valid_secret_server(server)
-        && kobo_net::parse(server).is_ok_and(|address| clean_path(&address.path))
+        && kobo_net::parse_server(server).is_ok_and(|address| clean_path(&address.path))
 }
 
-/// Restrict account use to the configured HTTPS origin and base path.
+/// Restrict account use to the configured origin and base path. One saved for
+/// `https` is never sent over plain `http`, nor the other way round.
 #[must_use]
 pub fn contains(server: &str, url: &str) -> bool {
     if !valid_server(server) {
         return false;
     }
-    let (Ok(base), Ok(target)) = (kobo_net::parse(server), kobo_net::parse(url)) else {
+    let (Ok(base), Ok(target)) = (kobo_net::parse_server(server), kobo_net::parse_server(url))
+    else {
         return false;
     };
     let base_path = base.path.trim_end_matches('/');
     let target_path = target.path.split('?').next().unwrap_or("");
     base.host.eq_ignore_ascii_case(&target.host)
         && base.port == target.port
+        && base.is_plain() == target.is_plain()
         && clean_path(target_path)
         && (base_path.is_empty()
             || target_path == base_path
@@ -262,6 +265,48 @@ mod tests {
             "https://books.example/../a",
         ] {
             assert!(!valid_server(base), "{base}");
+        }
+    }
+
+    /// Plain `http` is for a server in the house and for nothing else, and an
+    /// account saved for one way of reaching it is not sent the other way.
+    #[test]
+    fn a_server_at_home_may_be_reached_without_a_certificate() {
+        let account = Credential::basic("komga");
+        for server in [
+            "http://192.168.1.20:25600",
+            "http://nas:25600/komga",
+            "http://komga.local",
+            "http://books.lan:8083",
+            "http://100.101.102.103:25600",
+            "http://[fd00::20]:25600",
+        ] {
+            assert!(valid_server(server), "{server}");
+            let url = format!("{server}/opds/v1.2/catalog");
+            assert!(
+                allowed("panels", &account, server, &url, CredentialUse::Fetch),
+                "{url}"
+            );
+            let secure = url.replacen("http://", "https://", 1);
+            assert!(
+                !allowed("panels", &account, server, &secure, CredentialUse::Fetch),
+                "{secure}"
+            );
+            let bound = server.replacen("http://", "https://", 1);
+            assert!(
+                !allowed("panels", &account, &bound, &url, CredentialUse::Fetch),
+                "{url}"
+            );
+        }
+        for server in [
+            "http://203.0.113.9:25600",
+            "http://8.8.8.8",
+            "http://komga.example.com",
+            "http://192.168.1.20.example.com",
+            "http://192.168.1.20@example.com",
+            "ftp://192.168.1.20",
+        ] {
+            assert!(!valid_server(server), "{server}");
         }
     }
 

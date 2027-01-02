@@ -4,7 +4,7 @@ wait-for Your shelf is empty
 tap Browse
 wait-for Connect Komga
 tap Add server address
-wait-for HTTPS address
+wait-for Use address
 type https://komga.invalid
 tap Use address
 wait-for https://komga.invalid

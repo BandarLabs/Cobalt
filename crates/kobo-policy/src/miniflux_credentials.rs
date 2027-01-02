@@ -35,7 +35,7 @@ pub(super) fn allowed_unbound(
     {
         return false;
     }
-    let Ok(target) = kobo_net::parse(url) else {
+    let Ok(target) = kobo_net::parse_server(url) else {
         return false;
     };
     // Whatever precedes the API is the base path the owner typed, such as a
@@ -55,6 +55,7 @@ pub(super) fn allowed_unbound(
         CredentialUse::Put if route == "/v1/entries" => {
             content_type == Some("application/json") && body.is_some_and(entry_update)
         }
+        CredentialUse::Put if star_toggle(route) => body == Some(""),
         CredentialUse::Post if route == "/v1/feeds" => {
             content_type == Some("application/json") && body.is_some_and(create_feed)
         }
@@ -71,9 +72,21 @@ fn digest_read(route: &str) -> bool {
     if let Some(query) = route.strip_prefix("/v1/entries?") {
         return digest_list(query);
     }
+    // One article, as a list already gives it, or its full text.
+    route.strip_prefix("/v1/entries/").is_some_and(|entry| {
+        let id = entry
+            .strip_suffix("/fetch-content?update_content=false")
+            .unwrap_or(entry);
+        decimal(id, 1, MAX_EXACT_ID).is_some()
+    })
+}
+
+/// Flipping one article's star, which is the only way to set one on a
+/// Miniflux before 2.3.2. It names a single article and carries no body.
+fn star_toggle(route: &str) -> bool {
     route
         .strip_prefix("/v1/entries/")
-        .and_then(|entry| entry.strip_suffix("/fetch-content?update_content=false"))
+        .and_then(|entry| entry.strip_suffix("/bookmark"))
         .is_some_and(|id| decimal(id, 1, MAX_EXACT_ID).is_some())
 }
 
@@ -130,7 +143,8 @@ pub(super) fn allowed(
     {
         return false;
     }
-    let (Ok(base), Ok(target)) = (kobo_net::parse(server), kobo_net::parse(url)) else {
+    let (Ok(base), Ok(target)) = (kobo_net::parse_server(server), kobo_net::parse_server(url))
+    else {
         return false;
     };
     let Some(route) = target.path.strip_prefix(base.path.trim_end_matches('/')) else {
@@ -144,6 +158,7 @@ pub(super) fn allowed(
         CredentialUse::Put if route == "/v1/entries" => {
             content_type == Some("application/json") && body.is_some_and(entry_update)
         }
+        CredentialUse::Put if star_toggle(route) => body == Some(""),
         CredentialUse::Post if route == "/v1/feeds" => {
             content_type == Some("application/json") && body.is_some_and(create_feed)
         }
@@ -422,6 +437,40 @@ mod tests {
         ));
     }
 
+    /// Miniflux before 2.3.2 takes a star only as a flip of one article.
+    #[test]
+    fn a_star_is_flipped_for_one_article_and_never_with_a_body() {
+        fn owner_wide(route: &str, usage: CredentialUse, body: Option<&str>) -> bool {
+            unbound(&format!("{SERVER}{route}"), usage, body)
+        }
+        for send in [
+            request as fn(&str, CredentialUse, Option<&str>) -> bool,
+            owner_wide,
+        ] {
+            assert!(send("/v1/entries/7/bookmark", CredentialUse::Put, Some("")));
+            assert!(!send(
+                "/v1/entries/7/bookmark",
+                CredentialUse::Put,
+                Some("{}")
+            ));
+            assert!(!send(
+                "/v1/entries/7/bookmark",
+                CredentialUse::Post,
+                Some("")
+            ));
+            for route in [
+                "/v1/entries/0/bookmark",
+                "/v1/entries/7/bookmark?x=1",
+                "/v1/entries/7/save",
+                "/v1/entries/7/../8/bookmark",
+                "/v1/entries/bookmark",
+                "/v1/entries/7,8/bookmark",
+            ] {
+                assert!(!send(route, CredentialUse::Put, Some("")), "{route}");
+            }
+        }
+    }
+
     #[test]
     fn feed_creation_cannot_add_hidden_options_or_other_mutations() {
         for body in [
@@ -549,6 +598,7 @@ mod tests {
                 assert!(unbound(&url, CredentialUse::Fetch, None), "{url}");
             }
             for route in [
+                "/v1/entries/7",
                 "/v1/entries/7/fetch-content?update_content=false",
                 "/v1/categories",
             ] {
@@ -583,7 +633,8 @@ mod tests {
             "/v1/api-keys",
             "/v1/feeds",
             "/v1/entries",
-            "/v1/entries/7",
+            "/v1/entries/0",
+            "/v1/entries/7?foo=bar",
             "/v1/entries?status=unread",
             "/v1/entries?limit=60&status=unread",
             "/v1/entries?limit=60&order=published_at&direction=desc",

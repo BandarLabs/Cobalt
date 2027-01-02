@@ -17,12 +17,15 @@ pub struct Entry {
 }
 
 /// The reading list for one tab: unread, starred, or archived articles.
+///
+/// `starred=0` means "only articles without a star", so it is left out rather
+/// than sent: with it, a starred article was missing from Unread and Archive.
 pub fn queue_url(server: &str, depth: u16, starred: bool, archived: bool) -> String {
     format!(
-        "{}/api/entries.json?detail=metadata&perPage={depth}&page=1&archive={}&starred={}",
+        "{}/api/entries.json?detail=metadata&perPage={depth}&page=1&archive={}{}",
         server.trim_end_matches('/'),
         u8::from(archived),
-        u8::from(starred),
+        if starred { "&starred=1" } else { "" },
     )
 }
 
@@ -125,7 +128,7 @@ mod tests {
     fn queue_is_bounded_and_credential_never_enters_a_body() {
         assert_eq!(
             queue_url("https://bag.example/", 50, false, false),
-            "https://bag.example/api/entries.json?detail=metadata&perPage=50&page=1&archive=0&starred=0"
+            "https://bag.example/api/entries.json?detail=metadata&perPage=50&page=1&archive=0"
         );
         assert!(queue_url("https://bag.example/", 20, true, false).contains("starred=1"));
         assert!(queue_url("https://bag.example/", 100, false, true).contains("archive=1"));
