@@ -159,7 +159,14 @@ fn repeated_sync_keeps_one_request_and_refresh_resets_only_its_collection() {
     assert_eq!(spawned(&runner.action(action_id("sync"))), 0);
     runner.task_outcome(
         task,
-        TaskOutcome::Completed(br#"{"patterns":[{"name":"One refreshed pattern"}]}"#.to_vec()),
+        TaskOutcome::Completed(br#"{"user":{"username":"ada"}}"#.to_vec()),
+    );
+    // The same sync goes on with the collection it was for.
+    let task = runner.app().task.expect("the collection").0;
+    assert_eq!(spawned(&runner.action(action_id("sync"))), 0);
+    runner.task_outcome(
+        task,
+        TaskOutcome::Completed(br#"{"volumes":[{"title":"One refreshed pattern"}]}"#.to_vec()),
     );
     assert_eq!(runner.app().libraries[0].len(), 1);
     assert_eq!(runner.app().collection_pages[0], 0);

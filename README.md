@@ -109,7 +109,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 </tr>
 <tr>
 <td width="33%" valign="top"><a href="apps/crossword/README.md"><img width="230" src="docs/media/site/apps/crossword.png" alt="Crossword grid on a Kobo with an answer filled in, the current clue above it and every clue below it."></a><br><b><a href="apps/crossword/README.md">Crossword</a></b><br>Sixty-one offline crosswords with clue navigation and saved progress.</td>
-<td width="33%" valign="top"><a href="examples/brief/README.md"><img width="230" src="docs/media/site/apps/brief.png" alt="A numbered daily news brief on a Kobo"></a><br><b><a href="examples/brief/README.md">Daily Brief</a></b><br>A daily news brief that fetches a fresh one when you open it and keeps every story for offline reading.</td>
+<td width="33%" valign="top"><a href="examples/brief/README.md"><img width="230" src="docs/media/site/apps/brief.png" alt="A numbered daily news brief on a Kobo"></a><br><b><a href="examples/brief/README.md">Daily Brief</a></b><br>A daily news brief from the sites and feeds you choose, with every story kept for offline reading.</td>
 <td width="33%" valign="top"><a href="apps/deck/README.md"><img width="230" src="docs/media/site/apps/deck.png" alt="Deck paired with a computer, showing twelve pads such as Play or pause, Timer, Mail and Desk lamp."></a><br><b><a href="apps/deck/README.md">Deck</a></b><br>Turn your Kobo into a remote control for your computer. Needs your computer.</td>
 </tr>
 <tr>

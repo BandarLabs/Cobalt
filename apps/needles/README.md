@@ -43,14 +43,19 @@ patterns stay available offline.
 ## Setup
 
 Set up the reader once over USB with `kobo setup`, if you have not already.
-For Ravelry, install your credential on the reader:
+For Ravelry, sign in at [ravelry.com/pro/developer](https://www.ravelry.com/pro/developer),
+make an app there and give it a **Basic Auth: personal account access** key.
+Ravelry does not show your library, queue or favorites to a read-only key.
+Then install the key on the reader. It is typed as the username Ravelry gives,
+a colon and the personal key:
 
 ```sh
 kobo secret set ravelry
 ```
 
-Needles can only use it for Ravelry's read-only Library, Queue and Favorites
-endpoints, and never sees it.
+Ravelry lets such a key do anything your account can. Cobalt sends it only to
+read whose key it is and your library, queue and favorite patterns, and Needles
+never sees it. Each list brings up to 60 patterns.
 
 ## Adding a pattern you own
 

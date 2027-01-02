@@ -877,6 +877,26 @@ pub(crate) mod tests {
         });
     }
     #[test]
+    fn deeply_nested_text_stays_visible_and_reports_the_layout_limit() {
+        for display in ["grid", "flex"] {
+            let mut p = page_of(&format!(
+                "<!DOCTYPE html><style>div {{ display:{display} }}</style>{}<span id=leaf>text</span>{}",
+                "<div>".repeat(300),
+                "</div>".repeat(300)
+            ));
+            assert_eq!(
+                p.eval("leaf.offsetHeight > 0").unwrap(),
+                "true",
+                "{display}"
+            );
+            assert!(p
+                .page()
+                .console
+                .iter()
+                .any(|s| s.contains("Layout depth limit")));
+        }
+    }
+    #[test]
     fn other_styles_on_every_level_of_a_deep_tree_are_worked_out_once() {
         at_length(|| {
             let mut p = page_of("<!DOCTYPE html><div id=d></div>");

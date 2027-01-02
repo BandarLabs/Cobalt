@@ -191,13 +191,19 @@
     "brief": [
       {
         "name": "brief.png",
-        "caption": "The week's best stories, numbered, with what is ready offline",
+        "caption": "Twelve stories from the sources you choose, ready offline",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "brief/sources.png",
-        "caption": "Choosing which Hacker News lists feed the brief",
+        "caption": "Tick any mix of sources, or add a site or feed of your own",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "brief/story.png",
+        "caption": "A story opens cut to the article, with its picture",
         "width": 1072,
         "height": 1448
       }

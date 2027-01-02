@@ -1474,13 +1474,62 @@ impl Heap {
             self.join(s);
         }
     }
+    /// Descend through a short path to the piece containing one code unit.
+    /// Bound the walk for repeated indexing into a long chain of appends.
+    fn piece(&mut self, mut s: Str, mut i: usize) -> (Str, usize) {
+        let whole = (s, i);
+        for _ in 0..40 {
+            let Text::Rope(left, right) = self.strings[s.0 as usize].text else {
+                return (s, i);
+            };
+            let split = self.str_len(left);
+            if i < split {
+                s = left;
+            } else {
+                i -= split;
+                s = right;
+            }
+        }
+        // Flatten the original root once. Keeping the prefix of a long
+        // append chain split would repeat that walk for every next read.
+        self.flatten(whole.0);
+        whole
+    }
+
+    #[inline]
+    pub(crate) fn unit_at(&mut self, s: Str, i: usize) -> u16 {
+        if !matches!(self.strings[s.0 as usize].text, Text::Rope(..)) {
+            return self.peek(s).at(i);
+        }
+        let (part, offset) = self.piece(s, i);
+        self.peek(part).at(offset)
+    }
+
     #[inline(never)]
     fn join(&mut self, s: Str) {
         let len = self.str_len(s);
+        // A doubled string may represent millions of identical leaves.
+        // Copy one unit into the final buffer, even when the unit itself is
+        // a rope. Joining it separately would keep a second buffer alive.
+        let mut unit = s;
+        let mut doublings = 0;
+        while let Text::Rope(a, b) = self.strings[unit.0 as usize].text {
+            if a != b {
+                break;
+            }
+            unit = a;
+            doublings += 1;
+        }
+        fn finish<T: Copy>(mut out: Vec<T>, doublings: usize) -> Box<[T]> {
+            for _ in 0..doublings {
+                out.extend_from_within(..);
+            }
+            out.into_boxed_slice()
+        }
         // Pieces are taken from the right, because strings mostly grow there
         // and the stack then stays short.
         let mut wide = false;
-        let mut stack = vec![s];
+        let mut stack = vec![unit];
         let mut leaves = Vec::new();
         while let Some(at) = stack.pop() {
             if let Text::Rope(a, b) = self.strings[at.0 as usize].text {
@@ -1499,7 +1548,7 @@ impl Heap {
                     View::Wide(v) => out.extend_from_slice(v),
                 }
             }
-            Text::Wide(out.into_boxed_slice())
+            Text::Wide(finish(out, doublings))
         } else {
             let mut out: Vec<u8> = Vec::with_capacity(len);
             for &leaf in leaves.iter().rev() {
@@ -1507,7 +1556,7 @@ impl Heap {
                     out.extend_from_slice(v);
                 }
             }
-            Text::Latin1(out.into_boxed_slice())
+            Text::Latin1(finish(out, doublings))
         };
         self.charge(if wide { len * 2 } else { len });
         self.strings[s.0 as usize].text = text;
@@ -1568,6 +1617,13 @@ impl Heap {
     /// Units `from..to` as a string of their own, sharing the characters of a
     /// long one.
     pub fn raw_substring(&mut self, s: Str, from: usize, to: usize) -> Str {
+        if to == from + 1 && matches!(self.strings[s.0 as usize].text, Text::Rope(..)) {
+            let unit = self.unit_at(s, from);
+            return match u8::try_from(unit) {
+                Ok(b) => self.char(b),
+                Err(_) => self.raw_units(vec![unit]),
+            };
+        }
         self.flatten(s);
         let len = to - from;
         if len == self.str_len(s) {
