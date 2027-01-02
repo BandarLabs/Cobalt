@@ -34,6 +34,10 @@ pub struct Stock {
     /// Whether somebody has put a book of their own here. Until then the
     /// first page says how, and after that the last one does.
     pub own: bool,
+    /// Whether it is known how far in the book in hand is, which is a line of
+    /// its own under the art. One never opened has none, and a page that kept
+    /// room for it had a hole where the next book could be.
+    pub placed: bool,
     /// Whether it goes over more than one page, which leaves less of each for
     /// the way to the others.
     pub turns: bool,
@@ -86,8 +90,7 @@ impl Stock {
 
     /// How tall the art and controls of the book in hand are.
     fn lead(self, room: Room) -> i32 {
-        // Until a book is here there is no place in one to show.
-        let listened = if self.books > 0 { LISTENED } else { 0 };
+        let listened = if self.placed { LISTENED } else { 0 };
         art_side(room.down()) + listened
     }
 

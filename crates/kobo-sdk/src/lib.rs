@@ -7210,9 +7210,10 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
     let mut runner = AppRunner::with_metrics(app, client.metrics())
         .showing_colour(client.colour_panel())
         .playing_audio(client.plays_audio());
-    // Listed providers are discoverable without rendering. Independent
-    // apps get one chance to introduce themselves on their first visit.
-    runner.publication.requested = !on_home::SUGGESTIONS.iter().any(|(known, _)| *known == name);
+    // Every app shows itself to Home once a visit, as it is left. The owner
+    // chooses a display by how it looks, and one that waited to be asked had
+    // nothing to be seen by until it was opened a second time for that.
+    runner.publication.requested = true;
     client.send_commands(runner.start())?;
 
     // A test harness needs the application to settle and leave rather than wait

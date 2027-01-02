@@ -13,7 +13,9 @@ tap-id home-menu
 wait-for-id choose-display
 tap-id choose-display
 wait-for-id display-lichess
+expect-missing Remove display
 shot choose-display
+# An app that has nothing to show yet opens, and is on Home once it has been.
 tap-id display-lichess
 wait-for-id skip-puzzle
 expect-state /simulation#/navigation/app "lichess"
@@ -21,20 +23,8 @@ shot offline-puzzle
 tap Back
 tap Back
 tap Back
-wait-for-id pin-display
-expect Opens Lichess
-shot preview-display
-# Explore the app before committing a display to Home.
-tap-id try-display
-wait-for-id skip-puzzle
-expect-state /simulation#/navigation/app "lichess"
-tap Back
-tap Back
-tap Back
-wait-for-id pin-display
-expect Add to Home
-tap-id pin-display
 wait-for-id open-display
+wait-idle
 shot home-puzzle
 tap-id open-display
 wait-for-id skip-puzzle
@@ -67,13 +57,22 @@ tap-id display-todo
 wait-for Add a task
 expect-state /simulation#/navigation/app "todo"
 tap Back
-wait-for-id pin-display
-expect Replace display
-tap-id pin-display
 wait-for-id open-display
+wait-idle
 shot home-tasks
+# Both are drawn there now, and one tap is enough to change them over.
 tap-id home-menu
 wait-for Change display
+wait-for-id choose-display
+tap-id choose-display
+wait-for-id display-lichess
+wait-idle
+shot displays-to-choose
+tap-id display-lichess
+wait-for-id open-display
+wait-idle
+shot home-puzzle-again
+tap-id home-menu
 wait-for-id choose-display
 tap-id choose-display
 wait-for-id remove-display
@@ -86,3 +85,13 @@ tap-id choose-display
 wait-for-id display-lichess
 expect-missing Remove display
 tap Done
+wait-for-id search-apps
+tap-id search-apps
+wait-for App name
+# Each letter narrows the list.
+tap-id kb.r0c4
+wait-for-id open-todo
+expect-missing Lichess
+shot search-t
+tap-id open-todo
+wait-for Add a task

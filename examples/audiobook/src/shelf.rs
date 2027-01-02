@@ -88,6 +88,8 @@ pub struct Shelf {
     /// The covers that come with the application, of the books on the page
     /// that is up and no others.
     lent: BTreeMap<String, Cover>,
+    /// Whether the pages leave room for how far in the first book is.
+    pub lined: bool,
     /// What the page in the runtime was drawn from, and the page.
     placed: Option<Placed>,
     /// What can be tapped of the title and the tabs over the page.
@@ -200,12 +202,21 @@ impl Audiobook {
         context.draws_pages() && !self.truncated && !self.shelf_unreadable
     }
 
+    /// Whether how far in the book `index` is can be shown.
+    pub(super) fn place_is_known(&self, index: Option<&usize>) -> bool {
+        let books = self.library.as_deref().unwrap_or_default();
+        index
+            .and_then(|index| books.get(*index))
+            .is_some_and(|book| self.where_in(&book.id).is_some())
+    }
+
     /// What the pages of the library are laid out from.
     pub(super) fn stock(&self) -> Stock {
         let books = self.library.as_deref().unwrap_or_default();
         Stock {
             books: books.len(),
             own: books.iter().any(|book| ours(&book.id).is_none()),
+            placed: self.shelf.lined,
             turns: self.pages.len() > 1,
         }
     }
@@ -546,6 +557,12 @@ impl Audiobook {
     pub(super) fn drawn_library(&mut self, context: &mut Context) -> Option<Screen> {
         if self.stage != Stage::Library || !self.draws_library(context) {
             return None;
+        }
+        // How long the book in hand is may have been found out since the pages
+        // were made, and it takes room on the first of them.
+        let front = self.pages.first().and_then(|page| page.first());
+        if self.place_is_known(front) != self.shelf.lined {
+            self.repage(context);
         }
         let books = self.library.as_ref()?;
         let size = room(context);

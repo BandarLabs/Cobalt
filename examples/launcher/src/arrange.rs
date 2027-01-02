@@ -5,16 +5,20 @@ use crate::{
 };
 use kobo_sdk::{
     action_id,
-    keyboard::{TextEntry, Typing},
+    keyboard::{Keyboard, Pressed},
     on_home::{self, Newer, SUGGESTIONS},
-    ActionId, Context, Glyph, HomeDisplay, NoticeTarget, PictureHandle, Place, Position, Room,
-    Screen, ScreenBuilder, StoreResult,
+    ActionId, Context, Glyph, HomeDisplay, Key, KeyPress, NoticeTarget, PictureHandle, Place,
+    Position, Room, Screen, ScreenBuilder, StoreResult,
 };
 use std::collections::BTreeMap;
 
 pub const MENU: &str = "home-menu";
 pub const PINS: &str = "pinned-apps";
 pub use on_home::SELECTED;
+/// The field of the search.
+const SEARCHED: &str = "search-typed";
+/// More than fit above the keys of any reader.
+const MOST_FOUND: usize = 7;
 
 #[derive(Default)]
 pub(super) struct Layout {
@@ -31,8 +35,30 @@ pub(super) struct Layout {
     sheet: usize,
     pages: usize,
     tab: usize,
-    search: TextEntry,
+    /// The keys of the search, while it is up. The launcher draws them itself
+    /// because the apps are found again with each letter, and a field that the
+    /// runtime draws only tells of the whole word.
+    search: Option<Keyboard>,
     query: String,
+    /// The app that was opened to set up its display and came back without one.
+    unready: Option<String>,
+}
+
+/// One display that may be put on Home.
+struct Choice {
+    id: String,
+    app: String,
+    /// What it would show, for one that has nothing to show yet.
+    shows: String,
+    glyph: Glyph,
+    standing: Standing,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Standing {
+    Ready,
+    OpenFirst,
+    InStore,
 }
 type Row = (String, String, String, Glyph);
 
@@ -46,7 +72,7 @@ fn app_lead(cx: &mut Context, slot: usize, id: &str, glyph: Glyph) -> kobo_ui::R
             across: 80,
         };
         let mut on = kobo_sdk::Drawing::new(room, false)?;
-        on.app_mark((15, 15), id, glyph, 50, [0; 3]);
+        on.app_mark((10, 10), id, glyph, 60, [0; 3]);
         cx.put_picture_shown(
             PictureHandle(60 + u32::try_from(slot).ok()?),
             80,
@@ -58,13 +84,30 @@ fn app_lead(cx: &mut Context, slot: usize, id: &str, glyph: Glyph) -> kobo_ui::R
     picture().map_or_else(|| glyph.into(), |p| kobo_ui::RowLead::Picture(p, glyph))
 }
 
+/// The mark of an app that is not here to say its own.
+fn suggested_glyph(id: &str) -> Glyph {
+    match id {
+        "lichess" => Glyph::ChessWhiteKnight,
+        BROWSER => Glyph::Globe,
+        "homepanel" => Glyph::House,
+        "todo" => Glyph::Checklist,
+        "habits" => Glyph::CalendarCheck,
+        "rss" => Glyph::Rss,
+        "sudoku" => Glyph::CellGrid,
+        "nonograms" => Glyph::CluedGrid,
+        "draft" => Glyph::Note,
+        "deck" => Glyph::Remote,
+        "frame" => Glyph::Photo,
+        _ => Glyph::App,
+    }
+}
+
 enum Editor {
     Apps,
     Pins,
     QuickMove,
     Displays,
     Recent,
-    Preview(String),
 }
 
 impl Layout {
@@ -75,13 +118,13 @@ impl Layout {
         self.sheet = 0;
         self.tab = 0;
         self.query.clear();
-        self.search.close();
+        self.search = None;
+        self.unready = None;
     }
     pub fn display_changed(&mut self, cx: &mut Context, app: &str) {
         // A save can finish after our foreground reads, including the retry.
         if self.selected == app
             || self.pending_preview.as_deref() == Some(app)
-            || matches!(&self.editor,Some(Editor::Preview(id)) if id==app)
             || matches!(self.editor, Some(Editor::Displays))
         {
             if let Some(key) = on_home::display_key(app) {
@@ -114,6 +157,11 @@ impl Layout {
         {
             self.request(context, key);
         }
+    }
+    fn choose(&mut self, context: &mut Context, id: &str) {
+        id.clone_into(&mut self.selected);
+        context.store().save(SELECTED, id);
+        self.reset();
     }
     pub fn loaded(&mut self, context: &mut Context, key: &str, result: &StoreResult) -> bool {
         let value = match result {
@@ -153,11 +201,14 @@ impl Layout {
                 }
                 self.retried_preview = false;
                 self.pending_preview = None;
-                self.editor = Some(if self.snapshots.contains_key(id) {
-                    Editor::Preview(id.into())
+                // Opening the app was the last step of choosing it, so what it
+                // shows goes on Home without being asked for once more.
+                if self.snapshots.contains_key(id) {
+                    self.choose(context, id);
                 } else {
-                    Editor::Displays
-                });
+                    self.unready = Some(id.into());
+                    self.editor = Some(Editor::Displays);
+                }
             }
         } else {
             return false;
@@ -333,69 +384,68 @@ impl Launcher {
         )
     }
 
-    fn choices(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        if !self.layout.selected.is_empty() {
-            rows.push((
-                "remove-display".into(),
-                "Remove display".into(),
-                "Show only the launcher".into(),
-                Glyph::House,
-            ));
-        }
-        for installed in [true, false] {
-            for (id, description) in SUGGESTIONS.into_iter().chain(
-                self.layout
-                    .snapshots
-                    .iter()
-                    .filter(|(id, _)| !SUGGESTIONS.iter().any(|(known, _)| known == id))
-                    .map(|(id, s)| (id.as_str(), s.title.as_str())),
-            ) {
-                let app = self.installed.iter().find(|a| a.id == id);
-                if app.is_some() != installed
-                    || (!installed && !SUGGESTIONS.iter().any(|(known, _)| *known == id))
-                {
-                    continue;
+    /// Every display there is to choose, the ones that can be seen first.
+    fn choices(&self) -> Vec<Choice> {
+        let listed = SUGGESTIONS.into_iter().chain(
+            self.layout
+                .snapshots
+                .iter()
+                .filter(|(id, _)| !SUGGESTIONS.iter().any(|(known, _)| known == id))
+                .map(|(id, shown)| (id.as_str(), shown.title.as_str())),
+        );
+        let mut choices: Vec<_> = listed
+            .filter_map(|(id, shows)| {
+                let app = self.installed.iter().find(|app| app.id == id);
+                let suggested = SUGGESTIONS.iter().any(|(known, _)| *known == id);
+                if app.is_none() && !suggested {
+                    return None;
                 }
-                let label = app.map_or_else(
-                    || match id {
-                        BROWSER => "Browse".into(),
-                        "homepanel" => "Home Panel".into(),
-                        "rss" => "Feeds".into(),
-                        _ => id[..1].to_uppercase() + &id[1..],
-                    },
-                    |a| a.title.clone(),
-                );
-                let detail = if self.layout.selected == id {
-                    format!("{label} · On Home")
-                } else {
-                    label
-                };
-                rows.push((
-                    format!("display-{id}"),
-                    description.into(),
-                    detail,
-                    app.map_or_else(
+                Some(Choice {
+                    id: id.to_owned(),
+                    app: app.map_or_else(
                         || match id {
-                            "lichess" => Glyph::ChessWhiteKnight,
-                            BROWSER => Glyph::Globe,
-                            "homepanel" => Glyph::House,
-                            "todo" => Glyph::Checklist,
-                            "habits" => Glyph::CalendarCheck,
-                            "rss" => Glyph::Rss,
-                            "sudoku" => Glyph::CellGrid,
-                            "nonograms" => Glyph::CluedGrid,
-                            "draft" => Glyph::Note,
-                            "deck" => Glyph::Remote,
-                            "frame" => Glyph::Photo,
-                            _ => Glyph::App,
+                            BROWSER => "Browse".into(),
+                            "homepanel" => "Home Panel".into(),
+                            "rss" => "Feeds".into(),
+                            _ => id[..1].to_uppercase() + &id[1..],
                         },
-                        |a| a.glyph,
+                        |app| app.title.clone(),
                     ),
-                ));
+                    shows: shows.to_owned(),
+                    glyph: app.map_or_else(|| suggested_glyph(id), |app| app.glyph),
+                    standing: if app.is_none() {
+                        Standing::InStore
+                    } else if self.layout.snapshots.contains_key(id) {
+                        Standing::Ready
+                    } else {
+                        Standing::OpenFirst
+                    },
+                })
+            })
+            .collect();
+        choices.sort_by_key(|choice| choice.standing);
+        choices
+    }
+
+    /// What is said beside the name of a display.
+    fn said_of(&self, choice: &Choice) -> &'static str {
+        match choice.standing {
+            _ if self.layout.selected == choice.id => "On Home",
+            Standing::Ready => "",
+            Standing::InStore => "In Store",
+            Standing::OpenFirst if self.layout.unready.as_ref() != Some(&choice.id) => {
+                "Open to set up"
             }
+            Standing::OpenFirst if self.is_behind(&choice.id) => "Update in Store",
+            Standing::OpenFirst => "Nothing to show yet",
         }
-        rows
+    }
+
+    /// Whether the Store has a newer one than is here. An app from before
+    /// there were displays is opened in vain.
+    fn is_behind(&self, id: &str) -> bool {
+        let app = self.installed.iter().find(|app| app.id == id);
+        app.is_some_and(kobo_sdk::AppInfo::has_update)
     }
 
     pub(super) fn go_to(&mut self, context: &Context, place: Place) {
@@ -520,21 +570,12 @@ impl Launcher {
     }
 
     pub(super) fn organizer(&mut self, context: &mut Context) -> Option<Screen> {
-        if self.layout.search.is_open() {
-            return Some(
-                ScreenBuilder::new("app-search")
-                    .top_bar("Search apps")
-                    .owns_back(true)
-                    .text_entry(&self.layout.search, "App name", "Search")
-                    .build(),
-            );
+        if let Some(keys) = &self.layout.search {
+            return Some(self.search_screen(context, keys));
         }
         let editor = self.layout.editor.as_ref()?;
         let mut screen = ScreenBuilder::new("arrange-home").owns_back(true);
         let rows = match editor {
-            Editor::Preview(id) => {
-                return self.preview(context, screen, id);
-            }
             Editor::Apps => {
                 screen =
                     screen
@@ -583,56 +624,241 @@ impl Launcher {
         self.arranged(context, screen, &rows, place)
     }
 
-    fn display_choices(
+    /// The apps that are meant by `typed`: those with a word that begins so,
+    /// and then those that have it anywhere in their name.
+    fn found(&self, typed: &str) -> Vec<Tile> {
+        let typed = typed.trim().to_lowercase();
+        let all = self.available();
+        if typed.is_empty() {
+            return self.recent_tiles(&all);
+        }
+        let rank = |tile: &Tile| {
+            let name = tile.label.to_lowercase();
+            if name.starts_with(&typed) {
+                Some(0)
+            } else if name.split(' ').any(|word| word.starts_with(&typed)) {
+                Some(1)
+            } else {
+                name.contains(&typed).then_some(2)
+            }
+        };
+        let mut found: Vec<_> = all
+            .into_iter()
+            .filter_map(|tile| Some((rank(&tile)?, tile)))
+            .collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        found.into_iter().map(|(_, tile)| tile).collect()
+    }
+
+    /// The field, what it finds as it is typed in, and the keys.
+    fn search_screen(&self, context: &mut Context, keys: &Keyboard) -> Screen {
+        let typed = keys.text();
+        let found = self.found(typed);
+        let base = ScreenBuilder::new("app-search")
+            .top_bar("Search apps")
+            .owns_back(true)
+            .field(SEARCHED, typed, "App name");
+        let base = if found.is_empty() {
+            base.secondary(if typed.trim().is_empty() {
+                "Type the name of an app."
+            } else {
+                "No app on this reader has that name."
+            })
+        } else if typed.trim().is_empty() {
+            base.section("Recently used")
+        } else {
+            base
+        };
+        let mut rows: Vec<_> = (0..)
+            .zip(&found)
+            .take(MOST_FOUND)
+            .map(|(slot, tile)| {
+                let lead = app_lead(context, slot, &tile.name, tile.glyph);
+                (opening(&tile.name), tile.label.clone(), String::new(), lead)
+            })
+            .collect();
+        // As many as there is room for above the keys, which is fewer where
+        // the letters are large.
+        let metrics = context.metrics();
+        loop {
+            let listed = if rows.is_empty() {
+                base.clone()
+            } else {
+                base.clone().rows(rows.clone())
+            };
+            let screen = listed.keyboard(keys, "Search").build();
+            let chrome = kobo_sdk::Chrome::measuring(true);
+            if rows.is_empty() || !screen.diagnostics(&metrics, &chrome).has_errors() {
+                return screen;
+            }
+            rows.pop();
+        }
+    }
+
+    /// A letter from a keyboard that is beside the reader.
+    pub(super) fn search_key(&mut self, cx: &mut Context, press: KeyPress) {
+        let Some(keys) = &mut self.layout.search else {
+            return;
+        };
+        match press.key {
+            Key::Backspace => {
+                keys.press(action_id(kobo_ui::keyboard::BACKSPACE));
+            }
+            Key::Enter => return self.search_entered(cx),
+            Key::Escape => self.layout.search = None,
+            _ => match press.typed() {
+                Some(letter) => {
+                    keys.type_character(letter);
+                }
+                None => return,
+            },
+        }
+        self.show(cx);
+    }
+
+    /// All that was found, as a page of the drawer.
+    fn search_entered(&mut self, cx: &mut Context) {
+        if let Some(keys) = self.layout.search.take() {
+            keys.text().trim().clone_into(&mut self.layout.query);
+            self.layout.sheet = 0;
+            self.layout.tab = 0;
+            self.page = usize::from(!matches!(self.layout.editor, Some(Editor::Apps)));
+        }
+        self.show(cx);
+    }
+
+    fn display_choices(&mut self, context: &mut Context, screen: ScreenBuilder) -> Option<Screen> {
+        let choices = self.choices();
+        let screen = if self.layout.selected.is_empty() {
+            screen
+        } else {
+            screen.bottom_action("remove-display", "Remove display")
+        };
+        if context.draws_pages() {
+            self.display_cards(context, screen, &choices)
+        } else {
+            self.display_rows(context, screen, &choices)
+        }
+    }
+
+    /// The displays as they look, to choose by eye.
+    fn display_cards(
+        &mut self,
+        context: &mut Context,
+        screen: ScreenBuilder,
+        choices: &[Choice],
+    ) -> Option<Screen> {
+        let mut room = context.page_room(true, false);
+        room.across -= 96;
+        room.width = u32::try_from(room.across).ok()?;
+        // How high a picture gets between the bars is asked of one that is
+        // taller than any page.
+        let metrics = context.metrics();
+        let free = |turns: bool| {
+            let probe = kobo_sdk::TilePicture::new(PictureHandle(51), room.width, 4 * room.width);
+            let mut screen = screen.clone().unframed_picture(probe, 300);
+            if turns {
+                screen = screen.page_turns("previous", "next").page_position(1, 2);
+            }
+            let layout = screen
+                .build()
+                .layout_with(&metrics, &kobo_sdk::Chrome::measuring(true));
+            let high = layout
+                .nodes
+                .iter()
+                .find(|node| matches!(node.kind, kobo_ui::LayoutKind::Picture(_)))
+                .map_or(0, |node| node.rect.height);
+            let high = u32::try_from(high).unwrap_or(0);
+            Room {
+                height: high,
+                ..room
+            }
+        };
+        let columns = landing::card_columns(room.across);
+        let mut page = free(false);
+        let mut each = columns * landing::card_rows(page.down());
+        if choices.len() > each {
+            page = free(true);
+            each = columns * landing::card_rows(page.down());
+        }
+        self.layout.pages = choices.len().div_ceil(each).max(1);
+        self.layout.sheet = self.layout.sheet.min(self.layout.pages - 1);
+        let shown: Vec<_> = choices
+            .iter()
+            .skip(self.layout.sheet * each)
+            .take(each)
+            .collect();
+        let cards: Vec<_> = shown
+            .iter()
+            .map(|choice| landing::Card {
+                id: &choice.id,
+                app: &choice.app,
+                shows: &choice.shows,
+                glyph: choice.glyph,
+                said: self.said_of(choice),
+                chosen: self.layout.selected == choice.id,
+                display: self
+                    .layout
+                    .snapshots
+                    .get(&choice.id)
+                    .filter(|_| choice.standing == Standing::Ready),
+            })
+            .collect();
+        let room = page;
+        let mut drawing = kobo_sdk::Drawing::new(room, false)?;
+        let places = landing::cards(&mut drawing, &cards);
+        let picture = context.put_picture_shown(
+            PictureHandle(51),
+            room.width,
+            room.height,
+            drawing.finish()?.into_planes().0,
+            None,
+        )?;
+        let screen = screen
+            .unframed_picture(picture, 300)
+            .picture_links(landing::links(room, &places));
+        self.turns(screen).map(ScreenBuilder::build)
+    }
+
+    /// The same as a list, for larger letters and a reader held sideways.
+    fn display_rows(
         &mut self,
         context: &mut Context,
         mut screen: ScreenBuilder,
+        choices: &[Choice],
     ) -> Option<Screen> {
-        let group = |row: &Row| {
-            let id = row.0.strip_prefix("display-")?;
-            Some(if !self.is_here(id) {
-                (2, "Available in Store")
-            } else if self.layout.snapshots.contains_key(id) {
-                (0, "Ready to preview")
-            } else {
-                (1, "Open once to set up")
-            })
-        };
-        let mut rows = self.choices();
-        rows.sort_by_key(|row| group(row).map(|(order, _)| order));
-        let measured: Vec<_> = rows
+        let rows: Vec<_> = choices
             .iter()
-            .map(|r| (group(r).map(|(_, title)| title), r.1.as_str(), r.2.as_str()))
+            .map(|choice| {
+                let title = self
+                    .layout
+                    .snapshots
+                    .get(&choice.id)
+                    .map_or(choice.shows.clone(), |shown| shown.title.clone());
+                let said = self.said_of(choice);
+                let detail = if said.is_empty() {
+                    choice.app.clone()
+                } else {
+                    format!("{} · {said}", choice.app)
+                };
+                (title, detail)
+            })
             .collect();
-        let pages = context.paginate_rows_in_sections_under(
+        let measured: Vec<_> = rows.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect();
+        let pages = context.paginate_rows_under(
             &measured,
-            false,
+            !self.layout.selected.is_empty(),
             Position::AtTheFoot,
             &screen.clone().build(),
         );
         self.layout.pages = pages.len();
         self.layout.sheet = self.layout.sheet.min(pages.len().saturating_sub(1));
         let indices = pages.get(self.layout.sheet)?;
-        let mut pending = indices.as_slice();
-        while let Some(&first) = pending.first() {
-            let group = measured[first].0;
-            if let Some(label) = group {
-                screen = screen.section(label);
-            }
-            let n = pending
-                .iter()
-                .take_while(|&&i| measured[i].0 == group)
-                .count();
-            screen = screen.rows(pending[..n].iter().enumerate().map(|(j, &i)| {
-                let (action, title, detail, glyph) = &rows[i];
-                let lead = match action.strip_prefix("display-") {
-                    Some(id) => app_lead(context, indices.len() - pending.len() + j, id, *glyph),
-                    None => (*glyph).into(),
-                };
-                (action, title, detail, lead)
-            }));
-            pending = &pending[n..];
-        }
+        screen = screen.rows(indices.iter().enumerate().map(|(slot, &i)| {
+            let lead = app_lead(context, slot, &choices[i].id, choices[i].glyph);
+            let (title, detail) = &rows[i];
+            (format!("display-{}", choices[i].id), title, detail, lead)
+        }));
         self.turns(screen).map(ScreenBuilder::build)
     }
 
@@ -808,68 +1034,6 @@ impl Launcher {
         Some(screen)
     }
 
-    fn preview(
-        &self,
-        context: &mut Context,
-        mut screen: ScreenBuilder,
-        id: &str,
-    ) -> Option<Screen> {
-        let item = self.layout.snapshots.get(id)?;
-        let app = self.installed.iter().find(|a| a.id == id)?;
-        screen = screen.top_bar("Home display");
-        if context.draws_pages() {
-            let height = landing::display_height(item);
-            let mut room = context.page_room(true, false);
-            room.across -= 96;
-            room.width = u32::try_from(room.across).ok()?;
-            room.height = u32::try_from(height).ok()?;
-            let mut drawing = kobo_sdk::Drawing::new(room, false)?;
-            landing::display(
-                &mut drawing,
-                kobo_sdk::Part::new(0, 0, room.across, height),
-                &app.title,
-                item,
-            );
-            let picture = context.put_picture_shown(
-                PictureHandle(51),
-                room.width,
-                room.height,
-                drawing.finish()?.into_planes().0,
-                None,
-            )?;
-            let link = kobo_sdk::Drawing::link(
-                room,
-                kobo_sdk::Part::new(0, 0, room.across, height),
-                action_id("try-display"),
-            );
-            screen = screen
-                .unframed_picture(picture, 52)
-                .picture_links(vec![link]);
-        } else {
-            screen = screen.heading(&item.title).text(&item.value);
-            if !item.detail.is_empty() {
-                screen = screen.secondary(&item.detail);
-            }
-            screen = screen.button("try-display", format!("Open {}", app.title));
-        }
-        Some(
-            screen
-                .secondary(format!(
-                    "Opens {}. Updates when you leave the app.",
-                    app.title
-                ))
-                .bottom_action(
-                    "pin-display",
-                    if self.layout.selected.is_empty() {
-                        "Add to Home"
-                    } else {
-                        "Replace display"
-                    },
-                )
-                .build(),
-        )
-    }
-
     fn arranged(
         &mut self,
         context: &Context,
@@ -931,19 +1095,26 @@ impl Launcher {
         }
         let tap = |name: &str| a == action_id(name);
         let l = &mut self.layout;
-        if l.search.is_open() {
+        if let Some(keys) = &mut l.search {
             if a == ActionId::BACK {
-                l.search.close();
-            } else if let Some(Typing::Submitted(text)) = l.search.handle(a) {
-                text.trim().clone_into(&mut l.query);
-                l.sheet = 0;
-                l.tab = 0;
-                self.page = usize::from(!matches!(l.editor, Some(Editor::Apps)));
+                l.search = None;
+            } else if let Some(pressed) = keys.press(a) {
+                if matches!(pressed, Pressed::Submitted) {
+                    self.search_entered(cx);
+                    return true;
+                }
+            } else if tap(SEARCHED) {
+                return true;
+            } else {
+                // One of the apps that were found. The word is not wanted
+                // again when somebody comes back from it.
+                l.search = None;
+                return self.landing_action(cx, a);
             }
         } else if tap(MENU) && self.page == 0 && l.editor.is_none() {
             l.menu = true;
         } else if tap("search-apps") {
-            l.search.open_with(l.query.clone());
+            l.search = Some(Keyboard::with_text(l.query.clone()));
         } else if tap("edit-home") {
             l.editor = Some(Editor::Pins);
             l.sheet = 0;
@@ -1103,10 +1274,6 @@ impl Launcher {
             self.layout.sheet = self.layout.sheet.saturating_sub(1);
             return;
         }
-        if a == ActionId::BACK && matches!(self.layout.editor, Some(Editor::Preview(_))) {
-            self.layout.editor = Some(Editor::Displays);
-            return;
-        }
         if self.layout.moving.is_some() && (tap("cancel-move") || a == ActionId::BACK) {
             self.finish_move();
             self.layout.sheet = 0;
@@ -1134,34 +1301,30 @@ impl Launcher {
         }
         if matches!(self.layout.editor, Some(Editor::Pins | Editor::QuickMove)) {
             self.change_pin(cx, a);
-        } else if tap("try-display") {
-            if let Some(Editor::Preview(id)) = self.layout.editor.take() {
-                self.layout.pending_preview = Some(id.clone());
-                self.open_display(cx, &id);
-            }
-        } else if tap("remove-display") || tap("pin-display") {
-            self.layout.selected = match &self.layout.editor {
-                Some(Editor::Preview(id)) => id.clone(),
-                _ => String::new(),
-            };
-            cx.store().save(SELECTED, self.layout.selected.as_str());
-            self.layout.reset();
+        } else if tap("remove-display") {
+            self.layout.choose(cx, "");
             self.page = 0;
-        } else if let Some(id) = self
+        } else if let Some(choice) = self
             .choices()
             .into_iter()
-            .find(|r| tap(&r.0))
-            .and_then(|r| r.0.strip_prefix("display-").map(str::to_owned))
+            .find(|choice| tap(&format!("display-{}", choice.id)))
         {
-            if !self.is_here(&id) {
-                self.layout.editor = None;
-                self.about(cx, &id);
-            } else if self.layout.snapshots.contains_key(&id) {
-                self.layout.editor = Some(Editor::Preview(id));
-            } else {
-                self.layout.editor = None;
-                self.layout.pending_preview = Some(id.clone());
-                self.open_display(cx, &id);
+            let id = choice.id.as_str();
+            let in_vain = self.layout.unready.as_deref() == Some(id) && self.is_behind(id);
+            match choice.standing {
+                Standing::Ready => {
+                    self.layout.choose(cx, id);
+                    self.page = 0;
+                }
+                Standing::OpenFirst if !in_vain => {
+                    self.layout.editor = None;
+                    self.layout.pending_preview = Some(id.to_owned());
+                    self.open_display(cx, id);
+                }
+                Standing::OpenFirst | Standing::InStore => {
+                    self.layout.editor = None;
+                    self.about(cx, id);
+                }
             }
         }
     }

@@ -2,8 +2,6 @@
 # A folder is one book under the folder's name, as Two Tones is, even when
 # it holds a single part.
 wait-for-id play-0
-wait-idle
-page next
 wait-for-id play-4
 wait-idle
 tap-id play-4

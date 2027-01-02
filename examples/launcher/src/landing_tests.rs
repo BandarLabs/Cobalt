@@ -377,7 +377,7 @@ fn every_installed_app_has_one_alphabetical_place() {
     assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
 }
 #[test]
-fn a_display_can_be_previewed_pinned_opened_and_removed() {
+fn a_display_is_chosen_with_one_tap_and_can_be_opened_and_removed() {
     let mut home = Launcher {
         installed: vec![info("novel", "Custom app", true)],
         ..Launcher::default()
@@ -396,12 +396,7 @@ fn a_display_can_be_previewed_pinned_opened_and_removed() {
             ),
         },
     );
-    for a in [
-        crate::arrange::MENU,
-        "choose-display",
-        "display-novel",
-        "pin-display",
-    ] {
+    for a in [crate::arrange::MENU, "choose-display", "display-novel"] {
         home.on_action(&mut cx, action_id(a));
     }
     let visible = |home: &Launcher, cx: &Context| matches!(&home.landing_pages(cx).1[0],Page::Home(h) if h.display.is_some());
@@ -583,7 +578,10 @@ fn search_from_home_opens_filtered_apps_and_back_clears_the_filter() {
     let mut runner = AppRunner::with_metrics(app, panel("clara-bw-391", TextScale::Default, false));
     runner.start();
     runner.action(action_id("search-apps"));
-    runner.answer_text(kobo_sdk::TextOutcome::Typed("su".into()));
+    for letter in "su".chars() {
+        runner.action(action_id(&key(letter)));
+    }
+    runner.action(action_id(kobo_ui::keyboard::ENTER));
     let context = runner.context();
     let app = runner.app();
     assert_eq!(app.page, 1);
@@ -742,7 +740,8 @@ fn a_first_display_can_arrive_after_home_returns_and_only_retries_once() {
         home.on_load(&mut cx, &key, answer(saved));
         assert_eq!(reads(&mut cx), 0);
         if ready {
-            home.on_action(&mut cx, action_id("pin-display"));
+            // It was opened to be chosen, so it is on Home with nothing more
+            // to confirm.
             assert!(matches!(&home.landing_pages(&cx).1[0], Page::Home(h) if h.display.is_some()));
         } else {
             home.on_action(&mut cx, action_id("display-todo"));
@@ -752,4 +751,175 @@ fn a_first_display_can_arrive_after_home_returns_and_only_retries_once() {
                 .any(|c| matches!(c, Command::Launch(id) if id == "todo#home-display")));
         }
     }
+}
+
+/// The name of a letter's key.
+fn key(letter: char) -> String {
+    let rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+    let at = |row: &str| row.find(letter);
+    let (row, column) = (0..)
+        .zip(rows)
+        .find_map(|(row, letters)| Some((row, at(letters)?)))
+        .expect("a letter");
+    kobo_ui::keyboard::key_name(row, column)
+}
+
+/// A reader with these apps, whose search is up.
+fn searching(typed: &str) -> Reader {
+    let mut reader = Reader::on(panel("clara-bw-391", TextScale::Default, false));
+    reader.start();
+    reader.lists(&["sudoku", "rss", "lichess", "nonograms", "habits"]);
+    reader.identity();
+    reader.remembers(&[(RECENT, "rss\nlichess"), (SEEN, env!("CARGO_PKG_VERSION"))]);
+    reader.tap("search-apps");
+    for letter in typed.chars() {
+        reader.tap(&key(letter));
+    }
+    reader
+}
+
+#[test]
+fn the_apps_that_are_meant_are_listed_with_each_letter_and_open_with_one_tap() {
+    let reader = searching("");
+    assert!(
+        reader.words().contains("Recently used"),
+        "{}",
+        reader.words()
+    );
+    reader.paint("search-empty");
+    let mut reader = searching("sud");
+    reader.paint("search-sud");
+    let words = reader.words();
+    assert!(words.contains("sudoku"), "{words}");
+    assert!(
+        !words.contains("lichess") && !words.contains("rss"),
+        "{words}"
+    );
+    reader.tap(&crate::opening("sudoku"));
+    assert!(reader
+        .commands
+        .iter()
+        .any(|command| matches!(command, Command::Launch(app) if app == "sudoku")));
+}
+
+#[test]
+fn a_word_that_no_app_has_says_so_and_back_leaves_the_search() {
+    let mut reader = searching("zz");
+    reader.paint("search-none");
+    assert!(reader.words().contains("No app on this reader"));
+    reader.press(kobo_sdk::ActionId::BACK);
+    assert!(!reader.words().contains("No app on this reader"));
+    assert_eq!(reader.launcher().page, 0);
+}
+
+#[test]
+fn the_search_fits_every_panel_and_size_of_letters() {
+    for id in ["clara-bw-391", "nia-382", "libra-2-388", "elipsa-2e-389"] {
+        for scale in [TextScale::Default, TextScale::Large, TextScale::ExtraLarge] {
+            let metrics = panel(id, scale, false);
+            let mut runner = AppRunner::with_metrics(launcher(), metrics);
+            runner.start();
+            let apps = ["sudoku", "rss", "lichess", "nonograms", "habits", "deck"];
+            runner.app_mut().installed = apps.iter().map(|id| info(id, id, true)).collect();
+            runner.action(action_id("search-apps"));
+            let back = kobo_ui::keyboard::BACKSPACE.to_owned();
+            for name in [key('s'), back, key('i')] {
+                let commands = runner.action(action_id(&name));
+                for command in commands {
+                    if let Command::SetScreen(screen) = command {
+                        let chrome = kobo_sdk::Chrome::measuring(true);
+                        let found = screen.diagnostics(&metrics, &chrome);
+                        assert!(!found.has_errors(), "{id} {scale:?} {found:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A reader whose apps have shown Home these, at the page where one is chosen.
+fn choosing(scale: TextScale, chosen: &str) -> Reader {
+    use kobo_sdk::{on_home, HomeDisplay, Part, StoreResult};
+    let mut reader = Reader::on(panel("clara-bw-391", scale, false));
+    reader.start();
+    reader.lists(&["sudoku", "rss", "lichess", "todo", "habits", "browser"]);
+    reader.identity();
+    reader.remembers(&[
+        (on_home::SELECTED, chosen),
+        (SEEN, env!("CARGO_PKG_VERSION")),
+    ]);
+    reader.tap(crate::arrange::MENU);
+    reader.tap("choose-display");
+    let board = |on: &mut kobo_sdk::Drawing| {
+        for at in 0..64 {
+            if (at % 8 + at / 8) % 2 == 1 {
+                on.fill(Part::new(at % 8 * 40, at / 8 * 40, 40, 40), [175; 3]);
+            }
+        }
+    };
+    for (app, shown) in [
+        (
+            "lichess",
+            HomeDisplay::new("Chess puzzle", "White to move", "").illustrated(board),
+        ),
+        (
+            "todo",
+            HomeDisplay::new("Call the library about the card", "3 open", "1 due today"),
+        ),
+        ("rss", HomeDisplay::new("12 unread", "Feeds", "")),
+    ] {
+        let key = on_home::display_key(app).unwrap();
+        reader.answers(StoreResult::Loaded {
+            key,
+            value: Some(shown.encode()),
+        });
+    }
+    reader.remembers(&[]);
+    reader
+}
+
+#[test]
+fn each_display_is_seen_before_it_is_chosen() {
+    let reader = choosing(TextScale::Default, "lichess");
+    reader.paint("displays");
+    let screen = reader.screen();
+    assert!(
+        screen.bottom_action.is_some(),
+        "the one there is can be removed"
+    );
+    for app in ["lichess", "todo", "rss", "sudoku"] {
+        assert!(reader.links(&format!("display-{app}")), "{app}");
+    }
+    // Large letters have the same as a list.
+    let reader = choosing(TextScale::Large, "");
+    reader.paint("displays-large");
+    let words = reader.words();
+    assert!(words.contains("Call the library"), "{words}");
+    assert!(words.contains("Open to set up"), "{words}");
+}
+
+#[test]
+fn an_app_from_before_there_were_displays_is_sent_to_its_update() {
+    let mut reader = choosing(TextScale::Default, "");
+    let mut old = info("sudoku", "Sudoku", true);
+    old.installed_version = Some("0.0.1".into());
+    reader.launcher_mut().installed = vec![old];
+    reader.tap("display-sudoku");
+    assert!(reader
+        .commands
+        .iter()
+        .any(|command| matches!(command, Command::Launch(app) if app == "sudoku#home-display")));
+    reader.comes_back();
+    reader.remembers(&[]);
+    reader.remembers(&[]);
+    reader.paint("display-in-vain");
+    reader.tap("display-sudoku");
+    assert!(
+        reader
+            .commands
+            .iter()
+            .any(|command| matches!(command, Command::Launch(app) if app == "store#app-sudoku")),
+        "{:?}",
+        reader.commands
+    );
 }

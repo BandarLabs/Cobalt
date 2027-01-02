@@ -20,6 +20,9 @@ offline.
 <td width="50%" valign="top"><img width="300" src="screenshots/reconnecting.png" alt="Reconnecting after the connection drops"><br>Reconnecting after the connection drops</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/computer-black-clocked.png" alt="A clocked game from Black’s side with large text"><br>Playing Black at the largest text size (simulator)</td>
 </tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/puzzles.png" alt="The next puzzle, with the board, Solve puzzle and a new download"><br>The next puzzle (simulator)</td>
+</tr>
 </table>
 
 ## Features
@@ -33,7 +36,8 @@ offline.
   Black or a random side, with no clock or a 10 or 30 minute clock. While
   the app is open, **Resume your game** on the home screen returns to an
   unfinished game.
-- Offline puzzles. Solving them does not affect your Lichess rating.
+- Offline puzzles, 32 in a download. **Puzzles** shows the next position. Solving
+  them does not affect your Lichess rating.
 - Two-tap moves, castling, en passant and promotion. The board turns to your
   side.
 - The last move is outlined on the board. A move you send is outlined too,

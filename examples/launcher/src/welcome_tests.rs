@@ -246,6 +246,41 @@ impl Reader {
             .join(" ")
     }
 
+    pub(crate) fn screen(&self) -> &Screen {
+        self.screen.as_ref().expect("a screen was sent")
+    }
+
+    /// Whether a place on the drawn page has this action.
+    pub(crate) fn links(&self, name: &str) -> bool {
+        let links = self.screen().nodes.iter().filter_map(|node| match node {
+            kobo_ui::Node::Picture { links, .. } => Some(links),
+            _ => None,
+        });
+        links.flatten().any(|link| link.action == tap(name))
+    }
+
+    pub(crate) fn answers(&mut self, result: StoreResult) {
+        if let StoreResult::Loaded { key, .. } = &result {
+            self.asked.retain(|asked| asked != key);
+        }
+        let commands = self.runner.store_result(result);
+        self.take(commands);
+    }
+
+    pub(crate) fn comes_back(&mut self) {
+        for state in [
+            kobo_sdk::Lifecycle::Background,
+            kobo_sdk::Lifecycle::Foreground,
+        ] {
+            let commands = self.runner.lifecycle(state);
+            self.take(commands);
+        }
+    }
+
+    pub(crate) fn launcher_mut(&mut self) -> &mut Launcher {
+        self.runner.app_mut()
+    }
+
     pub(crate) fn launcher(&self) -> &Launcher {
         self.runner.app()
     }

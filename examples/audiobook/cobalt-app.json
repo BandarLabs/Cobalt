@@ -3,7 +3,7 @@
   "display_name": "Audiobooks",
   "short_label": "Audiobooks",
   "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Search LibriVox for free ones to download.",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "glyph": "headphones",
   "capabilities": [
     "network",

@@ -60,8 +60,15 @@ const BETWEEN: i32 = 32;
 const SMALL: i32 = 108;
 const LARGE: i32 = 176;
 /// The picture of an app on its own page, and one of its screens.
-const HERO: i32 = 392;
+/// The top of an app's page: its mark, its name and what there is to do.
+const MASTHEAD: i32 = 144;
 const SCREEN: (i32, i32) = (310, 419);
+/// Between two screens, and between the last one and what is beside it.
+const GUTTER: i32 = 23;
+/// What an app says of itself, and how far apart its lines are.
+const SAID: (i32, i32) = (33, 46);
+/// What there is to know of it, smaller, and how far apart those are.
+const KNOWN: (i32, i32) = (28, 40);
 const LINE: i32 = 64;
 const FOOT: i32 = 84;
 /// The buttons that turn the page, under a list that has more than one.
@@ -182,13 +189,12 @@ struct Cell {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Whole {
     cell: Cell,
-    summary: String,
+    /// Which one it is, under its name.
+    version: String,
     /// The buttons, the first of them the one thing to do here.
     buttons: Vec<(&'static str, String)>,
     /// What stands where the buttons would, when there are none.
     instead: &'static str,
-    /// What there is to know before it is installed, a line each.
-    facts: Vec<String>,
 }
 
 /// One thing on a page, from the top of it down.
@@ -233,6 +239,10 @@ enum Piece {
     },
     Line(String),
     App(Box<Whole>),
+    /// What an app says of itself.
+    Said(String),
+    /// What there is to know of it, from this far across the page.
+    Known(i32, Vec<String>),
     Screens(String, usize),
     Others(Vec<Cell>),
     Foot(Vec<(&'static str, String)>),
@@ -1059,6 +1069,34 @@ impl Store {
         look
     }
 
+    /// What can be done with an app from its page, the first of them first.
+    fn buttons_of(&self, entry: &AppInfo, runs: bool, silent: bool) -> Vec<(&'static str, String)> {
+        let id = entry.id.as_str();
+        let system = is_system_app(id);
+        let failed = self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.retry.as_deref() == Some(id));
+        let get = if failed { "Try again" } else { "Get" };
+        let mut buttons = Vec::new();
+        if matches!(self.view, View::Working { .. }) {
+            // Installs run beside the pages, so this one is being removed.
+        } else if system || (entry.is_installed() && !has_compatible_update(entry)) {
+            buttons.push(("Open", open_action(id)));
+        } else if entry.is_installed() {
+            let update = if failed { "Try again" } else { "Update" };
+            buttons.push((update, install_action(id)));
+            buttons.push(("Open", open_action(id)));
+        } else if silent {
+            // What stands there instead says why.
+        } else if runs {
+            buttons.push((get, install_action(id)));
+        } else {
+            buttons.push(("Update Cobalt", UPDATE_COBALT.to_owned()));
+        }
+        buttons
+    }
+
     /// An app's own page.
     fn one_app(&self, room: Room, id: &str) -> Look {
         let mut look = Look::default();
@@ -1100,51 +1138,53 @@ impl Store {
                 quiet: true,
             },
         );
-        let failed = self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.retry.as_deref() == Some(id));
-        let get = if failed { "Try again" } else { "Get" };
-        let mut buttons = Vec::new();
-        if matches!(self.view, View::Working { .. }) {
-            // Installs run beside the pages, so this one is being removed.
-        } else if system || (entry.is_installed() && !has_compatible_update(entry)) {
-            buttons.push(("Open", open_action(id)));
-        } else if entry.is_installed() {
-            let update = if failed { "Try again" } else { "Update" };
-            buttons.push((update, install_action(id)));
-            buttons.push(("Open", open_action(id)));
-        } else if silent {
-            // What stands there instead says why.
-        } else if runs {
-            buttons.push((get, install_action(id)));
-        } else {
-            buttons.push(("Update Cobalt", UPDATE_COBALT.to_owned()));
-        }
         self.say_notice(&mut look);
-        let mut facts = Self::known(entry, runs);
-        if silent && !entry.is_installed() {
-            facts.insert(0, WITHOUT_SOUND.to_owned());
-        }
-        let tall = HERO + 20 + 42 * i32::try_from(facts.len()).unwrap_or(0);
         look.put(
-            tall,
+            MASTHEAD,
             Piece::App(Box::new(Whole {
                 cell: self.cell(entry, None),
-                summary: entry.summary.clone(),
-                buttons,
+                version: Self::known(entry, runs),
+                buttons: self.buttons_of(entry, runs, silent),
                 instead: if silent && !entry.is_installed() {
                     NOT_HERE
                 } else {
                     "Uninstalling"
                 },
-                facts,
             })),
         );
-        look.y += 24;
+        look.y += 28;
+        let inner = room.across - 2 * EDGE;
+        let high = tall(room, &entry.summary, SAID, inner, 4);
+        look.put(high, Piece::Said(entry.summary.clone()));
+        let mut facts = Vec::new();
+        if silent && !entry.is_installed() {
+            facts.push(WITHOUT_SOUND.to_owned());
+        }
+        // That one needs a computer or an account is in its summary.
+        if works_offline(entry) {
+            facts.push("No Wi-Fi needed.".to_owned());
+        }
+        facts.extend(may(&entry.capabilities).map(|may| format!("This app can {may}.")));
         let shown = kobo_store_art::of(id).map_or(0, kobo_store_art::Shown::screens);
+        let shown = shown.min(3);
+        // Two screens leave a third of the page empty, and what the app may do
+        // is as wide as that.
+        let beside = (1..3).contains(&shown);
+        if !beside {
+            for fact in &facts {
+                look.y += 8;
+                let high = tall(room, fact, KNOWN, inner, 2);
+                look.put(high, Piece::Known(EDGE, vec![fact.clone()]));
+            }
+        }
+        look.y += 40;
         if shown > 0 && look.y + SCREEN.1 <= room.down() {
-            look.put(SCREEN.1, Piece::Screens(entry.id.clone(), shown.min(3)));
+            if beside && !facts.is_empty() {
+                let taken = i32::try_from(shown).unwrap_or(0) * (SCREEN.0 + GUTTER);
+                let x = EDGE + taken + GUTTER / 2;
+                look.at(look.y, SCREEN.1, Piece::Known(x, facts));
+            }
+            look.put(SCREEN.1, Piece::Screens(entry.id.clone(), shown));
         }
         self.say_others(&mut look, room, id, group);
         look
@@ -1155,8 +1195,9 @@ impl Store {
         let mut others = self.of_group(group);
         others.retain(|other| other.id != id);
         others.sort_by_key(|other| other.is_installed());
-        if !others.is_empty() && look.y + 20 + SECTION + SMALL <= room.down() {
-            look.y += 20;
+        let free = room.down() - look.y - 40 - SECTION;
+        if !others.is_empty() && free >= SMALL {
+            look.y += 40;
             look.put(
                 SECTION,
                 Piece::Section {
@@ -1165,36 +1206,24 @@ impl Store {
                     offer: None,
                 },
             );
-            let cells = others.into_iter().take(3);
-            let cells = cells.map(|entry| self.cell(entry, None)).collect();
-            look.put(SMALL, Piece::Others(cells));
+            let rows = usize::try_from(free / SMALL).unwrap_or(1).min(2);
+            let others: Vec<_> = others.into_iter().take(3 * rows).collect();
+            for row in others.chunks(3) {
+                let cells = row.iter().map(|entry| self.cell(entry, None));
+                look.put(SMALL, Piece::Others(cells.collect()));
+            }
         }
     }
 
-    /// What an owner decides by, before installing: what the app needs, what
-    /// it may do and which one it is.
-    fn known(entry: &AppInfo, runs: bool) -> Vec<String> {
-        let mut first = String::new();
-        let mut say = |words: &str| {
-            let gap = if first.is_empty() { "" } else { " " };
-            let _ = write!(first, "{gap}{words}");
-        };
-        // That one needs a computer or an account is in its summary, above.
-        if works_offline(entry) {
-            say("No Wi-Fi needed.");
-        }
+    /// Which one it is, under its name.
+    fn known(entry: &AppInfo, runs: bool) -> String {
         match &entry.installed_version {
-            _ if !runs => say(&format!(
-                "Needs Cobalt {} or newer.",
-                entry.minimum_cobalt_version
-            )),
+            _ if !runs => format!("Needs Cobalt {} or newer", entry.minimum_cobalt_version),
             Some(installed) if *installed != entry.version => {
-                say(&format!("Version {}. You have {installed}.", entry.version));
+                format!("Version {}. You have {installed}", entry.version)
             }
-            _ => say(&format!("Version {}", entry.version)),
+            _ => format!("Version {}", entry.version),
         }
-        let may = may(&entry.capabilities).map(|may| format!("This app can {may}."));
-        may.into_iter().chain([first]).collect()
     }
 
     /// The apps that have every word that was typed, in their name first.
@@ -1934,6 +1963,16 @@ fn square(page: &mut Drawing, part: Part, cell: &Cell, art: &mut Pictures) {
     );
 }
 
+/// An app's mark against the left of `part`, where the words above and under
+/// it begin as well.
+fn mark(page: &mut Drawing, part: Part, cell: &Cell, art: &mut Pictures) {
+    if cell.id == "frame" && art.photo(page, part) {
+        page.keep(part);
+        return;
+    }
+    page.app_mark((part.x, part.y), &cell.id, cell.glyph, part.height, BLACK);
+}
+
 type Links = Vec<(Part, String)>;
 
 fn inks(page: &Drawing) -> Inks {
@@ -2064,6 +2103,46 @@ fn empty(
     }
 }
 
+/// An app across the page, with its button at the end.
+fn desk(page: &mut Drawing, part: Part, cell: &Cell, links: &mut Links) {
+    let y = part.y;
+    let x = EDGE + 124;
+    let right = part.width - EDGE;
+    page.rule((EDGE, y), right - EDGE);
+    page.app_mark(
+        (EDGE + 16, y + (part.height - 72) / 2),
+        &cell.id,
+        cell.glyph,
+        72,
+        BLACK,
+    );
+    page.words(
+        (x, y + part.height / 2 - 53),
+        &cell.name,
+        Letters::Title,
+        36,
+        BLACK,
+    );
+    if !coming(page, (x, y + part.height / 2), right - x - 200, &cell.end) {
+        let text = line(page, &cell.fact, 28, right - x - 190);
+        page.words(
+            (x, y + part.height / 2 + 4),
+            &text,
+            Letters::Plain,
+            28,
+            BLACK,
+        );
+    }
+    links.push((part, app_action(&cell.id)));
+    let button = widened(
+        page,
+        Part::new(right - GET.0, y + (part.height - GET.1) / 2, GET.0, GET.1),
+        &cell.end,
+        true,
+    );
+    end(page, button, &cell.end, links);
+}
+
 fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links: &mut Links) {
     let inner = part.width - 2 * EDGE;
     let y = part.y;
@@ -2077,43 +2156,7 @@ fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links
             links.push((part, group_action(group)));
         }
         Piece::Frame(cell) => feature(page, part, cell, art, links),
-        Piece::Desk(cell) => {
-            let x = EDGE + 124;
-            let right = part.width - EDGE;
-            page.rule((EDGE, y), right - EDGE);
-            page.app_mark(
-                (EDGE + 16, y + (part.height - 72) / 2),
-                &cell.id,
-                cell.glyph,
-                72,
-                BLACK,
-            );
-            page.words(
-                (x, y + part.height / 2 - 53),
-                &cell.name,
-                Letters::Title,
-                36,
-                BLACK,
-            );
-            if !coming(page, (x, y + part.height / 2), right - x - 200, &cell.end) {
-                let text = line(page, &cell.fact, 28, right - x - 190);
-                page.words(
-                    (x, y + part.height / 2 + 4),
-                    &text,
-                    Letters::Plain,
-                    28,
-                    BLACK,
-                );
-            }
-            links.push((part, app_action(&cell.id)));
-            let button = widened(
-                page,
-                Part::new(right - GET.0, y + (part.height - GET.1) / 2, GET.0, GET.1),
-                &cell.end,
-                true,
-            );
-            end(page, button, &cell.end, links);
-        }
+        Piece::Desk(cell) => desk(page, part, cell, links),
         Piece::Store { search, found } => store_head(page, part, search, *found, links),
         Piece::Tabs { chosen, updates } => tabs(page, y, *chosen, *updates, links),
         Piece::Title {
@@ -2150,10 +2193,23 @@ fn draw(page: &mut Drawing, part: Part, piece: &Piece, art: &mut Pictures, links
         Piece::Screens(id, count) => {
             for nth in 0..*count {
                 let at = i32::try_from(nth).unwrap_or(0);
-                let screen = Part::new(EDGE + at * (SCREEN.0 + 23), y, SCREEN.0, SCREEN.1);
+                let screen = Part::new(EDGE + at * (SCREEN.0 + GUTTER), y, SCREEN.0, SCREEN.1);
                 if art.set(page, screen, id, nth + 1) {
                     page.frame(screen, 2, EDGES);
                 }
+            }
+        }
+        Piece::Said(words) => {
+            let (size, leading) = SAID;
+            let room = (inner, leading);
+            page.lines((EDGE, y), words, Letters::Plain, size, room, 4, BLACK);
+        }
+        Piece::Known(x, facts) => {
+            let (size, leading) = KNOWN;
+            let room = (part.width - EDGE - x, leading);
+            let mut y = y - 6;
+            for fact in facts {
+                y = page.lines((*x, y), fact, Letters::Plain, size, room, 8, QUIET) + 16;
             }
         }
         Piece::Others(cells) => others(page, part, cells, art, links),
@@ -2281,7 +2337,7 @@ fn section(
     }
     if let Some((words, action)) = more {
         let wide = page.width(words, Letters::Plain, 28);
-        page.words_to((x, y + 23), words, Letters::Plain, 28, QUIET);
+        page.words_to((x, y + 33), words, Letters::Plain, 28, QUIET);
         let reach = Part::new(x - wide - 24, y - 4, wide + 48, part.height + 4);
         links.push((reach, action.clone()));
     }
@@ -2332,14 +2388,14 @@ fn others(page: &mut Drawing, part: Part, cells: &[Cell], art: &mut Pictures, li
     let wide = inner / 3;
     for (nth, cell) in (0..).zip(cells) {
         let x = EDGE + nth * wide;
-        square(page, Part::new(x, y, 96, 96), cell, art);
-        let room = wide - 96 - 20 - 36;
+        mark(page, Part::new(x, y + 14, 68, 68), cell, art);
+        let room = wide - 68 - 24 - 28;
         let size = page.unbroken(&cell.name, Letters::Title, 31, room);
         let rows = page.count(&cell.name, Letters::Title, size, room).min(2);
-        let top = y + 48 - rows * size * 62 / 100;
+        let top = y + 48 - rows * size * 62 / 100 - size / 6;
         let leading = size * 124 / 100;
         page.lines(
-            (x + 116, top),
+            (x + 92, top),
             &cell.name,
             Letters::Title,
             size,
@@ -2392,7 +2448,7 @@ fn choice(page: &mut Drawing, part: Part, says: &str, button: &str, links: &mut 
 fn back(page: &mut Drawing, words: &str, face: Letters, links: &mut Links) {
     page.glyph((EDGE - 14, 26), Glyph::Previous, 56, BLACK);
     let size = if face == Letters::Title { 56 } else { 40 };
-    let top = if face == Letters::Title { 12 } else { 28 };
+    let top = if face == Letters::Title { 12 } else { 22 };
     page.words((EDGE + 54, top), words, face, size, BLACK);
     let wide = page.width(words, face, size) + EDGE + 54 + 20;
     links.push((Part::new(0, 0, wide, HEAD - 8), LEAVE.to_owned()));
@@ -2547,55 +2603,78 @@ fn row(
     end(page, button, &cell.end, links);
 }
 
-/// The top of an app's page: its picture, its name, and what there is to do.
+/// How many units `words` take set in `size`, in at most `most` lines.
+fn tall(room: Room, words: &str, (size, leading): (i32, i32), wide: i32, most: i32) -> i32 {
+    // Any page as wide measures the same, and this one is never shown.
+    let strip = Room { height: 1, ..room };
+    let lines = Drawing::new(strip, false)
+        .map_or(most, |page| page.count(words, Letters::Plain, size, wide));
+    lines.clamp(1, most) * leading
+}
+
+/// The top of an app's page: its mark and its name, with what there is to do
+/// at the end of the row as in every list of the Store.
 fn app(page: &mut Drawing, part: Part, whole: &Whole, art: &mut Pictures, links: &mut Links) {
-    let picture = Part::new(EDGE, part.y, HERO, HERO);
-    square(page, picture, &whole.cell, art);
-    let x = EDGE + HERO + 40;
-    let room = part.width - EDGE - x;
-    let foot = part.y + HERO;
-    let tall = 88;
-    let y = page.name(
-        (x, part.y - 14),
-        &whole.cell.name,
-        62,
-        room,
-        (2, foot - tall - 60),
-        BLACK,
-    ) + 10;
-    let most = usize::try_from((foot - tall - 20 - y) / 42).unwrap_or(1);
-    page.lines(
-        (x, y),
-        &whole.summary,
-        Letters::Plain,
-        32,
-        (room, 42),
-        most.max(1),
-        BLACK,
+    let right = part.width - EDGE;
+    let middle = part.y + part.height / 2;
+    mark(
+        page,
+        Part::new(EDGE, middle - 60, 120, 120),
+        &whole.cell,
+        art,
     );
-    let top = foot - tall;
-    if matches!(whole.cell.end, End::Coming(..) | End::Waits(_)) {
-        let stop = Part::new(part.width - EDGE - GET.0, top + 8, GET.0, GET.1);
-        coming(page, (x, top + 10), room - GET.0 - 32, &whole.cell.end);
+    let x = EDGE + 120 + 36;
+    let mut end_at = right;
+    let on_its_way = matches!(whole.cell.end, End::Coming(..) | End::Waits(_));
+    if on_its_way {
+        end_at -= GET.0;
+        let stop = Part::new(end_at, middle - GET.1 / 2, GET.0, GET.1);
         end(page, stop, &whole.cell.end, links);
-    } else {
-        let mut x = x;
-        if whole.buttons.is_empty() {
-            page.words((x, top + 24), whole.instead, Letters::Plain, 32, QUIET);
-        }
+    } else if whole.buttons.is_empty() {
+        end_at = page.words_to(
+            (right, middle - 20),
+            whole.instead,
+            Letters::Plain,
+            31,
+            QUIET,
+        );
+    }
+    if !on_its_way {
+        // From the right, so that the one thing to do is at the very end.
         for (nth, (words, action)) in whole.buttons.iter().enumerate() {
-            let wide = (page.width(words, Letters::Plain, 34) + 80).max(180);
-            let button = Part::new(x, top, wide, tall);
+            let wide = (page.width(words, Letters::Plain, 33) + 64).max(150);
+            end_at -= wide;
+            let button = Part::new(end_at, middle - 40, wide, 80);
             let ground = (nth == 0).then(|| accent(page.shows_colour()));
-            page.button(button, words, 34, ground);
+            page.button(button, words, 33, ground);
             links.push((button, action.clone()));
-            x += wide + 24;
+            end_at -= 20;
         }
     }
-    let inner = part.width - 2 * EDGE;
-    for (nth, fact) in (0..).zip(&whole.facts) {
-        let fact = line(page, fact, 28, inner);
-        let y = foot + 20 + nth * 42;
-        page.words((EDGE, y), &fact, Letters::Plain, 28, QUIET);
+    let room = end_at - 20 - x;
+    let name = &whole.cell.name;
+    let size = page.unbroken(name, Letters::Title, 50, room);
+    // One that takes two lines has them closer and smaller, so that the row
+    // stays as high.
+    let size = if page.count(name, Letters::Title, size, room) > 1 {
+        size.min(40)
+    } else {
+        size
+    };
+    let leading = size * 120 / 100;
+    let deep = page.count(name, Letters::Title, size, room).min(2);
+    let y = middle - (deep * leading + 42) / 2 - 4;
+    let under = page.lines(
+        (x, y),
+        name,
+        Letters::Title,
+        size,
+        (room, leading),
+        2,
+        BLACK,
+    ) + 10;
+    if !coming(page, (x, under), room, &whole.cell.end) {
+        let words = line(page, &whole.version, 28, room);
+        page.words((x, under), &words, Letters::Plain, 28, QUIET);
     }
 }

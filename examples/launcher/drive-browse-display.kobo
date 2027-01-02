@@ -22,14 +22,9 @@ tap-at 1000,800
 wait-for 2 of
 expect Pages instead of scrolling
 key cmd+h
-wait-for-id pin-display
+wait-for-id open-display
 expect-missing Notes on reading from paper screens
 expect-missing Continue browsing
-# The preview title is drawn into a picture. Its action is exposed to the driver.
-wait-for-id try-display
-shot browse-preview
-tap-id pin-display
-wait-for-id open-display
 wait-idle
 shot continue-browsing
 tap-id open-display

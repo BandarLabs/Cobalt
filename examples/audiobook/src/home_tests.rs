@@ -336,8 +336,8 @@ fn the_bar_goes_to_the_other_places_and_back_to_the_first_page_of_this_one() {
     app.on_action(&mut context, action_id("shelf-audio"));
     assert_eq!((app.stage, app.page), (Stage::Library, 0));
     assert_eq!(launched(&mut context), Vec::<String>::new());
-    app.on_action(&mut context, action_id("shelf-library"));
-    assert_eq!(launched(&mut context), ["books#shelf-library"]);
+    app.on_action(&mut context, action_id("shelf-books"));
+    assert_eq!(launched(&mut context), ["books#shelf-books"]);
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn the_tabs_library_named_stay_over_the_books_and_are_kept() {
         let tabs = app.tabs.all();
         tabs.into_iter().map(|(_, label)| label).collect()
     };
-    let expected = ["Books", "Recent", "Articles", "Audiobooks", "Printed"];
+    let expected = ["Recent", "Books", "Articles", "Audiobooks", "Printed"];
     assert_eq!(names(&app), expected);
     // From a book of the shelf back to it, as Back goes.
     app.stage = Stage::Classic(3);

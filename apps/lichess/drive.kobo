@@ -25,7 +25,7 @@ tap Play
 expect Play the computer
 tap Puzzles
 wait-for Download 32 puzzles
-expect-missing Resume puzzle
+expect-missing Solve puzzle
 tap Back
 expect Play the computer
 tap-id play-online

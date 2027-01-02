@@ -1045,6 +1045,10 @@ impl KoboApp for Launcher {
         }
     }
 
+    fn on_key(&mut self, context: &mut Context, press: kobo_sdk::KeyPress) {
+        self.search_key(context, press);
+    }
+
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
         self.shortcut = None;
         if let Some(save) = &self.finishing {

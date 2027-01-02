@@ -3,8 +3,8 @@
   "display_name": "Lichess",
   "short_label": "Lichess",
   "summary": "Play Lichess games, challenge players, solve puzzles, or play offline.",
-  "version": "1.0.35",
-  "release_notes": "Pin an offline puzzle to Home. Tap the board to resume that position in Lichess.",
+  "version": "1.0.36",
+  "release_notes": "Put an offline puzzle on Home and tap the board to solve it. Puzzles shows the next position, and says what a new download replaces.",
   "glyph": "chess-white-knight",
   "capabilities": [
     "network",
