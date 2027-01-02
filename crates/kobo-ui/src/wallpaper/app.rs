@@ -421,6 +421,7 @@ mod tests {
         SleepMoment {
             unix: day * 86_400 + 3_600,
             offset_minutes: 330,
+            time_format: crate::TimeFormat::Hours24,
         }
     }
 

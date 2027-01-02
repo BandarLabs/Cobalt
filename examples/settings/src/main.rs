@@ -2,6 +2,7 @@
 
 use kobo_app_store::published::{self, Published};
 use kobo_json::Value;
+use kobo_policy::clock::{TimeFormat, TIME_FORMAT_KEY};
 use kobo_policy::zones::{Zone, REGIONS, ZONES};
 use kobo_sdk::keyboard::{Keyboard, Pressed};
 use kobo_sdk::{
@@ -111,6 +112,12 @@ const PREVIOUS: &str = "previous";
 /// application, so here it would do nothing at all.
 const JOIN_WIFI: &str = "join-wifi";
 const TIME_ZONE: &str = "time-zone";
+/// The two ways, each its own action. The one a reader that was never asked
+/// shows is first.
+const TIME_FORMAT_CHOICES: [(&str, TimeFormat, &str); 2] = [
+    ("time-format-24", TimeFormat::Hours24, "24-hour"),
+    ("time-format-12", TimeFormat::Hours12, "12-hour"),
+];
 const ZONE_PREVIOUS: &str = "zone-previous";
 const ZONE_NEXT: &str = "zone-next";
 const SUGGESTED_ZONE: &str = "zone-suggested";
@@ -863,6 +870,14 @@ struct Settings {
     /// then its answer, which may be that none has been picked. A runtime
     /// that keeps no zone never answers, and the row is not drawn.
     time_zone: ZoneChoice,
+    /// How times are written. `None` until the saved state has answered, so
+    /// the page never says 24-hour for a moment on a reader set to 12.
+    time_format: Option<TimeFormat>,
+    /// The choice kept before the last tap, so a refused save can put the
+    /// control back.
+    time_format_kept: Option<TimeFormat>,
+    /// Where the last tap stands, as for light and dark.
+    time_format_save: SleepSave,
     /// The page of cities on the panel.
     zone_page: u16,
     /// The city the network suggests, put first while none is chosen.
@@ -936,7 +951,7 @@ impl Settings {
             View::Update => self.update_for(context),
             View::UpdateOptions => self.update_options_for(context),
             View::UpdateChannelConfirm => self.update_channel_confirmation_for(context),
-            View::TimeZone => self.time_zones(),
+            View::TimeZone => self.time_page(context),
             View::TimeZoneCities(region) => self.region_screen(context, region),
             View::SleepPicture => self.sleep_picture.screen(),
             View::AwakeApps => self.awake_apps.screen(context),
@@ -1085,14 +1100,77 @@ impl Settings {
                 SettingsRow::new(
                     Some("Reader"),
                     TIME_ZONE,
-                    "Time zone",
-                    chosen.map_or("Not set", |zone| zone.city),
+                    "Time",
+                    chosen.map_or("Time zone not set", |zone| zone.city),
                     Glyph::Clock,
                 )
-                .measured_as("Ho Chi Minh City"),
+                .measured_as("Time zone not set"),
             );
         }
         rows
+    }
+
+    /// 24-hour or 12-hour, above the zone on the page about time, and what a
+    /// time then looks like. Where there is no room, only the two choices.
+    fn time_format_section(&self, screen: ScreenBuilder, roomy: bool) -> ScreenBuilder {
+        let Some(format) = self.time_format else {
+            return screen;
+        };
+        let chosen = TIME_FORMAT_CHOICES
+            .iter()
+            .position(|(_, choice, _)| *choice == format)
+            .unwrap_or(0);
+        let screen = if roomy {
+            screen.section("Time format")
+        } else {
+            screen
+        };
+        let screen = screen.segmented(
+            chosen,
+            TIME_FORMAT_CHOICES.map(|(name, _, label)| (name, label)),
+        );
+        if self.time_format_save == SleepSave::Refused {
+            return screen.secondary("Could not be saved");
+        }
+        if !roomy {
+            return screen;
+        }
+        screen.secondary(format!("Times look like {}.", format.time(14, 30)))
+    }
+
+    /// The kept choice. A refused read, nothing kept, and a word nobody
+    /// offered are all 24 hours, as the runtime reads them.
+    fn took_time_format(&mut self, context: &mut Context, result: StoreResult) {
+        // A save in flight is newer than this reading.
+        if self.time_format_save == SleepSave::Saving {
+            return;
+        }
+        let kept = match result {
+            StoreResult::Loaded { value, .. } => value,
+            _ => None,
+        };
+        let format = kept.and_then(|word| TimeFormat::from_word(&String::from_utf8_lossy(&word)));
+        self.time_format = Some(format.unwrap_or_default());
+        self.time_format_save = SleepSave::Settled;
+        if self.view == View::TimeZone {
+            self.show(context);
+        }
+    }
+
+    /// Keeps a new choice. The segment moves on the tap and goes back if the
+    /// save is refused, as light and dark do.
+    fn choose_time_format(&mut self, context: &mut Context, format: TimeFormat) {
+        if self.time_format.is_none()
+            || self.time_format == Some(format)
+            || self.time_format_save == SleepSave::Saving
+        {
+            return;
+        }
+        self.time_format_kept = self.time_format;
+        self.time_format = Some(format);
+        self.time_format_save = SleepSave::Saving;
+        context.store().save(TIME_FORMAT_KEY, format.word());
+        self.show(context);
     }
 
     /// The cities of one region, by name, each with the action that picks
@@ -1121,12 +1199,27 @@ impl Settings {
         u16::try_from(pages).unwrap_or(u16::MAX)
     }
 
+    /// The page about time. With a suggestion on it and the largest text, a
+    /// small panel has no room for more than the two choices, and every region has to stay
+    /// in reach.
+    fn time_page(&self, context: &Context) -> Screen {
+        let screen = self.time_zones(true);
+        if screen
+            .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
+            .has_errors()
+        {
+            return self.time_zones(false);
+        }
+        screen
+    }
+
     /// The way in: the network's suggestion while nothing is chosen, then
     /// the regions, the chosen city named under its own.
-    fn time_zones(&self) -> Screen {
+    fn time_zones(&self, roomy: bool) -> Screen {
         let mut screen = ScreenBuilder::new("settings-time-zone")
-            .top_bar("Time zone")
+            .top_bar("Time")
             .owns_back(true);
+        screen = self.time_format_section(screen, roomy);
         if let Some(trouble) = &self.zone_trouble {
             screen = screen.banner(BannerLevel::Error, trouble.clone());
         }
@@ -1135,6 +1228,8 @@ impl Settings {
                 .section("Suggested")
                 .rows([(SUGGESTED_ZONE, suggested.city, "", Glyph::Clock)])
                 .section("All cities");
+        } else {
+            screen = screen.section("Time zone");
         }
         let chosen = self.time_zone.city();
         screen
@@ -2503,16 +2598,16 @@ impl Settings {
                 "White text on a black page."
             });
         }
-        match self.time_zone.city() {
-            Some(zone) => {
-                screen.secondary(format!("Dark from sunset to sunrise in {}.", zone.city))
-            }
-            None => screen.secondary(format!(
-                "Dark from {}:00 to 0{}:00. Set a time zone to follow the sun.",
-                kobo_policy::sun::EVENING_HOUR,
-                kobo_policy::sun::MORNING_HOUR
-            )),
+        if let Some(zone) = self.time_zone.city() {
+            return screen.secondary(format!("Dark from sunset to sunrise in {}.", zone.city));
         }
+        let format = kobo_sdk::clock::reader_time_format();
+        let hour = |hour: u16| format.time(u8::try_from(hour).unwrap_or(0), 0);
+        screen.secondary(format!(
+            "Dark from {} to {}. Set a time zone to follow the sun.",
+            hour(kobo_policy::sun::EVENING_HOUR),
+            hour(kobo_policy::sun::MORNING_HOUR)
+        ))
     }
 
     /// Keeps a new choice of light or dark. The segment moves on the tap and
@@ -2935,6 +3030,7 @@ impl Settings {
         context.device().read_auto_update();
         context.device().read_update_channel();
         context.device().read_time_zone();
+        context.store().load(TIME_FORMAT_KEY);
         context.device().read_frontlight();
         context.device().read_warmth();
     }
@@ -3770,6 +3866,13 @@ impl KoboApp for Settings {
             self.tap_developer_mode(context);
         } else if action == action_id(PRINTER) && self.view == View::Wifi {
             self.flip_printer(context);
+        } else if let Some(format) = TIME_FORMAT_CHOICES
+            .iter()
+            .find(|(name, _, _)| action == action_id(name))
+            .map(|(_, format, _)| *format)
+            .filter(|_| self.view == View::TimeZone)
+        {
+            self.choose_time_format(context, format);
         } else if let Some(minutes) = SLEEP_AFTER_CHOICES
             .iter()
             .find(|(name, _, _)| action == action_id(name))
@@ -4078,6 +4181,7 @@ impl KoboApp for Settings {
                 }
                 return;
             }
+            (TIME_FORMAT_KEY, result) => return self.took_time_format(context, result),
             (SLEEP_AFTER, result) => {
                 // A refused read is the runtime's own wait too: the runtime
                 // reads the same file and falls back the same way.
@@ -4167,6 +4271,19 @@ impl KoboApp for Settings {
             } else {
                 self.appearance = self.appearance_kept;
                 self.appearance_save = SleepSave::Refused;
+            }
+            self.show(context);
+            return;
+        }
+        if key == TIME_FORMAT_KEY {
+            if matches!(result, StoreResult::Saved { .. }) {
+                self.time_format_save = SleepSave::Settled;
+                if let Some(format) = self.time_format {
+                    kobo_sdk::clock::learn_time_format(format);
+                }
+            } else {
+                self.time_format = self.time_format_kept;
+                self.time_format_save = SleepSave::Refused;
             }
             self.show(context);
             return;
@@ -4713,6 +4830,7 @@ mod tests {
         AUTO_APPS, AUTO_COBALT, CANCEL_CHANNEL, CHANNEL_BETA, CHANNEL_STABLE, CONFIRM_CHANNEL,
         MORE, PREVIOUS, RESCAN, TOGGLE, VERSION,
     };
+    use super::{TimeFormat, TIME_FORMAT_KEY};
     use kobo_sdk::{
         action_id, BannerLevel, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Chrome,
         ControlState, DenyReason, DeviceIdentity, DeviceRequest, DeviceResult, Emphasis, Node,
@@ -4763,8 +4881,8 @@ mod tests {
                 .home()
             )
         };
-        assert!(!home(ZoneChoice::Unread).contains("Time zone"));
-        assert!(home(ZoneChoice::Unset).contains("Not set"));
+        assert!(!home(ZoneChoice::Unread).contains("\"Time\""));
+        assert!(home(ZoneChoice::Unset).contains("Time zone not set"));
         let kolkata = kobo_policy::zones::find("Asia/Kolkata").expect("on the list");
         assert!(home(ZoneChoice::City(kolkata)).contains("Kolkata"));
     }
@@ -4774,6 +4892,90 @@ mod tests {
             .layout_with(&CLARA_BW_METRICS, &Chrome::with_back(true))
             .rect_of_action(action_id(name))
             .is_some()
+    }
+
+    #[test]
+    fn the_time_format_is_24_hour_until_chosen_and_kept_as_the_word_the_runtime_reads() {
+        use kobo_sdk::{KoboApp, StoreResult};
+        let page = |settings: &Settings| {
+            let page = settings.time_zones(true);
+            assert!(page.validate(&CLARA_BW_METRICS).is_empty());
+            format!("{page:?}")
+        };
+        let mut context = kobo_sdk::Context::default();
+        let mut settings = Settings {
+            view: View::TimeZone,
+            ..Settings::default()
+        };
+        assert!(!page(&settings).contains("Time format"), "nothing read yet");
+        load_sleep(&mut settings, &mut context, TIME_FORMAT_KEY, None);
+        assert!(page(&settings).contains("Times look like 14:30."));
+
+        settings.on_action(&mut context, action_id("time-format-12"));
+        // A second tap waits for the first to be answered.
+        settings.on_action(&mut context, action_id("time-format-24"));
+        assert_eq!(
+            saved(&mut context),
+            [("time-format".to_owned(), "12".to_owned())]
+        );
+        assert!(page(&settings).contains("Times look like 2:30 PM."));
+        settings.on_save(
+            &mut context,
+            TIME_FORMAT_KEY,
+            StoreResult::Saved {
+                key: TIME_FORMAT_KEY.to_owned(),
+            },
+        );
+        assert_eq!(
+            kobo_sdk::clock::reader_time_format(),
+            TimeFormat::Hours12,
+            "Settings writes its own times the new way at once"
+        );
+    }
+
+    #[test]
+    fn the_time_page_fits_every_panel_with_the_format_above_the_zones() {
+        let mut short = Vec::new();
+        for metrics in every_size_and_pose() {
+            let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+            let fits = |time_format, suggested: Option<&str>| {
+                !Settings {
+                    time_zone: ZoneChoice::Unset,
+                    suggested: suggested.and_then(kobo_policy::zones::find),
+                    time_format,
+                    ..Settings::default()
+                }
+                .time_page(&context)
+                .diagnostics(&context.metrics(), &Chrome::measuring(true))
+                .has_errors()
+            };
+            for suggested in [None, Some("Asia/Kolkata")] {
+                if fits(None, suggested) && !fits(Some(TimeFormat::Hours12), suggested) {
+                    short.push((metrics.width, metrics.height, metrics.text_scale, suggested));
+                }
+            }
+        }
+        assert!(short.is_empty(), "{short:#?}");
+    }
+
+    #[test]
+    fn a_time_format_that_could_not_be_kept_goes_back_and_says_so() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings {
+            view: View::TimeZone,
+            time_format: Some(TimeFormat::Hours24),
+            ..Settings::default()
+        };
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id("time-format-12"));
+        settings.on_save(
+            &mut context,
+            TIME_FORMAT_KEY,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Missing),
+        );
+        assert_eq!(settings.time_format, Some(TimeFormat::Hours24));
+        let page = settings.time_zones(true);
+        assert!(format!("{page:?}").contains("Could not be saved"));
     }
 
     #[test]
@@ -4791,7 +4993,7 @@ mod tests {
                 .any(|command| matches!(command, kobo_sdk::Command::Spawn { .. })),
             "the network is asked only when no zone is chosen"
         );
-        let regions = runner.app().time_zones();
+        let regions = runner.app().time_zones(true);
         assert!(regions.validate(&CLARA_BW_METRICS).is_empty());
         assert!(
             format!("{regions:?}").contains("London"),
@@ -4852,7 +5054,7 @@ mod tests {
             })
             .expect("the network is asked");
         runner.task_outcome(task, TaskOutcome::Completed(b"Asia/Kolkata\n".to_vec()));
-        let screen = runner.app().time_zones();
+        let screen = runner.app().time_zones(true);
         assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
         assert!(lays_out_action(&screen, super::SUGGESTED_ZONE));
         assert!(format!("{screen:?}").contains("Kolkata"));
@@ -4893,7 +5095,7 @@ mod tests {
                 })
                 .expect("the network is asked");
             runner.task_outcome(task, outcome);
-            let screen = runner.app().time_zones();
+            let screen = runner.app().time_zones(true);
             assert!(!lays_out_action(&screen, super::SUGGESTED_ZONE));
             assert!(lays_out_action(&screen, "zone-region-0"));
             assert!(
@@ -8000,6 +8202,7 @@ mod tests {
     fn the_first_level_is_one_page_on_this_panel() {
         let settings = Settings {
             time_zone: super::ZoneChoice::Unset,
+            time_format: Some(TimeFormat::Hours24),
             ..Settings::default()
         };
         // The default text size and every smaller one.

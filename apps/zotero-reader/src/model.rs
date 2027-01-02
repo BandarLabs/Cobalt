@@ -1,6 +1,9 @@
 use kobo_json::{ObjectBuilder, Value};
 
 pub const MAX_ITEMS: usize = 500;
+/// How many rows are read to find that many papers, notes and all. The
+/// runtime's rule for the Zotero key ends at the same row.
+pub const MAX_ROWS: usize = 2_000;
 const MAX_COLLECTIONS: usize = 100;
 const MAX_TAGS: usize = 10;
 const MAX_AUTHORS: usize = 64;
@@ -100,6 +103,14 @@ pub fn zotero_collections(bytes: &[u8]) -> Option<Vec<Collection>> {
         }
     }
     Some(parsed)
+}
+
+/// How many rows one page of items held, readable as papers or not.
+///
+/// Notes and untitled items are left out of [`zotero_items`], so the count of
+/// papers says nothing about whether Zotero has another page.
+pub fn zotero_rows(bytes: &[u8]) -> Option<usize> {
+    Some(parse(bytes)?.as_array()?.len())
 }
 
 /// Parses one page of top-level Zotero API v3 item objects.

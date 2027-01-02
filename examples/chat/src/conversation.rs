@@ -62,7 +62,7 @@ impl Provider {
     #[must_use]
     pub const fn model(self) -> &'static str {
         match self {
-            Self::OpenAi => "gpt-4o-mini",
+            Self::OpenAi => "gpt-6-luna",
             Self::Anthropic => "claude-haiku-5-5",
             Self::Gemini => "gemini-3.6-flash",
         }
@@ -449,7 +449,11 @@ impl Conversation {
         ObjectBuilder::new()
             .set("model", provider.model())
             .set("messages", messages)
-            .set("max_tokens", MAX_REPLY_TOKENS)
+            // This model refuses the older `max_tokens`, and the ceiling
+            // covers any thinking as well as the answer. Left alone it does
+            // think, which on a panel is a longer wait and a shorter reply.
+            .set("max_completion_tokens", MAX_REPLY_TOKENS)
+            .set("reasoning_effort", "none")
             .build()
             .to_json()
     }
@@ -1281,7 +1285,7 @@ mod tests {
         let anthropic = parse(&conversation.request_body(Provider::Anthropic)).expect("JSON");
         let gemini = parse(&conversation.request_body(Provider::Gemini)).expect("JSON");
         let ceilings = [
-            openai.get("max_tokens"),
+            openai.get("max_completion_tokens"),
             anthropic.get("max_tokens"),
             gemini
                 .get("generationConfig")

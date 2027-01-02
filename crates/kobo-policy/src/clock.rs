@@ -1,7 +1,10 @@
 //! Injectable civil and monotonic time. Wall-clock corrections never alter
 //! elapsed time; a fixed UTC offset is explicit, not a guessed time zone.
+use std::cell::Cell;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub use kobo_protocol::TimeFormat;
 
 const LAST_MILLISECOND: u64 = 253_402_300_799_999;
 
@@ -89,6 +92,15 @@ impl Snapshot {
             u8::try_from(seconds.rem_euclid(3600) / 60).ok()?,
         ))
     }
+    /// The time of day as the owner has times written: "14:30" or "2:30 PM".
+    ///
+    /// For showing, never for keeping. What an application saves or sends
+    /// should not change when the owner changes their mind in Settings.
+    #[must_use]
+    pub fn time_of_day(self) -> Option<String> {
+        let (hour, minute) = self.hour_minute()?;
+        Some(reader_time_format().time(hour, minute))
+    }
 }
 fn leap(year: u16) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
@@ -172,6 +184,45 @@ impl Clock for SystemClock {
 /// reaches them. The runtime reads it once at launch and hands over the
 /// number, which is all an application needs and cannot be misparsed twice.
 pub const READER_OFFSET_VARIABLE: &str = "KOBO_UTC_OFFSET_MINUTES";
+
+/// The variable the runtime sets on every application to the owner's choice of
+/// 24-hour or 12-hour time, as [`TimeFormat::word`] writes it.
+pub const TIME_FORMAT_VARIABLE: &str = "KOBO_TIME_FORMAT";
+
+/// The key Settings saves that choice under. The runtime answers the launcher
+/// for it too, which is open for the whole session and so cannot learn of a
+/// change by being started again.
+pub const TIME_FORMAT_KEY: &str = "time-format";
+
+thread_local! {
+    /// A choice learned since this process started. For the thread rather than
+    /// the process because an application has only the one.
+    static LEARNED_FORMAT: Cell<Option<TimeFormat>> = const { Cell::new(None) };
+}
+
+/// How the owner has times written. 24 hours when the runtime is too old to
+/// say, or says something nobody offered.
+#[must_use]
+pub fn reader_time_format() -> TimeFormat {
+    LEARNED_FORMAT.get().unwrap_or_else(|| {
+        std::env::var(TIME_FORMAT_VARIABLE)
+            .ok()
+            .and_then(|word| TimeFormat::from_word(&word))
+            .unwrap_or_default()
+    })
+}
+
+/// A 24-hour time an application kept, such as "14:30", as the owner has
+/// times written now. Any other text comes back as it was.
+#[must_use]
+pub fn reader_time(kept: &str) -> String {
+    reader_time_format().rewrite(kept)
+}
+
+/// Takes up a choice made while this process was running.
+pub fn learn_time_format(format: TimeFormat) {
+    LEARNED_FORMAT.set(Some(format));
+}
 
 /// The variable a simulator sets to start the wall clock at a chosen moment,
 /// in milliseconds since 1970.

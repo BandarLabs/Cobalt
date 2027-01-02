@@ -125,6 +125,9 @@ pub struct Options {
     /// when the page waits to hear that it is there: early files gain little on
     /// a slow panel, and some are never used.
     pub preloads: bool,
+    /// Render Web Audio buffers without advertising a live output device.
+    #[cfg(feature = "sound")]
+    pub offline_audio_only: bool,
     /// How long after `DOMContentLoaded` the `load` event waits for pictures
     /// and for scripts that other scripts have added, or for ever as the
     /// standard has it. Many a page takes its curtain away at `load`. On a slow
@@ -138,6 +141,9 @@ pub struct Options {
     /// [`crate::intersection::FARTHEST`] is not done, as some pages go on
     /// without end.
     pub ahead: u32,
+    /// The field that is typed in shows where the next letter goes. A program
+    /// that has a field of its own for that, above its keys, shows it there.
+    pub carets: bool,
     /// Formulas that are wider than their room go on in the next line, or are
     /// made smaller. Otherwise they go over the edge, as pages expect.
     pub fits_formulas: bool,
@@ -199,6 +205,7 @@ impl Default for Options {
             hyphens: None,
             scripting: true,
             small_screen: false,
+            carets: true,
             frames: Frames::default(),
             popups: false,
             most_windows: 40,
@@ -210,6 +217,8 @@ impl Default for Options {
             moves: false,
             glides: false,
             preloads: false,
+            #[cfg(feature = "sound")]
+            offline_audio_only: false,
             load_waits: None,
             ahead: 0,
             fits_formulas: false,

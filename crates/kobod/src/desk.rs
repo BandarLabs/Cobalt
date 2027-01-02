@@ -396,6 +396,7 @@ mod tests {
         let at = SleepMoment {
             unix: 1_797_413_400,
             offset_minutes: 330,
+            time_format: kobo_ui::TimeFormat::Hours24,
         };
         fs::write(settings.join("desk-agenda"), "2026-12-16\t19:00\tTea\n2026-12-16\t09:00\tCoffee\n2026-12-16\t16:00\tMeet\n2026-12-16\t20:00\tDinner\n").unwrap();
         fs::write(settings.join("desk-highlight"), "A chosen line").unwrap();
@@ -463,6 +464,7 @@ mod tests {
         let now = SleepMoment {
             unix: 1_797_413_400,
             offset_minutes: 0,
+            time_format: kobo_ui::TimeFormat::Hours24,
         };
         assert_eq!(offering(&state), ["verses"]);
         let offer = offered(&state, "verses", "Verses", now).unwrap();

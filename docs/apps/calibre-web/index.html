@@ -16,13 +16,13 @@
 <meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/calibre-web.png">
 <meta property="og:image:width" content="1072">
 <meta property="og:image:height" content="1448">
-<meta property="og:image:alt" content="The first page of Pride and Prejudice from a calibre-web library on a Kobo.">
+<meta property="og:image:alt" content="Six books from a home library in Library on a Kobo, each shown by its cover.">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Library: read your calibre-web books on Kobo | Cobalt">
 <meta name="twitter:description" content="Browse a public or private OPDS library, download EPUBs and continue reading offline. Library is an unofficial OPDS client and is not affiliated with or endorsed by the calibre-web or calibre projects. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/calibre-web.png">
-<meta name="twitter:image:alt" content="The first page of Pride and Prejudice from a calibre-web library on a Kobo.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-kPlzkGILqpAGK1YbZLk0NKqb0/WL2hi9Cw1+i9a3QYY='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta name="twitter:image:alt" content="Six books from a home library in Library on a Kobo, each shown by its cover.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-kWeXW/9ocoSNj1AOSVTmIDbbNy/iHoGTPiK8LBuqnz0='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -36,12 +36,12 @@
         "url": "https://bandarlabs.github.io/Cobalt/media/site/apps/calibre-web.png",
         "width": 1072,
         "height": 1448,
-        "caption": "The first page of Pride and Prejudice from a calibre-web library on a Kobo."
+        "caption": "Six books from a home library in Library on a Kobo, each shown by its cover."
       },
       "applicationSuite": "Cobalt",
       "applicationCategory": "ReferenceApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "0.1.20",
+      "softwareVersion": "0.1.22",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -103,7 +103,7 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/calibre-web">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>0.1.20</dd></div>
+        <div><dt>Version</dt><dd>0.1.22</dd></div>
         <div><dt>Needs</dt><dd>Cobalt 0.3.94 or newer</dd></div>
         <div><dt>May use</dt><dd>The network, the front light</dd></div>
       </dl>
@@ -111,24 +111,24 @@
     <figure class="reader">
       <div class="reader-body">
         <div class="reader-screen">
-          <img src="../../media/site/apps/calibre-web.png" width="1072" height="1448" alt="The first page of Pride and Prejudice from a calibre-web library on a Kobo.">
+          <img src="../../media/site/apps/calibre-web.png" width="1072" height="1448" alt="Six books from a home library in Library on a Kobo, each shown by its cover.">
         </div>
       </div>
     </figure>
   </div>
   <section class="gallery wrap" aria-label="Library screenshots">
     <div class="strip">
-      <figure><span class="panel-shot"><img src="../../media/site/apps/calibre-web/catalog.png" width="1072" height="1448" loading="lazy" alt="Library: Catalog"></span><figcaption>Catalog</figcaption></figure>
-      <figure><span class="panel-shot"><img src="../../media/site/apps/calibre-web/libraries.png" width="1072" height="1448" loading="lazy" alt="Library: Libraries"></span><figcaption>Libraries</figcaption></figure>
-      <figure><span class="panel-shot"><img src="../../media/site/apps/calibre-web/private-catalog.png" width="1072" height="1448" loading="lazy" alt="Library: Private catalog"></span><figcaption>Private catalog</figcaption></figure>
-      <figure><span class="panel-shot"><img src="../../media/site/apps/calibre-web/reading.png" width="1072" height="1448" loading="lazy" alt="Library: Reading"></span><figcaption>Reading</figcaption></figure>
+      <figure><span class="panel-shot"><img src="../../media/site/apps/calibre-web/catalog.png" width="1072" height="1448" loading="lazy" alt="Library: A home library's books, by cover"></span><figcaption>A home library's books, by cover</figcaption></figure>
+      <figure><span class="panel-shot"><img src="../../media/site/apps/calibre-web/book.png" width="1072" height="1448" loading="lazy" alt="Library: A book, before it is downloaded"></span><figcaption>A book, before it is downloaded</figcaption></figure>
+      <figure><span class="panel-shot"><img src="../../media/site/apps/calibre-web/reading.png" width="1072" height="1448" loading="lazy" alt="Library: Reading a downloaded book"></span><figcaption>Reading a downloaded book</figcaption></figure>
+      <figure><span class="panel-shot"><img src="../../media/site/apps/calibre-web/libraries.png" width="1072" height="1448" loading="lazy" alt="Library: Adding a library"></span><figcaption>Adding a library</figcaption></figure>
     </div>
   </section>
   <div class="wrap">
   <section class="section prerequisites" aria-labelledby="prerequisites-title">
     <h2 id="prerequisites-title">Before you install</h2>
     <ol>
-      <li>Set up the reader once over USB, if you have not already. The library must be reachable over HTTPS.
+      <li>Set up the reader once over USB, if you have not already. The library must be reachable over HTTPS, or over plain http on your home network.
         <code class="setup-command">kobo setup</code></li>
       <li>Connect your library from your computer. It asks for the OPDS address, your username and password, checks them, and sets Library up. Open Library, or tap Check again.
         <code class="setup-command">kobo connect calibre-web</code></li>
@@ -171,8 +171,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 0.1.20</h2>
-    <p>The front light button on a reading page now changes the light. It used to change only the number. The app asks for one new permission for this.</p>
+    <h2>New in 0.1.22</h2>
+    <p>Browse your library by cover. Turn past the last page to carry on through the rest of the results.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>

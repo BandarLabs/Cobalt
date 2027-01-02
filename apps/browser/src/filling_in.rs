@@ -3,7 +3,7 @@
 
 use crate::downloads::{download_label, download_name};
 use crate::filling::{type_of, Did, Filling, Then};
-use crate::scripted::{News, Scripted, Wishes};
+use crate::scripted::{Keep, News, Scripted, Wishes};
 use crate::{saved, Browser, View};
 use kobo_page::control::Kind;
 use kobo_page::fill::{Entry, Picked};
@@ -173,6 +173,23 @@ impl Browser {
         }
     }
 
+    /// How to ask for a file the page in front wants kept, when its site knows
+    /// who is asking. Without that an export of an account is a page to sign in
+    /// on. `None` for a file that everybody gets, which comes in pieces.
+    fn site_of_file(&mut self, url: &super::Url) -> Option<super::downloads::Site> {
+        if !self.kept.cookies().is_open() {
+            return None;
+        }
+        let (by, mut errand) = (self.who_leaves(), None);
+        self.led(by, |browser| errand = browser.with_cookies(url, None));
+        let errand = errand?;
+        let is_known = errand.is_known(&mut self.kept.cookies());
+        is_known.then(|| super::downloads::Site {
+            errand: Box::new(errand),
+            kept: self.kept.clone(),
+        })
+    }
+
     /// Does what the page wants of Browse besides showing another page.
     pub(super) fn see_to_wishes(&mut self, context: &mut Context) {
         let Some(page) = &mut self.scripted else {
@@ -182,7 +199,19 @@ impl Browser {
             wants,
             wrong,
             copied,
+            keep,
         } = page.wishes();
+        match keep {
+            Some(Keep::Made(name, kind, bytes)) => {
+                let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|held| (*held).clone());
+                self.downloads.keep(context, &name, kind.as_deref(), bytes);
+            }
+            Some(Keep::At(url, name)) => {
+                let site = self.site_of_file(&url);
+                self.downloads.keep_from_site(context, &url, &name, site);
+            }
+            None => {}
+        }
         if let Some(text) = copied {
             self.copied = text;
         }
@@ -368,7 +397,7 @@ impl Browser {
             return false;
         };
         if filling.keyboard().is_none() {
-            let screen = filling.picker().owns_back(true);
+            let screen = filling.picker(&metrics).owns_back(true);
             context.set_screen(screen.build());
             return true;
         }

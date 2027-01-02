@@ -79,6 +79,65 @@ const LOOKS: Duration = Duration::from_millis(500);
 const OVER: u8 = 0;
 const READY: u8 = 1;
 
+fn response_head(m: &Msg) -> Head {
+    Head {
+        status: m.get(1),
+        // Complete header pairs may be followed by the HTTP/1
+        // reason phrase. Older transports and HTTP/2 omit it.
+        reason: if m.fields.len() % 2 == 1 {
+            m.text(m.fields.len() - 1)
+        } else {
+            String::new()
+        },
+        url: m.text(2),
+        headers: m.pairs(4),
+    }
+}
+
+#[test]
+fn status_text_is_optional_and_not_a_header() {
+    let m = Msg::new(b'H', 0)
+        .num(1)
+        .num(201)
+        .with("https://example.com/")
+        .with("")
+        .with("X-Test")
+        .with("yes");
+    let old = response_head(&m);
+    assert!(old.reason.is_empty());
+    let head = response_head(&m.with("Unusual"));
+    assert_eq!(head.status, 201);
+    assert_eq!(head.reason, "Unusual");
+    assert_eq!(head.header("x-test"), Some("yes"));
+    assert_eq!(head.headers, old.headers);
+}
+
+#[test]
+fn a_redirect_is_followed_for_the_page_and_for_the_picture_of_its_tab() {
+    let mut desk = Desk {
+        from: channel().1,
+        came: VecDeque::new(),
+        text: VecDeque::new(),
+        is_whole: true,
+        ui: VecDeque::new(),
+        open: HashSet::from([7]),
+        jar: Jar::read(""),
+        reply: None,
+        parts: VecDeque::new(),
+        asked: 0,
+        failed: Vec::new(),
+    };
+    assert!(desk.waits_for(7) && desk.waits_for(desk::ICON));
+    assert!(!desk.waits_for(8));
+    // One that leads nowhere is told to the page only if the page asked.
+    for id in [desk::ICON, 8, 7] {
+        desk.take(Msg::new(crate::broker::REDIRECT, 0).num(id).num(200).num(1));
+    }
+    assert_eq!(desk.came.len(), 1);
+    assert!(matches!(desk.came[0], (7, Arrival::Failed(_))));
+    assert!(desk.open.is_empty());
+}
+
 struct Desk {
     from: Receiver<Msg>,
     came: VecDeque<(u64, Arrival)>,
@@ -96,12 +155,33 @@ struct Desk {
     failed: Vec<String>,
 }
 impl Desk {
+    /// The picture for the tab is asked for beside what the page opens, so it
+    /// is never among that.
+    fn waits_for(&self, id: u64) -> bool {
+        id == desk::ICON || self.open.contains(&id)
+    }
     /// No more of the page comes, and none of it is left here.
     fn is_all_read(&self) -> bool {
         self.is_whole && self.text.is_empty()
     }
     fn take(&mut self, m: Msg) {
         match m.kind {
+            // A transport asking the page to apply its redirect policy.
+            crate::broker::REDIRECT => {
+                let id = m.get(0);
+                if self.waits_for(id) {
+                    match crate::broker::redirect(m) {
+                        Ok(head) if head.kind == b'H' => self.take(head),
+                        Ok(next) => say(&next),
+                        // A tab without its picture is nothing to tell the page.
+                        Err(why) => {
+                            if self.open.remove(&id) {
+                                self.came.push_back((id, Arrival::Failed(why.into())));
+                            }
+                        }
+                    }
+                }
+            }
             b'H' => {
                 let id = m.get(0);
                 if id == desk::ICON {
@@ -113,12 +193,7 @@ impl Desk {
                 if !self.open.remove(&id) {
                     return;
                 }
-                let head = Head {
-                    status: m.get(1),
-                    reason: String::new(),
-                    url: m.text(2),
-                    headers: m.pairs(4),
-                };
+                let head = response_head(&m);
                 if head.status >= 400 {
                     self.failed.push(format!("{} {}", head.status, head.url));
                 }
@@ -499,6 +574,8 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         moves: headers.iter().all(|h| h.0 != crate::broker::STILL),
         glides: headers.iter().all(|h| h.0 != crate::broker::STILL),
         preloads: true,
+        // Neither desktop host pulls samples from the page process yet.
+        offline_audio_only: true,
         keeps_scripts: true,
         headers: headers.clone(),
         ..Options::default()

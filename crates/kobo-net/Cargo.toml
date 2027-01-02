@@ -41,6 +41,7 @@ rustix = { version = "1.1", default-features = false, features = ["std", "event"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 kobo-abi = { path = "../kobo-abi" }
+kobo-json = { path = "../kobo-json" }
 kobo-protocol = { path = "../kobo-protocol" }
 
 [dev-dependencies]

@@ -79,6 +79,7 @@ mod tests {
         let mut at = SleepMoment {
             unix: 1_798_741_799,
             offset_minutes: 330,
+            time_format: kobo_ui::TimeFormat::Hours24,
         };
         assert_eq!(at.date(), "2026-12-31");
         let scene = SleepScene::MoonsPaper;
@@ -95,6 +96,7 @@ mod tests {
         let at = SleepMoment {
             unix: 1_772_946_000,
             offset_minutes: -300,
+            time_format: kobo_ui::TimeFormat::Hours24,
         };
         assert_eq!(at.date(), "2026-03-08");
         let zone = kobo_policy::zones::find("America/New_York").unwrap();

@@ -315,16 +315,13 @@ impl Saved {
             utc_offset_minutes: offset,
         };
         let date = then.date()?;
-        let (hour, minute) = then.hour_minute()?;
+        let time = then.time_of_day()?;
         let today = self.clock.now().ok().and_then(Snapshot::date);
         let month = MONTHS.get(usize::from(date.month.saturating_sub(1)))?;
         Some(if today == Some(date) {
-            format!("today at {hour:02}:{minute:02}")
+            format!("today at {time}")
         } else {
-            format!(
-                "{} {month} {} at {hour:02}:{minute:02}",
-                date.day, date.year
-            )
+            format!("{} {month} {} at {time}", date.day, date.year)
         })
     }
 

@@ -1,0 +1,17 @@
+# Times are 24-hour until the owner says otherwise. The choice is above the
+# zones, and turns the example under it and the status bar.
+wait-for Settings
+wait-for Time
+tap Time
+wait-for Times look like 14:30.
+shot time-format-24
+tap 12-hour
+wait-for Times look like 2:30 PM.
+shot time-format-12
+tap 24-hour
+wait-for Times look like 14:30.
+tap 12-hour
+wait-for Times look like 2:30 PM.
+tap-id 4294967295
+wait-for Settings
+shot time-format-kept

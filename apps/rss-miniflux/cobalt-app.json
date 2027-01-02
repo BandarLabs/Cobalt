@@ -4,8 +4,8 @@
   "short_label": "Digest",
   "summary": "Read your Miniflux feeds anywhere. Needs an account.",
   "page_description": "Bring unread Miniflux articles to your Kobo and keep reading without Wi-Fi. Digest is an unofficial client and is not affiliated with or endorsed by the Miniflux project.",
-  "version": "0.1.22",
-  "release_notes": "The front light button on a reading page now changes the light. It used to change only the number. The app asks for one new permission for this.",
+  "version": "0.1.23",
+  "release_notes": "Archive and star work again with current Miniflux, and one refused change no longer holds up the rest. A server at home can now use a plain http address, with the latest Cobalt.",
   "glyph": "inbox",
   "capabilities": [
     "network",
@@ -14,7 +14,7 @@
   "setup": {
     "steps": [
       {
-        "text": "Set up the reader once over USB, if you have not already. Miniflux must be reachable over HTTPS.",
+        "text": "Set up the reader once over USB, if you have not already. Miniflux must be reachable over HTTPS, or over plain http on your home network.",
         "command": "kobo setup"
       },
       {

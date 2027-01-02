@@ -716,10 +716,22 @@ impl Vm {
     /// empty value when it takes more than looking, which [`Vm::lookup`] does.
     #[inline(never)]
     pub(crate) fn by_name(&mut self, v: Value, k: Value) -> Value {
-        let key = k.as_string().and_then(|s| self.heap.known_atom(s));
-        let Some(key) = key.filter(|k| k.index().is_none()) else {
+        let Some(s) = k.as_string() else {
             return Value::EMPTY;
         };
+        let Some(key) = self.heap.quick_name(s) else {
+            return Value::EMPTY;
+        };
+        if key.is_none() {
+            return if v.as_object().is_some_and(|o| self.ordinary_keys(o, false)) {
+                Value::UNDEFINED
+            } else {
+                Value::EMPTY
+            };
+        }
+        if key.index().is_some() {
+            return Value::EMPTY;
+        }
         let mut at = match (v.as_object(), v.as_string()) {
             (Some(o), _) => o,
             (_, Some(s)) if key == Atom::LENGTH => {

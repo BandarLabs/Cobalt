@@ -259,6 +259,8 @@ fn now_minutes() -> Option<i64> {
         .map(|snapshot| i64::try_from(snapshot.unix_millis / 60_000).unwrap_or(i64::MAX))
 }
 
+/// The time now as it is kept with the readings, always in 24 hours. It is
+/// written the owner's way when it is shown.
 fn now_hhmm() -> String {
     reader_clock()
         .now()
@@ -524,13 +526,15 @@ impl HomePanel {
             (None, None) => Some("Not connected yet.".to_owned()),
             (None, Some(trouble)) => Some(trouble.to_owned()),
             (Some((minutes, hhmm)), Some(trouble)) => {
-                let when = reading_time(*minutes, hhmm, reader_clock().now().ok());
+                let hhmm = kobo_sdk::clock::reader_time(hhmm);
+                let when = reading_time(*minutes, &hhmm, reader_clock().now().ok());
                 Some(format!("{trouble} Readings from {when}."))
             }
             (Some((minutes, hhmm)), None) => {
+                let hhmm = kobo_sdk::clock::reader_time(hhmm);
                 let stale = now_minutes().is_some_and(|now| now - minutes > STALE_AFTER_MINUTES);
                 if stale {
-                    let when = reading_time(*minutes, hhmm, reader_clock().now().ok());
+                    let when = reading_time(*minutes, &hhmm, reader_clock().now().ok());
                     Some(format!("Offline since {when}. Readings may be stale."))
                 } else {
                     Some(format!("Updated {hhmm}."))

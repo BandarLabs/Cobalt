@@ -841,6 +841,36 @@ mod tests {
         let s = p.scene_unless(Rc::new(|| false)).expect("it is done now");
         assert_eq!((s.size, s.items.len()), (whole.size, whole.items.len()));
     }
+    /// A program may draw the line at the place that is typed at itself. Only
+    /// that line is left out then: a field holds what it held, moved along as far.
+    #[test]
+    fn a_page_without_a_caret_of_its_own_still_shows_where_somebody_types() {
+        let long = "a long way past the end of a short field ".repeat(3);
+        let fields = format!(
+            "<input id=a style='width:90px' value='{long}'>
+             <textarea id=b rows=2 cols=9>{long}</textarea>"
+        );
+        for (id, at) in [("a", 99), ("b", 12)] {
+            let drawn = |carets: bool| {
+                let options = Options {
+                    carets,
+                    book: Some(Rc::new(kobo_paint::FontBook::new())),
+                    ..Options::default()
+                };
+                let net = Box::new(crate::net::Offline::new());
+                let mut p = LivePage::new("https://a.test/", options, net);
+                p.read(&fields);
+                p.end();
+                let typed = format!("{id}.focus(); {id}.setSelectionRange({at}, {at})");
+                p.eval(&typed).expect("a field");
+                p.scene().expect("a scene").items.clone()
+            };
+            let (mut with, without) = (drawn(true), drawn(false));
+            let line = (0..with.len()).find(|n| without.get(*n) != with.get(*n));
+            with.remove(line.expect("a line of its own"));
+            assert!(with == without, "{id}");
+        }
+    }
     #[test]
     fn a_page_that_is_laid_out_is_broken_off_too_while_it_is_made_ready_to_paint() {
         let mut p = page_of(&("<!DOCTYPE html>".to_string() + &"<p>words".repeat(3000)));

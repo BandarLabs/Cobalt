@@ -216,10 +216,18 @@ impl CredentialSetup {
     ///
     /// # Errors
     /// Refuses malformed addresses, and changes while the runtime's field is
-    /// up: the field was asked for with the server it will save to.
+    /// up: the field was asked for with the server it will save to. Refuses a
+    /// server at home over plain `http` on a Cobalt from before those.
     pub fn bind_server(&mut self, server: &str) -> Result<(), String> {
+        self.bind_server_on(server, crate::Offers::of_the_runtime())
+    }
+
+    fn bind_server_on(&mut self, server: &str, offers: crate::Offers) -> Result<(), String> {
         if self.typing_secret() || !kobo_protocol::valid_secret_server(server) {
-            return Err("Add a valid HTTPS server address first.".into());
+            return Err("Add a valid server address first.".into());
+        }
+        if server.starts_with("http://") && !offers.home {
+            return Err("An http:// address needs a newer Cobalt. Update Cobalt in Settings, then try again.".into());
         }
         self.close();
         self.server = Some(server.into());
@@ -701,6 +709,24 @@ mod tests {
     use crate::{action_id, Command, Context, DeviceRequest, DeviceResult};
     use kobo_protocol::{DenyReason, DeviceError, SecretTarget, TextOutcome};
     use kobo_ui::FieldKind;
+
+    /// A Cobalt from before home servers takes the address for a damaged
+    /// message and ends the application, so it is never sent one.
+    #[test]
+    fn a_server_at_home_waits_for_a_runtime_that_reaches_one() {
+        let home = "http://192.168.1.20:8083";
+        let mut setup = CredentialSetup::new("calibre", "Library");
+        let refused = setup.bind_server_on(home, crate::Offers::default());
+        assert!(refused.unwrap_err().contains("newer Cobalt"));
+        assert_eq!(setup.bind_server_on(home, crate::Offers::HERE), Ok(()));
+        let secure = "https://books.example";
+        assert_eq!(
+            setup.bind_server_on(secure, crate::Offers::default()),
+            Ok(())
+        );
+        let outside = "http://books.example";
+        assert!(setup.bind_server_on(outside, crate::Offers::HERE).is_err());
+    }
 
     /// Sends the flow's screen, as an application does after every event,
     /// and returns the text field that screen asked the runtime for.
