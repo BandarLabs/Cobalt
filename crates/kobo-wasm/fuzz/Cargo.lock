@@ -522,6 +522,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
  "foldhash",
+ "serde",
 ]
 
 [[package]]
@@ -667,6 +668,8 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -792,6 +795,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "wasmi",
+ "wasmparser",
 ]
 
 [[package]]
@@ -802,6 +806,7 @@ dependencies = [
  "kobo-wasm",
  "libfuzzer-sys",
  "wasm-smith",
+ "wasmparser",
 ]
 
 [[package]]
@@ -1601,7 +1606,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3"
 dependencies = [
  "bitflags",
+ "hashbrown 0.15.5",
  "indexmap",
+ "semver",
+ "serde",
 ]
 
 [[package]]

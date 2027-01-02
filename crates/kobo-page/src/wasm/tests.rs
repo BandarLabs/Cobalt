@@ -400,3 +400,56 @@ fn wide_table_indices_cannot_wrap_or_bypass_the_limit() {
          error(()=>new WebAssembly.Table({element:'anyfunc',address:'i64',initial:10000001n}))].join()";
     assert_eq!(said(&mut p,r), "RangeError,safe,RangeError,true,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,RangeError,RangeError");
 }
+
+/// `(module (import "env" "any" (func (param anyref) (result anyref)))
+///   (import "env" "eq" (func (param eqref) (result eqref)))
+///   (func (export "any") (param anyref) (result anyref) (call 0 (local.get 0)))
+///   (func (export "eq") (param eqref) (result eqref) (call 1 (local.get 0)))
+///   (func (export "none") (result anyref) (ref.null any))
+///   (export "same" (func 1)))`
+const CARRIER: &str = "0061736d01000000010f0360016e016e60016d016d6000016e02140203656e7603616e79000003656e760265710001030403000102071a0403616e7900020265710003046e6f6e6500040473616d6500010a14030600200010000b0600200010010b0400d06e0b";
+
+/// A module that hands one value of a type on to `env.f`.
+fn taker(ty: u8) -> String {
+    format!("0061736d010000000106016001{ty:02x}01{ty:02x}02090103656e760166000003020100070501016700010a08010600200010000b", ty = ty)
+}
+const WITH: &str = "var made = h => Uint8Array.from(h.match(/../g), b => parseInt(b, 16));
+    var with_env = (h, env) => new WebAssembly.Instance(new WebAssembly.Module(made(h)), { env }).exports;";
+
+#[test]
+fn a_module_hands_on_references_to_anything_and_to_what_can_be_compared() {
+    let mut p = page();
+    let r = format!(
+        "{WITH} var seen = [], o = {{}}, back = v => v;
+        var y = with_env('{CARRIER}', {{ any: v => (seen.push(v), back(v)), eq: v => back(v) }});
+        [WebAssembly.validate(made('{CARRIER}')), y.any(o) === o, y.any('a'), y.any(undefined),
+         y.any(1.5), 1 / y.any(-0), y.any(null), y.none(), seen[0] === o].join()"
+    );
+    assert_eq!(said(&mut p, &r), "true,true,a,,1.5,Infinity,,,true");
+    // Both ways, only what can be compared is let in.
+    let r = "var no = f => { try { return String(f()) } catch (e) { return e.name } };
+        var tries = [() => y.eq(7), () => y.eq(null), () => y.eq(-(2 ** 30)), () => y.eq(2 ** 30),
+            () => y.eq(1.5), () => y.eq(o), () => y.eq(), () => y.eq('1')];
+        var given = tries.map(no);
+        back = () => o;
+        [...given, no(() => y.eq(1)), y.any(1) === o].join()";
+    assert_eq!(
+        said(&mut p, r),
+        "7,null,-1073741824,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,true"
+    );
+}
+#[test]
+fn a_function_is_only_given_to_a_module_that_has_the_same_references_in_mind() {
+    let mut p = page();
+    let [any, eq, other] = [0x6e, 0x6d, 0x6f].map(taker);
+    let r = format!(
+        "{WITH} var y = with_env('{CARRIER}', {{ any: v => v, eq: v => v }});
+        var fits = (h, f) => {{ try {{ return with_env(h, {{ f }}).g(3) }} catch (e) {{ return e.name }} }};
+        [['{any}', y.any], ['{eq}', y.eq], ['{eq}', y.same], ['{other}', x.same],
+         ['{eq}', y.any], ['{any}', y.eq], ['{other}', y.any], ['{any}', x.same]].map(a => fits(...a)).join()"
+    );
+    assert_eq!(
+        said(&mut p, &r),
+        "3,3,3,3,LinkError,LinkError,LinkError,LinkError"
+    );
+}
