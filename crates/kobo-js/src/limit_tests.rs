@@ -35,6 +35,49 @@ fn run(script: &str) -> Result<String, Option<Ended>> {
 }
 
 #[test]
+fn integer_suffixes_match_string_conversion_across_inline_boundaries() {
+    let mut vm = Vm::new(Limits::default());
+    let result = vm
+        .eval_script(
+            r#"
+            for (const prefix of ["", "k", "é", "漢", "12345678901234", "123456789012345"]) {
+                for (const n of [0, -0, 9, 10, -15, -2147483648, 2147483647, 1.25]) {
+                    if (prefix + n !== prefix.concat(String(n))) throw "wrong suffix";
+                }
+            }
+            "key" + {valueOf() {return -30}}
+            "#,
+            "keys.js",
+        )
+        .unwrap();
+    assert_eq!(vm.describe(result), "key-30");
+}
+
+#[test]
+fn discarded_wide_objects_release_their_private_tables() {
+    let mut vm = Vm::new(Limits {
+        heap: HEAP,
+        ..Limits::default()
+    });
+    vm.eval_script(
+        "let src={}; for(let i=0;i<5000;i++)src['k'+i]=i; let result;",
+        "setup.js",
+    )
+    .unwrap();
+    for _ in 0..10 {
+        let result = vm
+            .eval_script(
+                "for(let j=0;j<30;j++)result=Object.assign({},src); result.k999",
+                "copy.js",
+            )
+            .unwrap();
+        assert_eq!(vm.describe(result), "999");
+        vm.collect_garbage();
+        assert!(vm.heap_bytes() < HEAP / 2, "{} bytes", vm.heap_bytes());
+    }
+}
+
+#[test]
 fn a_loop_in_native_code_that_never_ends_is_stopped() {
     for script in [
         "Array.from(Array(4294967295))",
@@ -253,6 +296,29 @@ fn garbage_that_is_collected_at_random_moments_is_not_missed() {
 }
 
 #[test]
+fn uri_encoding_keeps_pairs_across_a_work_boundary() {
+    let result = run("let x = 'a'.repeat(32767) + '😀 /';
+        [encodeURIComponent(x).slice(32767), encodeURI(x).slice(32767)].join()");
+    assert_eq!(result, Ok("%F0%9F%98%80%20%2F,%F0%9F%98%80%20/".into()));
+    assert_eq!(
+        run("try { encodeURIComponent('a'.repeat(32767) + '\\uD800!') } catch (e) {e.name}"),
+        Ok("URIError".into())
+    );
+}
+
+#[test]
+fn a_long_uri_scan_heeds_a_request_to_stop() {
+    let mut vm = Vm::new(Limits::default());
+    vm.eval_script("let text = 'a'.repeat(262144)", "make.js")
+        .unwrap();
+    vm.set_pulse(Some(std::rc::Rc::new(|| true)));
+    vm.set_pulse_always(true);
+    let result = vm.eval_script("encodeURIComponent(text)", "scan.js");
+    assert!(result.is_err_and(|e| e.is_stopped()));
+    assert_eq!(vm.ended(), Some(Ended::Asked));
+}
+
+#[test]
 fn a_function_bound_very_many_times_is_called_in_one_go() {
     let script = "
         let f = function (...a) { return [a.length, a[0], a.at(-1), new.target === g].join() };
@@ -279,4 +345,55 @@ fn numbers_too_large_for_the_keys_of_elements_are_written_in_their_order() {
     let written = "{\"5\":4,\"2147483648\":3,\"4294967290\":2,\"b\":1}\
         {\"2147483648\":3,\"4294967290\":2,\"b\":1}";
     assert_eq!(run(script), Ok(written.into()));
+}
+
+#[test]
+fn a_single_code_unit_does_not_materialize_all_the_repeated_text() {
+    let mut vm = Vm::new(Limits {
+        heap: HEAP,
+        ..Limits::default()
+    });
+    let before = vm.heap_bytes();
+    let result = vm
+        .eval_script(
+            "let s = 'ab'; for (let i=0; i<20; ++i) s += s;
+         [s[1],s.at(-2),s.charAt(16385),s.charCodeAt(32768)].join()",
+            "piece.js",
+        )
+        .unwrap();
+    assert_eq!(vm.describe(result), "b,a,b,97");
+    assert!(vm.heap_bytes() - before < 256 * 1024);
+}
+
+#[test]
+fn pieces_preserve_utf16_units_and_order_when_joined() {
+    assert_eq!(
+        run("let s = 'aλ😀'; for (let i=0; i<12; ++i) s += s;
+         [s.at(-3),s.charAt(2).charCodeAt(0),s.charCodeAt(3),s.slice(-4),s.length].join()"),
+        Ok("λ,55357,56832,aλ😀,16384".into())
+    );
+}
+
+#[test]
+fn joining_repeated_pieces_only_charges_the_result() {
+    for wide in [false, true] {
+        let mut vm = Vm::new(Limits::default());
+        let heap = &mut vm.heap;
+        let a = heap.raw_latin1(vec![b'a'; 4096]);
+        let b = if wide {
+            heap.raw_units(vec![0x3bb; 4096])
+        } else {
+            heap.raw_latin1(vec![b'b'; 4096])
+        };
+        let pair = heap.raw_concat(a, b);
+        let twice = heap.raw_concat(pair, pair);
+        let four = heap.raw_concat(twice, twice);
+        let before = heap.bytes;
+        let text = heap.view(four);
+        for n in 0..4 {
+            assert_eq!(text.at(n * 8192), 97);
+            assert_eq!(text.at(n * 8192 + 8191), if wide { 0x3bb } else { 98 });
+        }
+        assert_eq!(heap.bytes - before, if wide { 65536 } else { 32768 });
+    }
 }

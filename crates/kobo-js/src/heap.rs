@@ -1474,13 +1474,62 @@ impl Heap {
             self.join(s);
         }
     }
+    /// Descend through a short path to the piece containing one code unit.
+    /// Bound the walk for repeated indexing into a long chain of appends.
+    fn piece(&mut self, mut s: Str, mut i: usize) -> (Str, usize) {
+        let whole = (s, i);
+        for _ in 0..40 {
+            let Text::Rope(left, right) = self.strings[s.0 as usize].text else {
+                return (s, i);
+            };
+            let split = self.str_len(left);
+            if i < split {
+                s = left;
+            } else {
+                i -= split;
+                s = right;
+            }
+        }
+        // Flatten the original root once. Keeping the prefix of a long
+        // append chain split would repeat that walk for every next read.
+        self.flatten(whole.0);
+        whole
+    }
+
+    #[inline]
+    pub(crate) fn unit_at(&mut self, s: Str, i: usize) -> u16 {
+        if !matches!(self.strings[s.0 as usize].text, Text::Rope(..)) {
+            return self.peek(s).at(i);
+        }
+        let (part, offset) = self.piece(s, i);
+        self.peek(part).at(offset)
+    }
+
     #[inline(never)]
     fn join(&mut self, s: Str) {
         let len = self.str_len(s);
+        // A doubled string may represent millions of identical leaves.
+        // Copy one unit into the final buffer, even when the unit itself is
+        // a rope. Joining it separately would keep a second buffer alive.
+        let mut unit = s;
+        let mut doublings = 0;
+        while let Text::Rope(a, b) = self.strings[unit.0 as usize].text {
+            if a != b {
+                break;
+            }
+            unit = a;
+            doublings += 1;
+        }
+        fn finish<T: Copy>(mut out: Vec<T>, doublings: usize) -> Box<[T]> {
+            for _ in 0..doublings {
+                out.extend_from_within(..);
+            }
+            out.into_boxed_slice()
+        }
         // Pieces are taken from the right, because strings mostly grow there
         // and the stack then stays short.
         let mut wide = false;
-        let mut stack = vec![s];
+        let mut stack = vec![unit];
         let mut leaves = Vec::new();
         while let Some(at) = stack.pop() {
             if let Text::Rope(a, b) = self.strings[at.0 as usize].text {
@@ -1499,7 +1548,7 @@ impl Heap {
                     View::Wide(v) => out.extend_from_slice(v),
                 }
             }
-            Text::Wide(out.into_boxed_slice())
+            Text::Wide(finish(out, doublings))
         } else {
             let mut out: Vec<u8> = Vec::with_capacity(len);
             for &leaf in leaves.iter().rev() {
@@ -1507,10 +1556,31 @@ impl Heap {
                     out.extend_from_slice(v);
                 }
             }
-            Text::Latin1(out.into_boxed_slice())
+            Text::Latin1(finish(out, doublings))
         };
         self.charge(if wide { len * 2 } else { len });
         self.strings[s.0 as usize].text = text;
+    }
+
+    /// Keys such as "item" + i often fit in one cell. Write the digits
+    /// directly into the result without allocating a separate JS string.
+    pub(crate) fn short_with_int(&mut self, prefix: Str, n: i32) -> Option<Str> {
+        if self.str_len(prefix) >= SHORT {
+            return None;
+        }
+        let View::Latin1(text) = self.peek_or_empty(prefix) else {
+            return None;
+        };
+        let mut buf = [0; 12];
+        let digits = crate::number::write_int(n, &mut buf).as_bytes();
+        let len = text.len() + digits.len();
+        if len > SHORT {
+            return None;
+        }
+        let mut out = [0; SHORT];
+        out[..text.len()].copy_from_slice(text);
+        out[text.len()..len].copy_from_slice(digits);
+        Some(self.put(len, Atom::NONE, Text::Short(out)))
     }
 
     /// `a + b`. The caller has checked that the length is allowed.
@@ -1547,6 +1617,13 @@ impl Heap {
     /// Units `from..to` as a string of their own, sharing the characters of a
     /// long one.
     pub fn raw_substring(&mut self, s: Str, from: usize, to: usize) -> Str {
+        if to == from + 1 && matches!(self.strings[s.0 as usize].text, Text::Rope(..)) {
+            let unit = self.unit_at(s, from);
+            return match u8::try_from(unit) {
+                Ok(b) => self.char(b),
+                Err(_) => self.raw_units(vec![unit]),
+            };
+        }
         self.flatten(s);
         let len = to - from;
         if len == self.str_len(s) {
@@ -1826,6 +1903,15 @@ impl Heap {
     /// Returns the finalization registries with something to say, as (object
     /// number, held value).
     pub fn sweep(&mut self, m: &Marker, sweep_shapes: bool) -> Vec<(Obj, Value)> {
+        self.sweep_counted(m, (!sweep_shapes).then(|| self.shapes.bytes()))
+    }
+
+    /// A missing shape tally requests a sweep before counting the tables.
+    pub(crate) fn sweep_counted(
+        &mut self,
+        m: &Marker,
+        shape_bytes: Option<usize>,
+    ) -> Vec<(Obj, Value)> {
         self.collections += 1;
         self.homes
             .retain(|&f, _| m.objects.get(f as usize) == Some(&true));
@@ -1945,7 +2031,7 @@ impl Heap {
                 self.free_big = i as u32;
             }
         }
-        if sweep_shapes {
+        if shape_bytes.is_none() {
             self.shapes.sweep(&m.shapes);
         } else if gone {
             // The next prototype in the same place gets the same shapes, and
@@ -1953,7 +2039,7 @@ impl Heap {
             self.shapes.epoch = self.shapes.epoch.wrapping_add(1);
         }
         self.names_counted = self.atoms.bytes;
-        self.bytes = bytes + self.atoms.bytes + self.shapes.bytes();
+        self.bytes = bytes + self.atoms.bytes + shape_bytes.unwrap_or_else(|| self.shapes.bytes());
         finished
     }
 }

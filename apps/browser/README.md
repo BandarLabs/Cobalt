@@ -7,12 +7,12 @@ or computer for banking and payments.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/index.png" alt="Try the sample pages offline"><br>Try the sample pages offline</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/article.png" alt="Read an article a page at a time"><br>Read an article a page at a time</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/article.png" alt="The Wikipedia article on Earthrise, NASA’s 1968 photograph"><br>The Wikipedia article on Earthrise, NASA’s 1968 photograph</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/section.png" alt="A web page, turned a screen at a time. Text from Wikipedia, CC BY-SA 4.0"><br>A web page, turned a screen at a time. Text from Wikipedia, CC BY-SA 4.0</td>
 </tr>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/reader.png" alt="The same article in Reader mode"><br>The same article in Reader mode</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/links.png" alt="Every link on a page, in a list"><br>Every link on a page, in a list</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/fragment.png" alt="A link to a section opens on its page"><br>A link to a section opens on its page</td>
 </tr>
 </table>
 

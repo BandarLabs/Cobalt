@@ -19,6 +19,7 @@ members = [
     "crates/kobo-doctor",
     "crates/kobo-dict",
     "crates/kobo-dial",
+    "crates/kobo-feed",
     "crates/kobo-flashcards-format",
     "crates/kobo-frame-host",
     "crates/kobo-frame-plan",
@@ -127,7 +128,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.3.99"
+version = "0.3.100"
 edition = "2021"
 rust-version = "1.85.1"
 license = "AGPL-3.0-only"

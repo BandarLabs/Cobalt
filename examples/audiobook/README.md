@@ -22,6 +22,10 @@ place kept. Search LibriVox for free ones to download.
 </tr>
 </table>
 
+The book shown is *A Christmas Carol* by Charles Dickens, read by Jeff Robinson
+for LibriVox, with John Leech's 1843 picture as its cover. Both are in the
+public domain.
+
 ## Features
 
 - Plays what you send or copy onto the reader: MP3, M4B and M4A (AAC), Ogg

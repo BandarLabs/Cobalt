@@ -38,113 +38,27 @@
 //! device as it arrives, with its pictures, so the morning's brief reads on a
 //! train with the radio off.
 
+mod feeds;
+mod sources;
+
 use kobo_bookview::offline::{Heard, Keeper};
 use kobo_bookview::positions::{self, Progress};
-use kobo_bookview::BookView;
+use kobo_bookview::{BookView, PictureHosts};
+use kobo_feed::discover;
 use kobo_json::Value;
+use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
-    action_id, ActionId, Context, Failure, Glyph, KoboApp, LogLevel, Screen, ScreenBuilder, Space,
-    StoreResult, Task, TaskError, TaskId, TaskOutcome,
+    action_id, ActionId, BannerLevel, Context, Failure, Glyph, KoboApp, LogLevel, Position,
+    RowEdge, Screen, ScreenBuilder, Space, StoreResult, Task, TaskError, TaskId, TaskOutcome,
 };
+use sources::{origin, List, Source, Sources};
+use std::collections::{HashSet, VecDeque};
 use std::process::ExitCode;
 use std::time::Duration;
 
 /// The source list's page turns.
 const SOURCES_BACK: &str = "sources-back";
 const SOURCES_NEXT: &str = "sources-next";
-
-/// Which list of stories the brief is drawn from.
-///
-/// All four are the same public index in different moods, and a reader who
-/// wants the day's arguments rather than the day's releases should not have to
-/// take what they are given. Nothing is fetched until one is chosen or the
-/// brief is refreshed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum Source {
-    #[default]
-    Top,
-    Best,
-    Ask,
-    Show,
-}
-
-/// Where the index and the stories are read from.
-///
-/// Hacker News, unless `KOBO_BRIEF_ORIGIN` names somewhere else. That exists
-/// for fixtures and captures, which need a server they own; it is read once
-/// per request and never written down, so a brief saved under a fixture cannot
-/// quietly become a brief from somewhere the reader did not choose.
-fn origin() -> String {
-    std::env::var("KOBO_BRIEF_ORIGIN")
-        .ok()
-        .filter(|origin| origin.starts_with("https://"))
-        .unwrap_or_else(|| "https://hacker-news.firebaseio.com".to_owned())
-}
-
-impl Source {
-    const ALL: [Self; 4] = [Self::Top, Self::Best, Self::Ask, Self::Show];
-
-    fn index(self) -> String {
-        let list = match self {
-            Self::Top => "topstories",
-            Self::Best => "beststories",
-            Self::Ask => "askstories",
-            Self::Show => "showstories",
-        };
-        format!("{}/v0/{list}.json", origin())
-    }
-
-    /// Where this list sits among [`Self::ALL`].
-    fn position(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|source| *source == self)
-            .unwrap_or(0)
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Top => "Top stories",
-            Self::Best => "Best of the week",
-            Self::Ask => "Ask Hacker News",
-            Self::Show => "Show Hacker News",
-        }
-    }
-
-    const fn detail(self) -> &'static str {
-        match self {
-            Self::Top => "What the front page has now",
-            Self::Best => "What held up over several days",
-            Self::Ask => "Questions put to the site",
-            Self::Show => "Things people built",
-        }
-    }
-
-    const fn action(self) -> &'static str {
-        match self {
-            Self::Top => "source-top",
-            Self::Best => "source-best",
-            Self::Ask => "source-ask",
-            Self::Show => "source-show",
-        }
-    }
-
-    fn saved(self) -> &'static str {
-        match self {
-            Self::Top => "top",
-            Self::Best => "best",
-            Self::Ask => "ask",
-            Self::Show => "show",
-        }
-    }
-
-    fn from_saved(text: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|source| source.saved() == text)
-            .unwrap_or_default()
-    }
-}
 
 /// How many stories a brief holds.
 ///
@@ -174,6 +88,10 @@ const WAKE_HOUR: u64 = 6;
 const CEILING: u32 = 64 * 1024;
 
 const REFRESH: &str = "refresh";
+const ADD_FEED: &str = "add-feed";
+const DONE: &str = "close-sources";
+/// Which sources are ticked, kept apart from the stories they gave.
+const CHOICE: &str = "brief-sources";
 /// The brief, its source and when it was fetched.
 const STORED: &str = "brief-v2";
 /// The brief written before any of that was kept. Carried forward once.
@@ -194,13 +112,55 @@ struct Story {
     /// What the poster wrote, for the questions and the show-and-tell, which
     /// have no address of their own.
     text: String,
+    /// The name of the source that gave it, which is how the brief knows
+    /// where its own stories came from after the choice has moved on.
+    from: String,
+    /// The article itself, when a feed carried it whole. Not written into the
+    /// brief: it is put away with the other saved stories instead.
+    body: String,
+}
+
+impl Story {
+    /// Where the story's pictures may come from.
+    ///
+    /// A feed's publisher often keeps them on an image host of its own, and
+    /// the owner chose to follow it. A page a list points at is a stranger's,
+    /// so it stays with its own site.
+    fn picture_hosts(&self) -> PictureHosts {
+        let listed = List::ALL.iter().any(|list| list.label() == self.from);
+        if listed || self.from.is_empty() {
+            PictureHosts::OwnSite
+        } else {
+            PictureHosts::Public
+        }
+    }
+}
+
+/// One thing a source offered for the brief.
+#[derive(Clone, Debug)]
+enum Offer {
+    /// An item number on a list, whose story has still to be fetched.
+    Item(u64, List),
+    /// A story a feed gave along with its headline.
+    Story(Box<Story>),
+}
+
+/// A feed being looked for at an address the owner typed.
+struct Looking {
+    task: TaskId,
+    /// What was typed, which is how it is named on the panel.
+    typed: String,
+    /// The address being asked now.
+    address: String,
+    /// Where else to look, once the address turned out to be a page.
+    places: Option<VecDeque<String>>,
 }
 
 /// What the application is waiting for, if anything.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Fetching {
     Nothing,
-    /// The list of ids.
+    /// The next source: its list of ids, or its feed.
     Index(TaskId),
     /// One story. The position is where it goes in the brief, so replies that
     /// arrive out of order still land in the right place.
@@ -215,19 +175,30 @@ enum View {
     #[default]
     Brief,
     Sources,
+    Adding,
     Reading,
 }
 
 struct Brief {
     stories: Vec<Story>,
-    /// Which page of the source list is drawn. Four lists fit one page at
-    /// most sizes; held sideways at the largest text they take two.
-    source_page: u16,
+    /// Which page of the source list is drawn.
+    source_page: usize,
     /// Which page of the brief is drawn, for the larger text sizes where six
     /// headlines do not fit one panel.
     page: usize,
-    /// Which list the brief is drawn from.
-    source: Source,
+    /// The sources there are, and which are ticked.
+    sources: Sources,
+    /// Whether the choice was read back, rather than being the one a reader
+    /// that has never chosen gets.
+    chosen: bool,
+    /// The choice as it stood when the list was opened, so that leaving it
+    /// unchanged costs nothing.
+    before: Option<Sources>,
+    /// The address field, and the feed being looked for at what was typed.
+    entry: TextEntry,
+    looking: Option<Looking>,
+    /// Why the last feed was not added.
+    not_added: Option<String>,
     /// When the stories on the panel were fetched, as the device read the
     /// clock at the time. A brief with no time on it is a brief nobody can
     /// tell from this morning's.
@@ -247,8 +218,14 @@ struct Brief {
     keeper: Keeper,
     /// Where each story was left, and the text size last chosen.
     progress: Progress,
-    /// Ids still to be fetched, in order.
-    queue: Vec<u64>,
+    /// The sources this refresh draws on, and what each has offered so far.
+    asked: Vec<Source>,
+    offered: Vec<Vec<Offer>>,
+    /// Sources that gave nothing, by name, and what the last of them said.
+    missed: Vec<String>,
+    missed_why: Option<String>,
+    /// Ids still to be fetched, with where in the brief each one goes.
+    queue: VecDeque<(usize, u64, List)>,
     /// The brief being assembled. Kept apart from `stories` so a failed refresh
     /// leaves the previous brief on the panel rather than half of a new one.
     building: Vec<Option<Story>>,
@@ -259,8 +236,6 @@ struct Brief {
     background: bool,
     loaded: bool,
     note: Option<String>,
-    /// The refresh being finished is finishing because it failed.
-    failed_now: bool,
     /// The story tapped before the list of saved stories had been read. It
     /// is opened from the device once the list arrives, rather than fetched
     /// over a network the reader may not have.
@@ -273,7 +248,12 @@ impl Default for Brief {
             stories: Vec::new(),
             page: 0,
             source_page: 0,
-            source: Source::default(),
+            sources: Sources::default(),
+            chosen: false,
+            before: None,
+            entry: TextEntry::new().address(),
+            looking: None,
+            not_added: None,
             fetched: None,
             fetched_at: None,
             failure: None,
@@ -282,13 +262,16 @@ impl Default for Brief {
             book: BookView::new(),
             keeper: Keeper::default(),
             progress: Progress::default(),
-            queue: Vec::new(),
+            asked: Vec::new(),
+            offered: Vec::new(),
+            missed: Vec::new(),
+            missed_why: None,
+            queue: VecDeque::new(),
             building: Vec::new(),
             fetching: Fetching::Nothing,
             background: false,
             loaded: false,
             note: None,
-            failed_now: false,
             awaiting_index: None,
         }
     }
@@ -299,10 +282,13 @@ impl Default for Brief {
 /// A tab is used rather than a comma because a title can contain a comma and
 /// cannot contain a tab; anything that arrives with one has it replaced when the
 /// story is built, so this cannot be ambiguous.
-fn encode(source: Source, fetched: Option<&str>, at: Option<u64>, stories: &[Story]) -> Vec<u8> {
+///
+/// The list in the first line is what earlier versions read there. One of
+/// them opening this brief shows the nearest thing it has.
+fn encode(list: List, fetched: Option<&str>, at: Option<u64>, stories: &[Story]) -> Vec<u8> {
     let mut out = format!(
         "brief-v2\t{}\t{}\t{}\n",
-        source.saved(),
+        list.saved(),
         fetched.unwrap_or(""),
         at.map(|at| at.to_string()).unwrap_or_default()
     );
@@ -314,9 +300,11 @@ fn encode(source: Source, fetched: Option<&str>, at: Option<u64>, stories: &[Sto
         out.push_str(&story.url);
         out.push('\t');
         out.push_str(&story.text);
-        // Last, so a version that reads four fields reads this brief too.
+        // After those, so a version that reads four fields reads this too.
         out.push('\t');
         out.push_str(&story.id);
+        out.push('\t');
+        out.push_str(&story.from);
         out.push('\n');
     }
     out.into_bytes()
@@ -325,7 +313,7 @@ fn encode(source: Source, fetched: Option<&str>, at: Option<u64>, stories: &[Sto
 /// What was written down: the stories, where they came from and when.
 #[derive(Debug, Default, Eq, PartialEq)]
 struct Saved {
-    source: Source,
+    list: List,
     fetched: Option<String>,
     fetched_at: Option<u64>,
     stories: Vec<Story>,
@@ -342,12 +330,12 @@ fn decode(bytes: &[u8]) -> Saved {
     let mut saved = Saved::default();
     let rest: Box<dyn Iterator<Item = &str>> = match header.split('\t').collect::<Vec<_>>()[..] {
         ["brief-v2", source, fetched] => {
-            saved.source = Source::from_saved(source);
+            saved.list = List::from_saved(source);
             saved.fetched = (!fetched.is_empty()).then(|| fetched.to_owned());
             Box::new(lines)
         }
         ["brief-v2", source, fetched, at] => {
-            saved.source = Source::from_saved(source);
+            saved.list = List::from_saved(source);
             saved.fetched = (!fetched.is_empty()).then(|| fetched.to_owned());
             saved.fetched_at = at.parse().ok();
             Box::new(lines)
@@ -356,6 +344,7 @@ fn decode(bytes: &[u8]) -> Saved {
         // written by it still reads; it simply cannot say when it was fetched.
         _ => Box::new(std::iter::once(header).chain(lines)),
     };
+    let list = saved.list.label();
     saved.stories = rest
         .filter_map(|line| {
             let mut fields = line.split('\t');
@@ -373,6 +362,9 @@ fn decode(bytes: &[u8]) -> Saved {
                     .filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
                     .unwrap_or_default()
                     .to_owned(),
+                // Not written down before there was more than one source.
+                from: fields.next().unwrap_or(list).to_owned(),
+                body: String::new(),
             })
         })
         .take(STORIES)
@@ -433,6 +425,12 @@ fn mid_sentence(said: &str) -> String {
         }
     }
     said.to_owned()
+}
+
+/// Words a publisher chose, as a screen can draw them: a headline may hold an
+/// emoji that no face here has, and it is kept as it came.
+fn legible(text: &str) -> String {
+    kobo_sdk::drawable(text).into_owned()
 }
 
 fn clean(text: &str) -> String {
@@ -521,7 +519,7 @@ impl Brief {
     fn brief_prefix(&self, context: &Context) -> ScreenBuilder {
         let mut screen = ScreenBuilder::new("brief")
             .top_bar("Daily brief")
-            .top_bar_action("sources", "Source");
+            .top_bar_action("sources", "Sources");
         if self.refresh_in_bar() {
             screen = screen.top_bar_glyph(REFRESH, "Refresh", Glyph::Refresh);
         }
@@ -593,7 +591,7 @@ impl Brief {
         let rows: Vec<(String, String)> = self
             .stories
             .iter()
-            .map(|story| (story.title.clone(), self.row_detail(story)))
+            .map(|story| (legible(&story.title), self.row_detail(story)))
             .collect();
         let borrowed: Vec<(&str, &str)> = rows
             .iter()
@@ -619,7 +617,7 @@ impl Brief {
             let title = self
                 .reading
                 .and_then(|index| self.stories.get(index))
-                .map_or_else(String::new, |story| story.title.clone());
+                .map_or_else(String::new, |story| legible(&story.title));
             return self.book.screen(&title).unwrap_or_else(|| {
                 ScreenBuilder::new("brief-reading")
                     .top_bar(title)
@@ -636,7 +634,7 @@ impl Brief {
             let title = self
                 .reading
                 .and_then(|index| self.stories.get(index))
-                .map_or_else(String::new, |story| story.title.clone());
+                .map_or_else(String::new, |story| legible(&story.title));
             return ScreenBuilder::new("brief-opening")
                 .top_bar(title)
                 .owns_back(true)
@@ -651,7 +649,10 @@ impl Brief {
                 .build();
         }
         if self.view == View::Sources {
-            return self.sources_screen();
+            return self.sources_screen(context);
+        }
+        if self.view == View::Adding {
+            return self.adding_screen();
         }
         if !self.loaded {
             return ScreenBuilder::new("brief")
@@ -683,7 +684,7 @@ impl Brief {
             screen = screen.rows(shown.iter().map(|&index| {
                 (
                     format!("story-{index}"),
-                    self.stories[index].title.clone(),
+                    legible(&self.stories[index].title),
                     self.row_detail(&self.stories[index]),
                     u16::try_from(index + 1).unwrap_or(u16::MAX),
                 )
@@ -743,36 +744,277 @@ impl Brief {
             .and_then(|(seconds, at)| kobo_sdk::when::spoken(seconds.saturating_mul(1000), at))
             .map(|said| mid_sentence(&said))
             .or_else(|| self.fetched.clone());
+        let from = self.came_from();
         match (said, self.failure.is_some()) {
-            (Some(said), true) => format!("{} · fetched {said}", self.source.label()),
-            (Some(said), false) => format!("{} · as of {said}", self.source.label()),
-            (None, _) => format!("{} · not fetched yet", self.source.label()),
+            (Some(said), true) => format!("{from} · fetched {said}"),
+            (Some(said), false) => format!("{from} · as of {said}"),
+            (None, _) => format!("{from} · not fetched yet"),
         }
     }
 
-    /// One list from four, drawn by the runtime as an option list, so the
-    /// list showing now carries the runtime's own mark and every row keeps
-    /// the line that says what its list is.
-    fn sources_screen(&self) -> Screen {
-        ScreenBuilder::new("brief-sources")
-            .top_bar("Source")
-            .owns_back(true)
-            // No word about mornings: readers refuse the wake that would
-            // keep that promise, and the line is a fact or it is nothing.
-            .secondary(
-                "All four are public Hacker News lists. Nothing is fetched until you \
-                 refresh once.",
+    /// Where the stories on the panel came from, or will once there are any:
+    /// the source by name when there is one, and how many when there are more.
+    fn came_from(&self) -> String {
+        let mut names: Vec<String> = Vec::new();
+        let ticked;
+        let all: &mut dyn Iterator<Item = &str> = if self.stories.is_empty() {
+            ticked = self.sources.ticked();
+            &mut ticked.iter().map(Source::label)
+        } else {
+            &mut self.stories.iter().map(|story| story.from.as_str())
+        };
+        for name in all {
+            if !names.iter().any(|known| known == name) {
+                names.push(name.to_owned());
+            }
+        }
+        match &names[..] {
+            [] => "No sources chosen".to_owned(),
+            [one] => one.clone(),
+            more => format!("{} sources", more.len()),
+        }
+    }
+
+    /// Everything above the list of sources, which is what its pages are
+    /// measured under.
+    fn sources_prefix(&self) -> ScreenBuilder {
+        let mut screen = ScreenBuilder::new("brief-sources")
+            .top_bar("Sources")
+            .owns_back(true);
+        if self.looking.is_none() && !self.sources.is_full() {
+            screen = screen.top_bar_action(ADD_FEED, "Add feed");
+        }
+        if let Some(problem) = &self.not_added {
+            screen = screen.banner(BannerLevel::Attention, problem.clone());
+        }
+        if let Some(looking) = &self.looking {
+            screen = screen.activity(format!("Looking for a feed at {}", looking.typed), None);
+        }
+        screen.secondary(format!(
+            "The brief takes {STORIES} stories, shared between the sources ticked."
+        ))
+    }
+
+    /// How the sources divide into pages under that.
+    fn source_pages(&self, context: &Context) -> Vec<Vec<usize>> {
+        let rows: Vec<(String, String, bool)> = self
+            .sources
+            .iter()
+            .map(|(source, _)| (legible(source.label()), source.detail(), source.is_own()))
+            .collect();
+        let edged: Vec<(&str, &str, RowEdge<'_>)> = rows
+            .iter()
+            .map(|(name, detail, own)| {
+                let edge = if *own {
+                    RowEdge::new().with_button("Remove")
+                } else {
+                    RowEdge::new()
+                };
+                (name.as_str(), detail.as_str(), edge)
+            })
+            .collect();
+        context.paginate_rows_with_edges_under(
+            &edged,
+            true,
+            Position::AtTheFoot,
+            &self.sources_prefix().build(),
+        )
+    }
+
+    /// Every source with a box to tick, so a brief can be any mix of them.
+    fn sources_screen(&self, context: &Context) -> Screen {
+        let pages = self.source_pages(context);
+        let page = self.source_page.min(pages.len().saturating_sub(1));
+        let shown = pages.get(page).cloned().unwrap_or_default();
+        let all: Vec<(&Source, bool)> = self.sources.iter().collect();
+        let mut screen = self.sources_prefix().checked_rows(shown.iter().map(|&at| {
+            let (source, on) = all[at];
+            (
+                format!("source-{at}"),
+                legible(source.label()),
+                source.detail(),
+                Glyph::News,
+                Sources::state(on),
             )
-            .option_list(
-                "",
-                self.source_page,
-                SOURCES_BACK,
-                SOURCES_NEXT,
-                Source::ALL.map(|source| (source.action(), source.label(), source.detail())),
+        }));
+        for &at in shown.iter().filter(|&&at| all[at].0.is_own()) {
+            screen = screen.row_button(
+                format!("source-{at}"),
+                format!("remove-source-{at}"),
+                "Remove",
+            );
+        }
+        if pages.len() > 1 {
+            screen = screen.page_turns(SOURCES_BACK, SOURCES_NEXT).page_position(
+                u16::try_from(page + 1).unwrap_or(u16::MAX),
+                u16::try_from(pages.len()).unwrap_or(u16::MAX),
+            );
+        }
+        // While a feed is being looked for, the button at the foot stops that
+        // and nothing else. As Done it left the page and dropped the feed the
+        // owner had just typed without a word.
+        screen
+            .bottom_action(
+                DONE,
+                if self.looking.is_some() {
+                    "Cancel"
+                } else {
+                    "Done"
+                },
             )
-            .chosen(self.source.position())
-            .bottom_action("close-sources", "Brief")
             .build()
+    }
+
+    /// Where an address is typed.
+    fn adding_screen(&self) -> Screen {
+        ScreenBuilder::new("brief-add-feed")
+            .top_bar("Add a feed")
+            .owns_back(true)
+            .text_entry_with_hint(
+                &self.entry,
+                "Website or HTTPS feed address",
+                "For example, globalvoices.org",
+                "Add",
+            )
+            .build()
+    }
+
+    /// Leaves the list of sources. A choice that changed is what the brief
+    /// should be made of, so it is fetched without a second tap.
+    fn close_sources(&mut self, context: &mut Context) {
+        self.view = View::Brief;
+        self.not_added = None;
+        if let Some(looking) = self.looking.take() {
+            context.cancel(looking.task);
+        }
+        let changed = self
+            .before
+            .take()
+            .is_some_and(|before| before.ticked() != self.sources.ticked());
+        if !changed {
+            return;
+        }
+        // A refresh already on its way is for the old choice, and left to
+        // finish it would put those stories under the new one.
+        if let Fetching::Index(task) | Fetching::Story(task, _) = self.fetching {
+            context.cancel(task);
+            self.stop_building();
+        }
+        self.page = 0;
+        self.start_refresh(context);
+    }
+
+    fn stop_building(&mut self) {
+        self.fetching = Fetching::Nothing;
+        self.building.clear();
+        self.queue.clear();
+        self.asked.clear();
+        self.offered.clear();
+    }
+
+    /// Writes the choice down the moment it changes.
+    fn keep_choice(&mut self, context: &mut Context) {
+        self.chosen = true;
+        context.store().save(CHOICE, self.sources.encode());
+    }
+
+    /// Looks for a feed at what the owner typed: a site, a page of one, or
+    /// the feed itself.
+    fn look_for(&mut self, context: &mut Context, typed: &str) {
+        let typed = typed.trim();
+        if typed.is_empty() {
+            return;
+        }
+        let address = if typed.starts_with("https://") {
+            Some(typed.to_owned())
+        } else {
+            discover::site_address(typed)
+        };
+        self.not_added = None;
+        match address {
+            Some(address) => self.ask_for_feed(context, typed.to_owned(), address, None),
+            None => {
+                self.not_added = Some(
+                    "That is not an address this can open. Enter a website, or a feed address that starts with https."
+                        .to_owned(),
+                );
+            }
+        }
+    }
+
+    fn ask_for_feed(
+        &mut self,
+        context: &mut Context,
+        typed: String,
+        address: String,
+        places: Option<VecDeque<String>>,
+    ) {
+        self.looking = context
+            .spawn(Task::Fetch {
+                url: address.clone(),
+                offset: 0,
+                max_bytes: feeds::FETCH_BYTES,
+                credential: None,
+                headers: Vec::new(),
+            })
+            .map(|task| Looking {
+                task,
+                typed,
+                address,
+                places,
+            });
+        if self.looking.is_none() {
+            self.not_added = Some("Too much already in flight. Try again in a moment.".to_owned());
+        }
+    }
+
+    /// An address answered, or did not. Adds the feed if that is what came,
+    /// and otherwise looks in the next place the site might keep one.
+    fn looked(&mut self, context: &mut Context, looking: Looking, outcome: TaskOutcome) {
+        let Looking {
+            typed,
+            address,
+            mut places,
+            ..
+        } = looking;
+        match outcome {
+            TaskOutcome::Cancelled => return,
+            TaskOutcome::Failed(TaskError::Offline) => {
+                self.not_added = Some(Failure::of(TaskError::Offline).advice.to_owned());
+                return;
+            }
+            TaskOutcome::Failed(error) => {
+                // The address typed did not answer at all, which is not the
+                // same as a place the feed turned out not to be.
+                if places.is_none() {
+                    self.not_added = Some(format!("{typed}: {}", Failure::of(error).advice));
+                    return;
+                }
+            }
+            TaskOutcome::Completed(body) => {
+                if places.is_none() {
+                    places = Some(discover::candidates(&body, &address).into());
+                }
+                if let Some(parsed) = feeds::read(body) {
+                    let at = self.sources.add(&parsed.title, &address);
+                    self.keep_choice(context);
+                    self.source_page = self
+                        .source_pages(context)
+                        .iter()
+                        .position(|page| page.contains(&at))
+                        .unwrap_or(0);
+                    return;
+                }
+            }
+        }
+        let next = places.as_mut().and_then(VecDeque::pop_front);
+        if let Some(next) = next {
+            self.ask_for_feed(context, typed, next, places);
+        } else {
+            self.not_added = Some(format!(
+                "No feed was found at {typed}. Try the address of the feed itself."
+            ));
+        }
     }
 
     /// What is on the device, in the words every application uses for it.
@@ -801,10 +1043,20 @@ impl Brief {
             && !story.url.is_empty()
             && !story.id.is_empty()
             && !self.keeper.is_kept(&story.id);
-        if unsaved {
-            format!("Not saved offline · {}", story.site)
+        // A list points at other people's sites, so the site does not say
+        // which list a story is from. Worth saying only where it could be
+        // from another.
+        let mixed = self.stories.iter().any(|other| other.from != story.from);
+        let place = if mixed && !story.from.is_empty() && story.from != story.site {
+            format!("{} · {}", story.from, story.site)
         } else {
             story.site.clone()
+        };
+        let place = legible(&place);
+        if unsaved {
+            format!("Not saved offline · {place}")
+        } else {
+            place
         }
     }
 
@@ -873,33 +1125,102 @@ impl Brief {
             return;
         }
         self.note = None;
+        let asked = self.sources.ticked();
+        if asked.is_empty() {
+            self.note = Some("Tick at least one source first.".to_owned());
+            return;
+        }
+        // A brief with no choice beside it reads as one from an earlier
+        // version, so the mix a new reader starts with is written down the
+        // first time it is used and not only once somebody changes it.
+        if !self.chosen {
+            self.keep_choice(context);
+        }
+        self.stop_building();
+        self.missed.clear();
+        self.missed_why = None;
+        self.asked = asked;
         self.building = vec![None; STORIES];
-        self.queue.clear();
-        match context.spawn(Task::Fetch {
-            url: self.source.index(),
+        self.ask_next(context);
+    }
+
+    /// Asks the next source what it has, or makes the brief out of what they
+    /// all offered.
+    fn ask_next(&mut self, context: &mut Context) {
+        let Some(source) = self.asked.get(self.offered.len()) else {
+            self.mix(context);
+            return;
+        };
+        let max_bytes = match source {
+            Source::List(_) => CEILING,
+            Source::Starter(_) | Source::Own { .. } => feeds::FETCH_BYTES,
+        };
+        if let Some(task) = context.spawn(Task::Fetch {
+            url: source.url(),
             offset: 0,
-            max_bytes: CEILING,
+            max_bytes,
             credential: None,
             headers: Vec::new(),
         }) {
-            Some(task) => {
-                // The last failure is about the last attempt. Left up, it
-                // says the reader is offline while this one is under way.
-                self.failure = None;
-                self.fetching = Fetching::Index(task);
-            }
-            None => self.note = Some("Too much already in flight.".to_owned()),
+            // The last failure is about the last attempt. Left up, it
+            // says the reader is offline while this one is under way.
+            self.failure = None;
+            self.fetching = Fetching::Index(task);
+        } else {
+            self.stop_building();
+            self.note = Some("Too much already in flight.".to_owned());
         }
+    }
+
+    /// Shares the brief between the sources: the first of each, then the
+    /// second of each, until it is full.
+    ///
+    /// A source with little to say gives up its places to the others, so a
+    /// feed that has gone quiet makes the brief no shorter. Two lists often
+    /// carry the same story, and it is taken once.
+    fn mix(&mut self, context: &mut Context) {
+        let offered = std::mem::take(&mut self.offered);
+        let longest = offered.iter().map(Vec::len).max().unwrap_or(0);
+        let mut seen = HashSet::new();
+        self.building.clear();
+        self.queue.clear();
+        for rank in 0..longest {
+            for offer in offered.iter().filter_map(|source| source.get(rank)) {
+                if self.building.len() == STORIES {
+                    break;
+                }
+                match offer {
+                    Offer::Item(id, list) => {
+                        if seen.insert(id.to_string()) {
+                            self.queue.push_back((self.building.len(), *id, *list));
+                            self.building.push(None);
+                        }
+                    }
+                    Offer::Story(story) => {
+                        if seen.insert(story.id.clone()) {
+                            self.building.push(Some((**story).clone()));
+                        }
+                    }
+                }
+            }
+        }
+        if self.building.is_empty() {
+            let why = self
+                .missed_why
+                .take()
+                .unwrap_or_else(|| "None of the sources had a story.".to_owned());
+            self.fail(context, &why);
+            return;
+        }
+        self.advance(context);
     }
 
     /// Starts the next story, or finishes the brief when there are none left.
     fn advance(&mut self, context: &mut Context) {
-        let position = self.building.iter().position(Option::is_none);
-        let (Some(position), Some(id)) = (position, self.queue.first().copied()) else {
+        let Some((position, id, _)) = self.queue.front().copied() else {
             self.complete(context);
             return;
         };
-        self.queue.remove(0);
         let url = format!("{}/v0/item/{id}.json", origin());
         if let Some(task) = context.spawn(Task::Fetch {
             url,
@@ -922,11 +1243,14 @@ impl Brief {
         if collected.is_empty() {
             // Not said under a failure that already says why, which put two
             // sentences about the same nothing one above the other.
-            if self.note.is_none() && !self.failed_now {
+            if self.note.is_none() && self.failure.is_none() {
                 self.note = Some("The refresh brought back nothing.".to_owned());
             }
         } else {
             self.stories = collected;
+            if self.note.is_none() {
+                self.note = self.missing();
+            }
             let at = now();
             self.fetched = at.and_then(timestamp);
             self.fetched_at = at.map(|at| at.unix_millis / 1000);
@@ -936,9 +1260,19 @@ impl Brief {
             self.keep_stories(context);
             Self::schedule_morning(context);
         }
-        self.building.clear();
-        self.queue.clear();
-        self.failed_now = false;
+        self.stop_building();
+    }
+
+    /// Which sources the brief had to do without, in one sentence.
+    fn missing(&self) -> Option<String> {
+        match &self.missed[..] {
+            [] => None,
+            [one] => Some(format!("{one} did not answer, so it is not in this brief.")),
+            [names @ .., last] => Some(format!(
+                "{} and {last} did not answer, so they are not in this brief.",
+                names.join(", ")
+            )),
+        }
     }
 
     /// Keeps every linked story of this brief on the device, and lets go of
@@ -948,8 +1282,15 @@ impl Brief {
         self.keeper
             .retain(context, |id| current.iter().any(|kept| kept == id));
         for story in &self.stories {
-            if !story.url.is_empty() && !story.id.is_empty() {
+            if story.url.is_empty() || story.id.is_empty() {
+                continue;
+            }
+            self.keeper.set_picture_hosts(story.picture_hosts());
+            if story.body.is_empty() {
                 self.keeper.keep_page(context, &story.id, &story.url);
+            } else {
+                self.keeper
+                    .keep_markup(context, &story.id, &story.url, &story.body);
             }
         }
     }
@@ -959,7 +1300,14 @@ impl Brief {
         context.store().save(
             STORED,
             encode(
-                self.source,
+                self.sources
+                    .ticked()
+                    .into_iter()
+                    .find_map(|source| match source {
+                        Source::List(list) => Some(list),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
                 self.fetched.as_deref(),
                 self.fetched_at,
                 &self.stories,
@@ -974,7 +1322,7 @@ impl Brief {
             if let Some(saved) = value.map(|bytes| decode(&bytes)) {
                 if !saved.stories.is_empty() {
                     self.stories = saved.stories;
-                    self.source = saved.source;
+                    self.came_before_choice(saved.list);
                     self.fetched = saved.fetched;
                     self.fetched_at = saved.fetched_at;
                     self.loaded = true;
@@ -990,10 +1338,22 @@ impl Brief {
         if key == OLD_STORED {
             if let Some(saved) = value.map(|bytes| decode(&bytes)) {
                 self.stories = saved.stories;
+                if !self.stories.is_empty() {
+                    self.came_before_choice(saved.list);
+                }
             }
         }
         self.loaded = true;
         self.arrived(context);
+    }
+
+    /// A brief is on hand and no choice of sources is: it was made by a
+    /// version with one list at a time. That list is what its owner chose,
+    /// so it stays the only one ticked until they say otherwise.
+    fn came_before_choice(&mut self, list: List) {
+        if !self.chosen {
+            self.sources = Sources::only(list);
+        }
     }
 
     /// The saved brief is on hand. A stale one is refreshed straight away and
@@ -1032,6 +1392,7 @@ impl Brief {
             Heard::Opened(id, kept) => {
                 if self.reading_id() == Some(id.as_str()) && self.view != View::Reading {
                     let memory = self.memory();
+                    self.book.set_picture_hosts(self.reading_hosts());
                     if self.book.open_kept(context, kept, memory) {
                         self.view = View::Reading;
                     } else {
@@ -1130,6 +1491,8 @@ impl Brief {
             return;
         };
         let source = String::from_utf8_lossy(body).into_owned();
+        self.keeper.set_picture_hosts(story.picture_hosts());
+        self.book.set_picture_hosts(story.picture_hosts());
         if !story.id.is_empty()
             && !self.keeper.is_kept(&story.id)
             && !self.keeper.is_keeping(&story.id)
@@ -1173,9 +1536,38 @@ impl Brief {
         } else if !story.id.is_empty() && !self.keeper.is_loaded() && !self.keeper.failed {
             self.awaiting_index = Some(story.id.clone());
         } else if !self.keeper.open(context, &story.id) {
-            self.fetch_article(context);
+            self.open_carried(context);
         }
         self.show(context);
+    }
+
+    /// [`Story::picture_hosts`] of the story being opened.
+    fn reading_hosts(&self) -> PictureHosts {
+        self.reading
+            .and_then(|index| self.stories.get(index))
+            .map_or_else(PictureHosts::default, Story::picture_hosts)
+    }
+
+    /// A story that is not on the device yet: read from what its feed
+    /// carried, or fetched from its site.
+    fn open_carried(&mut self, context: &mut Context) {
+        let story = self
+            .reading
+            .and_then(|index| self.stories.get(index))
+            .cloned()
+            .unwrap_or_default();
+        let memory = self.memory();
+        self.book.set_picture_hosts(story.picture_hosts());
+        if !story.body.is_empty()
+            && self
+                .book
+                .open_html(context, &story.body, &story.url, memory)
+        {
+            self.book.set_web_source(&story.url);
+            self.view = View::Reading;
+        } else {
+            self.fetch_article(context);
+        }
     }
 
     /// The list of saved stories has been read. A story tapped while it was
@@ -1188,7 +1580,7 @@ impl Brief {
             return;
         }
         if !self.keeper.open(context, &id) {
-            self.fetch_article(context);
+            self.open_carried(context);
         }
     }
 
@@ -1206,36 +1598,65 @@ impl Brief {
         self.view = View::Brief;
     }
 
-    fn on_index(&mut self, context: &mut Context, body: &[u8]) {
-        let Ok(text) = std::str::from_utf8(body) else {
-            self.fail(context, "The index was not text.");
+    /// A source answered. What it offered is set down and the next is asked.
+    fn on_index(&mut self, context: &mut Context, body: Vec<u8>) {
+        let Some(source) = self.asked.get(self.offered.len()).cloned() else {
             return;
         };
-        let Ok(value) = kobo_json::parse(text) else {
-            self.fail(context, "The index could not be read.");
-            return;
+        let found: Vec<Offer> = match &source {
+            Source::List(list) => std::str::from_utf8(&body)
+                .ok()
+                .and_then(|text| kobo_json::parse(text).ok())
+                .and_then(|value| {
+                    Some(
+                        value
+                            .as_array()?
+                            .iter()
+                            .filter_map(Value::as_i64)
+                            .filter_map(|id| u64::try_from(id).ok())
+                            .take(STORIES)
+                            .map(|id| Offer::Item(id, *list))
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default(),
+            Source::Starter(_) | Source::Own { .. } => feeds::read(body)
+                .map(|parsed| {
+                    feeds::stories(&parsed, &source.url(), source.label(), now())
+                        .into_iter()
+                        .map(|story| Offer::Story(Box::new(story)))
+                        .collect()
+                })
+                .unwrap_or_default(),
         };
-        let Some(ids) = value.as_array() else {
-            self.fail(context, "The index was not a list.");
-            return;
-        };
-        self.queue = ids
-            .iter()
-            .filter_map(Value::as_i64)
-            .map(u64::try_from)
-            .filter_map(Result::ok)
-            .take(STORIES)
-            .collect();
-        if self.queue.is_empty() {
-            self.fail(context, "The index was empty.");
+        if found.is_empty() {
+            self.missed_why = Some(format!("{} sent nothing to read.", legible(source.label())));
+            self.missed.push(legible(source.label()));
+        }
+        self.offered.push(found);
+        self.ask_next(context);
+    }
+
+    /// A source did not answer. The others still can, so the brief is made
+    /// without it, unless it is the reader that has no network.
+    fn index_failed(&mut self, context: &mut Context, error: TaskError) {
+        let why = Failure::of(error).advice;
+        if error == TaskError::Offline {
+            self.fail(context, why);
             return;
         }
-        self.building = vec![None; self.queue.len().min(STORIES)];
-        self.advance(context);
+        if let Some(source) = self.asked.get(self.offered.len()) {
+            self.missed.push(legible(source.label()));
+            self.missed_why = Some(why.to_owned());
+        }
+        self.offered.push(Vec::new());
+        self.ask_next(context);
     }
 
     fn on_story(&mut self, context: &mut Context, position: usize, body: &[u8]) {
-        if let Some(story) = parse_story(body) {
+        let list = self.queue.pop_front().map(|(_, _, list)| list);
+        if let Some(mut story) = parse_story(body) {
+            list.unwrap_or_default().label().clone_into(&mut story.from);
             if let Some(slot) = self.building.get_mut(position) {
                 *slot = Some(story);
             }
@@ -1244,7 +1665,6 @@ impl Brief {
     }
 
     fn fail(&mut self, context: &mut Context, why: &str) {
-        self.failed_now = true;
         // The brief on the panel stays exactly as it was. What changes is that
         // the screen now says the refresh did not happen and offers another.
         self.failure = Some(if self.stories.is_empty() {
@@ -1286,6 +1706,8 @@ fn parse_story(body: &[u8]) -> Option<Story> {
             .and_then(Value::as_str)
             .map(clean)
             .unwrap_or_default(),
+        from: List::default().label().to_owned(),
+        body: String::new(),
     })
 }
 
@@ -1304,7 +1726,9 @@ impl KoboApp for Brief {
     }
 
     fn on_start(&mut self, context: &mut Context) {
-        context.store().load(STORED);
+        // The brief is read once the choice has been, because a brief with no
+        // choice beside it is one an earlier version made.
+        context.store().load(CHOICE);
         context.store().load(positions::KEY);
         self.keeper.start(context);
         // Earlier versions kept a copy of every story ever opened, and of
@@ -1317,6 +1741,19 @@ impl KoboApp for Brief {
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         if key == positions::KEY {
             self.progress.load(result);
+            return;
+        }
+        if key == CHOICE {
+            if let StoreResult::Loaded {
+                value: Some(bytes), ..
+            } = &result
+            {
+                if let Some(sources) = Sources::decode(bytes) {
+                    self.sources = sources;
+                    self.chosen = true;
+                }
+            }
+            context.store().load(STORED);
             return;
         }
         let heard = self.keeper.loaded(context, key, &result);
@@ -1395,6 +1832,22 @@ impl KoboApp for Brief {
             self.show(context);
             return;
         }
+        if self.view == View::Adding {
+            if action == ActionId::BACK {
+                self.entry.close();
+                self.view = View::Sources;
+            } else if let Some(Typing::Submitted(typed)) = self.entry.handle(action) {
+                self.view = View::Sources;
+                self.look_for(context, &typed);
+            }
+            self.show(context);
+            return;
+        }
+        if self.view == View::Sources {
+            self.on_sources_action(context, action);
+            self.show(context);
+            return;
+        }
         if self.reading.is_some() && action == ActionId::BACK {
             // Back while a story is still on its way abandons it.
             self.close_story(context);
@@ -1405,48 +1858,9 @@ impl KoboApp for Brief {
         } else if action == action_id("next") {
             self.page = (self.page + 1).min(self.pages(context).len().saturating_sub(1));
         } else if action == action_id("sources") {
-            // Opens on the page holding the list showing now, so its mark is
-            // on the panel rather than a page turn away.
-            let per_page = kobo_sdk::options_per_page(&context.metrics(), true).max(1);
-            self.source_page = u16::try_from(self.source.position() / per_page).unwrap_or(0);
+            self.source_page = 0;
+            self.before = Some(self.sources.clone());
             self.view = View::Sources;
-        } else if self.view == View::Sources
-            && (action == action_id(SOURCES_BACK) || action == action_id(SOURCES_NEXT))
-        {
-            let pages = kobo_sdk::options_pages(Source::ALL.len(), &context.metrics(), true);
-            let last = u16::try_from(pages.saturating_sub(1)).unwrap_or(0);
-            self.source_page = if action == action_id(SOURCES_BACK) {
-                self.source_page.saturating_sub(1)
-            } else {
-                self.source_page.saturating_add(1).min(last)
-            };
-        } else if action == action_id("close-sources") || action == ActionId::BACK {
-            self.view = View::Brief;
-        } else if let Some(chosen) = Source::ALL
-            .into_iter()
-            .find(|source| action == action_id(source.action()))
-        {
-            self.view = View::Brief;
-            if chosen != self.source {
-                // A refresh already on its way is for the old list, and left
-                // to finish it would put that list under the new heading.
-                if let Fetching::Index(task) | Fetching::Story(task, _) = self.fetching {
-                    context.cancel(task);
-                    self.fetching = Fetching::Nothing;
-                    self.building.clear();
-                    self.queue.clear();
-                }
-                self.source = chosen;
-                // The brief on the panel came from somewhere else, so it is
-                // no longer what this source says. Saying so beats leaving
-                // yesterday's other list under a new heading.
-                self.stories.clear();
-                self.fetched = None;
-                self.fetched_at = None;
-                self.failure = None;
-                self.note = Some(format!("{} selected. Refresh to fetch it.", chosen.label()));
-                self.keep(context);
-            }
         } else if let Some(index) =
             (0..self.stories.len()).find(|index| action == action_id(&format!("story-{index}")))
         {
@@ -1498,6 +1912,34 @@ impl KoboApp for Brief {
 }
 
 impl Brief {
+    /// A tap on the list of sources.
+    fn on_sources_action(&mut self, context: &mut Context, action: ActionId) {
+        let last = self.source_pages(context).len().saturating_sub(1);
+        let count = self.sources.iter().count();
+        let named = |prefix: &str| {
+            (0..count).find(|index| action == action_id(&format!("{prefix}{index}")))
+        };
+        if let Some(looking) = self.looking.take_if(|_| action == action_id(DONE)) {
+            context.cancel(looking.task);
+        } else if action == action_id(DONE) || action == ActionId::BACK {
+            self.close_sources(context);
+        } else if action == action_id(SOURCES_BACK) {
+            self.source_page = self.source_page.min(last).saturating_sub(1);
+        } else if action == action_id(SOURCES_NEXT) {
+            self.source_page = (self.source_page + 1).min(last);
+        } else if action == action_id(ADD_FEED) {
+            self.not_added = None;
+            self.entry.open();
+            self.view = View::Adding;
+        } else if let Some(at) = named("remove-source-") {
+            self.sources.remove(at);
+            self.keep_choice(context);
+        } else if let Some(at) = named("source-") {
+            self.sources.toggle(at);
+            self.keep_choice(context);
+        }
+    }
+
     fn took_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
         let heard = self.keeper.task(context, task, &outcome);
         if !matches!(heard, Heard::Elsewhere) {
@@ -1509,6 +1951,14 @@ impl Brief {
                 self.show(context);
             }
             return;
+        }
+        if let Some(looking) = self.looking.take() {
+            if looking.task == task {
+                self.looked(context, looking, outcome);
+                self.show(context);
+                return;
+            }
+            self.looking = Some(looking);
         }
         // Only the one thing this application is actually waiting for. An
         // outcome for anything else is ignored rather than mistaken for the
@@ -1525,7 +1975,7 @@ impl Brief {
         }
         match outcome {
             TaskOutcome::Completed(body) => match stage {
-                Fetching::Index(_) => self.on_index(context, &body),
+                Fetching::Index(_) => self.on_index(context, body),
                 Fetching::Story(_, position) => self.on_story(context, position, &body),
                 Fetching::Article(_) => {
                     self.fetching = Fetching::Nothing;
@@ -1553,10 +2003,11 @@ impl Brief {
                         self.drop_story(context, &id);
                     }
                 } else if matches!(stage, Fetching::Story(_, _)) {
+                    self.queue.pop_front();
                     self.note = Some(why.to_owned());
                     self.advance(context);
                 } else {
-                    self.fail(context, why);
+                    self.index_failed(context, error);
                 }
             }
             TaskOutcome::Cancelled => {
@@ -1596,7 +2047,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode, encode, parse_story, site_of, Brief, Fetching, Source, Story, View, REFRESH,
+        decode, encode, parse_story, site_of, Brief, Fetching, List, Sources, Story, View, REFRESH,
         STORED, STORIES,
     };
     use kobo_sdk::{
@@ -1631,6 +2082,7 @@ mod tests {
     fn ready() -> Brief {
         Brief {
             loaded: true,
+            sources: Sources::only(List::Top),
             ..Brief::default()
         }
     }
@@ -1650,16 +2102,17 @@ mod tests {
             title: "A title, with a comma".into(),
             site: "example.org".into(),
             url: "https://example.org/a-title".into(),
-            text: String::new(),
+            from: "Hacker News".into(),
+            ..Story::default()
         }];
         let saved = decode(&encode(
-            Source::Ask,
+            List::Ask,
             Some("2026-09-11 08:30"),
             Some(1_789_115_400),
             &stories,
         ));
         assert_eq!(saved.stories, stories);
-        assert_eq!(saved.source, Source::Ask);
+        assert_eq!(saved.list, List::Ask);
         assert_eq!(saved.fetched.as_deref(), Some("2026-09-11 08:30"));
         assert_eq!(saved.fetched_at, Some(1_789_115_400));
     }
@@ -1673,7 +2126,7 @@ mod tests {
         assert_eq!(saved.stories[0].site, "example.org");
         assert!(saved.stories[0].url.is_empty());
         assert_eq!(saved.fetched, None);
-        assert_eq!(saved.source, Source::Top);
+        assert_eq!(saved.list, List::Top);
     }
 
     #[test]
@@ -1696,7 +2149,7 @@ mod tests {
         let story =
             parse_story(b"{\"title\":\"one\\ttwo\",\"url\":\"https://e.org/\"}").expect("dropped");
         assert_eq!(
-            decode(&encode(Source::Top, None, None, &[story]))
+            decode(&encode(List::Top, None, None, &[story]))
                 .stories
                 .len(),
             1
@@ -1707,7 +2160,7 @@ mod tests {
     fn the_index_is_read_and_the_first_story_is_asked_for() {
         let mut context = Context::default();
         let (mut brief, task, started) = refreshing(&mut context);
-        assert_eq!(url_of(&started), Source::Top.index());
+        assert_eq!(url_of(&started), List::Top.index());
         brief.on_task(
             &mut context,
             task,
@@ -1923,7 +2376,7 @@ mod tests {
         brief.view = View::Sources;
         let sources = words(&brief);
         assert!(
-            sources.contains("Nothing is fetched until you refresh once."),
+            sources.contains("shared between the sources ticked"),
             "{sources}"
         );
         for said in [empty, sources] {
@@ -1931,46 +2384,401 @@ mod tests {
         }
     }
 
-    /// Choosing another list does not leave the last one's stories under the
-    /// new heading, and says what to do about it.
+    /// A choice that changed is fetched on leaving the list, and the brief
+    /// already on the panel stays, under the name of where it came from,
+    /// until the new one is there to take its place.
     #[test]
-    fn choosing_another_source_clears_a_brief_that_came_from_the_old_one() {
+    fn a_changed_choice_is_fetched_on_leaving_and_the_old_brief_stays_meanwhile() {
         let mut context = Context::default();
         let mut brief = ready();
         brief.stories = vec![Story {
             title: "from the front page".into(),
             site: "e.org".into(),
+            from: "Hacker News".into(),
             ..Story::default()
         }];
         brief.fetched = Some("2026-09-10 07:00 UTC".into());
         brief.on_action(&mut context, action_id("sources"));
         assert_eq!(brief.view, View::Sources);
-        brief.on_action(&mut context, action_id(Source::Ask.action()));
-        assert_eq!(brief.view, View::Brief);
-        assert_eq!(brief.source, Source::Ask);
+        brief.on_action(&mut context, action_id("source-0"));
+        let commands = context.take_commands();
         assert!(
-            brief.stories.is_empty(),
-            "another list kept the old stories"
+            commands
+                .iter()
+                .any(|command| matches!(command, Command::Store(StoreRequest::Save { key, .. }) if key == super::CHOICE)),
+            "the choice was not written down"
         );
-        assert_eq!(brief.fetched, None);
+        assert!(!commands
+            .iter()
+            .any(|command| matches!(command, Command::Spawn { .. })));
+        brief.on_action(&mut context, action_id(super::DONE));
+        assert_eq!(brief.view, View::Brief);
+        assert_eq!(
+            url_of(&context.take_commands()),
+            "https://globalvoices.org/feed/"
+        );
+        assert_eq!(brief.stories.len(), 1);
         assert!(
-            brief.as_of().contains("Ask Hacker News"),
+            brief.as_of().starts_with("Hacker News · "),
             "{}",
             brief.as_of()
         );
-        let written = context
+    }
+
+    #[test]
+    fn looking_at_the_sources_and_leaving_them_alone_fetches_nothing() {
+        let mut context = Context::default();
+        let mut brief = ready();
+        brief.on_action(&mut context, action_id("sources"));
+        brief.on_action(&mut context, action_id("source-1"));
+        brief.on_action(&mut context, action_id("source-1"));
+        brief.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        assert_eq!(brief.view, View::Brief);
+        assert!(!context
             .take_commands()
-            .into_iter()
-            .find_map(|command| match command {
-                Command::Store(kobo_sdk::StoreRequest::Save { key, value }) if key == STORED => {
-                    Some(value)
-                }
-                _ => None,
-            });
+            .iter()
+            .any(|command| matches!(command, Command::Spawn { .. })));
+    }
+
+    fn tide_feed(count: usize) -> Vec<u8> {
+        let items: Vec<String> = (0..count)
+            .map(|index| {
+                format!(
+                    "<item><title>Tide {index}</title>\
+                     <link>https://tide.example/{index}</link>\
+                     <description>&lt;p&gt;{}&lt;/p&gt;</description></item>",
+                    "High water. ".repeat(150)
+                )
+            })
+            .collect();
+        format!(
+            "<rss version=\"2.0\"><channel><title>The Tide Letter</title>\
+             <link>https://tide.example/</link>{}</channel></rss>",
+            items.concat()
+        )
+        .into_bytes()
+    }
+
+    /// A feed beside a list: the brief is shared between them, and a story
+    /// the feed carried whole is kept and read without asking its site.
+    #[test]
+    fn a_brief_is_shared_between_a_feed_and_a_list() {
+        let mut device = Device::default();
+        let mut sources = Sources::only(List::Top);
+        sources.add("The Tide Letter", "https://tide.example/feed");
+        device.values.insert(super::CHOICE.into(), sources.encode());
+        let mut runner = AppRunner::new(Brief::default());
+        let commands = runner.start();
+        device.settle(&mut runner, commands);
+        let commands = runner.action(action_id(REFRESH));
+        let feed = fetch_for(&commands, "https://tide.example/feed").expect("the feed comes first");
+        let commands = runner.task_outcome(feed, TaskOutcome::Completed(tide_feed(20)));
+        let index = fetch_for(&commands, &List::Top.index()).expect("then the list");
+        let mut commands =
+            runner.task_outcome(index, TaskOutcome::Completed(b"[8863,8864]".to_vec()));
+        for id in [8863, 8864] {
+            let item = fetch_for(&commands, &format!("{}/v0/item/{id}.json", super::origin()))
+                .expect("a story of the list was asked for");
+            commands = runner.task_outcome(
+                item,
+                TaskOutcome::Completed(
+                    format!(r#"{{"id":{id},"title":"Item {id}","url":"https://e.org/{id}"}}"#)
+                        .into_bytes(),
+                ),
+            );
+        }
+        let titles: Vec<String> = runner
+            .app()
+            .stories
+            .iter()
+            .map(|story| story.title.clone())
+            .collect();
+        assert_eq!(titles.len(), STORIES);
         assert_eq!(
-            decode(&written.expect("the choice was written down")).source,
-            Source::Ask
+            titles[..5],
+            ["Tide 0", "Item 8863", "Tide 1", "Item 8864", "Tide 2"]
         );
+        assert!(runner.app().as_of().starts_with("2 sources · as of "));
+        let asked = device.settle(&mut runner, commands);
+        assert!(
+            fetch_for(&asked, "https://tide.example/0").is_none(),
+            "a page was fetched for an article the feed had already sent"
+        );
+        let commands = runner.action(action_id("story-0"));
+        let commands = device.settle(&mut runner, commands);
+        assert!(fetch_for(&commands, "https://tide.example/0").is_none());
+        assert_eq!(runner.app().view, View::Reading);
+        let drawn = format!("{:?}", runner.app().book.screen("t").unwrap());
+        assert!(drawn.contains("High water."), "{drawn}");
+        // And where each came from survives a restart.
+        let saved = decode(&device.values[STORED]);
+        assert_eq!(saved.stories[0].from, "The Tide Letter");
+        assert_eq!(saved.stories[1].from, "Hacker News");
+    }
+
+    /// One source being down is no reason to have no brief.
+    #[test]
+    fn a_source_that_does_not_answer_is_named_and_the_others_still_make_a_brief() {
+        let mut context = Context::default();
+        let mut brief = ready();
+        brief
+            .sources
+            .add("The Tide Letter", "https://tide.example/feed");
+        brief.on_action(&mut context, action_id(REFRESH));
+        let feed = spawned(&context.take_commands());
+        brief.on_task(
+            &mut context,
+            feed,
+            TaskOutcome::Failed(kobo_sdk::TaskError::Unreachable),
+        );
+        let list = spawned(&context.take_commands());
+        brief.on_task(
+            &mut context,
+            list,
+            TaskOutcome::Completed(b"[8863]".to_vec()),
+        );
+        let item = spawned(&context.take_commands());
+        brief.on_task(
+            &mut context,
+            item,
+            TaskOutcome::Completed(br#"{"id":8863,"title":"Still here"}"#.to_vec()),
+        );
+        assert_eq!(brief.stories.len(), 1);
+        assert_eq!(brief.failure, None);
+        assert_eq!(
+            brief.note.as_deref(),
+            Some("The Tide Letter did not answer, so it is not in this brief.")
+        );
+    }
+
+    #[test]
+    fn every_source_that_did_not_answer_is_named() {
+        let mut brief = ready();
+        for name in ["Global Voices", "NASA Science", "The Tide Letter"] {
+            brief.missed.push(name.to_owned());
+        }
+        assert_eq!(
+            brief.missing().as_deref(),
+            Some(
+                "Global Voices, NASA Science and The Tide Letter did not answer, \
+                 so they are not in this brief."
+            )
+        );
+    }
+
+    /// One such headline on the live front page stopped the application.
+    #[test]
+    fn a_headline_with_a_character_no_face_has_is_still_listed() {
+        kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("the bundled faces load");
+        let mut context = Context::default();
+        let mut brief = ready();
+        brief
+            .sources
+            .add("Tide \u{1f30a}", "https://tide.example/feed");
+        brief.stories = vec![Story {
+            title: "Prompting \u{1f7f0} thinking".to_owned(),
+            site: "Tide \u{1f30a}".to_owned(),
+            ..Story::default()
+        }];
+        // Setting a screen with an undrawable character on it panics here.
+        brief.show(&mut context);
+        brief.view = View::Sources;
+        brief.show(&mut context);
+        let drawn = format!("{:?}", context.take_commands());
+        assert!(drawn.contains("Prompting \u{25a1} thinking"), "{drawn}");
+        assert!(
+            brief.stories[0].title.contains('\u{1f7f0}'),
+            "kept as it came"
+        );
+    }
+
+    /// The site alone does not say whether a story was on the front page or
+    /// among the questions.
+    #[test]
+    fn a_mixed_brief_says_which_source_each_story_is_from() {
+        let story = |from: &str, site: &str| Story {
+            title: "A story".to_owned(),
+            from: from.to_owned(),
+            site: site.to_owned(),
+            ..Story::default()
+        };
+        let mut brief = ready();
+        brief.stories = vec![
+            story("Best of Hacker News", "example.org"),
+            story("The Tide Letter", "The Tide Letter"),
+        ];
+        let details = |brief: &Brief| -> Vec<String> {
+            brief
+                .stories
+                .iter()
+                .map(|one| brief.row_detail(one))
+                .collect()
+        };
+        assert_eq!(
+            details(&brief),
+            ["Best of Hacker News · example.org", "The Tide Letter"]
+        );
+        brief.stories.pop();
+        assert_eq!(details(&brief), ["example.org"]);
+    }
+
+    /// A feed's article opened before it has been put away asks for its
+    /// pictures, from the image host its publisher uses. A page that a list
+    /// points at gets no more than its own site.
+    #[test]
+    fn a_carried_article_opens_with_its_pictures_on_the_way() {
+        for (from, asked) in [("The Tide Letter", true), ("Hacker News", false)] {
+            let mut context = Context::default();
+            let mut brief = ready();
+            brief.stories = vec![Story {
+                id: "7".to_owned(),
+                title: "High water".to_owned(),
+                url: "https://tide.example/1".to_owned(),
+                from: from.to_owned(),
+                body: "<h1>High water</h1><p>At six.</p>\
+                       <img src=\"https://images.example/a.png\" alt=\"The quay\">"
+                    .to_owned(),
+                ..Story::default()
+            }];
+            brief.reading = Some(0);
+            brief.open_carried(&mut context);
+            assert_eq!(brief.view, View::Reading);
+            let sent = context.take_commands().iter().any(|command| {
+                matches!(command, kobo_sdk::Command::Spawn { work: Task::Fetch { url, .. }, .. }
+                    if url == "https://images.example/a.png")
+            });
+            assert_eq!(sent, asked, "{from}");
+        }
+    }
+
+    /// With no network the first source says so for all of them.
+    #[test]
+    fn an_offline_reader_is_told_once_and_not_asked_source_by_source() {
+        let mut context = Context::default();
+        let mut brief = ready();
+        brief.sources = Sources::default();
+        brief.on_action(&mut context, action_id(REFRESH));
+        let first = spawned(&context.take_commands());
+        brief.on_task(
+            &mut context,
+            first,
+            TaskOutcome::Failed(kobo_sdk::TaskError::Offline),
+        );
+        assert_eq!(brief.fetching, Fetching::Nothing);
+        assert!(brief.failure.is_some());
+        assert!(!context
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, Command::Spawn { .. })));
+    }
+
+    /// The owner types a site. Its page names the feed, and the feed is
+    /// added under its own name with a way to take it off again.
+    #[test]
+    fn a_feed_is_found_from_the_address_of_its_site_and_can_be_removed() {
+        let mut context = Context::default();
+        let mut brief = ready();
+        brief.on_action(&mut context, action_id("sources"));
+        brief.on_action(&mut context, action_id(super::ADD_FEED));
+        assert_eq!(brief.view, View::Adding);
+        let _ = brief.screen(&context);
+        kobo_sdk::keyboard::testing::type_text(&mut brief, &mut context, "tide.example");
+        assert_eq!(brief.view, View::Sources);
+        let commands = context.take_commands();
+        let page = fetch_for(&commands, "https://tide.example").expect("the site was not asked");
+        brief.on_task(
+            &mut context,
+            page,
+            TaskOutcome::Completed(
+                br#"<link rel="alternate" type="application/rss+xml" href="/letter.xml">"#.to_vec(),
+            ),
+        );
+        let commands = context.take_commands();
+        let feed = fetch_for(&commands, "https://tide.example/letter.xml")
+            .expect("the feed the page named was not asked for");
+        brief.on_task(&mut context, feed, TaskOutcome::Completed(tide_feed(1)));
+        let ticked = brief.sources.ticked();
+        assert!(ticked
+            .iter()
+            .any(|source| source.label() == "The Tide Letter"));
+        let drawn = format!("{:?}", brief.screen(&context));
+        assert!(drawn.contains("Remove"), "{drawn}");
+        brief.on_action(&mut context, action_id("remove-source-4"));
+        assert!(!brief
+            .sources
+            .iter()
+            .any(|(source, _)| source.label() == "The Tide Letter"));
+    }
+
+    #[test]
+    fn an_address_with_no_feed_behind_it_is_said_by_name() {
+        let mut context = Context::default();
+        let mut brief = ready();
+        brief.look_for(&mut context, "not an address");
+        assert!(brief.not_added.is_some() && brief.looking.is_none());
+        brief.view = View::Sources;
+        brief.look_for(&mut context, "tide.example");
+        // The button at the foot stops the search and keeps the page.
+        brief.on_action(&mut context, action_id(super::DONE));
+        assert!(brief.looking.is_none());
+        assert_eq!(brief.view, View::Sources);
+        brief.look_for(&mut context, "tide.example");
+        for _ in 0..12 {
+            let Some(looking) = &brief.looking else { break };
+            let task = looking.task;
+            context = Context::default();
+            brief.on_task(
+                &mut context,
+                task,
+                TaskOutcome::Completed(b"<html></html>".to_vec()),
+            );
+        }
+        assert!(brief.looking.is_none());
+        let said = brief.not_added.clone().expect("nothing was said");
+        assert!(said.contains("tide.example"), "{said}");
+    }
+
+    /// The mix a new reader starts with is still the mix after a restart,
+    /// though nobody ever opened the list of sources.
+    #[test]
+    fn the_first_mix_is_kept_across_a_restart_without_being_touched() {
+        let mut device = Device::default();
+        let mut runner = AppRunner::new(Brief::default());
+        let commands = runner.start();
+        device.settle(&mut runner, commands);
+        let mut commands = runner.action(action_id(REFRESH));
+        for _ in 0..3 {
+            let first = spawned(&commands);
+            device.settle(&mut runner, commands);
+            commands = runner.task_outcome(first, TaskOutcome::Completed(tide_feed(2)));
+        }
+        let list = spawned(&commands);
+        device.settle(&mut runner, commands);
+        let commands = runner.task_outcome(list, TaskOutcome::Completed(b"[]".to_vec()));
+        device.settle(&mut runner, commands);
+        assert!(!runner.app().stories.is_empty());
+        let mut again = AppRunner::new(Brief::default());
+        let commands = again.start();
+        device.settle(&mut again, commands);
+        assert_eq!(again.app().stories.len(), runner.app().stories.len());
+        assert_eq!(again.app().sources, Sources::default());
+    }
+
+    /// An owner who chose a list before there was a choice of more keeps it.
+    #[test]
+    fn a_brief_from_before_there_were_more_sources_keeps_its_one_list() {
+        let mut device = Device::default();
+        device.values.insert(
+            STORED.into(),
+            b"brief-v2\tshow\t09:28\t1577862000\nA title\te.org\thttps://e.org/a\t\t8863\n"
+                .to_vec(),
+        );
+        let mut runner = AppRunner::new(Brief::default());
+        let commands = runner.start();
+        device.settle(&mut runner, commands);
+        let app = runner.app();
+        assert_eq!(app.sources, Sources::only(List::Show));
+        assert_eq!(app.stories[0].from, "Show Hacker News");
     }
 
     /// Every screen this application draws, at every size the interface has.
@@ -1982,7 +2790,14 @@ mod tests {
                 ..kobo_ui::CLARA_BW_METRICS
             };
             let mut brief = ready();
-            brief.source = Source::Best;
+            brief.sources = Sources::default();
+            for index in 0..3 {
+                brief.sources.add(
+                    &format!("A letter with a fairly long name, number {index}"),
+                    &format!("https://letters-{index}.example.org/feed"),
+                );
+            }
+            brief.not_added = Some("No feed was found at tide.example.".into());
             brief.fetched = Some("2026-09-11 08:30 UTC".into());
             brief.failure =
                 Some("The reader is offline. The brief below is the one already saved.".into());
@@ -1992,16 +2807,16 @@ mod tests {
                     title: format!("A headline {index} long enough to wrap on a narrow panel"),
                     site: "example.org".into(),
                     url: format!("https://example.org/{index}"),
-                    text: String::new(),
+                    ..Story::default()
                 })
                 .collect();
             let context = kobo_sdk::AppRunner::with_metrics(Brief::default(), metrics).context();
-            let source_pages = kobo_sdk::options_pages(Source::ALL.len(), &context.metrics(), true);
+            let source_pages = brief.source_pages(&context).len();
             let shown = std::iter::once((View::Brief, 0))
                 .chain((0..source_pages).map(|page| (View::Sources, page)));
             for (view, page) in shown {
                 brief.view = view;
-                brief.source_page = u16::try_from(page).unwrap();
+                brief.source_page = page;
                 let diagnostics = brief
                     .screen(&context)
                     .diagnostics(&metrics, &kobo_ui::Chrome::measuring(true));
@@ -2063,13 +2878,14 @@ mod tests {
     /// from its own site first, which a slow site could hold up for minutes.
     #[test]
     fn a_saved_brief_reads_back_with_its_source_and_its_time_after_a_restart() {
-        for source in [Source::Top, Source::Best, Source::Ask, Source::Show] {
+        for source in [List::Top, List::Best, List::Ask, List::Show] {
             let stories = vec![Story {
                 id: "8863".into(),
                 title: "A headline, with a comma".into(),
                 site: "example.org".into(),
                 url: "https://example.org/a".into(),
-                text: String::new(),
+                from: source.label().into(),
+                ..Story::default()
             }];
             let saved = decode(&encode(
                 source,
@@ -2077,7 +2893,7 @@ mod tests {
                 Some(1_789_115_400),
                 &stories,
             ));
-            assert_eq!(saved.source, source);
+            assert_eq!(saved.list, source);
             assert_eq!(saved.fetched.as_deref(), Some("09:28"));
             assert_eq!(saved.fetched_at, Some(1_789_115_400));
             assert_eq!(saved.stories, stories);
@@ -2099,13 +2915,13 @@ mod tests {
         brief.fetched_at = Some(1_793_952_780);
         assert_eq!(
             brief.as_of_at(Some(at(0))),
-            "Top stories · as of today, 08:13"
+            "Hacker News · as of today, 08:13"
         );
         brief.fetched_at = Some(1_793_952_780 - 86_400);
-        assert_eq!(brief.as_of_at(Some(at(0))), "Top stories · as of yesterday");
+        assert_eq!(brief.as_of_at(Some(at(0))), "Hacker News · as of yesterday");
         brief.fetched_at = Some(1_793_952_780 - 3 * 86_400);
         brief.failure = Some("The reader is offline.".into());
-        assert_eq!(brief.as_of_at(Some(at(0))), "Top stories · fetched 3 Nov");
+        assert_eq!(brief.as_of_at(Some(at(0))), "Hacker News · fetched 3 Nov");
     }
 
     /// A linked story opened before the keeper got to it is fetched once,
@@ -2129,7 +2945,8 @@ mod tests {
             title: "A morning by the river".into(),
             site: "example.org".into(),
             url: "https://example.org/river".into(),
-            text: String::new(),
+            from: "Hacker News".into(),
+            ..Story::default()
         }];
         brief.on_action(&mut context, action_id("story-0"));
         let fetch = context.take_commands();
@@ -2167,6 +2984,7 @@ mod tests {
             site: "news.ycombinator.com".into(),
             url: String::new(),
             text: "<p>Something without a link of its own.</p>".into(),
+            ..Story::default()
         }];
         brief.on_action(&mut context, action_id("story-0"));
         assert_eq!(brief.view, View::Reading);
@@ -2302,11 +3120,14 @@ mod tests {
     /// A brief of one linked story, refreshed on `device` with every store
     /// request answered and the story's page fetched for keeping.
     fn refreshed_on(device: &mut Device) -> AppRunner<Brief> {
+        device
+            .values
+            .insert(super::CHOICE.into(), Sources::only(List::Top).encode());
         let mut runner = AppRunner::new(Brief::default());
         let commands = runner.start();
         device.settle(&mut runner, commands);
         let commands = runner.action(action_id(REFRESH));
-        let index = fetch_for(&commands, &Source::Top.index()).expect("the index was asked for");
+        let index = fetch_for(&commands, &List::Top.index()).expect("the index was asked for");
         let commands = runner.task_outcome(index, TaskOutcome::Completed(b"[8863]".to_vec()));
         let story = fetch_for(&commands, &format!("{}/v0/item/8863.json", super::origin()))
             .expect("the story was asked for");
@@ -2401,7 +3222,7 @@ mod tests {
         device.values.insert(
             STORED.into(),
             encode(
-                Source::Top,
+                List::Top,
                 Some("2020-01-01 07:00"),
                 Some(1_577_862_000),
                 &[Story {
@@ -2416,7 +3237,7 @@ mod tests {
         let commands = runner.start();
         let commands = device.settle(&mut runner, commands);
         assert!(
-            fetch_for(&commands, &Source::Top.index()).is_some(),
+            fetch_for(&commands, &List::Top.index()).is_some(),
             "a brief from years ago was left as it was"
         );
         assert!(
@@ -2433,7 +3254,7 @@ mod tests {
         let mut device = Device::default();
         let mut runner = refreshed_on(&mut device);
         let commands = runner.scheduled_wake();
-        assert!(fetch_for(&commands, &Source::Top.index()).is_some());
+        assert!(fetch_for(&commands, &List::Top.index()).is_some());
     }
 
     #[test]
@@ -2471,7 +3292,9 @@ mod tests {
     fn choosing_another_source_mid_refresh_does_not_put_the_old_list_under_the_new_name() {
         let mut context = Context::default();
         let (mut brief, task, _started) = refreshing(&mut context);
-        brief.on_action(&mut context, action_id(Source::Ask.action()));
+        brief.on_action(&mut context, action_id("sources"));
+        brief.on_action(&mut context, action_id("source-0"));
+        brief.on_action(&mut context, action_id(super::DONE));
         assert!(context
             .take_commands()
             .iter()
@@ -2481,7 +3304,11 @@ mod tests {
             task,
             TaskOutcome::Completed(b"[8863]".to_vec()),
         );
-        assert_eq!(brief.fetching, Fetching::Nothing);
+        assert!(matches!(brief.fetching, Fetching::Index(_)));
+        assert!(
+            brief.offered.is_empty(),
+            "an answer to the old choice counted"
+        );
         assert!(brief.stories.is_empty());
     }
 
@@ -2489,11 +3316,14 @@ mod tests {
     /// request answered, stopped where the first story's page has been asked
     /// for to keep.
     fn two_stories_refreshing(device: &mut Device) -> (AppRunner<Brief>, Vec<Command>) {
+        device
+            .values
+            .insert(super::CHOICE.into(), Sources::only(List::Top).encode());
         let mut runner = AppRunner::new(Brief::default());
         let commands = runner.start();
         device.settle(&mut runner, commands);
         let commands = runner.action(action_id(REFRESH));
-        let index = fetch_for(&commands, &Source::Top.index()).expect("the index was asked for");
+        let index = fetch_for(&commands, &List::Top.index()).expect("the index was asked for");
         let commands = runner.task_outcome(index, TaskOutcome::Completed(b"[8863,8864]".to_vec()));
         let first = fetch_for(&commands, &format!("{}/v0/item/8863.json", super::origin()))
             .expect("the first story was asked for");
@@ -2637,7 +3467,8 @@ mod tests {
             title: "A morning by the river".into(),
             site: "example.org".into(),
             url: "https://example.org/river".into(),
-            text: String::new(),
+            from: "Hacker News".into(),
+            ..Story::default()
         }];
         brief.keeper.failed = true;
         brief.on_action(&mut context, action_id("story-0"));
@@ -2662,7 +3493,8 @@ mod tests {
             title: "A morning by the river".into(),
             site: "example.org".into(),
             url: "https://example.org/river".into(),
-            text: String::new(),
+            from: "Hacker News".into(),
+            ..Story::default()
         }];
         brief.on_action(&mut context, action_id("story-0"));
         assert!(

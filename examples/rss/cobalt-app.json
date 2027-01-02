@@ -3,7 +3,7 @@
   "display_name": "Feeds",
   "short_label": "Feeds",
   "summary": "Follow feeds, search saved articles and read offline with images.",
-  "version": "1.0.31",
+  "version": "1.0.33",
   "glyph": "rss",
   "capabilities": [
     "network",

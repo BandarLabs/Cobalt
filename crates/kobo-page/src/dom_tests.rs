@@ -378,6 +378,31 @@ fn indexed_list_search_rechecks_a_live_collection_after_coercion() {
 }
 
 #[test]
+fn location_search_uses_utf8_even_in_a_legacy_document() {
+    for (script, query) in [
+        ("location.href = '?ÿ'", "%FF"),
+        ("location.search = '?ÿ'", "%C3%BF"),
+        ("location.search = 'ÿ'", "%C3%BF"),
+    ] {
+        let mut p = LivePage::new(
+            "https://example.com/",
+            Options::default(),
+            Box::new(Nothing),
+        );
+        p.read("<!doctype html><body>");
+        p.end();
+        let doc = p.page().doc();
+        p.page().dom.document_mut(doc).unwrap().charset = "windows-1252".into();
+        p.eval(script).unwrap();
+        let expected = format!("https://example.com/?{query}");
+        assert!(p
+            .asks()
+            .iter()
+            .any(|a| matches!(a, crate::ask::Ask::Go(nav) if nav.url == expected)));
+    }
+}
+
+#[test]
 fn iso_2022_jp_escapes_controls_only_in_the_query() {
     let mut p = LivePage::new(
         "https://example.com/",
