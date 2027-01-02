@@ -119,9 +119,11 @@ fn no_rule_is_drawn_after_the_last_row() {
 
 #[test]
 fn a_rule_between_rows_starts_where_the_text_does() {
-    // Full width they were one more identical line per row, indexed to the
-    // panel rather than to the list, and the screen read as ruled paper.
-    let layout = list(3, "Summary.").layout_for(&CLARA_BW_METRICS);
+    // In an application built before a list and its heading shared one left
+    // edge. What a list has now is in `look_tests`.
+    let layout = list(3, "Summary.")
+        .with_typography(Typography::Quiet)
+        .layout_for(&CLARA_BW_METRICS);
     let rule = layout
         .nodes
         .iter()

@@ -1468,7 +1468,7 @@ fn landscape_taps_reach_the_same_control_from_either_physical_side() {
 }
 
 #[test]
-fn a_pressed_row_button_covers_the_label_and_ends_at_its_underline() {
+fn a_pressed_row_button_is_marked_inside_its_own_outline() {
     let mut row = kobo_ui::Row::new(
         kobo_ui::ActionId(3),
         "Home Panel",
@@ -1516,8 +1516,8 @@ fn a_pressed_row_button_covers_the_label_and_ends_at_its_underline() {
             usize::try_from(metrics.height).unwrap(),
         );
         kobo_ui::render_with(&screen, &metrics, &chrome, &mut surface, None);
-        // Inspect the painted label and rule across the target, excluding
-        // the row separators. The whole word must fit inside the feedback.
+        // Inspect the painted outline across the target, excluding the row
+        // separators. What is pressed is exactly what is drawn.
         let inked = |y: i32| {
             let start =
                 usize::try_from(y).unwrap() * surface.width + usize::try_from(target.x).unwrap();
@@ -1527,14 +1527,14 @@ fn a_pressed_row_button_covers_the_label_and_ends_at_its_underline() {
                 .count()
         };
         let mut rows = (target.y + 1..target.y + target.height - 1).filter(|&y| inked(y) > 0);
-        let first = rows.next().expect("label");
-        let last = rows.next_back().expect("underline");
-        assert!(
-            first >= pressed.y,
-            "{scale:?}: the label starts above the press"
+        let first = rows.next().expect("a top edge");
+        let last = rows.next_back().expect("a bottom edge");
+        assert_eq!(first, pressed.y, "{scale:?}: top edge");
+        assert_eq!(
+            last,
+            pressed.y + pressed.height - 1,
+            "{scale:?}: bottom edge"
         );
-        assert_eq!(last, pressed.y + pressed.height - 1, "{scale:?}: underline");
-        assert!(inked(last) > inked(first), "{scale:?}: missing underline");
     }
 }
 

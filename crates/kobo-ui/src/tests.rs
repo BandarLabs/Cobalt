@@ -1168,8 +1168,8 @@ fn dirty_render_leaves_other_pixels_untouched() {
     };
     let mut surface = Surface::new(300, 300);
     surface.clear(77);
-    // Repaint just one pixel of the line under the action. The adjacent
-    // pixels on the same line must retain their original value.
+    // Repaint just one pixel of the outline's left edge. The pixels above and
+    // below it on the same edge must retain their original value.
     let rect = screen
         .layout_for(&metrics)
         .nodes
@@ -1177,9 +1177,8 @@ fn dirty_render_leaves_other_pixels_untouched() {
         .find(|node| matches!(node.kind, LayoutKind::Button(..)))
         .expect("a button")
         .rect;
-    let line = FontSize::Body.line_height();
-    let x = rect.x + rect.width / 2;
-    let y = rect.y + (rect.height - line) / 2 + line - 1;
+    let x = rect.x;
+    let y = rect.y + rect.height / 2;
     render_with(
         &screen,
         &metrics,
@@ -1195,7 +1194,8 @@ fn dirty_render_leaves_other_pixels_untouched() {
     let at =
         |x: i32, y: i32| surface.pixels[usize::try_from(y * metrics.width + x).expect("inside")];
     assert_eq!(at(x, y), tone::INK);
-    assert_eq!(at(x - 1, y), 77);
+    assert_eq!(at(x, y - 1), 77);
+    assert_eq!(at(x, y + 1), 77);
     assert_eq!(at(x + 1, y), 77);
     assert_eq!(at(0, 0), 77);
 }

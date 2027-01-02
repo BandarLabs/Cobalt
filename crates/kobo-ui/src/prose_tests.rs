@@ -3699,7 +3699,9 @@ fn a_tab_strip_fills_the_panel_exactly_and_marks_one_tab() {
             selected: 2,
         }],
     );
-    let layout = screen.layout();
+    // As an application built before tabs stood together at the left has them,
+    // and as any has them once their names need the whole width.
+    let layout = screen.with_typography(Typography::Quiet).layout();
     let tabs: Vec<_> = layout
         .nodes
         .iter()
@@ -4732,7 +4734,8 @@ fn a_section_draws_a_rule_in_the_room_its_title_leaves() {
                 value: None,
                 link: None,
             }],
-        );
+        )
+        .with_typography(Typography::Quiet);
         let rect = screen
             .layout()
             .nodes

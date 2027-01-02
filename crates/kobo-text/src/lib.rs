@@ -1287,6 +1287,9 @@ impl SystemFonts {
         {
             return self.legacy_display();
         }
+        if face == Face::Text && kobo_ui::strong_type() {
+            return &self.display_heading;
+        }
         match (face, size) {
             (Face::Text, FontSize::Title) => &self.display_title,
             (Face::Text, FontSize::Heading) => &self.display_heading,

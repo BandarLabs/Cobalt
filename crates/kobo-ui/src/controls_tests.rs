@@ -1122,11 +1122,11 @@ fn fields_and_chips_have_rounded_edges_and_chips_keep_their_larger_target() {
     };
     let field = kinds(&layout, |kind| matches!(kind, LayoutKind::Field(..)))[0].rect;
     assert_eq!(at(field.x, field.y), tone::PAPER);
-    assert_eq!(at(field.x + field.width / 2, field.y), tone::RULE);
+    assert_eq!(at(field.x + field.width / 2, field.y), tone::MUTED);
     let chip = kinds(&layout, |kind| matches!(kind, LayoutKind::Chip(..)))[0].rect;
     let centre = chip.x + chip.width / 2;
     let top = (chip.y..chip.y + chip.height)
-        .find(|y| at(centre, *y) == tone::RULE)
+        .find(|y| at(centre, *y) == tone::MUTED)
         .unwrap();
     assert!(top > chip.y);
     assert_eq!(at(chip.x, top), tone::PAPER);

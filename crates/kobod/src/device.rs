@@ -11762,12 +11762,16 @@ fn tap_feedback(
 }
 
 /// Tabs get a line under the label, separate from the selected tab's top
-/// rule. On tall rows mark only the centred action, including its underline.
+/// rule. A button with an outline is marked inside it and not over the larger
+/// target round it; on a tall row, one without is marked over its words.
 fn drawn_control(
     layout: &Layout,
     rect: kobo_ui::Rect,
     metrics: &kobo_ui::DisplayMetrics,
 ) -> kobo_ui::Rect {
+    if let Some(drawn) = layout.drawn_box(rect) {
+        return drawn;
+    }
     for node in layout.nodes.iter().filter(|node| node.rect == rect) {
         match node.kind {
             LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..) => {

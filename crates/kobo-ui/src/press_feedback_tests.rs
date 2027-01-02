@@ -196,26 +196,29 @@ fn the_primary_action_has_a_fill_and_rounded_corners() {
 }
 
 #[test]
-fn a_secondary_action_rules_only_its_words_and_keeps_the_edges_clear() {
+fn a_secondary_action_is_outlined_round_its_words_and_not_across_the_page() {
     let (surface, rect) = rendered_button(Emphasis::Normal);
     let at =
         |x: i32, y: i32| surface.pixels[usize::try_from(y * CLARA_BW_METRICS.width + x).unwrap()];
-    for y in rect.y..rect.y + rect.height {
-        assert_eq!(at(rect.x, y), tone::PAPER);
-        assert_eq!(at(rect.x + rect.width - 1, y), tone::PAPER);
-    }
-    let width = measure_text("Add", FontSize::Body).0;
-    let left = rect.x + (rect.width - width) / 2;
-    let line = FontSize::Body.line_height();
-    let bottom = rect.y + (rect.height - line) / 2 + line;
-    let thickness = (CLARA_BW_METRICS.rule_thickness() + 1) / 2;
-    for y in bottom - thickness..bottom {
-        assert_eq!(at(left - 1, y), tone::PAPER);
-        assert!((left..left + width).all(|x| at(x, y) == tone::INK));
-        assert_eq!(at(left + width, y), tone::PAPER);
-    }
-    assert_eq!(at(left, rect.y), tone::PAPER);
-    assert_eq!(at(left, rect.y + rect.height - 1), tone::PAPER);
+    let middle = rect.y + rect.height / 2;
+    let border = CLARA_BW_METRICS.button_border();
+    assert!((0..border).all(|step| at(rect.x + step, middle) == tone::INK));
+    let words = measure_text("Add", FontSize::Body).0;
+    let right = (rect.x + words..rect.x + rect.width)
+        .rev()
+        .find(|x| at(*x, middle) == tone::INK)
+        .expect("a right edge");
+    assert!(
+        right < rect.x + rect.width / 2,
+        "a short word was given a box across the page"
+    );
+    assert!(
+        right - rect.x >= CLARA_BW_METRICS.touch_target_default() - 1,
+        "the box is narrower than a finger"
+    );
+    // The corners are round, and the target is taller than what is drawn.
+    assert_eq!(at(rect.x, rect.y), tone::PAPER);
+    assert_eq!(at(rect.x, rect.y + rect.height - 1), tone::PAPER);
 }
 
 #[test]

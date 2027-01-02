@@ -31,8 +31,9 @@ use kobo_protocol::{
 };
 use kobo_ui::keyboard::{self, Keyboard, Pressed};
 use kobo_ui::{
-    ActionId, Chrome, DiagnosticSeverity, DisplayMetrics, FieldKind, Node, NodeId,
-    ParagraphPresentation, RichTextSpan, Screen, TextPresentation, TopBar,
+    heads_a_section, with_text_scale, ActionId, BandAlign, BandSlot, Chrome, DiagnosticSeverity,
+    DisplayMetrics, FieldKind, Node, NodeId, ParagraphPresentation, RichTextSpan, Screen,
+    SlotWidth, TextPresentation, TopBar,
 };
 use std::fmt;
 
@@ -133,6 +134,29 @@ impl fmt::Debug for Finished {
             Self::Typed(text) => formatter.debug_tuple("Typed").field(text).finish(),
             Self::Secret(_) => formatter.write_str("Secret"),
             Self::Cancelled => formatter.write_str("Cancelled"),
+        }
+    }
+}
+
+/// What is being asked for, over the box it is typed into.
+///
+/// A prompt is usually a name for that box, and is set as the heading of one. A
+/// sentence too long for that line is a heading that wraps, so the end of it is
+/// not lost.
+fn prompt_heading(id: NodeId, prompt: &str, metrics: &DisplayMetrics) -> Node {
+    let column = (metrics.width - 2 * metrics.screen_margin()).min(metrics.control_width());
+    if with_text_scale(metrics.text_scale, || heads_a_section(prompt, column)) {
+        Node::Section {
+            id,
+            title: prompt.to_owned(),
+            value: None,
+            link: None,
+        }
+    } else {
+        Node::Heading {
+            id,
+            text: prompt.to_owned(),
+            level: 2,
         }
     }
 }
@@ -285,7 +309,7 @@ impl Field {
         let chrome = Chrome::measuring(true);
         let mut drawn = Screen::new(0, Vec::new());
         for shape in &shapes {
-            drawn = self.draw(shape);
+            drawn = self.draw(shape, metrics);
             let fits = !drawn
                 .diagnostics(metrics, &chrome)
                 .issues
@@ -298,7 +322,7 @@ impl Field {
         drawn
     }
 
-    fn draw(&self, shape: &Shape<'_>) -> Screen {
+    fn draw(&self, shape: &Shape<'_>, metrics: &DisplayMetrics) -> Screen {
         let mut nodes = Vec::new();
         let mut next = 2;
         let mut id = || {
@@ -311,11 +335,7 @@ impl Field {
             // whose screen this is. Set at the first level it was a second
             // title, larger than the first, over a single line of input.
             Some(title) => {
-                nodes.push(Node::Heading {
-                    id: id(),
-                    text: self.prompt.clone(),
-                    level: 2,
-                });
+                nodes.push(prompt_heading(id(), &self.prompt, metrics));
                 title.to_owned()
             }
             None => self.prompt.clone(),
@@ -327,6 +347,7 @@ impl Field {
             });
         }
         let mut caret = None;
+        let mut typed = Vec::new();
         for (nth, line) in self.field_lines(shape.tail).into_iter().enumerate() {
             // After the entry itself, which is the first line: a secret's
             // count under it is about the entry and not part of it.
@@ -334,7 +355,7 @@ impl Field {
             if nth == 0 {
                 caret = Some(line_id);
             }
-            nodes.push(match line {
+            typed.push(match line {
                 Line::Plain(text) => Node::Text {
                     id: line_id,
                     text,
@@ -362,7 +383,24 @@ impl Field {
                 },
             });
         }
-        nodes.push(Node::Divider { id: id() });
+        // Typed into a box, so that an empty field is somewhere to type and
+        // not a page with a keyboard under it. A secret's count is about what
+        // is in the box and stands under it.
+        let count = typed.split_off(typed.len().min(1));
+        // In a slot of its own, which is as wide as the heading over it: on a
+        // large panel a box by itself runs the whole width of the page.
+        nodes.push(Node::Band {
+            id: id(),
+            align: BandAlign::Top,
+            slots: vec![BandSlot::new(
+                SlotWidth::Fill,
+                vec![Node::Card {
+                    id: id(),
+                    children: typed,
+                }],
+            )],
+        });
+        nodes.extend(count);
         // The keys go to the foot of the panel, which is where thumbs are and
         // where every other platform puts them.
         nodes.push(Node::Flex { id: id() });
@@ -810,12 +848,21 @@ mod tests {
 
     #[test]
     fn an_empty_field_says_type_here_in_the_muted_tone_and_typing_replaces_it_in_ink() {
+        /// The line in the box being typed into.
+        fn line(screen: &Screen) -> &Node {
+            let boxed = screen.nodes.iter().find_map(|node| match node {
+                Node::Band { slots, .. } => match slots[0].nodes.as_slice() {
+                    [Node::Card { children, .. }] => children.first(),
+                    _ => None,
+                },
+                _ => None,
+            });
+            boxed.expect("a box to type in")
+        }
         let muted = |screen: &Screen| {
-            screen.nodes.iter().any(|node| {
-                matches!(node, Node::RichText { text, spans, .. }
-                    if text == "Type here"
-                        && spans.iter().all(|span| span.presentation.muted))
-            })
+            matches!(line(screen), Node::RichText { text, spans, .. }
+                if text == "Type here"
+                    && spans.iter().all(|span| span.presentation.muted))
         };
         let mut field = open(FieldKind::Text);
         let empty = field.screen(Some(&app_screen()), &kobo_ui::CLARA_BW_METRICS);
@@ -824,10 +871,7 @@ mod tests {
         let typed = field.screen(Some(&app_screen()), &kobo_ui::CLARA_BW_METRICS);
         assert!(!muted(&typed), "{typed:?}");
         assert!(
-            typed
-                .nodes
-                .iter()
-                .any(|node| matches!(node, Node::Text { text, .. } if text == "q")),
+            matches!(line(&typed), Node::Text { text, .. } if text == "q"),
             "{typed:?}"
         );
     }
