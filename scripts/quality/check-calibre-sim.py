@@ -123,7 +123,8 @@ def main():
                 capture('02-catalog')
                 drive('tap-id entry-0', 'wait-idle', 'expect Authors', 'expect No books or sections', 'tap Back', 'wait-for-id entry-0')
                 drive('tap-id entry-1', 'wait-idle', 'expect My shelves', 'tap Back', 'wait-for-id entry-0')
-                # Every entry of the root catalog shares one measured screen.
+                # Sections are a list and books are covers, on a page of their own.
+                drive('tap-id page-next', 'wait-for-id entry-2')
                 drive('tap-id entry-2', 'wait-for-id download-book')
                 capture('03-book-details')
                 drive('tap-id download-book', 'wait-for-id offline-0', 'wait-idle')
@@ -161,7 +162,7 @@ def main():
                 capture('11-repaired-download')
                 # Reconfigure through the actual keyboard; checked setup survives a failed write.
                 old_settings = (state/'catalog').read_bytes()
-                drive('tap Back', 'tap-id add', 'tap-id kb.layer', 'type '+root.removeprefix('https://').removesuffix('opds'), 'tap-id kb.layer', 'type opds', 'tap Continue')
+                drive('tap Back', 'tap-id add', 'type '+root, 'tap Continue')
                 drive('scenario storage-full', 'tap-id public-library', 'wait-for-id settings-save', 'wait-idle')
                 assert (state/'catalog').read_bytes()==old_settings
                 capture('12-setup-save-failed')
@@ -184,13 +185,13 @@ def main():
                 (state/'catalog').write_text(root+'|')
                 (state/'books-v1').unlink()
                 restart()
-                drive('tap-id add', 'tap-id kb.layer', 'type '+root.removeprefix('https://').removesuffix('opds'), 'tap-id kb.layer', 'type opds', 'tap Continue')
+                drive('tap-id add', 'type '+root, 'tap Continue')
                 authentication['required'] = True
                 drive('tap-id sign-in', 'tap-id credential.enter', 'type reader', 'tap Next', 'type sample',
                       'expect 6 characters entered', 'tap-id kb.reveal', 'expect sample', 'tap Save', 'wait-for-id entry-0', 'wait-idle')
                 assert (state/'catalog').read_text()==root+'|calibre'
                 capture('18-private-catalog')
-                drive('tap-id entry-0', 'wait-idle', 'expect Authors', 'tap Back', 'tap-id entry-2', 'tap-id download-book', 'wait-for-id offline-0', 'wait-idle')
+                drive('tap-id entry-0', 'wait-idle', 'expect Authors', 'tap Back', 'tap-id page-next', 'tap-id entry-2', 'tap-id download-book', 'wait-for-id offline-0', 'wait-idle')
                 for path in ('/opds','/opds/authors','/books/river.epub'):
                     assert path in authentication['accepted'], (path, authentication)
                 capture('19-private-download')

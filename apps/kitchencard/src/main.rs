@@ -176,7 +176,7 @@ struct Kitchen {
 
 impl Kitchen {
     fn ready(&self) -> bool {
-        self.server.starts_with("https://") && !self.credential.is_empty()
+        kobo_sdk::is_server_address(&self.server) && !self.credential.is_empty()
     }
     fn recipe(&self) -> Option<&Recipe> {
         self.tonight
@@ -1102,7 +1102,7 @@ impl Kitchen {
     fn screen(&self, context: &Context) -> Screen {
         if let Some(setting) = self.editing {
             let (title, prompt, submit) = match setting {
-                Setting::Server => ("Kitchen Card settings", "Mealie HTTPS address", "Save"),
+                Setting::Server => ("Kitchen Card settings", "Mealie address", "Save"),
                 Setting::Search => ("Find a recipe", "Name or ingredient", "Search"),
             };
             return ScreenBuilder::new("kitchencard")
@@ -1384,7 +1384,8 @@ impl KoboApp for Kitchen {
                         match setting {
                             Setting::Search => self.search(context, value.trim()),
                             Setting::Server => {
-                                if value.starts_with("https://") {
+                                let value = kobo_sdk::server_address(&value);
+                                if kobo_sdk::is_server_address(&value) {
                                     self.server = value;
                                     self.clear_no_account_note();
                                     self.recipes.clear();
@@ -1395,7 +1396,7 @@ impl KoboApp for Kitchen {
                                     self.open_cache(context);
                                 } else {
                                     self.problem(
-                                        "The address must start with https://. Kitchen Card does not use plain http.",
+                                        "The address must start with https://. Plain http works only for a server at home, such as http://192.168.1.20:9000.",
                                     );
                                 }
                             }
@@ -1420,11 +1421,7 @@ impl KoboApp for Kitchen {
             self.view = Some(View::Settings);
         } else if action == action_id("server") {
             self.entry = TextEntry::new().address();
-            self.entry.open_with(if self.server.is_empty() {
-                "https://"
-            } else {
-                &self.server
-            });
+            self.entry.open_with(&self.server);
             self.editing = Some(Setting::Server);
         } else if action == action_id("back") || action == ActionId::BACK {
             if self.view == Some(View::Ingredients) {
@@ -1776,10 +1773,7 @@ mod tests {
             })
         };
         let commands = runner.action(action_id("server"));
-        assert_eq!(
-            asked(&commands),
-            Some((FieldKind::Address, "https://".to_owned()))
-        );
+        assert_eq!(asked(&commands), Some((FieldKind::Address, String::new())));
         runner.type_text("https://mealie.example");
         assert_eq!(runner.app().server, "https://mealie.example");
         assert!(runner.app().editing.is_none());
@@ -2133,7 +2127,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_http_address_is_refused_with_the_reason_on_the_settings_page() {
+    fn plain_http_is_taken_at_home_and_refused_with_the_reason_elsewhere() {
         let mut runner = kobo_sdk::AppRunner::new(Kitchen {
             view: Some(View::Settings),
             credential: "mealie".to_owned(),
@@ -2143,7 +2137,10 @@ mod tests {
         runner.type_text("http://mealie.invalid");
         assert!(runner.app().server.is_empty());
         let settings = drawn(runner.app());
-        assert!(settings.contains("does not use plain http"), "{settings}");
+        assert!(settings.contains("only for a server at home"), "{settings}");
+        runner.action(action_id("server"));
+        runner.type_text("192.168.1.20:9000");
+        assert_eq!(runner.app().server, "http://192.168.1.20:9000");
     }
 
     #[test]

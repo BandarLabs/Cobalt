@@ -303,15 +303,20 @@ enum Held {
 
 /// A page that is asked for next.
 enum Next {
-    /// With where history was before a step whose page this is.
-    Get(Url, Option<usize>, Option<LedBy>),
+    /// With where history was before a step whose page this is. The last of
+    /// each is [`Pending::unasked`].
+    Get(Url, Option<usize>, Option<LedBy>, bool),
     /// With what a form sends.
-    Post(Url, String, Arc<Vec<u8>>, Option<LedBy>),
+    Post(Url, String, Arc<Vec<u8>>, Option<LedBy>, bool),
     /// One that its server has sent on.
     On(Box<Pending>),
 }
 
 /// A fetch in flight, and what to do with history when it lands.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own about the request"
+)]
 struct Pending {
     report_address: bool,
     post: bool,
@@ -330,6 +335,12 @@ struct Pending {
     declared: Option<Kind>,
     /// What its server has said that holds for the page.
     rules: rules::Rules,
+    /// Its server sends it to be kept, not shown: under this name, as this
+    /// type.
+    attached: Option<(String, Option<String>)>,
+    /// A page has led there by itself: what comes is shown if it is a page, and
+    /// is not kept if it is a file.
+    unasked: bool,
 }
 
 /// One index for Back. Native resources share the automatic page budget.
@@ -534,8 +545,13 @@ struct Browser {
     next: Option<Next>,
     /// Where history was before a Back or Forward whose page is being loaded.
     stepped_from: Option<usize>,
+    /// The page that is being asked for takes the place in the history of the
+    /// one in front, which only led on to it.
+    forwarded: bool,
     /// Who leads to the next page, for as long as it is being asked for.
     led: Option<LedBy>,
+    /// A page leads there by itself, for as long: see [`Pending::unasked`].
+    unasked: bool,
     /// The last page that failed, for Retry.
     retry: Option<Url>,
     /// A zero-second nap that brings control back to paginate some more of
@@ -639,7 +655,9 @@ impl Default for Browser {
             pending: None,
             next: None,
             stepped_from: None,
+            forwarded: false,
             led: None,
+            unasked: false,
             retry: None,
             pager: None,
             clock: Heartbeat::every(2),
@@ -734,7 +752,7 @@ impl Browser {
     /// answer is awaited; it comes to [`KoboApp::on_open_url`], or not at all
     /// when another application has taken the panel.
     fn offer_link(&mut self, context: &mut Context, target: &Url, by: LedBy) -> bool {
-        if self.downloads.busy() {
+        if self.downloads.is_in_the_way() {
             return false;
         }
         let page = self.loaded.as_ref().map(|loaded| &loaded.url);
@@ -755,14 +773,17 @@ impl Browser {
 
     fn open(&mut self, context: &mut Context, url: &Url) {
         let url = &url.upgraded();
-        if self.downloads.busy() {
+        if self.downloads.is_in_the_way() {
             return;
         }
-        if downloads::supported(url) {
+        // A page that leads to a file by itself keeps nothing. What comes is
+        // looked at as a page is, which says what it is.
+        if downloads::supported(url) && !self.unasked {
             if self.pending.is_some() || self.reading.is_some() {
                 self.stop(context);
             }
-            self.downloads.offer(url.clone());
+            let read = downloads::is_read_when_here(url);
+            self.downloads.keep_from(context, url, None, read);
             self.show(context);
             return;
         }
@@ -813,6 +834,7 @@ impl Browser {
 
     /// Stops a page on its way and goes back to the one on screen.
     fn stop(&mut self, context: &mut Context) {
+        self.forwarded = false;
         self.handoff.moved_on(context);
         self.clock.stop(context);
         if let Some((url, _, stepped_from)) = self.reading.take() {
@@ -822,7 +844,7 @@ impl Browser {
             }
         }
         let waiting = match self.next.take() {
-            Some(Next::Get(_, position, _)) => position,
+            Some(Next::Get(_, position, _, _)) => position,
             Some(Next::On(pending)) => pending.stepped_from,
             _ => None,
         };
@@ -904,6 +926,49 @@ impl Browser {
         self.page_ended(context, pending, outcome);
     }
 
+    /// Keeps what came in place of a page when it is a file: one its server
+    /// sent to be kept, or one that says itself that it is no page. The page
+    /// the reader was on stays.
+    fn kept_instead(
+        &mut self,
+        context: &mut Context,
+        pending: &mut Pending,
+        page: &[u8],
+        shown_as: Kind,
+    ) -> bool {
+        if let Some((name, kind)) = pending.attached.take() {
+            // Its server says that it is no page, and nobody has asked for a
+            // file: the page before it stays, and that is all.
+            if pending.unasked {
+                return true;
+            }
+            let name = if name.is_empty() {
+                pending.url.path().to_owned()
+            } else {
+                name
+            };
+            // One that fills all a page may be long is likely cut off there,
+            // and is asked for again in pieces, which only an address allows.
+            let whole = u32::try_from(page.len()).is_ok_and(|long| long < page_length(context));
+            if whole || pending.post {
+                self.downloads
+                    .keep(context, &name, kind.as_deref(), page.to_vec());
+            } else {
+                self.downloads
+                    .keep_from(context, &pending.url, Some(&name), false);
+            }
+            return true;
+        }
+        // What its server calls a page or a text is shown as one, whatever
+        // its first bytes look like.
+        !pending.post
+            && !pending.unasked
+            && matches!(shown_as, Kind::Unsupported(_))
+            && self
+                .downloads
+                .keep_instead_of_page(context, &pending.url, page)
+    }
+
     /// Shows what has become of a page that is no longer on its way.
     fn page_ended(&mut self, context: &mut Context, mut pending: Pending, outcome: TaskOutcome) {
         self.clock.stop(context);
@@ -916,10 +981,7 @@ impl Browser {
                 };
                 if let Some(page) = page {
                     let kind = pending.declared.unwrap_or_else(|| fetch::sniff(page));
-                    if !pending.post
-                        && matches!(kind, Kind::Unsupported(_))
-                        && self.downloads.offer_binary(&pending.url, page)
-                    {
+                    if self.kept_instead(context, &mut pending, page, kind) {
                         if let Some(position) = pending.stepped_from {
                             self.history.return_to(position);
                         }
@@ -928,6 +990,10 @@ impl Browser {
                         } else {
                             View::Start
                         };
+                        // It was put aside for the page that was to come, and
+                        // its controls work again only once it is back.
+                        self.forwarded = false;
+                        self.stay(context);
                         self.show(context);
                         return;
                     }
@@ -938,7 +1004,8 @@ impl Browser {
                     self.guards_page = pending.leaves_no_copy;
                     if pending.post {
                         self.rules = pending.rules;
-                        self.display(context, pending.url, None, page, None, kind);
+                        let from = pending.stepped_from;
+                        self.display(context, pending.url, from, page, None, kind);
                     } else {
                         self.arrived(context, &pending, page, kind);
                     }
@@ -1003,6 +1070,7 @@ impl Browser {
             }
             // Nothing has gone out yet, and it is sent as it always was.
             jar::Led::Older(request) => {
+                self.unasked = pending.unasked;
                 if pending.post {
                     let mut all = request.headers.into_iter();
                     let kind = all.find(|h| h.0 == "Content-Type").map(|h| h.1);
@@ -1014,6 +1082,7 @@ impl Browser {
                         next.refreshes = pending.refreshes;
                     }
                 }
+                self.unasked = false;
                 None
             }
             jar::Led::Failed(why) => Some((pending, TaskOutcome::Failed(why))),
@@ -1032,6 +1101,7 @@ impl Browser {
         pending.leaves_no_copy = !answer.may_be_kept() || answer.is_refusal();
         pending.declared = fetch::declared(&answer.headers);
         pending.rules = rules::among(&answer.headers);
+        pending.attached = answer.attached();
         if let Ok(url) = Url::parse(&answer.url) {
             if !pending.url.same_document(&url) {
                 pending.url = url;
@@ -1389,6 +1459,19 @@ impl Browser {
         use scripted::News;
         self.follow_address();
         self.hear_page(context);
+        self.unasked = match &news {
+            News::Go(_) | News::Post(..) => !self
+                .scripted
+                .as_ref()
+                .is_some_and(scripted::Scripted::leaves_for_tap),
+            News::Reload | News::Travel(_) => true,
+            _ => false,
+        };
+        self.follow_news(context, news);
+        self.unasked = false;
+    }
+    fn follow_news(&mut self, context: &mut Context, news: scripted::News) {
+        use scripted::News;
         match news {
             News::Nothing => self.see_to_wishes(context),
             News::Page(html) => {
@@ -1420,16 +1503,25 @@ impl Browser {
                 }
             }
             News::Go(url) => {
+                let in_place = self.only_led_on();
                 let site = self.who_leaves();
-                self.led(site, |browser| browser.open(context, &url));
+                self.led(site, |browser| {
+                    if in_place {
+                        browser.forward_to(context, &url);
+                    } else {
+                        browser.open(context, &url);
+                    }
+                });
             }
             News::Post(url, kind, body) => {
+                self.forwarded = self.only_led_on();
                 let site = self.who_leaves();
                 let to = forms::Target::Written(url, kind, body);
                 self.led(site, |browser| browser.submit_target(context, to));
             }
             News::Reload => {
                 if let Some(url) = self.loaded.as_ref().map(|page| page.url.clone()) {
+                    self.forwarded = false;
                     let (page, at) = (self.page_leads(), self.history.position());
                     self.led(page, |browser| browser.fetch(context, &url, Some(at)));
                     self.show(context);
@@ -1446,6 +1538,38 @@ impl Browser {
                 self.led(page, |browser| browser.carry_out(context, go));
             }
         }
+    }
+
+    /// Whether the page that is about to be left was only on the way to the
+    /// next one.
+    fn only_led_on(&self) -> bool {
+        let page = self.scripted.as_ref();
+        page.is_some_and(scripted::Scripted::only_led_on)
+    }
+
+    /// Goes on to where the page in front leads by itself. Back is not to end
+    /// at that page, which would only lead here once more.
+    fn forward_to(&mut self, context: &mut Context, url: &Url) {
+        let url = &url.upgraded();
+        let front = self.loaded.as_ref();
+        let is_within = front.is_some_and(|loaded| loaded.url.same_document(url));
+        if is_within
+            || self.downloads.is_in_the_way()
+            || downloads::supported(url)
+            || sample(url).is_some()
+        {
+            self.open(context, url);
+            return;
+        }
+        if self.pending.is_some() || self.reading.is_some() {
+            self.stop(context);
+        }
+        self.zoom_panel = false;
+        self.menu_open = false;
+        self.forwarded = true;
+        let at = self.history.position();
+        self.fetch(context, url, Some(at));
+        self.show(context);
     }
 
     /// Who leads away from the page. The engine knows which of its frames it
@@ -1807,15 +1931,19 @@ impl Browser {
     /// Asks for the page that had to wait for a place.
     fn ask_for_next(&mut self, context: &mut Context) {
         match self.next.take() {
-            Some(Next::Get(url, stepped_from, led)) => {
+            Some(Next::Get(url, stepped_from, led, unasked)) => {
                 self.led = led;
+                self.unasked = unasked;
                 self.fetch(context, &url, stepped_from);
                 self.led = None;
+                self.unasked = false;
             }
-            Some(Next::Post(url, kind, body, led)) => {
+            Some(Next::Post(url, kind, body, led, unasked)) => {
                 self.led = led;
+                self.unasked = unasked;
                 self.post(context, url, kind, body);
                 self.led = None;
+                self.unasked = false;
             }
             Some(Next::On(pending)) => self.send_on(context, *pending),
             None => {}
@@ -1843,6 +1971,7 @@ impl Browser {
 
     /// Sends a form of the page in front.
     fn send_form(&mut self, context: &mut Context, target: forms::Target) {
+        self.forwarded = false;
         let page = self.page_leads();
         self.led(page, |browser| browser.submit_target(context, target));
     }
@@ -1863,7 +1992,8 @@ impl Browser {
 
     /// Sends a form that is written in this way, and shows what comes back.
     fn post(&mut self, context: &mut Context, url: Url, kind: String, body: Arc<Vec<u8>>) {
-        self.put_aside(context, None);
+        let stepped_from = self.forwarded.then(|| self.history.position());
+        self.put_aside(context, stepped_from);
         self.begin_navigation(context);
         match self.ask_for(context, &url, Some((&kind, &body))) {
             Ok((task, errand)) => {
@@ -1873,11 +2003,13 @@ impl Browser {
                     refreshes: 0,
                     task,
                     url: url.clone(),
-                    stepped_from: None,
+                    stepped_from,
                     errand,
                     declared: None,
                     leaves_no_copy: false,
                     rules: rules::Rules::new(),
+                    attached: None,
+                    unasked: self.unasked,
                 });
                 self.view = View::Loading(url);
                 self.clock.stop(context);
@@ -1885,7 +2017,7 @@ impl Browser {
             }
             Err(Held::ForNow) => {
                 self.view = View::Loading(url.clone());
-                self.next = Some(Next::Post(url, kind, body, self.led.clone()));
+                self.next = Some(Next::Post(url, kind, body, self.led.clone(), self.unasked));
             }
             Err(Held::ForGood) => self.view = View::PostFailed(Failure::Unreachable),
         }
@@ -1893,6 +2025,7 @@ impl Browser {
     }
 
     fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
+        self.forwarded &= stepped_from == Some(self.history.position());
         self.put_aside(context, stepped_from);
         self.begin_navigation(context);
         // Pairing is permission to offer JavaScript, never to share navigation.
@@ -1901,7 +2034,12 @@ impl Browser {
         let (task, errand) = match self.ask_for(context, url, None) {
             Ok(asked) => asked,
             Err(Held::ForNow) => {
-                self.next = Some(Next::Get(url.clone(), stepped_from, self.led.clone()));
+                self.next = Some(Next::Get(
+                    url.clone(),
+                    stepped_from,
+                    self.led.clone(),
+                    self.unasked,
+                ));
                 return;
             }
             Err(Held::ForGood) => {
@@ -1920,6 +2058,8 @@ impl Browser {
             declared: None,
             leaves_no_copy: false,
             rules: rules::Rules::new(),
+            attached: None,
+            unasked: self.unasked,
         });
         // A new request is a new wait.
         self.clock.stop(context);
@@ -1983,9 +2123,11 @@ impl Browser {
             return false;
         };
         let site = LedBy::Site(pending.url.origin());
+        self.unasked = pending.unasked;
         self.led(site, |browser| {
             browser.fetch(context, &next, pending.stepped_from);
         });
+        self.unasked = false;
         if let Some(request) = &mut self.pending {
             request.refreshes = pending.refreshes + 1;
         }
@@ -2057,6 +2199,8 @@ impl Browser {
         self.zoom_panel = false;
         self.menu_open = false;
         match kind {
+            // What led here is still in the history, and another try takes
+            // its place there.
             Kind::Unsupported(what) => {
                 if let Some(position) = stepped_from {
                     self.history.return_to(position);
@@ -2065,6 +2209,7 @@ impl Browser {
                 false
             }
             kind => {
+                let forwarded = std::mem::take(&mut self.forwarded);
                 self.hand_to_left();
                 if stepped_from.is_none() {
                     let _ = self.navigate(url.clone());
@@ -2104,7 +2249,7 @@ impl Browser {
                         self.show_document_noted(context, &url, body, note, None);
                     }
                     self.view = View::Page;
-                    let came_back = stepped_from.is_some();
+                    let came_back = stepped_from.is_some() && !forwarded;
                     self.run_scripts(context, &url, body, came_back, kept.as_deref());
                     return true;
                 }
@@ -3796,10 +3941,10 @@ impl Browser {
             if !live.starting() {
                 self.clock.stop(context);
             }
+            // What is in front here is another computer's picture of the
+            // page, and a line of Browse's own has no place over it.
             if let Some(url) = live.download.take() {
-                if !self.downloads.enqueue(&url) {
-                    self.downloads.offer(url);
-                }
+                self.downloads.keep_from(context, &url, None, true);
             }
         }
         true
@@ -3885,6 +4030,8 @@ impl Browser {
                 declared: None,
                 leaves_no_copy: false,
                 rules: rules::Rules::new(),
+                attached: None,
+                unasked: false,
             });
             self.view = View::Loading(url);
             self.clock.start(context);
@@ -4583,7 +4730,8 @@ impl Browser {
         } else if action == action_id("reload") {
             if let View::Failed(url, _) | View::Unsupported(url, _) = &self.view {
                 let url = url.clone();
-                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, None));
+                let from = self.forwarded.then(|| self.history.position());
+                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, from));
                 self.show(context);
                 return true;
             }
@@ -5087,6 +5235,9 @@ impl Browser {
             || self.form_entry.is_open()
             || self.zoom_panel
             || self.menu_open
+            // A touch beside the line about a file puts the line away, and
+            // is not meant to close Browse.
+            || self.downloads.note().is_some()
             || (!matches!(self.view, View::Start | View::Page))
             || self.history.position() > 0;
         let mut screen = self
@@ -5381,12 +5532,55 @@ impl Browser {
                 })
             } else if self.menu_open {
                 builder.popover("browser-more", |menu| self.more_menu(menu))
+            } else if matches!(self.view, View::Page) {
+                // Where the files are found again is under More.
+                self.with_note(builder, "browser-more")
             } else {
                 builder
             }
+        } else if matches!(self.view, View::Start) {
+            self.with_note(builder, "downloads")
         } else {
             builder
         }
+    }
+
+    /// Says over the bar what became of a file that was asked for, with the
+    /// one thing to do about it beside the words. It stands over the page,
+    /// which is not painted again for it, and the next touch takes it away.
+    fn with_note(&self, builder: ScreenBuilder, anchor: &str) -> ScreenBuilder {
+        let Some(note) = self.downloads.note() else {
+            return builder;
+        };
+        builder.popover(anchor, |line| {
+            let level = match note {
+                downloads::Note::Saved(_) => kobo_sdk::BannerLevel::Success,
+                _ => kobo_sdk::BannerLevel::Info,
+            };
+            let line = line.banner(level, note.words());
+            match note.action() {
+                Some((name, says)) => line.banner_action(name, says),
+                None => line,
+            }
+        })
+    }
+
+    /// What a touch does while the line about a file is up: its button, or
+    /// putting it away. True when the touch was for the line alone.
+    fn note_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id(downloads::OPEN_KEPT) {
+            self.downloads.open_kept(context);
+        } else if action == action_id(downloads::STOP_KEEPING) {
+            self.downloads.stop_keeping(context);
+        } else if self.downloads.let_go_of_note() {
+            if action != ActionId::BACK && action != action_id("back") {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        self.show(context);
+        true
     }
 
     fn keyboard_pieces(&self, metrics: &DisplayMetrics) -> Vec<Piece> {
@@ -5779,7 +5973,7 @@ impl KoboApp for Browser {
                 self.show(context);
                 return;
             }
-            if self.downloads.busy() {
+            if self.downloads.is_in_the_way() {
                 return;
             }
             if self.downloads.visible {
@@ -5837,6 +6031,9 @@ impl KoboApp for Browser {
         }
         if !self.downloads.previewing_pdf && self.downloads.action(context, action) {
             self.show(context);
+            return;
+        }
+        if self.note_action(context, action) {
             return;
         }
         if std::mem::take(&mut self.says_new) {
@@ -6154,6 +6351,14 @@ impl KoboApp for Browser {
             let go = self.history.back();
             self.led(LedBy::Owner, |browser| browser.carry_out(context, go));
             return;
+        } else if self.forwarded
+            && matches!(self.view, View::Loading(_))
+            && (action == action_id("back") || action == ActionId::BACK)
+        {
+            // The page that led here has nothing to show. Back goes past it.
+            self.stop(context);
+            self.on_action(context, action_id("back"));
+            return;
         } else if matches!(self.view, View::Loading(_))
             && (action == action_id("cancel-load")
                 || action == action_id("back")
@@ -6162,7 +6367,8 @@ impl KoboApp for Browser {
             self.stop(context);
         } else if action == action_id("retry") {
             if let Some(url) = self.retry.take() {
-                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, None));
+                let from = self.forwarded.then(|| self.history.position());
+                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, from));
             }
         } else if action == action_id("back")
             && matches!(
@@ -6543,7 +6749,9 @@ impl KoboApp for Browser {
     }
 
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
-        self.downloads.hear_list(&result);
+        if self.downloads.hear_list(context, &result) {
+            self.show(context);
+        }
         if matches!(result, StoreResult::Shelf(_)) {
             self.offer_files(context);
         }
@@ -6614,6 +6822,11 @@ impl KoboApp for Browser {
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
         if self.listening.is_open() {
             return;
+        }
+        // The page that is turned to is shown without the line, and so is
+        // this one when there is none to turn to.
+        if self.downloads.let_go_of_note() {
+            self.show(context);
         }
         self.render_after_pairing = None;
         if self.live.is_some() {

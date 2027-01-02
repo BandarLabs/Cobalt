@@ -155,10 +155,7 @@ impl Panels {
                 );
                 return;
             }
-            self.transfer = Some(transfer::Download::new(
-                checkpoint.pending.url.clone(),
-                vec![],
-            ));
+            self.transfer = Some(transfer::Download::new(&checkpoint.pending, vec![]));
             self.notice = Some("Download paused. Continue when your server is available.".into());
             return;
         }
@@ -189,6 +186,7 @@ impl Panels {
             key: shelf_key(publication.identifier.as_deref().unwrap_or(&url)),
             title: publication.title.clone(),
             url,
+            pages: publication.pages.clone(),
         };
         let checkpoint = Checkpoint::new(pending.clone(), 0, &[], false);
         if checkpoint.encode().is_err() {
@@ -198,7 +196,7 @@ impl Panels {
         if let Some((task, _)) = self.task.take() {
             context.cancel(task);
         }
-        self.transfer = Some(transfer::Download::new(pending.url.clone(), vec![]));
+        self.transfer = Some(transfer::Download::new(&pending, vec![]));
         self.pending = Some(pending);
         self.paused = false;
         self.notice = None;
@@ -216,11 +214,12 @@ impl Panels {
             self.finish_download(context);
             return;
         }
+        let (url, offset, most) = download.next();
         self.task = context
             .spawn(Task::Fetch {
-                url: download.url.clone(),
-                offset: download.offset(),
-                max_bytes: u32::try_from(transfer::CHUNK).expect("bounded chunk"),
+                url,
+                offset,
+                max_bytes: u32::try_from(most).expect("bounded piece"),
                 credential: Some(Credential::basic("komga")),
                 headers: vec![],
             })
@@ -413,8 +412,7 @@ impl Panels {
                 let bytes = self.partial_load.take().expect("active read").take();
                 if let Some(checkpoint) = &self.recovery.checkpoint {
                     if checkpoint.matches(&bytes) {
-                        let mut download =
-                            transfer::Download::new(checkpoint.pending.url.clone(), bytes);
+                        let mut download = transfer::Download::new(&checkpoint.pending, bytes);
                         download.complete = checkpoint.complete;
                         self.transfer = Some(download);
                         self.notice = Some(

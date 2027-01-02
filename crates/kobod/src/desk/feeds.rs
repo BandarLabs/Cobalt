@@ -729,6 +729,7 @@ mod tests {
     const NOW: SleepMoment = SleepMoment {
         unix: 1_797_413_400,
         offset_minutes: 330,
+        time_format: kobo_ui::TimeFormat::Hours24,
     };
     #[test]
     fn saved_paper_only_serves_the_same_edition_and_refresh_window() {
@@ -1190,6 +1191,7 @@ mod online {
             )
             .unwrap(),
             offset_minutes: 330,
+            time_format: kobo_ui::TimeFormat::Hours24,
         };
         let mut failed = Vec::new();
         for scene in [

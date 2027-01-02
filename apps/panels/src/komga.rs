@@ -26,12 +26,23 @@ pub fn cbz(publication: &Publication) -> Option<String> {
                 && (std::path::Path::new(&item.href)
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("cbz"))
-                    || item
-                        .media_type
-                        .as_deref()
-                        .is_some_and(|kind| kind.contains("zip")))
+                    || item.media_type.as_deref().is_some_and(is_comic))
         })
         .map(|item| item.href.clone())
+}
+
+/// Komga calls a CBZ by the plain name of a ZIP. An EPUB has `zip` in its name
+/// too, and is a book with no pages to show here.
+fn is_comic(kind: &str) -> bool {
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    [
+        "application/zip",
+        "application/x-zip-compressed",
+        "application/x-cbz",
+        "application/vnd.comicbook+zip",
+    ]
+    .iter()
+    .any(|known| kind.eq_ignore_ascii_case(known))
 }
 
 pub fn parse(bytes: &[u8], base: &str) -> Result<Feed, String> {

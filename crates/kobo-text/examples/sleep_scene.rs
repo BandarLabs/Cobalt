@@ -2,6 +2,8 @@
 //! in the faces a reader draws it in, so it can be looked at without one.
 //!
 //! `sleep_scene <out.ppm> <width> <height> <grey|colour> <scene name> <unix> <offset minutes> [note]`
+//!
+//! `KOBO_TIME_FORMAT=12` in the environment writes its times in 12-hour form.
 
 use kobo_ui::{DisplayMetrics, SleepMoment, SleepScene, Surface};
 use std::io::Write as _;
@@ -31,6 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SleepMoment {
             unix: unix.parse()?,
             offset_minutes: offset.parse()?,
+            time_format: std::env::var("KOBO_TIME_FORMAT")
+                .ok()
+                .and_then(|word| kobo_ui::TimeFormat::from_word(&word))
+                .unwrap_or_default(),
         },
         rest.first()
             .filter(|arg| *arg != "--preview")

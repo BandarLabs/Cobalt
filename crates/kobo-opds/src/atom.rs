@@ -489,6 +489,27 @@ fn read_indirect(cursor: &mut Cursor<'_>, attributes: &str) -> Indirect {
     }
 }
 
+/// The relation of a link that serves a comic one page at a time.
+const PAGE_STREAM: &str = "http://vaemendis.net/opds-pse/stream";
+
+/// What an entry's link means when it names no relation.
+///
+/// Atom reads a missing `rel` as `alternate`. calibre-web writes the whole of
+/// its first page that way, one catalogue link per section, and a parser that
+/// dropped them showed its owners an empty library. A link typed as a
+/// catalogue is a way further in, so it is taken as one.
+fn unnamed_relation(media_type: Option<&str>) -> &'static str {
+    let catalogue = media_type.is_some_and(|kind| {
+        let kind = kind.to_ascii_lowercase();
+        kind.contains("application/atom+xml") && kind.contains("profile=opds-catalog")
+    });
+    if catalogue {
+        "subsection"
+    } else {
+        "alternate"
+    }
+}
+
 /// Splits a `rel` attribute into its space-separated tokens (a single Atom
 /// `link` may carry several relations at once).
 fn rel_tokens(rel: &str) -> impl Iterator<Item = &str> {
@@ -589,6 +610,7 @@ struct EntryBuilder {
     extent: Option<String>,
     categories: Vec<Category>,
     images: Vec<Image>,
+    pages: Option<crate::PageStream>,
     acquisition: Vec<Acquisition>,
     /// `rel="enclosure"` links, kept aside rather than in `acquisition`
     /// directly: they only count as an acquisition link "when the entry has
@@ -656,7 +678,9 @@ fn handle_entry_child(
         "content" => entry.content = non_empty(read_prose(cursor, attributes)),
         "author" => {
             if let Some(name) = read_person_name(cursor) {
-                if entry.authors.len() < MAX_PER_ENTRY {
+                // A comic's writer is often its artist too, and a server lists
+                // that person once for each.
+                if entry.authors.len() < MAX_PER_ENTRY && !entry.authors.contains(&name) {
                     entry.authors.push(name);
                 }
             }
@@ -695,12 +719,21 @@ fn handle_entry_child(
         }
         "link" => {
             let raw_href = attr_local(attributes, "href");
-            let rel = attr_local(attributes, "rel").unwrap_or_default();
             let media_type = attr_local(attributes, "type");
+            let rel = attr_local(attributes, "rel")
+                .filter(|rel| !rel.trim().is_empty())
+                .unwrap_or_else(|| unnamed_relation(media_type.as_deref()).to_owned());
             let title = attr_local(attributes, "title");
             let length = attr_local(attributes, "length").and_then(|v| v.parse().ok());
             let children = read_link_children(cursor);
             let Some(raw_href) = raw_href else { return };
+            if rel_tokens(&rel).any(|token| token == PAGE_STREAM) {
+                entry.pages = attr_local(attributes, "count")
+                    .and_then(|count| count.parse().ok())
+                    .zip(crate::url::safe_href(base, &raw_href))
+                    .and_then(|(count, template)| crate::PageStream::restored(&template, count));
+                return;
+            }
             handle_entry_link(
                 base, entry, &raw_href, &rel, media_type, title, length, children,
             );
@@ -908,6 +941,7 @@ fn finish_entry(entry: EntryBuilder, base: &str) -> Option<EntryOutcome> {
             categories: entry.categories,
             series: None,
             images: entry.images,
+            pages: entry.pages,
             acquisition,
             links: entry.links,
         }),
@@ -1069,7 +1103,8 @@ pub fn parse_opensearch(bytes: &[u8], base: &str) -> Option<SearchTemplate> {
         }
     });
     let chosen = choose_opensearch_template(&candidates)?;
-    let template = crate::url::safe_href(base, &upgrade_http(chosen))?;
+    let template = crate::url::safe_href(base, chosen)
+        .or_else(|| crate::url::safe_href(base, &upgrade_http(chosen)))?;
     Some(SearchTemplate { template })
 }
 
@@ -1126,6 +1161,17 @@ mod tests {
             }
             ImageSource::Url(_) => panic!("should be decoded, not left as a URL"),
         }
+    }
+
+    #[test]
+    fn someone_credited_for_both_words_and_pictures_is_named_once() {
+        let feed = parse(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Comics</title><entry><title>Nemo</title><id>1</id>
+            <author><name>Winsor McCay</name></author><author><name>Winsor McCay</name></author><author><name>An Editor</name></author>
+            <link rel="http://opds-spec.org/acquisition" href="/1.cbz" type="application/zip"/></entry></feed>"#,
+            "https://comics.test/opds",
+        );
+        assert_eq!(feed.publications[0].authors, ["Winsor McCay", "An Editor"]);
     }
 
     #[test]
@@ -1217,6 +1263,54 @@ mod tests {
 
         let main = parse(FB_MAIN, FB_MAIN_BASE);
         assert!(main.is_acquisition());
+    }
+
+    /// As Komga writes it: the whole volume, and the same one page at a time.
+    #[test]
+    fn a_comic_says_where_each_of_its_pages_is() {
+        let feed = parse(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+            <entry><title>Garden 1</title><id>0A1</id>
+            <link type="application/zip" rel="http://opds-spec.org/acquisition" href="http://192.168.1.20:25600/opds/v1.2/books/0A1/file/garden.cbz"/>
+            <link type="image/jpeg" rel="http://vaemendis.net/opds-pse/stream" pse:count="12" href="http://192.168.1.20:25600/opds/v1.2/books/0A1/pages/{pageNumber}?convert=jpeg"/>
+            </entry></feed>"#,
+            "http://192.168.1.20:25600/opds/v1.2/series/9",
+        );
+        let pages = feed.publications[0].pages.as_ref().expect("a page link");
+        assert_eq!(pages.count, 12);
+        assert_eq!(
+            pages.page(3),
+            "http://192.168.1.20:25600/opds/v1.2/books/0A1/pages/3?convert=jpeg"
+        );
+        assert_eq!(feed.publications[0].acquisition.len(), 1);
+    }
+
+    /// The shape calibre-web's `index.xml` template writes: every section's
+    /// link carries a type and no relation.
+    #[test]
+    fn a_section_whose_link_names_no_relation_is_still_a_way_in() {
+        let feed = parse(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Calibre-Web</title>
+            <entry><title>Alphabetical Books</title>
+            <link href="/opds/books" type="application/atom+xml;profile=opds-catalog"/>
+            <id>/opds/books</id><content type="text">Books sorted alphabetically</content></entry>
+            <entry><title>Authors</title>
+            <link rel="" href="/opds/author" type="application/atom+xml;profile=opds-catalog"/>
+            <id>/opds/author</id></entry></feed>"#,
+            "https://library.example/opds",
+        );
+        let ways: Vec<_> = feed
+            .navigation
+            .iter()
+            .map(|entry| (entry.title.as_str(), entry.href.as_str()))
+            .collect();
+        assert_eq!(
+            ways,
+            [
+                ("Alphabetical Books", "https://library.example/opds/books"),
+                ("Authors", "https://library.example/opds/author"),
+            ]
+        );
     }
 
     #[test]

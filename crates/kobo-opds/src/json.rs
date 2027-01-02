@@ -171,7 +171,16 @@ fn contributors(value: Option<&Value>) -> Vec<String> {
         return Vec::new();
     };
     match value {
-        Value::Array(items) => items.iter().filter_map(one).take(MAX_PER_ENTRY).collect(),
+        // The same person in two roles is named once.
+        Value::Array(items) => {
+            let mut names = Vec::new();
+            for name in items.iter().filter_map(one) {
+                if names.len() < MAX_PER_ENTRY && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names
+        }
         other => one(other).into_iter().collect(),
     }
 }
@@ -349,7 +358,7 @@ fn acquisitions(base: &str, value: &Value) -> Vec<Acquisition> {
         let Some(href) = resolve_href(base, raw_href) else {
             continue;
         };
-        if !crate::url::is_https(&href) {
+        if !crate::url::may_follow(base, &href) {
             continue;
         }
         let properties = link.get("properties");
@@ -393,7 +402,7 @@ fn add_feed_link(feed: &mut Feed, base: &str, link: &Value) {
     let Some(href) = resolve_href(base, raw_href) else {
         return;
     };
-    if !crate::url::is_https(&href) {
+    if !crate::url::may_follow(base, &href) {
         return;
     }
     let matched: Vec<Relation> = rel_tokens(link)
@@ -418,7 +427,7 @@ fn parse_navigation(base: &str, value: &Value) -> Option<Navigation> {
     let title = value.get("title").and_then(localized_text)?;
     let raw_href = value.get("href").and_then(Value::as_str)?;
     let href = resolve_href(base, raw_href)?;
-    if !crate::url::is_https(&href) {
+    if !crate::url::may_follow(base, &href) {
         return None;
     }
     let rel = rel_tokens(value).iter().find_map(|t| kept_relation(t));
@@ -481,6 +490,7 @@ fn parse_publication(base: &str, value: &Value) -> Option<Publication> {
         categories: categories(metadata),
         series: series_of(metadata),
         images,
+        pages: None,
         acquisition: acquisitions(base, value),
         links: Vec::new(),
     })
@@ -496,7 +506,7 @@ fn parse_facet_group(base: &str, value: &Value) -> FacetGroup {
         .filter_map(|link| {
             let raw_href = link.get("href").and_then(Value::as_str)?;
             let href = resolve_href(base, raw_href)?;
-            if !crate::url::is_https(&href) {
+            if !crate::url::may_follow(base, &href) {
                 return None;
             }
             // OPDS 2.0's convention for "this is the facet currently
@@ -534,7 +544,7 @@ fn parse_group(base: &str, value: &Value) -> Group {
                 link.get("href")
                     .and_then(Value::as_str)
                     .and_then(|href| resolve_href(base, href))
-                    .filter(|href| crate::url::is_https(href))
+                    .filter(|href| crate::url::may_follow(base, href))
             } else {
                 None
             }
@@ -734,6 +744,15 @@ mod tests {
             .acquisition
             .iter()
             .any(|a| a.kind == AcquisitionKind::Sample));
+    }
+
+    #[test]
+    fn someone_credited_twice_is_named_once() {
+        let feed = parsed(
+            r#"{"metadata":{"title":"Comics"},"links":[],"publications":[{"metadata":{"title":"Nemo","author":["Winsor McCay",{"name":"Winsor McCay"},"An Editor"]},"links":[{"rel":"http://opds-spec.org/acquisition","href":"/1.cbz","type":"application/zip"}]}]}"#,
+            "https://comics.test/opds",
+        );
+        assert_eq!(feed.publications[0].authors, ["Winsor McCay", "An Editor"]);
     }
 
     #[test]

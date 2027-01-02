@@ -1043,11 +1043,12 @@ fn a_named_zone_is_read_from_the_zone_directory_and_cannot_climb_out_of_it() {
 }
 
 #[test]
-fn every_application_is_started_with_the_readers_offset_the_offers_and_nothing_else_of_ours() {
+fn every_application_is_started_with_the_readers_clock_the_offers_and_nothing_else_of_ours() {
     let socket = std::path::Path::new("/tmp/kobo-session-test.sock");
     for (name, signs_in) in [("rss", 0), (kobo_protocol::WEB_BROWSER, 1)] {
         let env = std::path::Path::new("/usr/bin/env");
-        let mut command = super::application_command(name, env, socket, 330);
+        let mut command =
+            super::application_command(name, env, socket, 330, kobo_ui::TimeFormat::Hours12);
         command.stdout(std::process::Stdio::piped());
         let output = command.output().expect("run env as an application");
         assert!(output.status.success());
@@ -1062,9 +1063,10 @@ fn every_application_is_started_with_the_readers_offset_the_offers_and_nothing_e
             [
                 format!(
                     "KOBO_OFFERS=tasks=12 timers=4 answer=16777216 address=16384 sites=1 \
-                     sockets=6 body=16777216 signin={signs_in} way=1"
+                     sockets=6 body=16777216 signin={signs_in} way=1 home=1"
                 ),
                 format!("KOBO_SOCKET={}", socket.display()),
+                "KOBO_TIME_FORMAT=12".to_owned(),
                 format!("{}=330", kobo_policy::clock::READER_OFFSET_VARIABLE),
             ]
         );
@@ -2485,4 +2487,20 @@ fn flashcards_notice_can_only_refresh_its_own_collection() {
     );
     assert!(notice(NOTICES_VERSION - 1, "collection.cobfc").is_none());
     assert!(notice(NOTICES_VERSION, "0/Books/novel.epub").is_none());
+}
+
+#[test]
+fn only_the_launcher_is_told_of_the_time_format_settings_keeps() {
+    let load = kobo_protocol::StoreRequest::Load {
+        key: kobo_policy::clock::TIME_FORMAT_KEY.to_owned(),
+    };
+    assert_eq!(
+        super::asked_of_the_runtime("launcher", &load),
+        Some(kobo_policy::clock::TIME_FORMAT_KEY)
+    );
+    // Settings reads its own record, and nobody else has a use for it: the
+    // runtime tells every application as it starts.
+    for app in ["settings", "rss"] {
+        assert_eq!(super::asked_of_the_runtime(app, &load), None);
+    }
 }

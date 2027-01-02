@@ -124,6 +124,18 @@ def main():
                         time.sleep(.1)
                     raise RuntimeError('Timed out waiting for ' + text + ': ' + get('layout').decode()[-1800:])
 
+                def wait_for_page(number, count=4):
+                    # A page fills the screen, so its number is in the menu a
+                    # tap in the middle brings up.
+                    drive('wait-for-id comic-next')
+                    drive('wait-idle')
+                    size = json.loads(get('simulation'))['profile']
+                    middle = f'tap-at {size["width"]//2},{size["height"]//2}'
+                    drive(middle)
+                    wait_for(f'Page {number} of {count}')
+                    drive('tap Back to the page')
+                    drive('wait-idle')
+
                 def capture(label):
                     # Await application responses, then check frame reads themselves do not mutate history.
                     drive('wait-idle')
@@ -300,7 +312,10 @@ def main():
                     wait_for('Return to Panels')
                     capture('32-import-guide-return')
                     drive('tap-id load-sideload')
-                    wait_for('Connect by USB')
+                    wait_for('No volume.cbz in')
+                    for heading in ('Copy your CBZ file', 'Open this folder', 'Connect by USB'):
+                        drive('tap Back')
+                        wait_for(heading)
                     drive('tap-id sample-comic')
                     wait_for('Keep a copy')
                     capture('33-sample-preview')
@@ -312,11 +327,11 @@ def main():
                     drive('tap-id import-retry')
                     wait_for('Available on this reader')
                     drive('tap-id import-open')
-                    wait_for('Page 1 of 4')
+                    wait_for_page(1)
                     capture('35-sample-first-page')
                     profile = json.loads(get('simulation'))['profile']
                     drive(f'tap-at {profile["width"]*9//10},{profile["height"]//2}')
-                    wait_for('Page 2 of 4')
+                    wait_for_page(2)
                     drive('wait-idle')
                     os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=5)
@@ -326,28 +341,29 @@ def main():
                     if args.shelf_previews:
                         wait_for('Saved page 2 of 4')
                         capture('37-shelf-position-restored')
-                        leads = [node['kind'] for node in json.loads(get('layout'))['nodes'] if node['kind'].startswith('RowLead(')]
-                        assert any('Picture' in lead and '4294967295' not in lead for lead in leads), 'Saved cover did not load'
+                        covers = [node['kind'] for node in json.loads(get('layout'))['nodes'] if node['kind'].startswith('FramedPicture(')]
+                        assert covers, 'Saved cover did not load'
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait(timeout=5)
                         state = Path(private)/'cobalt-sim-state/panels'
-                        cache_name = 'cache.t-' + hashlib.sha256(('panels.cover.v1\0'+sample_key).encode()).hexdigest()[:56]
+                        cache_name = 'cache.t-' + hashlib.sha256(('panels.cover.v2\0'+sample_key).encode()).hexdigest()[:56]
                         (state/cache_name).unlink()
                         address = start()
                         wait_for('Saved page 2 of 4')
                         capture('38-shelf-cover-evicted')
-                        leads = [node['kind'] for node in json.loads(get('layout'))['nodes'] if node['kind'].startswith('RowLead(')]
-                        assert any('4294967295' in lead for lead in leads), 'Missing cover did not use fallback'
+                        covers = [node['kind'] for node in json.loads(get('layout'))['nodes'] if node['kind'].startswith('FramedPicture(')]
+                        assert covers, 'Missing cover was not set from the title'
                     drive('tap-id kept-' + sample_key)
-                    wait_for('Page 2 of 4')
+                    wait_for_page(2)
                     capture('36-sample-reopened')
-                    drive('tap Back')
+                    drive('tap-id 4294967295')
                     wait_for('Add comic')
                     if args.shelf_previews:
                         wait_for('Saved page 2 of 4')
                         capture('39-shelf-cover-regenerated')
-                        leads = [node['kind'] for node in json.loads(get('layout'))['nodes'] if node['kind'].startswith('RowLead(')]
-                        assert any('Picture' in lead and '4294967295' not in lead for lead in leads), 'Opening did not rebuild the cover'
+                        covers = [node['kind'] for node in json.loads(get('layout'))['nodes'] if node['kind'].startswith('FramedPicture(')]
+                        assert covers, 'Opening did not rebuild the cover'
+                        assert (state/cache_name).is_file(), 'The rebuilt cover was not kept'
                     (storage/'volume.cbz').write_bytes(fixture)
                 drive('expect-state /clock#/mode "manual"')
                 drive('clock advance 60000')
@@ -408,13 +424,15 @@ def main():
                     wait_for('Available on this reader')
                     capture('01-import-receipt')
                     drive('tap-id import-open')
-                wait_for('CBR is not supported yet' if args.cbr else 'Page 1 of 3')
+                if args.cbr:
+                    wait_for('CBR is not supported yet')
+                else:
+                    wait_for_page(1, 3)
                 text = capture('02-opened')
                 if args.cbr:
                     assert 'CBR is not supported yet' in text, 'Missing CBR explanation'
                     assert 'CBZ copy' in text, 'Missing recovery action'
                 else:
-                    assert 'Page 1 of 3' in text, 'Comic did not open'
                     if args.colour:
                         before_colour = json.loads(get('simulation'))
                         drive('shot-colour 02-original-colour')
@@ -428,32 +446,34 @@ def main():
                         assert colour_metadata['frame']['format'] == 'rgb24'
                         assert colour_metadata['frame']['view'] == 'ideal'
                         assert 'uncalibrated' in colour_metadata['frame']['colourAppearance']
+                    shown = get('frame')
                     drive('lifecycle background')
                     drive('wait-idle')
                     drive('expect-state /simulation#/lifecycle "background"')
                     drive('input gpio 1 194 1')
-                    assert 'Page 1 of 3' in get('layout').decode(), 'Background page key reached the app'
+                    assert get('frame') == shown, 'Background page key reached the app'
                     drive('lifecycle foreground')
                     drive('wait-idle')
                     drive('tasks cancel')
                     drive('expect-state /activity#/connected true')
                     drive('input gpio 4 3 24')
                     drive('input gpio 1 194 1')
-                    wait_for('Page 2 of 3')
                     drive('input gpio 1 194 0')
-                    assert 'Page 2 of 3' in capture('02-page-key-next'), 'Key release turned another page'
+                    # Letting go of the key must not turn another page.
+                    wait_for_page(2, 3)
+                    capture('02-page-key-next')
                     drive('input gpio 1 193 1')
                     drive('input gpio 1 193 0')
-                    wait_for('Page 1 of 3')
+                    wait_for_page(1, 3)
 
                     profile = json.loads(get('simulation'))['profile']
                     x, y = profile['width']*9//10, profile['height']//2
                     drive(f'tap-at {x},{y}')
-                    wait_for('Page 2 of 3')
-                    assert 'Page 2 of 3' in capture('03-next'), 'Page turn failed'
+                    wait_for_page(2, 3)
+                    capture('03-next')
                     drive(f'tap-at {profile["width"]//10},{y}')
-                    wait_for('Page 1 of 3')
-                    assert 'Page 1 of 3' in capture('04-previous'), 'Previous page failed'
+                    wait_for_page(1, 3)
+                    capture('04-previous')
                     if args.reader_tools:
                         drive('scenario storage-full')
                         drive(f'tap-at {x},{y}')
@@ -520,8 +540,7 @@ def main():
                         restored = capture('14-restored-direction')
                         assert 'Right to left' in restored and 'Two-page spreads' in restored
                         drive('tap-id comic-read')
-                    back = next(node for node in json.loads(get('layout'))['nodes'] if node['kind'] == 'Back')
-                    drive(f'tap-at {back["centre"]["x"]},{back["centre"]["y"]}')
+                    drive('tap-id 4294967295')
                     wait_for('Add comic')
                     assert 'On this reader' in capture('05-library-return') or 'Add comic' in get('layout').decode(), 'Back did not return to library'
                 (args.output/'result.json').write_text(json.dumps(dict(status='passed', profile=args.profile,

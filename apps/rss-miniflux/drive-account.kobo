@@ -7,7 +7,7 @@ wait-for Connect Miniflux
 tap Type the address here
 wait-for Server address
 tap https://miniflux.example
-wait-for Miniflux HTTPS server
+wait-for Miniflux server
 type flux.invalid
 tap Save
 wait-for https://flux.invalid

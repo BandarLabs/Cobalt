@@ -84,14 +84,13 @@ wait-idle
 # Back on the shelf, the comic says where it was left and how it is read.
 tap-id 4294967295
 wait-for On this reader
-expect Saved page 3 of 4
-expect right to left
+expect 3 of 4 · right to left
 clean
 shot shelf-kept
 # The place and the direction survive Panels being closed.
 restart
 wait-for On this reader
-expect Saved page 3 of 4
+expect 3 of 4 · right to left
 tap A small garden
 wait-for-id comic-next
 wait-idle

@@ -556,8 +556,8 @@ fn format_epoch(epoch: u64) -> String {
     let month = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ][usize::from(date.month.saturating_sub(1)) % 12];
-    match snapshot.hour_minute() {
-        Some((hour, minute)) => format!("{month} {day}, {hour:02}:{minute:02}"),
+    match snapshot.time_of_day() {
+        Some(time) => format!("{month} {day}, {time}"),
         None => format!("{month} {day}"),
     }
 }

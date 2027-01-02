@@ -1,20 +1,15 @@
 # sweep: --bare
-# An address typed with plain http is refused, and the owner is told why
-# rather than seeing the field quietly go back to empty.
+# Plain http is for a server at home. Another address typed with it is refused,
+# and the owner is told why rather than seeing the field go back to empty.
 wait-for Connect Mealie
 tap Type the address here
 wait-for Kitchen Card settings
 tap https://mealie.example
-expect https://
-tap-id kb.backspace
-tap-id kb.backspace
-tap-id kb.backspace
-tap-id kb.backspace
-type ://mealie.invalid
+type http://mealie.invalid
 expect http://mealie.invalid
 tap Save
 wait-for Kitchen Card settings
 expect-missing http://mealie.invalid
-wait-for Kitchen Card does not use plain http.
+wait-for Plain http works only for a server at home
 clean
 shot kitchen-settings-plain-http

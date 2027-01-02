@@ -252,16 +252,22 @@ impl Account {
         if let Some(fixed) = self.fixed_server {
             return Ok(fixed.to_owned());
         }
+        // Letters hold what somebody wrote by hand, and are kept to https,
+        // which is also what an address without a scheme means there.
+        let letters = self.app == "post";
         let typed = typed.trim().trim_end_matches('/');
-        let typed = if typed.contains("://") {
-            typed.to_owned()
-        } else {
+        let typed = if letters && !typed.is_empty() && !typed.contains("://") {
             format!("https://{typed}")
+        } else {
+            kobo_protocol::home::server_address(typed)
         };
-        if !kobo_policy::credentials::servers::valid_server(&typed) || typed.contains('%') {
+        let plain = letters && typed.starts_with("http://");
+        if plain || !kobo_policy::credentials::servers::valid_server(&typed) || typed.contains('%')
+        {
             return Err(format!(
-                "{typed} is not an address Cobalt can use. Use an HTTPS address such as {}, without a username, password, query or fragment.",
-                self.server_example
+                "{typed} is not an address Cobalt can use. Use one such as {}, without a username, password, query or fragment.{}",
+                self.server_example,
+                if self.app == "post" { "" } else { " Plain http works only for a server at home, such as http://192.168.1.20:8083." }
             ));
         }
         if self.app == "calibre-web" {
@@ -964,6 +970,20 @@ mod tests {
         assert!(
             error.contains("rss-miniflux") && error.contains("readlater"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn letters_go_over_https_even_to_a_gateway_at_home() {
+        let post = account("post");
+        assert_eq!(
+            post.server("nas.local:8443").as_deref(),
+            Ok("https://nas.local:8443")
+        );
+        assert!(post.server("http://nas.local:8443").is_err());
+        assert_eq!(
+            account("readeck").server("nas.local:8000").as_deref(),
+            Ok("http://nas.local:8000")
         );
     }
 

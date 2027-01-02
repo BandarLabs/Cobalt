@@ -4,8 +4,8 @@
   "short_label": "Sync",
   "summary": "Sync folders between your computer and your Kobo with Syncthing. Needs your computer.",
   "page_description": "Sync notes, photos and books from your computer to your Kobo with Syncthing. Sync when you tap Sync now, or on a schedule while Cobalt is open on Wi-Fi.",
-  "version": "0.3.10",
-  "release_notes": "Back from About now returns to the folders page, and the setup steps name the Sync switch as it appears on the reader.",
+  "version": "0.3.11",
+  "release_notes": "The time of the last sync follows the new Time format choice in Settings, 24-hour or 12-hour, once your Kobo has the next version of Cobalt.",
   "glyph": "refresh",
   "capabilities": [
     "scheduled-wake"

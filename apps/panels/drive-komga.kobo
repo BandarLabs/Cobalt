@@ -1,17 +1,17 @@
-# Browse sets up a Komga server: an HTTPS address, then account details,
+# Browse sets up a Komga server: an address, then account details,
 # then a connection check that says plainly why it failed.
 wait-for Your shelf is empty
 tap Browse
 wait-for Connect Komga
 expect Add server address
 tap Check connection
-wait-for Enter an HTTPS server address
+wait-for Enter an address that starts with
 tap Account details
-wait-for Add a valid HTTPS server address first.
+wait-for Add a valid server address first.
 clean
 shot komga-no-address
 tap Add server address
-wait-for HTTPS address
+wait-for Use address
 type https://komga.invalid
 tap Use address
 wait-for https://komga.invalid

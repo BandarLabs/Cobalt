@@ -5,8 +5,8 @@ offline.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/catalog.png" alt="A home library's sections and books"><br>A home library's sections and books</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/private-catalog.png" alt="A private library"><br>A private library</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/catalog.png" alt="A home library's books, by cover"><br>A home library's books, by cover</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/book.png" alt="A book, before it is downloaded"><br>A book, before it is downloaded</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="Reading a downloaded book"><br>Reading a downloaded book</td>
@@ -17,8 +17,9 @@ offline.
 ## Features
 
 - Works with any OPDS server, including calibre-web and `calibre serve`.
-- Browse the server's sections, authors and shelves. **Back** returns to the
-  previous page at the same position.
+- Browse the server's sections, authors and shelves, with the books shown by
+  cover. Turning past the last page goes on to the server's next results, and
+  **Back** returns to the previous section at the same position.
 - Download EPUB and plain-text books and read them offline, with page
   navigation, text size, bookmarks and saved position.
 - **Downloaded books** opens without contacting the server.
@@ -77,4 +78,5 @@ The simulator check builds the app, opens it in a fresh simulator and plays
 ## Credits
 
 Library is unofficial and not affiliated with or endorsed by the calibre-web
-or calibre projects.
+or calibre projects. The covers in the pictures are public-domain paintings,
+from the [Standard Ebooks](https://standardebooks.org/) editions (CC0).
