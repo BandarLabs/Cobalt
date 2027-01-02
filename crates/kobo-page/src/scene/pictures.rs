@@ -14,7 +14,7 @@ use super::helpers::{Did, Helpers};
 use crate::css::{decl, props};
 use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, Page, Part};
-use crate::picture_size::{look, Look};
+use crate::picture_size::{look, told, Look};
 use crate::url::Url;
 use kobo_dom::NodeId;
 use kobo_js::Vm;
@@ -326,28 +326,37 @@ fn read(file: &[u8]) -> Option<Art> {
     // All other files begin with bytes that no text begins with.
     let text = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(file);
     let first = text.iter().find(|b| !b.is_ascii_whitespace());
-    let drawing = |size, ratio| Art::Drawing {
-        svg: on_its_ground(&in_old_words(&crate::script::decode(file, None))).into(),
-        size,
-        ratio,
-    };
-    Some(match look(file) {
-        Look::More | Look::None => return None,
-        // Its own size, whatever its `viewBox` says.
-        Look::Size(w, h) if first == Some(&b'<') => {
-            let (w, h) = (w as f32, h as f32);
-            drawing([Some(w), Some(h)], Some(w / h))
+    let said = (first == Some(&b'<')).then(|| told(file)).flatten();
+    if let Some(t) = said {
+        if t.is_empty {
+            return Some(Art::Drawing {
+                svg: NOTHING.into(),
+                size: [Some(0.0); 2],
+                ratio: None,
+            });
         }
-        Look::Size(w, h) => Art::Pixels([w as f32, h as f32]),
-        Look::Drawing(w, h, from_file, shaped) => drawing(
-            [
-                from_file[0].then_some(w as f32),
-                from_file[1].then_some(h as f32),
-            ],
-            (shaped && h > 0).then(|| w as f32 / h as f32),
-        ),
-    })
+        // Its own size goes before the shape of its view.
+        let (size, ratio) = match (t.size, t.ratio) {
+            // No height at all is none that a drawing could be seen with.
+            ([Some(w), Some(0.0)], Some(r)) if w > 0.0 => ([Some(w), Some(w / r)], Some(r)),
+            ([Some(w), Some(h)], _) => ([Some(w), Some(h)], Some(w / h)),
+            ([Some(w), None], Some(r)) => ([Some(w), Some(w / r)], Some(r)),
+            ([None, Some(h)], Some(r)) => ([Some(h * r), Some(h)], Some(r)),
+            (size, ratio) => (size, ratio),
+        };
+        return Some(Art::Drawing {
+            svg: on_its_ground(&in_old_words(&crate::script::decode(file, None))).into(),
+            size: size.map(|x| x.map(|x| x as f32)),
+            ratio: ratio.map(|r| r as f32),
+        });
+    }
+    match look(file) {
+        Look::Size(w, h) => Some(Art::Pixels([w as f32, h as f32])),
+        _ => None,
+    }
 }
+/// A drawing with nothing in it.
+const NOTHING: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
 /// Ways to write a color that who paints drawings does not know.
 const NEWER: [&str; 8] = [
     "color",
