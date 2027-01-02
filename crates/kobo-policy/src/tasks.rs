@@ -27,7 +27,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::Capability;
+use crate::{phone_sign_in, Capability};
 
 /// The ceiling on tasks in flight for one application at once.
 ///
@@ -691,6 +691,8 @@ pub struct TaskRunner {
     uploads: HashMap<TaskId, Arc<Upload>>,
     /// Whether this application may send what its owner has typed for a site.
     may_sign_in: bool,
+    /// Where this application's service answers a sign-in from a phone.
+    sign_in_paths: &'static [&'static str],
     /// Where named secrets are read from, if anywhere.
     secrets: Option<SecretStore>,
     /// Which secret and destination pairs this application is trusted to use.
@@ -768,6 +770,7 @@ impl TaskRunner {
             hearing: None,
             uploads: HashMap::new(),
             may_sign_in: false,
+            sign_in_paths: &[],
             secrets: None,
             credentials: None,
             wake: None,
@@ -852,6 +855,7 @@ impl TaskRunner {
     #[must_use]
     pub fn for_app(mut self, name: &str) -> Self {
         self.may_sign_in = name == kobo_protocol::WEB_BROWSER;
+        self.sign_in_paths = phone_sign_in::paths(name);
         self
     }
 
@@ -1225,6 +1229,7 @@ impl TaskRunner {
         let updates = self.updates.clone();
         let exchanges = self.exchanges.clone();
         let may_sign_in = self.may_sign_in;
+        let sign_in_paths = self.sign_in_paths;
         let upload = self.uploads.get(&task).cloned();
         let line_streams = self.line_streams.clone();
         let secrets = self.secrets.clone();
@@ -1249,6 +1254,7 @@ impl TaskRunner {
                             updates: updates.as_deref(),
                             exchanges: exchanges.as_deref(),
                             may_sign_in,
+                            sign_in_paths,
                             upload: upload.as_deref(),
                             line_streams: line_streams.as_deref(),
                             secrets: if fault == Some(TaskError::NoCredential) {
@@ -1515,6 +1521,7 @@ struct Backends<'a> {
     updates: Option<&'a Updater>,
     exchanges: Option<&'a Exchanger>,
     may_sign_in: bool,
+    sign_in_paths: &'static [&'static str],
     /// Where the body comes from that this task waits for.
     upload: Option<&'a Upload>,
     line_streams: Option<&'a LineStreams>,
@@ -1799,6 +1806,7 @@ fn run_fetch(
                         whole: controls.large_answer,
                         wait_until_cancelled: false,
                         exchange: false,
+                        signs_in: false,
                     },
                     cancel,
                 ) {
@@ -1850,6 +1858,7 @@ fn run_fetch(
                 whole: controls.large_answer,
                 wait_until_cancelled: false,
                 exchange: false,
+                signs_in: false,
             },
             cancel,
         ) {
@@ -1889,6 +1898,7 @@ fn run_fetch(
             whole: controls.large_answer,
             wait_until_cancelled: false,
             exchange: false,
+            signs_in: false,
         },
         cancel,
     ) {
@@ -2033,6 +2043,7 @@ fn run_body(
         return run_exchange(url, exchange, controls, limit, backends, cancel);
     }
     let extra = prepared.forwarded;
+    let plain = wanted.is_none() && controls == Controls::default() && extra.is_empty();
     let limit = if controls.exchange {
         answer_limit(headers)
     } else {
@@ -2073,6 +2084,7 @@ fn run_body(
                 whole: controls.large_answer,
                 wait_until_cancelled: controls.wait_until_cancelled,
                 exchange: controls.exchange,
+                signs_in: plain && phone_sign_in::is_step(backends.sign_in_paths, url),
             },
             cancel,
         )
@@ -2090,9 +2102,8 @@ fn run_body(
             RequestOptions {
                 report_address: controls.report_address,
                 report_rate_limit: controls.report_rate_limit,
-                whole: false,
                 wait_until_cancelled: controls.wait_until_cancelled,
-                exchange: false,
+                ..RequestOptions::default()
             },
             cancel,
         )
@@ -3099,6 +3110,42 @@ mod tests {
         assert!(headers.controls.report_address);
         assert!(headers.forwarded.is_empty());
         assert!(super::own_headers(&[control.clone(), control]).is_err());
+    }
+
+    /// The transport lets a request marked this way out to a server at home in
+    /// the clear, so the mark has to be right.
+    #[test]
+    fn a_sign_in_is_marked_for_its_own_application_and_only_when_it_is_plain() {
+        let marked = |app: &str, url: &str, headers: Vec<Header>| {
+            let (say, heard) = std::sync::mpsc::channel();
+            let mut runner = TaskRunner::simulated(temp_root("sign-in"))
+                .with_capabilities([Capability::Network])
+                .with_post(Arc::new(move |_, _, _, _, _, _, options, _| {
+                    say.send(options.signs_in).unwrap();
+                    Ok(Vec::new())
+                }))
+                .for_app(app);
+            runner
+                .submit(
+                    TaskId(1),
+                    Task::Post {
+                        url: url.into(),
+                        body: "{}".into(),
+                        content_type: "application/json".into(),
+                        credential: None,
+                        headers,
+                        max_bytes: 1024,
+                    },
+                )
+                .unwrap();
+            heard.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        let code = "http://192.168.1.20:8000/api/oauth/device";
+        assert!(marked("readeck", code, Vec::new()));
+        assert!(!marked("chat", code, Vec::new()));
+        assert!(!marked("readeck", "http://192.168.1.1/reboot", Vec::new()));
+        let more = vec![Header::new("X-Extra", "1")];
+        assert!(!marked("readeck", code, more));
     }
 
     const FRAMED: &str = "\0Cobalt-Request DELETE\ncookie: s=1\ncontent-type: text/plain\n\nx";

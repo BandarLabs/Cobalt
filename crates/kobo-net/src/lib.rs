@@ -190,6 +190,12 @@ pub struct RequestOptions {
     /// [`Exchanged`] reads it: no redirect is followed and no status becomes a
     /// failure. Refused beside a credential, a header or any other option.
     pub exchange: bool,
+    /// This POST may go to a server at home over plain `http` although it
+    /// carries no credential, because it is how the reader gets one.
+    ///
+    /// The server says "not yet", "slow down" and "no" alike with a refusal,
+    /// and which it was is in the body, so that body is the answer here.
+    pub signs_in: bool,
 }
 
 /// Where Linux lists the routes it holds, and so whether there is a network.
@@ -1546,7 +1552,11 @@ fn write_checked(
     if content_type.parse::<http::HeaderValue>().is_err() {
         return Err(TaskError::Denied);
     }
-    let address = parse_for(url, credential)?;
+    let address = if options.signs_in {
+        parse_server(url)?
+    } else {
+        parse_for(url, credential)?
+    };
     if options.wait_until_cancelled {
         // A stream is held open over TLS alone.
         if address.plain {
@@ -1587,6 +1597,11 @@ fn write_checked(
             return Ok(rate_limit_envelope(delay));
         }
     }
+    if options.signs_in {
+        if let Some(said) = sign_in_refusal(&response, max_bytes) {
+            return Ok(said);
+        }
+    }
     match take_response(response, max_bytes)? {
         Taken::Body(body) => {
             if body.len() > max_bytes as usize {
@@ -1597,6 +1612,25 @@ fn write_checked(
         }
         Taken::Redirect(_) => Err(TaskError::NotFound),
     }
+}
+
+/// The body of a 400 or 401 that explains itself the way RFC 6749 has it, with
+/// an `error` in a JSON record. Anything else is the refusal it looks like.
+fn sign_in_refusal(response: &[u8], max_bytes: u32) -> Option<Vec<u8>> {
+    let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
+    let mut parsed = httparse::Response::new(&mut headers);
+    let Ok(httparse::Status::Complete(end)) = parsed.parse(response) else {
+        return None;
+    };
+    if end > MAX_HEADER_BYTES || !matches!(parsed.code, Some(400 | 401)) {
+        return None;
+    }
+    let body = whole_body(parsed.headers, &response[end..], max_bytes).ok()?;
+    kobo_json::parse(std::str::from_utf8(&body).ok()?)
+        .ok()?
+        .get("error")?
+        .as_str()?;
+    (body.len() <= max_bytes as usize).then(|| body.into_owned())
 }
 
 /// Sends the request framed in the body of `write`, and frames its answer.
@@ -4494,6 +4528,45 @@ pub(crate) mod tests {
         let asked = served.join().unwrap();
         assert!(asked.starts_with("GET /opds HTTP/1.1\r\n"), "{asked}");
         assert!(asked.contains("Authorization: Basic"), "{asked}");
+    }
+
+    /// The sign-in that brings a credential carries none, and is the one other
+    /// thing that may go to such a server.
+    #[test]
+    fn a_sign_in_reaches_a_server_at_home_and_nothing_else_does_without_a_credential() {
+        let send = |url: &str, signs_in| {
+            super::post_controlled(
+                url,
+                b"{}",
+                "application/json",
+                None,
+                &[],
+                CEILING,
+                RequestOptions {
+                    signs_in,
+                    ..RequestOptions::default()
+                },
+                &AtomicBool::new(false),
+            )
+        };
+        let (at, served) = answer_once(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ncode");
+        assert_eq!(send(&at, false), Err(TaskError::NotFound));
+        assert_eq!(send(&at, true).as_deref(), Ok(b"code".as_slice()));
+        assert!(served.join().unwrap().starts_with("POST "));
+        // Why it was refused reaches the application; any other refusal stays one.
+        let (at, _) = answer_once(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 21\r\n\r\n{\"error\":\"slow_down\"}",
+        );
+        assert_eq!(
+            send(&at, true).as_deref(),
+            Ok(br#"{"error":"slow_down"}"#.as_slice())
+        );
+        let (at, _) = answer_once(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\nno");
+        assert_eq!(send(&at, true), Err(TaskError::NotFound));
+        assert_eq!(
+            send("http://example.com/api/oauth/token", true),
+            Err(TaskError::NotFound)
+        );
     }
 
     #[test]

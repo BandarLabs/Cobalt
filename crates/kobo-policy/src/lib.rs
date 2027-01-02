@@ -17,6 +17,7 @@ pub mod library;
 pub mod offers;
 mod pdf;
 mod persistence;
+mod phone_sign_in;
 pub mod private;
 pub mod services;
 pub mod shelf;
