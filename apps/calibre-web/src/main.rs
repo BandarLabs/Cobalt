@@ -548,7 +548,7 @@ impl Calibre {
                     &self.address,
                     "Library address",
                     if self.notice.is_empty() {
-                        "The address you open calibre-web at, starting with https://."
+                        "The address you open calibre-web at, such as http://192.168.1.20:8083."
                     } else {
                         &self.notice
                     },
