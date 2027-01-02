@@ -462,6 +462,7 @@ mod tests {
         let at = SleepMoment {
             unix: 1_797_413_400,
             offset_minutes: 330,
+            time_format: kobo_ui::TimeFormat::Hours24,
         };
         let shown = |scene: Scene| local(&root, scene, at, false).page.is_some();
         let kept = root.join("state/readlater");
@@ -521,6 +522,7 @@ mod tests {
         let at = SleepMoment {
             unix: 1_797_413_400,
             offset_minutes: 330,
+            time_format: kobo_ui::TimeFormat::Hours24,
         };
         let paper = local(&root, Scene::Newspaper, at, false);
         assert_eq!(paper.place.unwrap().name, "Bengaluru");

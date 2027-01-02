@@ -134,7 +134,8 @@ mod tests {
                 &record,
                 SleepMoment {
                     unix: day * 86_400,
-                    offset_minutes: 0
+                    offset_minutes: 0,
+                    time_format: kobo_sdk::clock::TimeFormat::Hours24,
                 }
             ));
         }

@@ -1009,6 +1009,7 @@ mod tests {
     const NOW: SleepMoment = SleepMoment {
         unix: 1_798_270_200,
         offset_minutes: 330,
+        time_format: crate::TimeFormat::Hours24,
     };
 
     fn paper(stories: usize) -> DeskData {
@@ -1039,6 +1040,16 @@ mod tests {
         assert_eq!(headlines(3)[2..4], ["Story 2", moon]);
         assert_eq!(headlines(5)[4], "Story 4");
         assert_eq!(headlines(8), headlines(5));
+    }
+
+    #[test]
+    fn sunrise_and_sunset_are_written_the_way_the_owner_chose() {
+        let at = SleepMoment {
+            time_format: crate::TimeFormat::Hours12,
+            ..NOW
+        };
+        let page = edition(at, &paper(1), true);
+        assert_eq!(page.stories[2].headline, "Up at 6:39 AM, down at 6:01 PM");
     }
 
     #[test]

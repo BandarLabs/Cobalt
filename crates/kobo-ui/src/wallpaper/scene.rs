@@ -531,6 +531,7 @@ mod tests {
         let at = SleepMoment {
             unix: 1_797_413_400,
             offset_minutes: 330,
+            time_format: crate::TimeFormat::Hours24,
         };
         for hour in 0..24 {
             let at = SleepMoment {

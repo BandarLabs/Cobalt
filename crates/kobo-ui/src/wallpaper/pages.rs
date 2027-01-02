@@ -462,6 +462,7 @@ mod tests {
     const NOW: SleepMoment = SleepMoment {
         unix: 1_798_741_800,
         offset_minutes: 330,
+        time_format: crate::TimeFormat::Hours24,
     };
 
     fn drawn(scene: SleepScene, page: Option<SavedPage>, colour: bool) -> Vec<u8> {

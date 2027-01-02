@@ -234,6 +234,7 @@ mod tests {
             SleepMoment {
                 unix: day * 86_400 + 3600,
                 offset_minutes: 0,
+                time_format: kobo_ui::TimeFormat::Hours24,
             },
         )
     }

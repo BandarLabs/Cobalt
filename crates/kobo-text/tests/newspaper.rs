@@ -40,6 +40,7 @@ fn every_page_keeps_its_margins_white_and_its_columns_apart_on_every_panel() {
     let at = SleepMoment {
         unix: 1_798_270_200,
         offset_minutes: 330,
+        time_format: kobo_ui::TimeFormat::Hours24,
     };
     let short = "He is out";
     for (width, height) in PANELS {
