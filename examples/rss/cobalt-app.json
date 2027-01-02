@@ -3,7 +3,7 @@
   "display_name": "Feeds",
   "short_label": "Feeds",
   "summary": "Follow feeds, search saved articles and read offline with images.",
-  "version": "1.0.31",
+  "version": "1.0.32",
   "glyph": "rss",
   "capabilities": [
     "network",
@@ -28,5 +28,5 @@
       }
     ]
   },
-  "release_notes": "Feeds and Daily Brief now read feeds with the same code, so a feed that works in one works in the other. Nothing looks different."
+  "release_notes": "Headlines show “Q&A” and curly quotes instead of their codes. A character the reader has no shape for, such as some emoji, now shows as the same plain box everywhere in the app."
 }
