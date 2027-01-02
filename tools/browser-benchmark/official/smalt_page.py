@@ -116,7 +116,9 @@ def fetch(ca, url, closed=None):
     return response(ca, url, closed=closed)[:4]
 
 
-def response(ca, url, method="GET", body=None, headers=None, follow=True, closed=None):
+def response(
+    ca, url, method="GET", body=None, headers=None, *, redirect="follow", closed=None
+):
     # This transport replaces the desktop broker. Use its fixed language
     # preference unless the caller supplied one, including an empty value.
     headers = headers or {}
@@ -173,16 +175,19 @@ def response(ca, url, method="GET", body=None, headers=None, follow=True, closed
                 # Transfers.close interrupts pending reads when it expires.
                 sock.settimeout(10)
             r = conn.getresponse()
-            if (
-                follow
-                and r.status in (301, 302, 303, 307, 308)
-                and r.getheader("location")
-            ):
-                url = urljoin(url, r.getheader("location"))
-                if r.status == 303 or (method == "POST" and r.status in (301, 302)):
-                    body = None
-                    method = "GET"
-                continue
+            if r.status in (301, 302, 303, 307, 308):
+                location = r.getheader("location")
+                if redirect == "page" and location is not None:
+                    # Only the headers go back for a redirect decision. The
+                    # server need not finish sending the discarded body.
+                    pairs = [v for pair in r.getheaders() for v in pair]
+                    return r.status, url, None, pairs, r.reason
+                if redirect == "follow" and location:
+                    url = urljoin(url, location)
+                    if r.status == 303 or (method == "POST" and r.status in (301, 302)):
+                        body = None
+                        method = "GET"
+                    continue
             data = r.read(MAX + 1) if closed is None else read_response(r, closed)
             if len(data) > MAX:
                 raise ValueError("body exceeds page pipe limit")
@@ -263,16 +268,12 @@ class Page:
                 method,
                 f[3] or None,
                 headers,
-                False,
-                self.closed,
+                redirect="page" if f[6][:1] == b"1" else "manual",
+                closed=self.closed,
             )
             # The page can apply its own referrer, origin and method rules.
             # Every resulting request goes through the same loopback checks.
-            if (
-                f[6][:1] == b"1"
-                and status in (301, 302, 303, 307, 308)
-                and any(k.lower() == "location" for k in pairs[::2])
-            ):
+            if body is None:
                 hops += 1
                 if hops >= 12:
                     raise ValueError("redirect limit")

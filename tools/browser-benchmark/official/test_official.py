@@ -278,6 +278,39 @@ class Input(unittest.IsolatedAsyncioTestCase):
             "H", b"7", 201, url, b"data", "X-Name", "123", "Special"
         )
 
+    async def test_only_a_redirect_for_the_page_skips_the_body(self):
+        url = "http://web-platform.test:8000/sample"
+        fields = [b"7", b"GET", url.encode(), b""] + [b"0"] * 12
+        fields[6] = b"1"
+        with patch("smalt_page.http.client.HTTPConnection") as connection:
+            conn = connection.return_value
+            reply = conn.getresponse.return_value
+            reply.status = 302
+            reply.reason = "Moved"
+            reply.getheaders.return_value = [("Location", "/new")]
+            reply.getheader.side_effect = lambda name: (
+                "/new" if name.lower() == "location" else None
+            )
+            reply.read1.side_effect = TimeoutError("stalled redirect body")
+            await self.page.resource(fields)
+            reply.read1.assert_not_called()
+            self.assertEqual(self.page.send.call_args.args[0], chr(29))
+            conn.close.assert_called_once()
+            self.assertFalse(self.page.closed.sockets)
+
+            # A manual redirect and a 302 without Location both have a body.
+            fields[6] = b"0"
+            reply.read1.side_effect = [b"manual", b""]
+            await self.page.resource(fields)
+            self.assertEqual(self.page.send.call_args.args[4], b"manual")
+            fields[6] = b"1"
+            reply.getheaders.return_value = []
+            reply.getheader.side_effect = None
+            reply.getheader.return_value = None
+            reply.read1.side_effect = [b"ordinary", b""]
+            await self.page.resource(fields)
+            self.assertEqual(self.page.send.call_args.args[4], b"ordinary")
+
     async def test_redirects_return_the_original_request_only_when_following(self):
         url = "http://web-platform.test:8000/sample"
         fields = [b"7", b"GET", url.encode(), b""] + [b"0"] * 12
@@ -286,6 +319,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
             await self.page.resource(fields)
             self.assertEqual(self.page.send.call_args.args[0], "H")
             fields[6] = b"1"
+            get.return_value = (302, url, None, ["Location", "/new"], "Moved")
             await self.page.resource(fields)
             self.assertEqual(
                 self.page.send.call_args.args,
