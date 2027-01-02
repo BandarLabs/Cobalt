@@ -1149,17 +1149,37 @@ fn back_while_a_story_is_on_its_way_returns_to_the_list() {
     assert!(reader.text().contains("Headlines"), "{}", reader.text());
 }
 
+/// That Back from the story goes to the list, which was never loaded again.
+fn goes_back_to_the_headlines(reader: &mut Reader) {
+    assert!(reader.text().contains("The story"), "{}", reader.text());
+    reader.asked.clear();
+    reader.act("back");
+    assert!(reader.text().contains("Headlines"), "{}", reader.text());
+    assert!(reader.asked.is_empty(), "{:?}", reader.asked);
+}
+
 #[test]
-fn a_story_that_was_tried_again_does_not_bring_the_page_before_it_back() {
+fn a_story_that_did_not_come_the_first_time_still_takes_the_place_of_what_led_to_it() {
     let mut reader = news(LEADS_ON[0]);
-    let story = reader.runner.app().history.position() + 1;
+    reader.late = Some("https://example.org/story");
     tap(&mut reader, TargetKind::Link);
-    let app = reader.runner.app_mut();
-    assert_eq!(app.history.position(), story);
-    app.forwarded = true;
-    app.retry = Some(Url::parse("https://example.org/story").unwrap());
+    reader.lose_late();
+    let app = reader.runner.app();
+    assert!(matches!(app.view, View::Failed(..)), "{:?}", app.view);
     reader.act("retry");
-    assert_eq!(reader.runner.app().history.position(), story);
+    goes_back_to_the_headlines(&mut reader);
+}
+
+#[test]
+fn a_story_that_was_no_page_the_first_time_still_takes_the_place_of_what_led_to_it() {
+    let mut reader = news(LEADS_ON[0]);
+    reader.now_has("https://example.org/story", b"\x89PNG cut short");
+    tap(&mut reader, TargetKind::Link);
+    let app = reader.runner.app();
+    assert!(matches!(app.view, View::Unsupported(..)), "{:?}", app.view);
+    reader.now_has("https://example.org/story", b"<body><p>The story</p>");
+    reader.act("reload");
+    goes_back_to_the_headlines(&mut reader);
 }
 
 /// A link that a script follows after a tap is a step of its own.

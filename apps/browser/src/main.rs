@@ -2103,8 +2103,9 @@ impl Browser {
     ) -> bool {
         self.zoom_panel = false;
         self.menu_open = false;
-        let forwarded = std::mem::take(&mut self.forwarded);
         match kind {
+            // What led here is still in the history, and another try takes
+            // its place there.
             Kind::Unsupported(what) => {
                 if let Some(position) = stepped_from {
                     self.history.return_to(position);
@@ -2113,6 +2114,7 @@ impl Browser {
                 false
             }
             kind => {
+                let forwarded = std::mem::take(&mut self.forwarded);
                 self.hand_to_left();
                 if stepped_from.is_none() {
                     let _ = self.navigate(url.clone());

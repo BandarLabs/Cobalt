@@ -249,6 +249,21 @@ impl Reader {
         }
     }
 
+    /// The late file never comes: the network lets go of it.
+    pub(super) fn lose_late(&mut self) {
+        self.late = None;
+        for (task, _) in std::mem::take(&mut self.on_their_way) {
+            let outcome = TaskOutcome::Failed(TaskError::Unreachable);
+            let commands = self.runner.task_outcome(task, outcome);
+            self.serve(commands);
+        }
+    }
+    /// The site has this at an address from now on.
+    pub(super) fn now_has(&mut self, url: &str, file: &[u8]) {
+        let at = self.files.iter_mut().find(|f| f.0 == url).expect("a file");
+        at.1 = file.to_vec();
+    }
+
     /// Some time goes by, and the waits Browse has begun end.
     pub(super) fn wait(&mut self) {
         if let Some(page) = &mut self.runner.app_mut().scripted {
