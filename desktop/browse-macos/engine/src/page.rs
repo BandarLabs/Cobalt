@@ -1150,13 +1150,11 @@ impl View {
     /// asks for has a number, which goes back with the answer: it may have gone
     /// on to another page.
     fn picture_of(&mut self, number: &[u8], top: f32, high: u32) {
-        // A script can change the page and ask for a picture in one turn.
-        // The window may wait for the next frame, but the reply cannot.
+        // Editing a stylesheet can change the picture without changing the
+        // DOM version. An explicit capture cannot wait for the next frame.
         if self.scene.is_some() && !self.p.is_aside() {
             let version = self.p.page().dom.version;
-            if version != self.version || self.touched || self.p.pictures().0 {
-                self.update_scene(version, true);
-            }
+            self.update_scene(version, true);
         }
         // A page with only a root background may never trigger first_screen.
         // For an explicit capture, lay out the loaded page without telling
