@@ -5403,11 +5403,17 @@ fn download_list_fits_all_text_sizes_and_keeps_local_urls_private() {
             text_scale: scale,
             ..kobo_ui::CLARA_BW_METRICS
         };
-        let screen = r.app().downloads.screen(false).unwrap();
+        let screen = r.app().downloads.screen(&metrics, false).unwrap();
         assert!(kobo_web_layout::fits(&screen, &metrics));
     }
     r.action(action_id("download-file-0"));
-    let debug = format!("{:?}", r.app().downloads.screen(false).unwrap());
+    let debug = format!(
+        "{:?}",
+        r.app()
+            .downloads
+            .screen(&kobo_ui::CLARA_BW_METRICS, false)
+            .unwrap()
+    );
     assert!(!debug.contains("downloads.invalid"));
 }
 
@@ -5437,24 +5443,76 @@ fn a_second_file_never_replaces_the_one_on_its_way_and_a_kept_one_opens_once() {
     store.pump(&mut r, commands);
     assert!(r.app().downloads.book.is_open());
 }
+/// The numbers of the files the list shows, as it is drawn. Each has to come
+/// with its own way to delete it.
+fn listed_files(r: &AppRunner<Browser>) -> Vec<usize> {
+    let metrics = r.context().metrics();
+    let screen = r.app().downloads.screen(&metrics, false).unwrap();
+    let layout = screen.layout_with(&metrics, &kobo_ui::Chrome::measuring(true));
+    (0..r.app().downloads.files.len())
+        .filter(|i| {
+            let drawn = |what: &str| layout.rect_of_action(action_id(&format!("{what}-file-{i}")));
+            assert_eq!(
+                drawn("download").is_some(),
+                drawn("delete").is_some(),
+                "file {i}"
+            );
+            drawn("download").is_some()
+        })
+        .collect()
+}
+
+#[test]
+fn download_list_fills_the_page_and_turns_through_every_file_once() {
+    for (scale, least) in [
+        (TextScale::Default, 6),
+        (TextScale::STEPS[TextScale::STEPS.len() - 1], 2),
+    ] {
+        let mut r = runner(scale);
+        r.app_mut().downloads.visible = true;
+        r.app_mut().downloads.listing = true;
+        r.app_mut().downloads.files = (0..40)
+            .map(|i| (format!("download-{i}.epub"), 100))
+            .collect();
+        let first = listed_files(&r);
+        assert!(first.len() >= least, "{scale:?}: {first:?}");
+        let (mut seen, mut pages) = (first.clone(), vec![first]);
+        while seen.len() < 40 {
+            r.action(action_id("download-list-next"));
+            let page = listed_files(&r);
+            assert_eq!(page.first(), Some(&seen.len()), "{scale:?}");
+            seen.extend(&page);
+            pages.push(page);
+        }
+        assert_eq!(seen, (0..40).collect::<Vec<_>>());
+        // There is nothing after the last page, and the way back is the same.
+        r.action(action_id("download-list-next"));
+        for page in pages.iter().rev() {
+            assert_eq!(&listed_files(&r), page, "{scale:?}");
+            r.action(action_id("download-list-prev"));
+        }
+    }
+}
+
 #[test]
 fn download_list_accepts_only_the_visible_files() {
     let mut r = runner(TextScale::Default);
     r.app_mut().downloads.visible = true;
     r.app_mut().downloads.listing = true;
-    r.app_mut().downloads.files = (0..7)
+    r.app_mut().downloads.files = (0..40)
         .map(|i| (format!("download-{i}.epub"), 100))
         .collect();
-    r.action(action_id("download-file-6"));
+    r.action(action_id("download-file-39"));
     assert!(r.app().downloads.listing);
     r.action(action_id("download-list-next"));
     r.action(action_id("download-file-0"));
     assert!(r.app().downloads.listing);
-    r.action(action_id("download-file-2"));
+    let here = listed_files(&r)[1];
+    r.action(action_id(&format!("download-file-{here}")));
     assert!(!r.app().downloads.listing);
     assert_eq!(
         r.app().downloads.transfer.as_ref().unwrap().key,
-        "download-2.epub"
+        format!("download-{here}.epub")
     );
 }
 
@@ -7861,7 +7919,7 @@ fn an_article_in_reader_mode_is_saved_when_its_reader_asks_and_not_said_to_be_wh
     read_on(&mut r, commands, None);
     r.action(action_id(kobo_read::action::CONTROLS));
     let offers = |r: &AppRunner<Browser>, words: &str| {
-        let shown = r.app().downloads.screen(false);
+        let shown = r.app().downloads.screen(&kobo_ui::CLARA_BW_METRICS, false);
         format!("{shown:?}").contains(words)
     };
     let keep = action_id(kobo_read::action::KEEP);
