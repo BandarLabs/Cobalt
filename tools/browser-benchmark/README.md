@@ -2,7 +2,7 @@
 
 See the [measured baseline and known gaps](BASELINE.md).
 
-Run from the repository root with Python 3.9+, the workspace Rust toolchain
+Run from the repository root with Python 3.10+, the workspace Rust toolchain
 and stable Google Chrome. Install the Python dependencies in an isolated
 environment. Use a fresh output directory per build. The HTML report opens
 locally and needs no server. Read the per-suite status before comparing scores.
@@ -25,7 +25,7 @@ python "$bench" sites
 python "$bench" js --test262 /path/to/test262
 # On a Mac with Smalt installed
 python "$bench" fixture --repeat 3 --smalt --out target/browser-mac
-python "$bench" native --mac-source ../cobalt-smalt/desktop/browse-macos --out target/browser-mac
+python "$bench" native --mac-source desktop/browse-macos --out target/browser-mac
 ```
 
 The default output is `target/browser-report/index.html`. `report` rebuilds
@@ -196,7 +196,7 @@ Run `wpt` in both directories to include the aligned WPT comparison.
   or whole app. The binary hash identifies the tested installation.
 - **Native Mac window**. On macOS 14.4+ with Swift command-line tools,
   point `--mac-source` at the Smalt checkout containing `Checks.swift`
-  (desktop/browse-macos branch). The runner builds its Swift window with
+  (`desktop/browse-macos` in this checkout). The runner builds its Swift window with
   `CHECKS`, uses a fresh temporary data directory and starts the installed
   engine as broker. It opens journey 001 over HTTPS, sends wheel events, clicks
   the IANA link and uses Back. It requires a network connection. No screen recording or input to other apps
@@ -425,20 +425,28 @@ Compare the recorded and replayed control counts in the last three columns.
 
 ### Verify the shared engine in Browse and Smalt
 
-Run this from the Browse checkout with committed engine changes. Point it
-to the Smalt checkout that will be built.
+Develop all engine changes on branches based on `beta` and send a single
+pull request there. Build each consumer from the same checkout. The macOS
+and Ubuntu shells use the same Rust worker. Kobo and embedded hosts use
+the page crate directly. Keep browser behavior and optimizations in the
+shared crates. Put host facilities such as windowing and permissions in
+the shells. Use features and runtime budgets for optional resource costs.
 
 ```sh
-python tools/browser-benchmark/engine_sync.py ../smalt > target/engine-sync.json
+python3 tools/browser-benchmark/engine_sync.py
 ```
 
-The check compares every tracked file and its mode across the two tips.
-It includes the five core crates, fonts, AVIF, WebAssembly sources, shared
-layout and document code, patched render dependencies and shared cache
-and Zstandard code. Dirty shared paths fail. No history is required.
-Cargo also checks that Kobo, macOS and Ubuntu resolve the five core crates
-locally and reports each target’s enabled features. Use
-`--source-only` to skip Cargo.
+CI and the Ubuntu nightly use this command. It checks locked Cargo
+resolution for Kobo, macOS, Ubuntu and a shell-free Rust host. Each must
+resolve the DOM, CSS and layout, JavaScript, page and paint crates from
+this checkout. The report shows each target’s features. When bumping the
+workspace version, refresh the worker lockfile with
+`cargo tree --manifest-path desktop/browse-macos/engine/Cargo.toml` and
+check that only the expected local versions changed.
+
+For a historical comparison, pass another checkout as the first argument.
+The check then compares committed shared files and modes between checkouts.
+Use `--source-only` with that argument to skip Cargo.
 
 For historical branches with known differences only, pass both `--base`
 and `--desktop-base` to replay the older five-crate change comparison.
@@ -447,13 +455,13 @@ Run shell and device tests separately. See the [offscreen example](../../crates/
 for embedding the engine without either shell.
 
 To compare identical website captures, first build the Browse and control
-drivers as in the paired run. Fetch the Smalt dependencies in its checkout
+drivers as in the paired run. Fetch the Smalt dependencies in this checkout
 with Cargo. Use a separate target so the desktop binary cannot overwrite
 the Browse build.
 
 ```sh
 tools=tools/browser-benchmark
-CARGO_TARGET_DIR="$PWD/target/smalt-check" python "$tools/desktop_check.py" ../smalt target/smalt-driver
+CARGO_TARGET_DIR="$PWD/target/smalt-check" python "$tools/desktop_check.py" . target/smalt-driver
 python "$tools/journeys.py" --before target/paired-browser/before/checked/page-check \
     --after target/paired-browser/after/checked/page-check \
     --desktop target/smalt-check/checked/page-check --out target/three-way-journeys
@@ -465,3 +473,206 @@ for Smalt. Keep its generated lockfile and build.json with the results.
 The driver runs outside AppKit with extra testing features. The native
 fixture and wheel tests exercise Smalt itself. A result from a physical
 Kobo always requires a separate capture on the reader.
+
+### Full manifest inventory and Smalt engine coverage
+
+Use a clean, complete checkout of the revision in `wpt-runs.json`. Run
+`./wpt manifest --no-download` there with no filters. For a GitHub source
+archive, extract it into an empty directory, generate the manifest there,
+and pass the original tarball as `--archive FILE` to verify its revision and
+regular files. Start `python3 tools/page-check/serve.py "$WPT"` separately
+with the WPT server dependencies installed. Then run from the repository root
+
+```sh
+python3 tools/browser-benchmark/wpt_manifest.py "$WPT" "$PAGE_CHECK" "$OUT" --jobs 4
+python3 tools/browser-benchmark/wpt_test262.py "$WPT" "$PAGE_CHECK" "$OUT" --jobs 3
+python3 tools/browser-benchmark/wpt_coverage.py "$OUT" "$CACHE"
+```
+
+The inventory includes every test type from WPT's manifest, excluding support
+files and spec metadata. The engine worker runs `testharness` and
+`test262`. The second command uses the first command’s inventory and
+the same revision check. Its temporary
+directory holds only WPT-generated top-level wrappers for the current shard.
+The nested pages come from wptserve. Three infrastructure cases check for
+success, intentional failure and asynchronous completion before the run.
+
+The worker gets exact URLs including queries, workers and tentative cases in a
+fixed hash order. Normal and long cases use 10 and 60 seconds, plus a 15-second
+worker watchdog. A second run with the same inputs resumes after complete
+shards. Use a separate output directory for changed inputs. Keep the server
+and checkout unchanged. Results are machine-local and include subtest names.
+
+To check the setup first, pass `--stop-after 256` to each runner. It stops
+after the first complete shard reaching the requested count. Rerun without
+that flag to continue. Use one writer per test type and output folder.
+
+Run the coverage command during or after testing. It reads only complete
+shards. Check `remaining` before quoting results. `coverage.tsv.gz` keeps
+all manifest URLs, including UNRUN entries. `coverage.json` reports shared
+results and the stricter subset with equal subtest counts. Neither guarantees
+matching subtest names. Timed-out and crashed tests count as unsuccessful.
+Skips, missing results, preconditions and unreadable records stay visible but
+do not contribute to the shared denominator.
+
+Do not present these results as an official browser run. The worker synthesizes
+some responses, advances timers and delivers some input directly to DOM nodes.
+It lacks wptrunner's WebDriver integration, full network environment and
+screenshot comparison. Keep static visual diagnostics in a separate table.
+
+### Reproduce Ladybird totals and match assertion names
+
+After both workers finish, run the following with Python 3.10 or newer.
+
+```sh
+python3 tools/browser-benchmark/wpt_scores.py "$OUT" "$CACHE" "$OUT/comparison"
+```
+
+This downloads five compressed raw reports (about 90 MiB) from the pinned
+wpt.fyi runs. It checks hashes, run metadata, URLs and subtest totals against
+the summaries. Use a new comparison directory when changing inputs.
+`scores.tsv.gz` lists every automated URL, its selection reason, and each
+product's parent status and points. `scores.json` separates these measures.
+
+* `reported` applies the [Ladybird indexer's arithmetic](https://github.com/LadybirdBrowser/wpt-fyi-indexer/blob/5acc202c71d372258655ec58cf72504e2ed8173d/src/Command/SyncTotalsCommand.php#L44-L65)
+  independently per product. Each URL contributes at least one possible
+  point. Count passing subtests, with at least one point on a parent PASS.
+  The totals vary by product. This is unsuitable for a head-to-head ranking.
+* `files` counts full passes per reported URL. For a fixed denominator check
+  the URL counts against `planned` for every product first. Skips, missing
+  records, and unrun types are visible under `status`. Do not treat a missing
+  type as a measured failure or remove broken tests from a fixed URL panel.
+* `matched_names` counts subtests on URLs where every harness finished OK
+  and every product reported the same nonempty set of unique, nonempty
+  names. Order can differ. This excludes many unsupported features and
+  harness failures. Always include `selection` and the fixed URL panel.
+* `missing_from_ladybird_scope` counts Ladybird report URLs absent locally.
+  Zero missing URLs alone would not establish runner or environment parity.
+
+To evaluate a browser run independently of the engine diagnostic, add
+`--browser-report PATH` with a gzip-compressed Smalt WPT report in the
+archive format (results first, then run_info with product and revision).
+This replaces all local rows. Never splice results from different runners.
+Use the same manifest inventory. Keep the exact binary and run configuration
+with the report, and verify host, display, input and server conditions
+separately before making comparisons.
+
+### Nightly Ubuntu run
+
+The Ubuntu host runs `smalt-nightly.timer` at 02:30 Asia/Kolkata. It fetches
+`beta` into a dedicated checkout and records the resolved engine features in
+`engine.json`. A Mac session is unnecessary.
+The timer runs in the Ubuntu user's systemd manager. It starts without an
+interactive login when lingering is enabled. A missed night runs at the next
+activation. Fetch failures get three retries. The job stops instead of
+publishing stale results if the branch remains unreachable. Cargo can fetch
+new dependencies pinned by the checked-out lockfiles. An interrupted or failed
+run leaves the last successful report in place. Check both the latest attempt
+and the latest report.
+
+```sh
+cd ~/.local/share/smalt-nightly
+systemctl --user list-timers smalt-nightly.timer
+tail -30 "$(cat last-attempt)/job.log"
+cat history/latest/report.md
+less history/latest/areas.tsv
+gzip -dc history/latest/changes.tsv.gz | less -S
+less history/latest/visual-changes.tsv
+```
+
+The worker and renderer use local results. The comparison joins five
+archived wpt.fyi runs from the same revision in `wpt_core.py`. All inputs
+are local during the nightly. The report lists the full automated inventory,
+including types the worker cannot run. It leaves incomplete categories
+unscored. The matched assertion table requires the same URL and the same
+unique assertion names on all six products. A different harness still
+affects results. See `scores.tsv.gz` for each inclusion decision and
+`gaps.tsv` for areas where Chrome passes files that Smalt partially fails.
+
+* The job builds the large page-check worker, the standalone visual renderer
+  and a PGO desktop release with locked dependencies. It runs the DOM, page
+  and paint library tests before collecting scores.
+* Run the Speedometer action and tooltip audits, then compare both builds in
+  four launch pairs, alternating which goes first. Keep each of the 20 suite
+  times, CPU times, peak page RSS and the reader, style and invalidation
+  checks. The one-core reader proxy checks 10,248 layout values at 758 × 1024.
+  It cannot substitute for a Kobo measurement. The report flags a metric
+  for review at a median loss of at least 3% with all four pairs worse.
+  This is a review threshold, not a significance test. Repeat without other
+  work on the host before accepting a speed claim.
+* Run 13,550 offline image comparisons separately from the two manifest
+  suites. See `visual-changes.tsv` for verdict changes and `pixel-changes.tsv`
+  for pixel changes even if both sides still match. Each captured PNG
+  contains the test, its reference and a white mask of differing pixels.
+  Save at most eight new failures per run, or eight sample failures at the
+  first baseline. Identical flat frames remain inconclusive.
+  These static tests have scripts disabled. The WPT service runs
+  in a network namespace with loopback only. The job records all URLs,
+  including failed harnesses. Changes to named assertions remain visible
+  even when a file fails on both nights. Inspect lost names separately from
+  passing assertions that became failures. Ambiguous names receive no
+  assertion comparison.
+* Compare with the last completed run only when the input fingerprints,
+  host, kernel, compiler, runner and test settings agree. The speed control
+  is a fixed binary. The job never substitutes yesterday's timing for a
+  same-night control. It keeps seven successful runs of raw WPT shards,
+  retaining the smaller reports, change lists and benchmark samples.
+  Check `last-attempt` and the service journal for failed jobs, including
+  disk or dependency failures. No result is uploaded.
+
+#### Host setup and updates
+
+The installed scripts and calibration files are separate from the code being
+measured. Update them deliberately. Use a dedicated Linux user directory
+with the following layout, Node 22 in `~/.local/opt/node22/bin`, Rust stable,
+a k10temp sensor and CPUs 1–3 available.
+User namespacing and a lingering user systemd manager are required on this
+host. The timer is persistent, so a missed run may start after boot.
+
+```sh
+mkdir -p ~/.local/share/smalt-nightly/{inputs,history,tools/speedometer}
+cd ~/.local/share/smalt-nightly
+git clone --depth 1 --filter=blob:none --single-branch --branch beta \
+    --no-checkout https://github.com/BandarLabs/Cobalt.git checkout
+git -C checkout sparse-checkout init --cone
+git -C checkout sparse-checkout set --cone crates vendor apps examples tools/icon-import \
+    third_party/fsrs desktop/browse-macos/engine tools/page-check tools/browser-benchmark
+git -C checkout checkout --detach origin/beta
+```
+
+Place the reference executable in `inputs/control` and its training profile
+in `inputs/measured.profdata`. Use the verified Speedometer asset directory
+as `inputs/assets` and the original static panel selection as
+`inputs/eligible.tsv`. Place the upstream archive, full extracted checkout
+with regenerated manifest and Python server dependencies in
+`inputs/wpt/{suite.tar.gz,wpt-REVISION,vendor}`. Preserve the hash list
+alongside each calibration. Replacing a fixture starts a new baseline.
+
+```sh
+kit=checkout/tools/browser-benchmark
+cp "$kit"/{nightly.sh,nightly.py,nightly_visual.py,nightly_review.py,test_nightly.py,wpt.py,wpt_scores.py,wpt-runs.json,areas.txt,wpt_core.py,wpt_manifest.py,wpt_test262.py,smalt-nightly.service,smalt-nightly.timer} tools/
+cp checkout/tools/page-check/serve.py tools/
+mkdir -p inputs/peers
+PYTHONPATH=tools python3 -B - <<'PYTHON'
+from pathlib import Path
+import wpt_scores as scores
+cache = Path("inputs/peers")
+for run in scores.wpt.RUNS:
+    scores.wpt.public(run, cache)
+    scores.archive(run, cache)
+PYTHON
+cp "$kit"/speedometer/*.{mjs,json,cjs,html,js,py} tools/speedometer/
+ln -s ../../inputs/assets tools/speedometer/assets
+(sha256sum inputs/{control,eligible.tsv,measured.profdata,wpt/suite.tar.gz,wpt/wpt-*/MANIFEST.json}
+ find tools inputs/peers inputs/wpt/vendor -type f ! -path '*/__pycache__/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >inputs.sha256
+bash tools/nightly.sh pilot
+mkdir -p ~/.config/systemd/user
+cp tools/smalt-nightly.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now smalt-nightly.timer
+```
+
+The pilot checks the builds, both audits, one launch per build for each
+workload, 32 static case pairs and one shard of each WPT type. It skips
+Rust unit tests and cannot publish a score. Run the complete service manually
+with `systemctl --user start --no-block smalt-nightly.service`.

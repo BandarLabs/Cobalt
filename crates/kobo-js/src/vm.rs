@@ -1123,11 +1123,11 @@ impl Vm {
         // Shape numbers are written into compiled code; clearing them costs
         // every remembered place in the program, so it waits until enough
         // shapes have been made to be worth it.
-        let shapes = self.heap.shapes.fresh > 8192;
+        let shape_bytes = self.heap.shapes.retained_bytes(&m.shapes, self.limits.heap);
         // Most pages never come so far, and need not be slower for it.
         self.heap.is_short = self.heap.live > self.limits.heap / 2;
-        let finished = self.heap.sweep(&m, shapes);
-        if shapes {
+        let finished = self.heap.sweep_counted(&m, shape_bytes);
+        if shape_bytes.is_none() {
             self.targets.clear();
             self.ordinary = crate::builtins::function::Ordinary::NOTHING;
             for f in &self.funcs {

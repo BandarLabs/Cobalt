@@ -53,8 +53,8 @@ pub(crate) fn encoding(rules: &Rules) -> Option<String> {
 
 /// The page with its rules behind it. `None` when they are too long to keep,
 /// and then the page must not be kept either.
-pub(crate) fn behind(page: &[u8], rules: &Rules) -> Option<Vec<u8>> {
-    let mut out = page.to_vec();
+pub(crate) fn behind(page: impl Into<Vec<u8>>, rules: &Rules) -> Option<Vec<u8>> {
+    let mut out = page.into();
     let mut rules = rules.iter().filter(|h| lasts(h)).peekable();
     if rules.peek().is_none() {
         return Some(out);

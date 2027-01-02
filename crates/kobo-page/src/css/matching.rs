@@ -3617,10 +3617,15 @@ mod tests {
                         continue;
                     }
                 }
+                // Compare the same frame. Even the long animations in this
+                // fixture can advance a fraction of a pixel between scripts.
+                let now = p.page().time();
+                p.page().frame_time = Some(now);
                 let kept = p.eval("all()").expect("the page answers");
                 super::cascade::forget_all(&mut p.vm);
                 crate::boxes::fonts_changed(p.page());
                 let anew = p.eval("all()").expect("the page answers");
+                p.page().frame_time = None;
                 if kept != anew {
                     let html = p.eval("root.outerHTML").unwrap_or_default();
                     let both = kept.lines().zip(anew.lines());

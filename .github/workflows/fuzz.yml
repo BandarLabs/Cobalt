@@ -17,9 +17,6 @@ on:
       seconds:
         description: Seconds for each target, in place of the nightly time
         type: number
-      webassembly:
-        description: The branch to take WebAssembly from
-        default: desktop/browse-macos
 
 permissions:
   contents: read
@@ -167,15 +164,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # WebAssembly is only in the browser for the Mac, whose branch never goes to
-  # beta, so this one is checked out by name.
   webassembly:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.webassembly || 'desktop/browse-macos' }}
+          ref: ${{ github.event_name == 'schedule' && 'beta' || github.ref }}
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: nightly-2026-04-11
