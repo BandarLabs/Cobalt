@@ -133,8 +133,8 @@ fn is_countable(kind: &Kind, out: f32, by: f32) -> bool {
 }
 /// Whether all layers that are open at once fit into the room, painted there
 /// on a picture of so many bytes, and whether its effects are done
-/// within reason. `None` if there is something that cannot be painted at any
-/// size.
+/// within reason. Not if a shape goes further out than the library counts.
+/// `None` if there is something that cannot be painted at any size.
 fn fits(tree: &Tree, to: Transform, canvas: f32) -> Option<bool> {
     let mut most = canvas;
     let mut looked = 0.0;
@@ -221,8 +221,10 @@ fn fits(tree: &Tree, to: Transform, canvas: f32) -> Option<bool> {
                 Node::Group(g) => inner(g, deep, to, canvas),
                 Node::Path(p) => {
                     let r = p.abs_stroke_bounding_box();
-                    if !within(reach([r.left(), r.top(), r.right(), r.bottom()], to), FAR) {
-                        return None;
+                    let far = reach([r.left(), r.top(), r.right(), r.bottom()], to);
+                    if !within(far, FAR) {
+                        // It may get there on a smaller picture.
+                        return far.is_finite().then_some(false);
                     }
                     let paints = [p.fill().map(|f| f.paint()), p.stroke().map(|s| s.paint())];
                     for paint in paints.into_iter().flatten() {
@@ -620,6 +622,22 @@ mod tests {
                 let room = bytes(a.width() as f32, a.height() as f32);
                 assert!(room <= ROOM, "{size} from {from}: {room} bytes");
             }
+        }
+    }
+    #[test]
+    fn what_is_too_far_out_to_be_counted_is_painted_softer_and_in_its_place() {
+        let tree = read(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='2000' height='1'>\
+             <rect width='2000' height='1' fill='#00f'/>\
+             <rect x='1000' width='1' height='1' fill='#f00'/></svg>",
+        )
+        .expect("a drawing");
+        for by in [100, 200, 800] {
+            let at = 1000 * by;
+            let part = Area::new(at - 50, 0, at + 150, 20);
+            let all = paint(&tree, [2000 * by as u32, by as u32], part).expect("it is painted");
+            let red = |x: usize| all[(10 * 200 + x) * 4];
+            assert_eq!([red(30), red(70), red(130)], [0, 255, 255]);
         }
     }
     #[test]

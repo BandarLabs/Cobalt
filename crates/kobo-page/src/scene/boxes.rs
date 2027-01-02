@@ -102,6 +102,9 @@ pub fn common(a: Rect, b: Rect) -> Rect {
 
 /// Farther from a box than anything of it goes.
 const FAR: f32 = 1e5;
+/// A drawing is painted up to this long. On a screen with the finest pixels the
+/// painter still gets there, if only with a softer picture.
+const LONGEST: f32 = 4e5;
 impl Frame {
     pub fn area(&self, a: Area) -> Rect {
         match a {
@@ -580,8 +583,9 @@ pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn G
         }
     }
     if let Some(Art::Drawing { .. }) = found {
-        // One that is flat without end is cut where nobody sees it any more.
-        tile = tile.map(|x| x.min(FAR));
+        // One that is flat without end is no longer than can be painted. Any
+        // that is cut here comes out in another shape.
+        tile = tile.map(|x| x.min(LONGEST));
     }
     let mut step = [0.0; 2];
     let mut at = [0.0; 2];
@@ -1010,7 +1014,15 @@ mod tests {
             ratio: Some(2e9),
         };
         let tall = [Size::Auto, Size::Sum(0.0, 1.0)];
-        assert_eq!(of([Repeat::No; 2], tall, flat), Some([FAR, 180.0]));
+        assert_eq!(of([Repeat::No; 2], tall, flat), Some([LONGEST, 180.0]));
+        // One that is only very wide keeps its shape.
+        let wide = Art::Drawing {
+            svg: "<svg/>".into(),
+            size: [None; 2],
+            ratio: Some(2000.0),
+        };
+        let high = [Size::Auto, Size::Sum(100.0, 0.0)];
+        assert_eq!(of([Repeat::No; 2], high, wide), Some([2e5, 100.0]));
         let none = Art::Drawing {
             svg: "<svg/>".into(),
             size: [Some(0.0); 2],

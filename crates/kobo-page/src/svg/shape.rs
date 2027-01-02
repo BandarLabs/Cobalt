@@ -1055,7 +1055,7 @@ fn has_place(vm: &mut Vm, n: NodeId) -> bool {
 pub fn bounds(vm: &mut Vm, top: NodeId) -> Option<Rect> {
     around_all(vm, top, Lines::Left)
 }
-/// The same with the lines around the shapes, half of which is outside.
+/// The same with the lines around the shapes, and all of their corners.
 pub fn lined(vm: &mut Vm, top: NodeId) -> Option<Rect> {
     around_all(vm, top, Lines::Half)
 }
@@ -1068,7 +1068,7 @@ pub fn reach(vm: &mut Vm, top: NodeId) -> Option<Rect> {
 #[derive(Clone, Copy, PartialEq)]
 enum Lines {
     Left,
-    /// As far as straight sides go out.
+    /// As far as they go out.
     Half,
     /// As far as any corner may go out.
     Room,
@@ -1161,7 +1161,10 @@ fn around_all(vm: &mut Vm, top: NodeId, lines: Lines) -> Option<Rect> {
             }
             _ if lines == Lines::Half => {
                 let o = outline(vm, n);
-                half_lined(vm, n, o).around(&m, &mut all);
+                o.around(&m, &mut all);
+                if let Some(line) = super::hit::edges_of_line(vm, n, &o) {
+                    line.around(&m, &mut all);
+                }
             }
             _ if lines == Lines::Room => {
                 if let Some(o) = super::hit::with_line(vm, n, &m) {
@@ -1174,7 +1177,7 @@ fn around_all(vm: &mut Vm, top: NodeId, lines: Lines) -> Option<Rect> {
     all.map(|[l, t, r, b]| Rect::new(l, t, r - l, b - t))
 }
 
-/// The box around what an element is drawn along, with half of its line.
+/// The box around the letters of an element, with half of their line.
 fn half_lined(vm: &mut Vm, n: NodeId, o: Outline) -> Outline {
     let mut around = None;
     o.around(&ONE, &mut around);
@@ -1185,6 +1188,9 @@ fn half_lined(vm: &mut Vm, n: NodeId, o: Outline) -> Outline {
         "none" => 0.0,
         _ => super::hit::line_width(vm, n) / 2.0,
     };
+    if by == 0.0 {
+        return o;
+    }
     let (l, t, r, b) = (l - by, t - by, r + by, b + by);
     Outline(vec![vec![(l, t), (r, t), (r, b), (l, b)]])
 }

@@ -834,6 +834,24 @@ fn a_part_of_a_drawing_is_cut_by_a_shape_that_is_told_in_words() {
         "M30 20L40 20L40 30",
     );
 
+    // A line counts with its corners and ends, and what has none is only as
+    // large as its points are after they were turned.
+    let tip = "points='50,50 100,0 150,50' stroke=red stroke-width=20 fill=none";
+    for (line, top) in [("", -14.1), ("stroke-linejoin=bevel", -7.1)] {
+        let all = of(&format!(
+            "<polyline {tip} {line} style='clip-path:inset(0)'/>"
+        ));
+        let (_, d) = all.split_once("<clipPath").expect("it is cut");
+        let d = d.split_once("d=\"M").expect("a path").1;
+        let y: f32 = d.split([' ', 'H', 'L']).nth(1).unwrap().parse().unwrap();
+        assert!((y - top).abs() < 0.06, "{line}: {y} in {d}");
+    }
+    let turned = "<path d='M0 0H100L0 100z' transform='rotate(45)'/>";
+    has(
+        &format!("<g style='clip-path:polygon(0 0,100% 0,100% 100%)'>{turned}</g>"),
+        "L70.7",
+    );
+
     // A name that is not there, or is that of something else, cuts nothing.
     for name in ["x", "g"] {
         let all = of(&format!(

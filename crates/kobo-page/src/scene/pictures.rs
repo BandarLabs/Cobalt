@@ -328,13 +328,6 @@ fn read(file: &[u8]) -> Option<Art> {
     let first = text.iter().find(|b| !b.is_ascii_whitespace());
     let said = (first == Some(&b'<')).then(|| told(file)).flatten();
     if let Some(t) = said {
-        if t.is_empty {
-            return Some(Art::Drawing {
-                svg: NOTHING.into(),
-                size: [Some(0.0); 2],
-                ratio: None,
-            });
-        }
         // Its own size goes before the shape of its view.
         let (size, ratio) = match (t.size, t.ratio) {
             // No height at all is none that a drawing could be seen with.
@@ -345,7 +338,11 @@ fn read(file: &[u8]) -> Option<Art> {
             (size, ratio) => (size, ratio),
         };
         return Some(Art::Drawing {
-            svg: on_its_ground(&in_old_words(&crate::script::decode(file, None))).into(),
+            // A view without any room hides what is in it, and nothing else.
+            svg: match t.is_empty {
+                true => NOTHING.into(),
+                false => on_its_ground(&in_old_words(&crate::script::decode(file, None))).into(),
+            },
             size: size.map(|x| x.map(|x| x as f32)),
             ratio: ratio.map(|r| r as f32),
         });
@@ -481,7 +478,10 @@ fn ground(svg: &str) -> Option<([usize; 3], String)> {
     // A rule that counts shapes would count this one, or find that another one
     // comes after it.
     let counts = ["-child", "-of-type", "~", "+"];
-    if a == 0 || has_rules && counts.iter().any(|c| svg.contains(c)) {
+    // One that is important would also be for this shape, and who paints it does
+    // not let what an element says itself go before that.
+    let is_met = has_rules && (svg.contains("important") || counts.iter().any(|c| svg.contains(c)));
+    if a == 0 || is_met {
         return None;
     }
     // It goes past the shape of the drawing to the edges of its box.
@@ -1987,6 +1987,8 @@ mod tests {
             "<svg style='background:red'/>",
             // One more shape would change which of them is the first.
             "<svg style='background:red'><style>rect:first-child{fill:blue}</style></svg>",
+            // Or paint over it, whatever it says itself.
+            "<svg style='background:red'><style>rect{fill:blue ! important}</style></svg>",
             "<svg style='background:red",
             "no drawing",
         ] {
@@ -2000,5 +2002,12 @@ mod tests {
             panic!("no drawing");
         };
         assert_eq!((size, ratio), ([Some(36.0), Some(18.0)], Some(2.0)));
+        // Also where its view has no room, and nothing in it is seen.
+        let file = br#"<svg width="200" height="100" viewBox="0 0 0 100"><path/></svg>"#;
+        let Some(Art::Drawing { size, ratio, svg }) = read(file) else {
+            panic!("no drawing");
+        };
+        assert_eq!((size, ratio), ([Some(200.0), Some(100.0)], Some(2.0)));
+        assert!(!svg.contains("path"));
     }
 }
