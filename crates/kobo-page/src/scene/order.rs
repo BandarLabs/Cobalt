@@ -1530,11 +1530,7 @@ impl Painter<'_, '_> {
     #[cfg(feature = "gl")]
     fn is_coarse(&mut self, n: NodeId) -> bool {
         let k = (n, 0);
-        cascade::names(self.vm, k).has(skin::id(P::ImageRendering))
-            && matches!(
-                &*get(self.vm, k, P::ImageRendering),
-                "pixelated" | "crisp-edges"
-            )
+        skin::is_coarse(self.vm, k)
     }
     /// What a script has drawn on a canvas.
     fn sketch(&mut self, n: NodeId, room: Shape) {

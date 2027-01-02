@@ -209,6 +209,8 @@ pub struct Layer {
     pub blend: Blend,
     /// As a mask it lets through as much as it is bright.
     pub by_light: bool,
+    /// Its dots keep their edges where it is drawn larger.
+    pub coarse: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outline {
@@ -285,6 +287,8 @@ pub struct BorderPicture {
     pub outsets: [Reach; 4],
     /// `None` for one that is stretched.
     pub repeat: [Option<Repeat>; 2],
+    /// Its dots keep their edges where it is drawn larger.
+    pub coarse: bool,
 }
 
 /// Everything that makes a box or what is in it look other than usual. Most
@@ -659,7 +663,13 @@ fn border_picture(vm: &mut Vm, k: Key) -> Option<BorderPicture> {
         widths: reaches(&get(vm, k, P::BorderImageWidth))?,
         outsets: reaches(&get(vm, k, P::BorderImageOutset))?,
         repeat: [across, repeat.next().unwrap_or(across)],
+        coarse: is_coarse(vm, k),
     })
+}
+/// Whether pictures that are drawn larger are to have sharp edges.
+pub fn is_coarse(vm: &mut Vm, k: Key) -> bool {
+    cascade::names(vm, k).has(id(P::ImageRendering))
+        && matches!(&*get(vm, k, P::ImageRendering), "pixelated" | "crisp-edges")
 }
 fn radius(t: &str) -> [Size; 2] {
     let (a, b) = match t.split_once(' ') {
@@ -718,6 +728,7 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
     // Of masks that are put together each counts, also one that lets nothing
     // through.
     let keeps_all = both && pictures.iter().any(|p| *p != Picture::None);
+    let coarse = is_coarse(vm, k);
     for (i, picture) in pictures.into_iter().enumerate() {
         if picture == Picture::None && !keeps_all {
             continue;
@@ -784,6 +795,7 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
             still: false,
             blend: Blend::Normal,
             by_light: false,
+            coarse,
         });
     }
     (out, count)
