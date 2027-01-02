@@ -525,7 +525,7 @@ impl Painter<'_, '_> {
             true => "\u{2022}".repeat(value.chars().count()),
             _ => value.clone(),
         };
-        let focused = self.is_focused(n);
+        let focused = self.is_focused(n) && page(self.vm).options.carets;
         let caret = focused.then(|| {
             let before = text.slice(0, (end as usize).min(text.len())).to_str();
             match hidden {

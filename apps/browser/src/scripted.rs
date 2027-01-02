@@ -413,6 +413,8 @@ pub(crate) struct Scripted {
     leaves: String,
     /// What the next page may hear of this one.
     referrer: Option<String>,
+    /// It leads on by itself, and is not worth going back to.
+    led_on: bool,
     wishes: Wishes,
     /// Sheets that have come and have yet to be kept for reading offline.
     sheets: Vec<(String, Vec<u8>)>,
@@ -546,6 +548,9 @@ impl Scripted {
             scripting,
             // A page made for a desk is shown whole, as phones do it.
             small_screen: true,
+            // Browse draws it with the letters that are typed. The page has
+            // them only once the keys are gone, and its own would stand still.
+            carets: false,
             fits_formulas: true,
             zone: Rc::new(Zone::system()),
             zone_data: |name| std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok(),
@@ -592,6 +597,7 @@ impl Scripted {
             kept,
             leaves: String::new(),
             referrer: None,
+            led_on: false,
             wishes: Wishes::default(),
             sheets: Vec::new(),
             from_shelf: false,
@@ -889,6 +895,11 @@ impl Scripted {
                         continue;
                     };
                     let url = url.upgraded();
+                    // A page that nobody has touched was not what the reader
+                    // went to see if it leads on. Back to it would only lead
+                    // forward again.
+                    let page = self.live.page();
+                    self.led_on = to.replace || !kobo_page::ui::activation(page).0;
                     self.leaves = to.request().from;
                     self.referrer = self.live.referrer(&to);
                     if to.method == "POST" {
@@ -965,6 +976,12 @@ impl Scripted {
     /// The site behind the last [`News::Go`] or [`News::Post`].
     pub(crate) fn leaves(&self) -> &str {
         &self.leaves
+    }
+
+    /// Whether the page behind the last [`News::Go`] or [`News::Post`] gives
+    /// up its place in the history.
+    pub(crate) fn only_led_on(&self) -> bool {
+        self.led_on
     }
 
     /// What the page that it leads to may hear of this one.
