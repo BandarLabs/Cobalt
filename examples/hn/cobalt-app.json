@@ -3,12 +3,12 @@
   "display_name": "Hacker News",
   "short_label": "Hacker News",
   "summary": "Read Top, New, Ask, and Show stories with complete comment threads.",
-  "version": "1.0.28",
+  "version": "1.0.29",
   "minimum_cobalt_version": "0.3.77",
   "glyph": "news",
   "capabilities": [
     "network",
     "frontlight-control"
   ],
-  "release_notes": "The front light button on a reading page now changes the light. It used to change only the number. The app asks for one new permission for this."
+  "release_notes": "A character the reader has no shape for, such as some emoji in headlines, now shows as the same plain box everywhere in the app."
 }
