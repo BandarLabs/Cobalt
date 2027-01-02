@@ -190,8 +190,9 @@ impl Picker {
         self.thumbnails
             .retain(|name, _| is_drawn(name) && !dynamic(name));
         self.unreadable.clear();
-        // The choices first: answers come back in order, so the fit is
-        // known before the first thumbnail is drawn for it.
+        // The choices first: what is saved comes back in order, so the fit is
+        // known before the first thumbnail is drawn for it. What applications
+        // offer is looked up on the side and may come after the list.
         context.store().load(CHOICE);
         context.store().load(OfferedWallpaper::KEY);
         self.editor = None;
