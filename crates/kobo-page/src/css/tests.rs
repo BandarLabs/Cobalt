@@ -42,6 +42,50 @@ fn all_say(body: &str, cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn math_depth_resolves_random_before_the_font_is_ready() {
+    assert_eq!(
+        says(
+            "<div style='math-depth: 2'><i id=t style='math-depth: add(random(3, 3))'></i></div>",
+            "cs.getPropertyValue('math-depth')",
+        ),
+        "5"
+    );
+    assert_eq!(
+        says(
+            "<i id=t style='math-depth: calc(-3 / 2)'></i>",
+            "cs.getPropertyValue('math-depth')",
+        ),
+        "-1"
+    );
+}
+
+#[test]
+fn typed_css_checks_argument_counts_before_conversion() {
+    all_say(
+        "",
+        &[
+            ("error(() => CSSNumericValue.parse())", "TypeError"),
+            (
+                "error(() => CSSNumericValue.parse(undefined))",
+                "SyntaxError",
+            ),
+            ("error(() => CSSStyleValue.parse('width'))", "TypeError"),
+            ("error(() => CSSStyleValue.parseAll('width'))", "TypeError"),
+            ("error(() => new CSSMatrixComponent())", "TypeError"),
+            ("error(() => new CSSPerspective())", "TypeError"),
+            ("error(() => new CSSRotate())", "TypeError"),
+            ("error(() => new CSSScale(1))", "TypeError"),
+            ("error(() => new CSSSkew(CSS.deg(0)))", "TypeError"),
+            ("error(() => new CSSSkewX())", "TypeError"),
+            ("error(() => new CSSSkewY())", "TypeError"),
+            ("error(() => new CSSTranslate(CSS.px(0)))", "TypeError"),
+            ("new CSSMatrixComponent(new DOMMatrix()).is2D", "true"),
+            ("new CSSScale(2, 3).y.value", "3"),
+        ],
+    );
+}
+
+#[test]
 fn fractional_widths_are_rounded_at_the_actual_containing_size() {
     all_say(
         "<div style='width:75px'><div id=t></div></div>",

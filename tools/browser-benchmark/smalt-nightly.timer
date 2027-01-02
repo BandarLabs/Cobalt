@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Smalt engine benchmarks overnight
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Asia/Kolkata
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

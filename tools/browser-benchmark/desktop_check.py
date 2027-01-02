@@ -20,7 +20,7 @@ def prepare(desktop, folder):
         if item:
             (folder / item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / item, folder / item)
-    features = linked(desktop, True)
+    features = linked(desktop, 'macos')
     manifest = folder / project / 'Cargo.toml'
     text = manifest.read_text()
     for name in ('crates', 'vendor'):

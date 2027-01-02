@@ -938,10 +938,9 @@ fn within([w, h]: [u32; 2], most: usize) -> [u32; 2] {
     let (w, h) = (side(w), side(h));
     [w.min(most as u32 / h.max(1)).max(1), h.min(most as u32)]
 }
-/// From where to where on the page each picture is while a screen shows it from
-/// `top` to `bottom`: what sticks has gone along, and a frame or a box that was
-/// moved has taken its pictures with it.
-fn heights(items: &[Item], top: f32, bottom: f32) -> HashMap<usize, [f32; 2]> {
+/// Heights after layer transforms and, when painting a viewport, sticky offsets.
+/// A plain document strip leaves sticky layers at their original positions.
+fn heights(items: &[Item], viewport: Option<[f32; 2]>) -> HashMap<usize, [f32; 2]> {
     let mut found = HashMap::new();
     let mut around = Vec::new();
     // How the height on the page comes from a place in the layer.
@@ -950,7 +949,9 @@ fn heights(items: &[Item], top: f32, bottom: f32) -> HashMap<usize, [f32; 2]> {
         match i {
             Item::Push(l) => {
                 around.push(now);
-                now[2] += l.stick.map_or(0.0, |s| s.moved(top, bottom));
+                if let (Some(s), Some([top, bottom])) = (l.stick, viewport) {
+                    now[2] += s.moved(top, bottom);
+                }
                 if let Some([a, b, c, d, e, f]) = l.matrix {
                     let [x, y, z] = now;
                     now = [x * a + y * b, x * c + y * d, x * e + y * f + z];
@@ -971,7 +972,7 @@ fn heights(items: &[Item], top: f32, bottom: f32) -> HashMap<usize, [f32; 2]> {
 }
 /// Decodes the pictures that are seen from `top` to `bottom`, at so many
 /// pixels to one of CSS, and lets go of the others.
-pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f32) {
+pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f32, stuck: bool) {
     let p = pictures(vm);
     p.screen += 1;
     p.since = p.clock + 1;
@@ -981,7 +982,7 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
         pictures: sources,
         ..
     } = scene;
-    let places = heights(items, top, bottom);
+    let places = heights(items, stuck.then_some([top, bottom]));
     let is_seen =
         |s: &Source| s.fixed || (places.get(&s.item)).is_some_and(|p| p[0] < bottom && p[1] > top);
     // Those that are left go first, so that there is room for the new ones.
@@ -1044,7 +1045,7 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
 /// The same, but all that is seen is there afterwards, however long it takes.
 pub fn develop_all(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f32) {
     loop {
-        develop(vm, scene, top, bottom, density);
+        develop(vm, scene, top, bottom, density, true);
         if pictures(vm).take_done(true).is_none() {
             break;
         }
@@ -1254,7 +1255,10 @@ mod tests {
             Item::Pop,
             picture,
         ];
-        let at = heights(&items, 1000.0, 1600.0);
+        let strip = heights(&items, None);
+        assert_eq!(strip[&2], [20.0, 50.0]);
+        assert_eq!(strip[&7], [710.0, 760.0]);
+        let at = heights(&items, Some([1000.0, 1600.0]));
         assert_eq!(at[&0], [20.0, 50.0]);
         assert_eq!(at[&2], [1020.0, 1050.0]);
         assert_eq!(at[&5], [720.0, 750.0]);
@@ -1346,20 +1350,33 @@ mod tests {
         };
         let mut page = crate::LivePage::new("https://a.test/", options, Box::<Shelf>::default());
         page.set_decoder(Box::new(Numbers));
-        page.read("<!DOCTYPE html><body style='margin:0'><img src=/1 width=24 height=12>");
+        page.read(
+            "<!DOCTYPE html><body style='margin:0;height:300px'>\
+                   <img style='display:block;position:sticky;top:0' src=/1 width=24 height=12>",
+        );
         page.end();
         page.run(std::time::Duration::from_secs(3));
         let window = Window {
             width: 128,
             height: 64,
-            top: 0.0,
+            top: 100.0,
             scale: 2.0,
             fixed: true,
             stuck: true,
             color: true,
         };
-        page.paint_window(&mut Painter::new(), window, 128 * 64 * 3)
+        let mut painter = Painter::new();
+        let strip = Window {
+            stuck: false,
+            ..window
+        };
+        page.paint_window(&mut painter, strip, 128 * 64 * 3)
             .unwrap();
+        assert!(pictures(&mut page.vm).made.is_empty());
+        let pixels = page
+            .paint_window(&mut painter, window, 128 * 64 * 3)
+            .unwrap();
+        assert_eq!(&pixels.data[..3], &[1, 1, 1]);
         assert!(pictures(&mut page.vm).made.keys().any(|k| k.1 == [48, 24]));
     }
 

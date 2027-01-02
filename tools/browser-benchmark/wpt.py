@@ -7,19 +7,18 @@ import json
 from pathlib import Path
 import subprocess
 
+from wpt_core import REVISION, git, verdict
+
 HERE = Path(__file__).resolve().parent
 RUNS = json.loads((HERE / 'wpt-runs.json').read_text())
-REVISION, = {r['full_revision_hash'] for r in RUNS}
+if {r['full_revision_hash'] for r in RUNS} != {REVISION}:
+    raise ValueError('Unexpected peer report revision')
 AREAS = (HERE / 'areas.txt').read_text().split()
 SUPPORT = ['common', 'resources', 'html/resources', 'fonts', 'images', 'css/support', 'interfaces',
            'html/anonymous-iframe/resources',
            'html/cross-origin-embedder-policy/credentialless/resources']
 VISUAL = 'css/CSS2 html/rendering css/css-multicol css/css-tables css/css-backgrounds css/reference'.split()
 MARKUP = ('*.html', '*.htm', '*.xhtml', '*.xht', '*.headers')
-
-
-def git(root, *args):
-    return subprocess.check_output(['git', '-C', root, *args], text=True).strip()
 
 
 def checkout(root, full=False, directories=None):
@@ -73,16 +72,6 @@ def run(engine, suite, out, jobs, server=None, areas=None):
                             *(['--server', server] if server else []), *flags, *(areas or AREAS)],
                            stdout=log, check=True)
         print(name, (out / f'{name}.log').read_text().splitlines()[-1], flush=True)
-
-
-def verdict(status, passed, total):
-    if not 0 <= passed <= total:
-        raise ValueError('Invalid subtest counts')
-    if status != 'OK':
-        return status
-    if not total:
-        return 'EMPTY'
-    return 'PASS' if passed == total else 'FAIL'
 
 
 def local(out):

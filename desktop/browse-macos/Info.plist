@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>NSLocationUsageDescription</key>
+<string>Smalt can suggest an approximate location for you to review before sharing it with the current page.</string>
+<key>CFBundleName</key><string>Smalt</string>
+<key>CFBundleDisplayName</key><string>Smalt</string>
+<key>CFBundleIdentifier</key><string>com.bandarlabs.smalt</string>
+<key>CFBundleExecutable</key><string>Smalt</string>
+<key>CFBundleIconFile</key><string>Smalt</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>Web address</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>
+</dict></array>
+</dict></plist>

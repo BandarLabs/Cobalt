@@ -657,12 +657,15 @@ impl Painter<'_, '_> {
             // The others are as far from it as before.
             let upward = look.font.turned() == Turned::Upward;
             let way = if upward { -1.0 } else { 1.0 };
-            let [y, x] = [first.at[0] * way, -first.at[1] * way];
+            // Keep fractional advances with the glyphs, where they can be
+            // shaped at subpixel offsets. Translating the finished bitmap
+            // instead blurs a sideways word split across several layers.
+            let [u, v] = [first.at[0].round(), first.at[1]];
+            let [y, x] = [u * way, -v * way];
             self.push(Item::layer(Layer {
                 matrix: Some([0.0, way, -way, 0.0, x, y]),
                 ..Layer::default()
             }));
-            let [u, v] = first.at;
             let lines = lines.into_iter().map(|l| {
                 let from_there = |r: Run| Run {
                     at: [r.at[0] - u, r.at[1] - v],

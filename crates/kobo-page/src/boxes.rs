@@ -1217,7 +1217,13 @@ impl Work<'_> {
     }
     /// Says it when a layout could not be finished, see [`Flow::gave_up`].
     fn look_for_faults(&mut self, doc: NodeId) {
-        let Some(d) = self.b.docs.get(&doc).filter(|d| d.flow.gave_up) else {
+        let Some(d) = self.b.docs.get_mut(&doc) else {
+            return;
+        };
+        if d.flow.take_depth_warning() {
+            crate::console::line(self.vm, "Layout depth limit reached. Deep content may use simpler formatting or be incomplete.");
+        }
+        if !d.flow.gave_up {
             return;
         };
         let what = format!("the layout was given up: {}", d.flow.circle());

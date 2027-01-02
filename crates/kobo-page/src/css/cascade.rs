@@ -986,8 +986,28 @@ pub fn is_authored(vm: &mut Vm, k: Key, all: &[u16]) -> bool {
         return false;
     }
     let group = group(vm, k);
-    all.iter().filter(|p| names.has(**p)).any(|p| {
-        let mut said = found(&group.hits, &[Name::Long(*p)]);
+    // The user agent already sets many border and background properties on
+    // controls. Only resolve the cascade for declarations the page also made.
+    let mut candidates = Names::default();
+    for hit in &group.hits {
+        if hit.author && (hit.inline || hit.depth != i8::MIN) {
+            hit.source.with(|block| {
+                for decl in &block.list {
+                    if let Name::Long(p) = decl.name {
+                        candidates.add(p);
+                    }
+                }
+            });
+        }
+    }
+    all.iter().filter(|p| candidates.has(**p)).any(|p| {
+        // A physical border can undo a logical one and vice versa. Resolve
+        // them in the same cascade order as the computed value.
+        let mut said = if props::group(*p).is_some() {
+            found(&group.hits, &same_side(vm, k, *p))
+        } else {
+            found(&group.hits, &[Name::Long(*p)])
+        };
         while let Some(word) = said.last().and_then(|f| match &f.val {
             Val::Text(t) if matches!(&**t, "revert" | "revert-layer" | "revert-rule") => {
                 Some(t.clone())
@@ -1494,6 +1514,8 @@ impl Here<'_> {
                     || matches!(
                         name,
                         "line-height"
+                            | "math-depth"
+                            | "math-style"
                             | "color"
                             | "color-scheme"
                             | "zoom"
@@ -2575,7 +2597,16 @@ fn own_font(vm: &mut Vm, k: Key, up: Option<&Base>, outer: &Env) -> (Env, LineHe
         Some(t) => {
             let t = t.unwrap_or_default();
             let more = t.strip_prefix("add(").and_then(|t| t.strip_suffix(')'));
-            let number = |t: &str| t.trim().parse::<i32>().ok();
+            // A computed integer rounds ties towards positive infinity.
+            let number = |t: &str| {
+                t.trim().parse::<i32>().ok().or_else(|| {
+                    let n = super::grammar::resolve_math(t, outer);
+                    n.trim()
+                        .parse::<f64>()
+                        .ok()
+                        .map(|n| (n + 0.5).floor() as i32)
+                })
+            };
             match (&*t, more) {
                 ("auto-add", _) => outer_depth + i32::from(outer_compact),
                 (_, Some(n)) => outer_depth.saturating_add(number(n).unwrap_or(0)),
