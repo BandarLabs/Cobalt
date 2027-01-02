@@ -64,6 +64,15 @@ export function isDocumentation(path, packageDirectory) {
   return !beside.includes("/") && beside.endsWith(".md");
 }
 
+// Only the test build reads the per-screen page counts and checks the
+// viewport size in glass_tests. A new panel changes both expectations.
+export function isHostOnlyInput(path, directory) {
+  return isFilmingScript(path, directory) || isDocumentation(path, directory) ||
+    (directory === "apps/browser" &&
+      (path === "apps/browser/src/glass_tests.rs" ||
+       /^apps\/browser\/tests\/corpus\/expected\/[^/]+\.pages$/.test(path)));
+}
+
 export function affectsStoreCatalog(path, directories) {
   if (typeof path !== "string" || !Array.isArray(directories)) return false;
   const normalized = path.trim().split("\\").join("/");
@@ -72,7 +81,7 @@ export function affectsStoreCatalog(path, directories) {
   // there would hide an actual app named drive or a new registry-level file.
   const packageDirectories = directories.filter(directory => directory !== "apps");
   if (packageDirectories.some(directory =>
-    isFilmingScript(normalized, directory) || isDocumentation(normalized, directory)
+    isHostOnlyInput(normalized, directory)
   )) return false;
   return directories.some(
     directory => normalized === directory || normalized.startsWith(`${directory}/`)

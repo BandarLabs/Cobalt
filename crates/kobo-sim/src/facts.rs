@@ -64,7 +64,7 @@ pub fn facts(profile_id: &str) -> Option<Facts> {
         | "clara-2e-386"
         | "elipsa-2e-389" => (false, Bands::Dual),
         "clara-hd-376" | "nia-382" => (false, Bands::TwoPointFour),
-        "libra-h2o-384" | "libra-2-388" => (true, Bands::TwoPointFour),
+        "libra-h2o-384" | "libra-2-388" | "forma-377" => (true, Bands::TwoPointFour),
         "libra-colour-390" | "libra-colour-390-4.46.23836" => (true, Bands::Dual),
         _ => return None,
     };
@@ -90,11 +90,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_libras_have_page_turn_buttons() {
+    fn libras_and_forma_have_page_turn_buttons() {
         for profile in kobo_profile::SUPPORTED_PROFILES {
             assert_eq!(
                 facts(profile.id).unwrap().page_keys,
-                profile.id.starts_with("libra-"),
+                profile.id.starts_with("libra-") || profile.id == "forma-377",
                 "{}",
                 profile.id
             );

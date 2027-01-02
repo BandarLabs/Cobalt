@@ -4,8 +4,7 @@ import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compatibilityPolicy, deriveMinimumCobalt } from "./app-registry.mjs";
 import {
-  isFilmingScript,
-  isDocumentation,
+  isHostOnlyInput,
   storeCatalogChanges,
   storeWatchDirectories,
   unpublishedStoreChangeReport
@@ -374,7 +373,7 @@ export function releaseDiffArguments(baseRevision) {
 // The apps a change since the published catalog asks for a new version of.
 //
 // An app's release inputs are its own: the files in its package directory,
-// less the README, its screenshots and its filming scripts, and less a
+// less host-only inputs such as documentation and test baselines, and less a
 // manifest edit that only moves version numbers. Nothing outside that
 // directory counts.
 //
@@ -404,8 +403,7 @@ export function appsWithOwnChanges(changedPaths, packageDirectories, registeredP
     const ownChanges = changedPaths.filter(
       path =>
         isInside(path, directory) &&
-        !isFilmingScript(path, directory) &&
-        !isDocumentation(path, directory)
+        !isHostOnlyInput(path, directory)
     );
     if (ownChanges.length === 0) continue;
     const manifest = `${directory}/Cargo.toml`;

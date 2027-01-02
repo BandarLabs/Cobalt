@@ -221,7 +221,17 @@ async function readReaderIdentity(handle) {
     // the firmware version. Do not send the reader's serial to the server.
     const fields = text.trim().split(",");
     const serial = (fields[0] || "").trim();
-    return { model: serial.slice(0, 4), firmware: (fields[2] || "").trim() };
+    // The two Aura revisions and both Formas share model prefixes. The
+    // final UUID component is the product ID, independent of the serial.
+    const uuid = fields.length > 3 ? fields[fields.length - 1].trim() : "";
+    const tail = uuid.slice(uuid.lastIndexOf("-") + 1);
+    // The device treats a missing or zero-filled product ID as unknown.
+    const productId = /^\d+$/.test(tail) && Number(tail) > 0 ? Number(tail) : null;
+    const model = serial.slice(0, 4);
+    const expected = model === "N236" ? 379 : model === "N867" ? 378 : null;
+    const aura = expected !== null || productId === 378 || productId === 379;
+    const invalidAura = aura && (serial[6] !== "2" || expected !== productId);
+    return { model, firmware: (fields[2] || "").trim(), productId, invalidAura };
   } catch {
     return null;
   }
@@ -275,14 +285,45 @@ function disarm() {
   writeButton.disabled = true;
 }
 
+// Keep these product IDs in step with UnsupportedFamily::from_product_id.
+// Refuse known incompatible controllers even if devices.json is offline.
+function unsupportedDisplay(productId) {
+  if (productId === 383 || productId === 387) return "an Allwinner display controller";
+  if ([310, 320, 330, 340, 350, 360, 370, 371, 372, 373, 374, 375, 381].includes(productId)) {
+    return "an older display driver with 16-bit pixels";
+  }
+  return "";
+}
+
 async function readTestedDevices() {
   try {
     const response = await fetch("devices.json", { cache: "no-store" });
     if (!response.ok) return [];
-    return await response.json();
+    const devices = await response.json();
+    return Array.isArray(devices) ? devices : [];
   } catch {
     return [];
   }
+}
+
+// These trials need a warning even when the published profile list is offline.
+function trialWarning({ model, productId }) {
+  const recovery = "If Cobalt freezes, hold the power button for at least 10 seconds to turn your Kobo off. " +
+    "Release it, then turn your Kobo back on to return to the Kobo menu.";
+  let name;
+  let start = "Tap both dots to calibrate touch.";
+  if (model === "N782") {
+    name = productId === 380 ? "Kobo Forma 32 GB" : "Kobo Forma";
+    if (productId === 377) start = "Start in portrait with the page buttons on the right. Tap both dots if asked.";
+  } else if (model === "N236" && productId === 379) {
+    name = "Kobo Aura Edition 2 v2";
+  } else if (model === "N867" && productId === 378) {
+    name = "Kobo Aura H2O Edition 2 v2";
+  } else {
+    return "";
+  }
+  return `<span class="note"><strong>Experimental support for ${name}.</strong> ` +
+    `The screen or touch controls may stop responding. ${start} ${recovery}</span>`;
 }
 
 async function chooseDrive() {
@@ -350,6 +391,21 @@ async function chooseDrive() {
     return;
   }
 
+  const unsupported = unsupportedDisplay(reading.productId);
+  if (unsupported) {
+    const model = reading.productId === 374 || reading.productId === 375 ? "first-revision Aura" : "Kobo";
+    pickNote.innerHTML = `<span class="bad">This ${model} uses ${unsupported} that Cobalt cannot drive. Nothing was written.</span>`;
+    disarm();
+    return;
+  }
+
+  if (reading.invalidAura) {
+    pickNote.innerHTML = '<span class="bad">Could not verify the Aura revision. Only v2 can run Cobalt. ' +
+      'The seventh serial character must be 2 and the product ID must match the model. Nothing was written.</span>';
+    disarm();
+    return;
+  }
+
   drive = handle;
   // Read before anything is offered, so somebody can see whether this is a
   // first install, an update, or the version they already have, rather than
@@ -368,26 +424,27 @@ async function chooseDrive() {
     ? `${where}, with Cobalt ${escapeText(installed)} installed${preferences.channel === "beta" ? " on the Beta channel" : ""}.`
     : `${where}. Cobalt is not installed yet.`;
 
-  // The reviewed models come from the profiles the runtime enforces, so this
-  // says the same thing the project says. It is a note, not a gate: an untested
-  // reader may well work, and somebody who wants to try theirs should be able
-  // to. Nothing is said when the model cannot be read, because a warning about
-  // a question that was never answered is just noise.
-  let caution = "";
+  const consentBox = '<label class="consent"><input type="checkbox" id="untested-ok"> Install anyway on this untested Kobo</label>';
   const tested = await readTestedDevices();
-  if (identity && identity.model && tested.length > 0) {
-    // A profile names a model and the firmware branches it was measured on,
-    // and a model can have several. Only a ready profile on this reader's
-    // branch counts as tested; the same model on another branch, or a profile
-    // still awaiting review, is the same kind of risk as an unknown model.
-    const branch = firmwareBranch(identity.firmware);
-    const sameModel = tested.filter(device => device.code === identity.model);
-    const match = sameModel.find(device => device.ready !== false &&
-      (device.firmware || []).some(version => firmwareBranch(version) === branch));
-    const consentBox = '<label class="consent"><input type="checkbox" id="untested-ok"> Install anyway on this untested Kobo</label>';
-    if (match) {
-      caution = `<span class="note">${escapeText(match.model)}, firmware ${escapeText(identity.firmware)}. This model and firmware have been tested.</span>`;
-    } else if (sameModel.length > 0) {
+  const trial = trialWarning(identity);
+  const branch = firmwareBranch(identity.firmware);
+  const sameModel = tested.filter(device => {
+    if (!identity.model || device.code !== identity.model) return false;
+    // The original catalogue only listed the 377 under N782. Never extend
+    // its evidence to a 32 GB Forma or a reader with no product ID.
+    if (identity.productId === null) return !trial;
+    if (device.productId != null) return device.productId === identity.productId;
+    return !trial || (identity.model === "N782" && identity.productId === 377);
+  });
+  const match = sameModel.find(device => (trial ? device.ready === true : device.ready !== false) &&
+    (device.firmware || []).some(version => firmwareBranch(version) === branch));
+  let caution = "";
+  if (match) {
+    caution = `<span class="note">${escapeText(match.model)}, firmware ${escapeText(identity.firmware)}. This model and firmware have been tested.</span>`;
+  } else if (trial) {
+    caution = trial + consentBox;
+  } else if (identity.model && tested.length > 0) {
+    if (sameModel.length > 0) {
       const known = [...new Set(sameModel.filter(device => device.ready !== false)
         .flatMap(device => device.firmware || []).map(firmwareBranch).filter(Boolean))];
       caution =
@@ -683,6 +740,7 @@ async function writeToReader() {
   // one. The channel recorded is the one the archive was downloaded for, so
   // the two cannot disagree either.
   const reader = drive;
+  const selected = identity;
   const bytes = archive;
   const described = manifest;
   const channel = archiveChannel;
@@ -695,6 +753,12 @@ async function writeToReader() {
   let created = false;
   let verified = false;
   try {
+    const current = await readReaderIdentity(reader);
+    if (!current || current.invalidAura || current.model !== selected.model ||
+        current.productId !== selected.productId || current.firmware !== selected.firmware) {
+      disarm();
+      throw new Error("The reader identity changed. Choose the reader again. Nothing was written.");
+    }
     writeNote.textContent = "Writing the release…";
     const system = await reader.getDirectoryHandle(SLOT_FOLDER, { create: true });
 

@@ -1845,6 +1845,7 @@ pub fn present(
     }
     let profile = display.profile();
     crate::remember_device_profile(profile)?;
+    crate::record_provisional_reboot(&state, profile)?;
 
     // Opened once the profile is known, because the profile says which
     // control is the brightness. Every measured reader keeps the control it

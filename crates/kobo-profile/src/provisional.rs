@@ -1,21 +1,9 @@
 //! A profile assembled from what an unmeasured device says about itself.
 //!
-//! Every profile in [`crate::SUPPORTED_PROFILES`] is a record of somebody
-//! holding the hardware: the panel was written to, corners were tapped, the
-//! reader was handed back. That is why the table is short, and why owners of a
-//! Kobo nobody here has ever touched were refused outright.
-//!
-//! Refusing them was the wrong trade. Almost everything a profile states is
-//! read back from the kernel at probe time and needs no witness: the
-//! framebuffer's geometry, its pixel layout, the touch controller's name and
-//! the ranges it reports. What genuinely cannot be derived is how the digitiser
-//! is mounted underneath the panel, which is a fact about solder and no
-//! register records it.
-//!
-//! So a provisional profile carries the derived fields and leaves that one gap
-//! honest. It is never `write_ready`, so it cannot reach a panel until the
-//! owner has been told what it is and has said yes. This path also requires
-//! qualified display ABI evidence; consent cannot qualify an unknown driver.
+//! A registered profile records observations from a specific reader. For an
+//! unmeasured device the kernel supplies the geometry and input ranges, and
+//! two calibration taps determine how the digitiser is mounted. A model name
+//! and density never qualify a display driver or turn on `write_ready`.
 
 use crate::{
     firmware_branch, CompletionWait, DeviceProfile, DeviceSnapshot, FramebufferController,
@@ -36,6 +24,47 @@ const ASSUMED_PIXELS_PER_INCH: u16 = 300;
 /// against this rather than against a null field, so the distinction cannot be
 /// lost by a struct that gets copied around.
 pub const PROVISIONAL_ID: &str = "provisional";
+
+/// The second revisions share their serial prefixes with older boards.
+/// These are retail facts only. Neither board has a measured input profile.
+#[must_use]
+fn aura_v2(prefix: &str, product_id: Option<u16>) -> Option<(&'static str, u16)> {
+    match (prefix, product_id) {
+        ("N236", Some(379)) => Some(("Kobo Aura Edition 2 v2", 212)),
+        ("N867", Some(378)) => Some(("Kobo Aura H2O Edition 2 v2", 265)),
+        _ => None,
+    }
+}
+
+/// The first and second Aura boards share a model number. Require both
+/// the revision digit and the matching product before installation or takeover.
+///
+/// # Errors
+/// Returns a refusal if either identifier points to an Aura v2 but the
+/// other is absent or disagrees, or the serial identifies an older board.
+pub fn check_aura_revision(serial: &str, product_id: Option<u16>) -> Result<(), &'static str> {
+    let prefix = serial.get(..4).unwrap_or_default();
+    if !matches!(prefix, "N236" | "N867") && !matches!(product_id, Some(378 | 379)) {
+        return Ok(());
+    }
+    if serial.as_bytes().get(6) == Some(&b'2') && aura_v2(prefix, product_id).is_some() {
+        return Ok(());
+    }
+    Err("Could not verify the Aura revision. Only v2 can run Cobalt. The seventh serial character must be 2 and the product ID must match the model.")
+}
+
+/// Names the reader in setup and selects the recovery notice on the device.
+/// An incomplete version file cannot qualify an Aura for a v2 profile.
+#[must_use]
+pub fn trial_model(prefix: &str, product_id: Option<u16>) -> Option<&'static str> {
+    match (prefix, product_id) {
+        ("N782", Some(380)) => Some("Kobo Forma 32 GB"),
+        ("N782", _) => Some("Kobo Forma"),
+        ("N236", None) => Some("Kobo Aura Edition 2 (revision unknown)"),
+        ("N867", None) => Some("Kobo Aura H2O Edition 2 (revision unknown)"),
+        _ => aura_v2(prefix, product_id).map(|(name, _)| name),
+    }
+}
 
 /// Builds a profile for a device no entry in the table claims.
 ///
@@ -66,16 +95,42 @@ pub fn profile_from_probe(
             "the firmware version {firmware} names no release branch"
         ));
     }
+    if let Some(family) = identity
+        .device_code
+        .and_then(UnsupportedFamily::from_product_id)
+    {
+        return Err(family.reason().to_owned());
+    }
     let controller = controller_for(&snapshot.compatible, &framebuffer.id)?;
+    let aura = aura_v2(
+        identity.serial_prefix.as_deref().unwrap_or_default(),
+        identity.device_code,
+    );
+    let (model, pixels_per_inch) = if let Some(facts) = aura {
+        // Both v2 device trees in Kobo's 4.38.23852 package identify i.MX6SLL.
+        // The live probe still supplies every display and touch parameter.
+        if controller != FramebufferController::MxcfbV2
+            || !snapshot.compatible.iter().any(|name| name == "fsl,imx6sll")
+            || framebuffer.bits_per_pixel != 32
+        {
+            return Err("expected an i.MX6SLL Aura v2 with a 32-bit framebuffer".to_owned());
+        }
+        facts
+    } else {
+        (
+            leak(
+                snapshot
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| "Unrecognised Kobo".to_owned()),
+            ),
+            assumed_density(framebuffer.width, framebuffer.height),
+        )
+    };
 
     let profile = DeviceProfile {
         id: PROVISIONAL_ID,
-        model: leak(
-            snapshot
-                .model
-                .clone()
-                .unwrap_or_else(|| "Unrecognised Kobo".to_owned()),
-        ),
+        model,
         device_code: identity.device_code.unwrap_or_default(),
         device_tree_model: leak(snapshot.model.clone().unwrap_or_default()),
         // Nothing to require. The fragments exist so a measured profile can
@@ -89,7 +144,7 @@ pub fn profile_from_probe(
         completion_wait: CompletionWait::ReliableIoctl,
         width: framebuffer.width,
         height: framebuffer.height,
-        pixels_per_inch: assumed_density(framebuffer.width, framebuffer.height),
+        pixels_per_inch,
         virtual_width: framebuffer.virtual_width,
         virtual_height: framebuffer.virtual_height,
         x_offset: framebuffer.x_offset,
@@ -153,6 +208,22 @@ pub fn profile_from_probe(
         warmth: crate::Warmth::Unmapped,
     };
     Ok(Box::leak(Box::new(profile)))
+}
+
+/// Recheck a provisional session before restoring its saved front light.
+/// No touch mapping is needed for recovery. This never approves panel writes.
+///
+/// # Errors
+/// Rejects incomplete probes, unsupported drivers and hard write blockers.
+pub fn for_recovery(snapshot: &DeviceSnapshot) -> Result<&'static DeviceProfile, Vec<String>> {
+    let profile = profile_from_probe(snapshot, TouchTransform::Direct).map_err(|why| vec![why])?;
+    let mut errors = profile.validate(snapshot).mismatches;
+    errors.extend(profile.unwaivable_write_blockers(snapshot));
+    if errors.is_empty() {
+        Ok(profile)
+    } else {
+        Err(errors)
+    }
 }
 
 /// Rebuilds a provisional profile around the owner's touch calibration.
@@ -481,6 +552,98 @@ mod tests {
         let mut snapshot = unmeasured_snapshot();
         snapshot.compatible = vec!["kobo,something-new".to_owned()];
         assert!(profile_from_probe(&snapshot, TouchTransform::Direct).is_err());
+    }
+
+    #[test]
+    fn aura_trials_require_agreement_between_model_serial_and_product() {
+        for (prefix, product, other) in [("N236", 379, 378), ("N867", 378, 379)] {
+            let serial = format!("{prefix}002123456");
+            assert!(super::check_aura_revision(&serial, Some(product)).is_ok());
+            for id in [None, Some(other), Some(999)] {
+                assert!(super::check_aura_revision(&serial, id).is_err());
+            }
+            for suffix in ["", "000123456", "009123456"] {
+                assert!(
+                    super::check_aura_revision(&format!("{prefix}{suffix}"), Some(product))
+                        .is_err()
+                );
+            }
+        }
+        assert!(super::check_aura_revision("N999002", Some(378)).is_err());
+        assert!(super::check_aura_revision("N782000", Some(377)).is_ok());
+    }
+
+    #[test]
+    fn provisional_recovery_restores_the_light_without_claiming_radio_processes() {
+        for (prefix, code) in [("N782", 380), ("N236", 379), ("N867", 378)] {
+            let mut snapshot = unmeasured_snapshot();
+            snapshot.identity.serial_prefix = Some(prefix.into());
+            snapshot.identity.device_code = Some(code);
+            let recovery = super::for_recovery(&snapshot).unwrap();
+            assert_eq!(recovery.hand_back, crate::HandBack::Reboot);
+            assert_eq!(recovery.front_light, crate::LightLayout::Imx);
+            assert!(!recovery.write_ready);
+            assert!(recovery.leftover_radio_daemons.is_empty());
+            assert!(!recovery.reap_nickel_supplicant);
+            snapshot.identity.kernel_release = None;
+            assert!(super::for_recovery(&snapshot).is_err());
+            snapshot.identity.kernel_release = Some("4.1.15".into());
+            snapshot.framebuffer.as_mut().unwrap().memory_length = 1;
+            assert!(super::for_recovery(&snapshot).is_err());
+        }
+    }
+
+    #[test]
+    fn both_aura_v2_models_keep_probed_inputs_and_require_calibration() {
+        for (prefix, code, model, ppi) in [
+            ("N236", 379, "Kobo Aura Edition 2 v2", 212),
+            ("N867", 378, "Kobo Aura H2O Edition 2 v2", 265),
+        ] {
+            // Synthetic geometry and digitiser, deliberately unlike a device
+            // specification, to catch any hard-coded substitutes for the probe.
+            let mut snapshot = unmeasured_snapshot();
+            snapshot.identity.serial_prefix = Some(prefix.into());
+            snapshot.identity.device_code = Some(code);
+            snapshot.compatible = vec!["fsl,imx6sll-lpddr3-arm2".into(), "fsl,imx6sll".into()];
+            let p = profile_from_probe(&snapshot, TouchTransform::Direct).unwrap();
+            assert_eq!((p.model, p.pixels_per_inch), (model, ppi));
+            assert_eq!(p.id, PROVISIONAL_ID);
+            assert_eq!(p.front_light, crate::LightLayout::Imx);
+            assert_eq!(p.warmth, crate::Warmth::Unmapped);
+            assert_eq!(p.hand_back, crate::HandBack::Reboot);
+            assert_eq!(p.completion_wait, crate::CompletionWait::ReliableIoctl);
+            assert_eq!(
+                p.validate(&snapshot).write_blockers,
+                [WRITE_EVIDENCE_PENDING]
+            );
+            assert!(p.validate(&snapshot).mismatches.is_empty());
+            assert!(crate::claimed_profile(&snapshot).is_none());
+            let mapping = crate::calibration::ALL_MAPPINGS[6];
+            let calibrated = super::recalibrated(p, &snapshot, mapping).unwrap();
+            assert_eq!(
+                calibrated.touch_transform,
+                TouchTransform::Calibrated(mapping)
+            );
+            assert_eq!(calibrated.pixels_per_inch, ppi);
+            assert!(!calibrated.write_ready);
+            snapshot.framebuffer.as_mut().unwrap().bits_per_pixel = 16;
+            assert!(profile_from_probe(&snapshot, TouchTransform::Direct).is_err());
+            snapshot.framebuffer.as_mut().unwrap().bits_per_pixel = 32;
+            snapshot.compatible = vec!["fsl,imx6ull".into()];
+            assert!(profile_from_probe(&snapshot, TouchTransform::Direct).is_err());
+        }
+    }
+
+    #[test]
+    fn the_aura_prefix_alone_cannot_identify_a_v2_or_admit_a_v1() {
+        for (prefix, v1, other) in [("N236", 375, 378), ("N867", 374, 379)] {
+            assert_eq!(super::aura_v2(prefix, None), None);
+            assert_eq!(super::aura_v2(prefix, Some(other)), None);
+            let mut snapshot = unmeasured_snapshot();
+            snapshot.identity.serial_prefix = Some(prefix.into());
+            snapshot.identity.device_code = Some(v1);
+            assert!(profile_from_probe(&snapshot, TouchTransform::Direct).is_err());
+        }
     }
 
     #[test]

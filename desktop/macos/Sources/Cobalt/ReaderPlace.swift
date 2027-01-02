@@ -267,7 +267,7 @@ private struct OneReader: View {
                     Notice("Pair this Mac with your Kobo to send files.")
                 }
                 if !untested.isEmpty {
-                    Notice(Said.sentence(untested), kind: .caution)
+                    ReaderWarning(note: untested)
                 }
                 if locked {
                     Notice(Storage.readOnly, kind: .caution)

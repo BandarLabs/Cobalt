@@ -149,6 +149,55 @@ fn a_computer_with_no_release_says_why_and_a_cobalt_that_cannot_name_itself_is_a
 }
 
 #[test]
+fn usb_state_and_install_plan_warn_about_trial_readers_but_removal_stays_available() {
+    let (running, desk) = running("trial-readers");
+    let page = running.open();
+    for (prefix, code, model) in [
+        ("N782", 377, "Kobo Forma"),
+        ("N236", 379, "Kobo Aura Edition 2 v2"),
+        ("N867", 378, "Kobo Aura H2O Edition 2 v2"),
+    ] {
+        let line = format!("{prefix}002000000,4.1.15,4.38.23852,4.1.15,4.1.15,00000000-0000-0000-0000-000000000{code}");
+        let volume = desk.plug(prefix, &line, None);
+        let state = page.get("/api/state").json();
+        let reader = state["readers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["model_code"] == prefix)
+            .unwrap();
+        assert_eq!(reader["model"], model);
+        let asked = query_value(&volume.to_string_lossy());
+        let plan = page.get(&format!("/api/plan?volume={asked}")).json();
+        assert_eq!(plan["untested"], reader["untested"]);
+        let warning = plan["untested"].as_str().unwrap();
+        assert!(warning.contains("Experimental") && warning.contains("power button"));
+        let undo = page.get(&format!("/api/plan?volume={asked}&undo=1")).json();
+        assert_eq!(undo["untested"], Value::Null);
+    }
+}
+
+#[test]
+fn the_mac_installer_does_not_promise_support_for_an_unknown_aura_revision() {
+    let (running, desk) = running("aura-without-product");
+    let page = running.open();
+    let volume = desk.plug("aura", "N236123456789,4.1.15,4.38.23852", None);
+    let state = page.get("/api/state").json();
+    let reader = &state["readers"][0];
+    assert_eq!(reader["model"], "Kobo Aura Edition 2 (revision unknown)");
+    let asked = query_value(&volume.to_string_lossy());
+    assert_eq!(reader["supported"], false);
+    assert!(reader["refusal"]
+        .as_str()
+        .unwrap()
+        .contains("Aura revision"));
+    let plan = page.get(&format!("/api/plan?volume={asked}"));
+    assert_eq!(plan.status, 409);
+    let undo = page.get(&format!("/api/plan?volume={asked}&undo=1")).json();
+    assert_eq!(undo["undo"], true);
+}
+
+#[test]
 fn the_plan_is_the_dry_run_one_change_to_an_entry_for_installing_and_for_removing() {
     let (running, desk) = running("plan");
     let page = running.open();

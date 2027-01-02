@@ -329,6 +329,133 @@ test("a refused reader disarms one chosen earlier in the same visit", async () =
   assert.equal(ui.node("#step-download").attributes["aria-disabled"], "true");
 });
 
+function trialReader(prefix, product) {
+  const version = `${prefix}412345678,4.1.15,4.38.23852,4.1.15,4.1.15,00000000-0000-0000-0000-000000000${product}\n`;
+  return reader({ ".kobo": { version } });
+}
+
+for (const [prefix, product, model] of [
+  ["N782", 377, "Kobo Forma"], ["N782", 380, "Kobo Forma 32 GB"],
+  ["N236", 379, "Kobo Aura Edition 2 v2"], ["N867", 378, "Kobo Aura H2O Edition 2 v2"]
+]) {
+  test(`product ${product} explains recovery and needs consent without a catalogue`, async () => {
+    const drive = trialReader(prefix, product);
+    const ui = page(drive, { devices: () => new Response("offline", { status: 503 }) });
+    await ui.click("#pick");
+    assertConnected(ui);
+    const message = ui.node("#pick-note").innerHTML;
+    assert.ok(message.includes(`Experimental support for ${model}.`));
+    assert.ok(message.includes(product === 377 ? "buttons on the right" : "calibrate touch"));
+    assert.match(message, /power button for at least 10 seconds/);
+    assert.doesNotMatch(message, /412345678/);
+    await ui.click("#fetch");
+    assert.equal(ui.node("#write").disabled, true);
+    await ui.click("#write");
+    await assert.rejects(drive.getDirectoryHandle(".adds"), { name: "NotFoundError" });
+    ui.consent.checked = true;
+    ui.consent.handlers.change();
+    assert.equal(ui.node("#write").disabled, false);
+  });
+}
+
+for (const [prefix, product, other] of [["N236", 379, 378], ["N867", 378, 379]]) {
+  test(`the ${prefix} trial requires matching serial and product evidence`, async () => {
+    for (const drive of [
+      reader({}, `${prefix}412345678`, "4.38.23852"),
+      trialReader(prefix, other),
+      trialReader(prefix, 999),
+      trialReader(prefix + "410", product),
+      trialReader(prefix + "419", product),
+      reader({ ".kobo": { version: `${prefix},4.1.15,4.38.23852,${product}` } })
+    ]) {
+      const ui = page(drive);
+      await ui.click("#pick");
+      const note = ui.node("#pick-note").innerHTML;
+      assert.match(note, /Could not verify the Aura revision/);
+      assert.doesNotMatch(note, /untested-ok|Experimental support/);
+      assert.equal(ui.evaluate("drive"), null);
+      assert.equal(ui.node("#fetch").disabled, true);
+      assert.equal(ui.node("#write").disabled, true);
+    }
+  });
+}
+
+test("a different Aura revision after confirmation cannot receive the archive", async () => {
+  const drive = trialReader("N236", 379);
+  const ui = page(drive);
+  await ui.click("#pick");
+  ui.consent.checked = true;
+  ui.consent.handlers.change();
+  await ui.click("#fetch");
+  assert.equal(ui.node("#write").disabled, false);
+  const system = await drive.getDirectoryHandle(".kobo");
+  const version = await system.getFileHandle("version");
+  version.bytes = new TextEncoder().encode("N236410123456,4.1.15,4.38.23852,379");
+  await ui.click("#write");
+  assert.equal(ui.evaluate("drive"), null);
+  assert.equal(system.has("KoboRoot.tgz"), false);
+  assert.equal(drive.has(".adds"), false);
+});
+
+test("a zero-filled product ID does not identify an Aura revision", async () => {
+  const ui = page(trialReader("N867", "000"));
+  await ui.click("#pick");
+  assert.match(ui.node("#pick-note").innerHTML, /Could not verify the Aura revision/);
+});
+
+test("the installer can read a Kobo on Chromium versions without Array.at", async () => {
+  const ui = page(trialReader("N782", 377));
+  ui.evaluate("Array.prototype.at = undefined");
+  await ui.click("#pick");
+  assertConnected(ui);
+  assert.match(ui.node("#pick-note").innerHTML, /buttons on the right/);
+});
+
+test("only a ready catalogue entry for the exact Forma and firmware branch ends the trial", async () => {
+  const forma = { code: "N782", model: "Kobo Forma", productId: 377, ready: true, firmware: ["4.38.23828"] };
+  for (const [drive, entry, tested] of [
+    [trialReader("N782", 377), forma, true],
+    [trialReader("N782", 377), { ...forma, ready: false }, false],
+    [trialReader("N782", 377), { ...forma, firmware: ["4.39.1"] }, false],
+    [trialReader("N782", 380), forma, false],
+    [reader({}, "N782412345678"), forma, false],
+    [trialReader("N782", 380), { ...forma, productId: undefined }, false],
+    [trialReader("N782", 380), { ...forma, productId: 380 }, true]
+  ]) {
+    const ui = page(drive, { devices: () => Response.json([entry]) });
+    await ui.click("#pick");
+    const note = ui.node("#pick-note").innerHTML;
+    assert.equal(note.includes("have been tested"), tested, note);
+    assert.equal(note.includes("Experimental support"), !tested, note);
+    assert.equal(note.includes("untested-ok"), !tested, note);
+    await ui.click("#fetch");
+    assert.equal(ui.node("#write").disabled, !tested);
+  }
+});
+
+test("all unsupported display products are refused before offering an install", async () => {
+  for (const product of [310, 320, 330, 340, 350, 360, 370, 371, 372, 373, 374, 375, 381, 383, 387]) {
+    const drive = trialReader("N999", product);
+    const ui = page(drive, { devices: () => new Response("offline", { status: 503 }) });
+    await ui.click("#pick");
+    const message = ui.node("#pick-note").innerHTML;
+    assert.match(message, product === 383 || product === 387 ? /Allwinner/ : /older display driver/);
+    assert.doesNotMatch(message, /untested-ok/);
+    assert.equal(ui.node("#fetch").disabled, true);
+    assert.equal(ui.node("#write").disabled, true);
+    assert.equal(ui.evaluate("drive"), null);
+    assert.equal(drive.has(".adds"), false);
+    assert.equal((await drive.getDirectoryHandle(".kobo")).has("KoboRoot.tgz"), false);
+  }
+});
+
+test("an unlisted product between known older IDs still gets the usual device checks", async () => {
+  const ui = page(trialReader("N999", 351));
+  await ui.click("#pick");
+  assertConnected(ui);
+  assert.match(ui.node("#pick-note").innerHTML, /untested-ok/);
+});
+
 test("a tested model on an untested firmware branch asks for consent", async () => {
   const ui = page(reader({}, "N249000000000", "4.41.23145"));
   await ui.click("#pick");

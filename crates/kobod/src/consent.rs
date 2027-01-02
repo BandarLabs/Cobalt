@@ -50,15 +50,26 @@ fn ledger(root: &Path) -> PathBuf {
     root.join("state").join("accepted-untested")
 }
 
-/// The key one acceptance is remembered by.
-///
-/// Model and firmware branch, and nothing narrower. A build number would ask
-/// again on every wave Kobo ships, which is the nagging this is meant to
-/// avoid, and a model alone would carry an answer about 4.45 silently forward
-/// onto a 4.46 that changed something.
+fn is_trial(profile: &DeviceProfile) -> bool {
+    // Provisional profiles store zero when the version file has no product ID.
+    let product = (profile.device_code != 0).then_some(profile.device_code);
+    kobo_profile::provisional::trial_model(profile.serial_prefix, product).is_some()
+}
+
+/// The first two fields identify the notice and firmware branch. Keep the
+/// existing keys for other readers. An old generic acceptance cannot answer
+/// the new trial notice, or one for a different revision with the same prefix.
 fn key(profile: &DeviceProfile, firmware: &str) -> Option<String> {
     let branch = kobo_profile::firmware_branch(firmware)?;
-    Some(format!("{} {branch}", profile.serial_prefix))
+    let prefix = profile.serial_prefix;
+    if is_trial(profile) {
+        Some(format!(
+            "{prefix}:trial-v1-{} {branch}",
+            profile.device_code
+        ))
+    } else {
+        Some(format!("{prefix} {branch}"))
+    }
 }
 
 /// Whether this device on this firmware branch has already been accepted.
@@ -115,6 +126,27 @@ pub fn record(
 /// the firmware are both covered by evidence and there is nothing to ask.
 #[must_use]
 pub fn notice(standing: Standing, profile: &DeviceProfile, firmware: &str) -> Option<Notice> {
+    if standing != Standing::Measured && is_trial(profile) {
+        let unknown_aura =
+            matches!(profile.serial_prefix, "N236" | "N867") && profile.device_code == 0;
+        let (title, risk) = if unknown_aura {
+            ("Aura revision unknown", "Cobalt could not verify that this is a v2 Aura. The screen or touch controls may stop responding.")
+        } else {
+            (
+                "Experimental support",
+                "The screen or touch controls may stop responding.",
+            )
+        };
+        return Some(Notice {
+            title: title.to_owned(),
+            body: vec![
+                risk.to_owned(),
+                "If Cobalt freezes, hold the power button for at least 10 seconds, release it, then turn your Kobo back on.".to_owned(),
+                "Provided without warranty, at your own risk.".to_owned(),
+            ],
+            touch_may_be_wrong: true,
+        });
+    }
     match standing {
         Standing::Measured => None,
         Standing::AwaitingReview => Some(Notice {
@@ -224,6 +256,63 @@ mod tests {
         assert_eq!(notice.title, "Untested device");
         assert!(notice.touch_may_be_wrong);
         assert!(notice.body[0].contains("not been tested on this Kobo"));
+    }
+
+    #[test]
+    fn the_forma_notice_explains_recovery_without_claiming_all_checks_passed() {
+        let warning = notice(
+            Standing::AwaitingReview,
+            &kobo_profile::FORMA_377,
+            "4.38.23852",
+        )
+        .unwrap();
+        assert!(warning.touch_may_be_wrong);
+        assert!(warning.body.join(" ").contains("10 seconds"));
+        assert!(!warning
+            .body
+            .join(" ")
+            .contains("Every hardware check passed"));
+    }
+
+    #[test]
+    fn an_unknown_aura_revision_still_gets_the_recovery_instructions() {
+        for prefix in ["N236", "N867"] {
+            let profile = kobo_profile::DeviceProfile {
+                serial_prefix: prefix,
+                device_code: 0,
+                ..kobo_profile::FORMA_377
+            };
+            let warning = notice(Standing::Unmeasured, &profile, "4.38.23852").unwrap();
+            assert_eq!(warning.title, "Aura revision unknown");
+            assert!(warning.touch_may_be_wrong);
+            assert!(warning.body.join(" ").contains("10 seconds"));
+        }
+    }
+
+    #[test]
+    fn the_trial_requires_one_new_acceptance_per_revision_and_branch() {
+        let root = root();
+        std::fs::create_dir_all(root.join("state")).unwrap();
+        std::fs::write(super::ledger(&root), "N782 4.38 4.38.23828 cobalt-0.3.75\nN236 4.38 4.38.23828 cobalt-0.3.75\nN867 4.38 4.38.23828 cobalt-0.3.75\nN365 4.45 4.45.23792 cobalt-0.3.75\n").unwrap();
+        assert!(already_accepted(&root, &CLARA_BW_391, "4.45.23999"));
+        for (prefix, code) in [
+            ("N782", 377),
+            ("N782", 380),
+            ("N236", 0),
+            ("N236", 379),
+            ("N867", 378),
+        ] {
+            let profile = kobo_profile::DeviceProfile {
+                serial_prefix: prefix,
+                device_code: code,
+                ..kobo_profile::FORMA_377
+            };
+            assert!(!already_accepted(&root, &profile, "4.38.23828"));
+            record(&root, &profile, "4.38.23828", "0.3.76").unwrap();
+            assert!(already_accepted(&root, &profile, "4.38.23852"));
+            assert!(!already_accepted(&root, &profile, "4.39.23852"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
