@@ -1324,9 +1324,14 @@ fn mouse_up(
     });
     done.map(|_| ())
 }
+/// A disabled fieldset disables its controls but still receives clicks itself.
+fn blocks_click(p: &Page, n: NodeId) -> bool {
+    is_disabled(p, n) && !p.dom.is_html(n, &local_name!("fieldset"))
+}
+
 /// A person cannot click a control that is off, nor what is in a button that is.
 fn disabled_around(p: &Page, n: NodeId) -> bool {
-    flat_ancestors(p, n).any(|a| is_disabled(p, a) && !p.dom.is_html(a, &local_name!("fieldset")))
+    flat_ancestors(p, n).any(|a| blocks_click(p, a))
 }
 /// After a finger has left the glass come the events of a mouse, for pages
 /// that know of nothing else.
@@ -2249,7 +2254,7 @@ fn capture(vm: &mut Vm, c: &Call) -> Res<Value> {
 /// `element.click()`
 const CLICK: Method = op("click", 0, |vm, c| {
     let n = this_element(vm, c)?;
-    if is_disabled(page(vm), n) || !ui(vm).clicking.insert(n) {
+    if blocks_click(page(vm), n) || !ui(vm).clicking.insert(n) {
         return Ok(Value::UNDEFINED);
     }
     let r = synthetic_click(vm, n, false);

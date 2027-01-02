@@ -30,6 +30,32 @@ const SIGN_IN: &str = "<form onsubmit='sent = 1; return false'>
     <button id=go>Sign in</button></form><script>var sent = 0</script>";
 
 #[test]
+fn a_disabled_fieldset_receives_clicks_but_its_controls_do_not() {
+    let mut p = page_of(
+        "<div id=outer><fieldset id=group disabled>
+         <legend><button id=first>Open</button></legend>
+         <input id=box type=checkbox><button id=inner>Send</button>
+         </fieldset></div>
+         <script>
+         var seen = [];
+         group.onclick = e => seen.push(e.target.id);
+         outer.onclick = e => seen.push('outer');
+         </script>",
+    );
+    assert_eq!(
+        say(
+            &mut p,
+            "group.click(); box.click(); inner.click(); first.click(); seen.join(',')"
+        ),
+        "group,outer,first,outer"
+    );
+    assert_eq!(
+        say(&mut p, "group.matches(':disabled') && !box.checked"),
+        "true"
+    );
+}
+
+#[test]
 fn a_field_says_its_name_its_keys_and_which_one_comes_next() {
     let mut p = page_of(SIGN_IN);
     let who = control(&mut p, "who");
