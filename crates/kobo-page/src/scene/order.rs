@@ -1432,10 +1432,7 @@ impl Painter<'_, '_> {
         };
         let fit = one(self.vm, P::ObjectFit);
         let place = one(self.vm, P::ObjectPosition);
-        let coarse = matches!(
-            &*one(self.vm, P::ImageRendering),
-            "pixelated" | "crisp-edges"
-        );
+        let coarse = skin::is_coarse(self.vm, k);
         let part = crate::boxes::looked_at::part(self.vm, n, whole);
         let (natural, ratio) = match part {
             Some([_, [w, h]]) => ([Some(w), Some(h)], Some(w / h)),
@@ -1530,11 +1527,7 @@ impl Painter<'_, '_> {
     #[cfg(feature = "gl")]
     fn is_coarse(&mut self, n: NodeId) -> bool {
         let k = (n, 0);
-        cascade::names(self.vm, k).has(skin::id(P::ImageRendering))
-            && matches!(
-                &*get(self.vm, k, P::ImageRendering),
-                "pixelated" | "crisp-edges"
-            )
+        skin::is_coarse(self.vm, k)
     }
     /// What a script has drawn on a canvas.
     fn sketch(&mut self, n: NodeId, room: Shape) {

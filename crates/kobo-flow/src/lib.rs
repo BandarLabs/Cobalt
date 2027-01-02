@@ -1019,6 +1019,15 @@ impl Flow {
         };
         Some(if x.is_nan() { 0.0 } else { x.clamp(-FAR, FAR) })
     }
+    /// The same for a box whose size comes from them before it is laid out.
+    /// What borders a table shares is only known from its rows and cells.
+    fn edges_first(&mut self, id: Id, whole: Option<f32>) -> Edges {
+        let n = self.node(id);
+        if n.look.collapse_borders && n.look.display.is_table() && n.done.is_none() {
+            self.learn_borders(id);
+        }
+        self.edges(id, whole)
+    }
     fn edges(&self, id: Id, whole: Option<f32>) -> Edges {
         let look = &self.node(id).look;
         let mut e = Edges::default();

@@ -327,9 +327,15 @@ fn border_picture(out: &mut Sink, b: &BorderPicture, f: &Frame, art: &mut dyn Ga
             at + size,
         ]
     };
+    // Two sides may take more than there is of the picture. Each corner still
+    // has all that its sides say, and then nothing is left between them.
+    let taken = |i: usize, first: f32, last: f32| {
+        let end = whole[i] - last;
+        [[0.0, first], [first, end.max(first)], [end, whole[i]]]
+    };
     let from = [
-        lines(0.0, whole[0], slices[3], slices[1]),
-        lines(0.0, whole[1], slices[0], slices[2]),
+        taken(0, slices[3], slices[1]),
+        taken(1, slices[0], slices[2]),
     ];
     let to = [
         lines(area.at[0], area.size[0], wide[3], wide[1]),
@@ -352,11 +358,14 @@ fn border_picture(out: &mut Sink, b: &BorderPicture, f: &Frame, art: &mut dyn Ga
         if cell == [1, 1] && !b.fills {
             continue;
         }
-        let part = |lines: &[[f32; 4]; 2]| Rect {
-            at: std::array::from_fn(|i| lines[i][cell[i]]),
-            size: std::array::from_fn(|i| lines[i][cell[i] + 1] - lines[i][cell[i]]),
+        let of = Rect {
+            at: std::array::from_fn(|i| from[i][cell[i]][0]),
+            size: std::array::from_fn(|i| from[i][cell[i]][1] - from[i][cell[i]][0]),
         };
-        let (of, room) = (part(&from), part(&to));
+        let room = Rect {
+            at: std::array::from_fn(|i| to[i][cell[i]]),
+            size: std::array::from_fn(|i| to[i][cell[i] + 1] - to[i][cell[i]]),
+        };
         if of.size.iter().chain(&room.size).any(|x| *x <= 0.0) {
             continue;
         }
@@ -404,7 +413,7 @@ fn border_picture(out: &mut Sink, b: &BorderPicture, f: &Frame, art: &mut dyn Ga
         let items = match (&b.picture, &found) {
             (Picture::Address(url), Some(Art::Pixels(size))) => {
                 if once {
-                    out.repeated(url.clone(), *size, all, shown, [false; 2], false);
+                    out.repeated(url.clone(), *size, all, shown, [false; 2], b.coarse);
                     continue;
                 }
                 let Some(image) = art.pixels(url, all.size) else {
@@ -415,7 +424,7 @@ fn border_picture(out: &mut Sink, b: &BorderPicture, f: &Frame, art: &mut dyn Ga
                     to: all,
                     shown,
                     repeats: [false; 2],
-                    pixelated: false,
+                    pixelated: b.coarse,
                 }]
             }
             (_, Some(Art::Drawing { svg, .. })) => vec![Item::Drawing {
@@ -601,14 +610,14 @@ pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn G
             let close = |i: usize| step[i] == 0.0 || (step[i] - tile.size[i]).abs() < 0.01;
             if close(0) && close(1) {
                 let repeats = step.map(|s| s > 0.0);
-                out.repeated(url.clone(), natural, tile, shown, repeats, false);
+                out.repeated(url.clone(), natural, tile, shown, repeats, l.coarse);
             } else if let Some(image) = art.pixels(url, tile.size) {
                 let one = Item::Image {
                     image,
                     to: tile,
                     shown: plain(tile),
                     repeats: [false; 2],
-                    pixelated: false,
+                    pixelated: l.coarse,
                 };
                 tiles(out, one, tile, step, shown);
             }
@@ -898,6 +907,7 @@ mod tests {
             still: false,
             blend: Blend::Normal,
             by_light: false,
+            coarse: true,
         };
         struct One;
         impl Gallery for One {
@@ -911,10 +921,53 @@ mod tests {
         let mut out = Sink::default();
         let room = rect(0.0, 0.0, 100.0, 30.0);
         layer(&mut out, &l, room, plain(room), &mut One);
-        let [Item::Image { to, repeats, .. }] = &out.items[..] else {
+        let [Item::Image {
+            to,
+            repeats,
+            pixelated,
+            ..
+        }] = &out.items[..]
+        else {
             panic!("not one picture")
         };
         assert_eq!((*to, *repeats), (rect(90.0, 10.0, 10.0, 10.0), [false; 2]));
+        assert!(pixelated, "the dots of it are to keep their edges");
+    }
+    #[test]
+    fn each_corner_of_a_border_has_the_whole_picture_where_all_sides_ask_for_it() {
+        struct Dot;
+        impl Gallery for Dot {
+            fn art(&mut self, _: &str) -> Option<Art> {
+                Some(Art::Pixels([1.0, 1.0]))
+            }
+            fn pixels(&mut self, _: &str, _: [f32; 2]) -> Option<Image> {
+                None
+            }
+        }
+        let b = BorderPicture {
+            picture: Picture::Address("a".into()),
+            slices: [Slice::Share(1.0); 4],
+            fills: true,
+            widths: std::array::from_fn(|_| Reach::Times(1.0)),
+            outsets: std::array::from_fn(|_| Reach::Times(0.0)),
+            repeat: [None; 2],
+            coarse: false,
+        };
+        let f = Frame {
+            border: rect(0.0, 0.0, 100.0, 60.0),
+            widths: [20.0; 4],
+            ..Frame::default()
+        };
+        let mut out = Sink::default();
+        assert!(border_picture(&mut out, &b, &f, &mut Dot));
+        let place = |i: &Item| match i {
+            Item::Image { to, .. } => *to,
+            _ => panic!("no picture"),
+        };
+        let places: Vec<_> = out.items.iter().map(place).collect();
+        // Nothing of it is left for the sides and the middle.
+        let corners = [[0.0, 0.0], [80.0, 0.0], [0.0, 40.0], [80.0, 40.0]];
+        assert_eq!(places, corners.map(|[x, y]| rect(x, y, 20.0, 20.0)));
     }
     #[test]
     fn a_box_cut_to_one_of_its_parts_keeps_its_round_corners() {

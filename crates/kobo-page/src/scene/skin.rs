@@ -209,6 +209,8 @@ pub struct Layer {
     pub blend: Blend,
     /// As a mask it lets through as much as it is bright.
     pub by_light: bool,
+    /// Its dots keep their edges where it is drawn larger.
+    pub coarse: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outline {
@@ -285,6 +287,8 @@ pub struct BorderPicture {
     pub outsets: [Reach; 4],
     /// `None` for one that is stretched.
     pub repeat: [Option<Repeat>; 2],
+    /// Its dots keep their edges where it is drawn larger.
+    pub coarse: bool,
 }
 
 /// Everything that makes a box or what is in it look other than usual. Most
@@ -659,7 +663,13 @@ fn border_picture(vm: &mut Vm, k: Key) -> Option<BorderPicture> {
         widths: reaches(&get(vm, k, P::BorderImageWidth))?,
         outsets: reaches(&get(vm, k, P::BorderImageOutset))?,
         repeat: [across, repeat.next().unwrap_or(across)],
+        coarse: is_coarse(vm, k),
     })
+}
+/// Whether pictures that are drawn larger are to have sharp edges.
+/// What is around an element may say that for it.
+pub fn is_coarse(vm: &mut Vm, k: Key) -> bool {
+    matches!(&*get(vm, k, P::ImageRendering), "pixelated" | "crisp-edges")
 }
 fn radius(t: &str) -> [Size; 2] {
     let (a, b) = match t.split_once(' ') {
@@ -718,6 +728,7 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
     // Of masks that are put together each counts, also one that lets nothing
     // through.
     let keeps_all = both && pictures.iter().any(|p| *p != Picture::None);
+    let coarse = is_coarse(vm, k);
     for (i, picture) in pictures.into_iter().enumerate() {
         if picture == Picture::None && !keeps_all {
             continue;
@@ -784,6 +795,7 @@ fn layers(vm: &mut Vm, k: Key, all: [P; 7]) -> (Vec<Layer>, usize) {
             still: false,
             blend: Blend::Normal,
             by_light: false,
+            coarse,
         });
     }
     (out, count)
@@ -1269,6 +1281,26 @@ pub fn times(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hard_edges_go_down_from_what_is_around_an_element() {
+        let options = crate::Options::default();
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = crate::live::LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><p></p><div style='image-rendering:pixelated'>\
+             <b></b><i style='image-rendering:auto'></i></div>",
+        );
+        p.end();
+        let found = ["p", "div", "b", "i"].map(|name| {
+            let doc = p.page().doc();
+            let dom = &p.page().dom;
+            let all: Vec<_> = dom.descendants(doc).collect();
+            let is = |n: &kobo_dom::NodeId| dom.local(*n).is_some_and(|l| **l == *name);
+            let n = all.into_iter().find(is);
+            is_coarse(&mut p.vm, (n.expect("it is there"), 0))
+        });
+        assert_eq!(found, [false, true, true, false]);
+    }
     #[test]
     fn a_box_moved_by_half_of_itself_stays_in_the_middle() {
         let m = Moves {

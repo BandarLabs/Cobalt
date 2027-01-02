@@ -1498,6 +1498,7 @@ impl Painter<'_, '_> {
             still: false,
             blend: Default::default(),
             by_light: false,
+            coarse: skin::is_coarse(self.vm, k),
         };
         // It ends beside the item, on the line of its text.
         const ROOM: f32 = 400.0;

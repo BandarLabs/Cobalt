@@ -1342,7 +1342,7 @@ impl Flow {
     }
     fn float_width(&mut self, run: &Run, id: Id) -> f32 {
         let l = run.mode.line();
-        let e = self.edges(id, Some(run.line));
+        let e = self.edges_first(id, Some(run.line));
         let m = run.mode.sides(e.margin).along();
         let mut whole = [Some(run.line); 2];
         whole[1 - l] = self.base_for(run, id);
