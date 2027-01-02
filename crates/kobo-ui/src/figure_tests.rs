@@ -89,6 +89,16 @@ fn the_box_the_clock_claims_does_not_change_as_it_counts() {
             .rect
     };
 
+    // In 12-hour time the hour may be one digit, and the box follows it. It
+    // stays one width while the minutes count, and never nears the marks.
+    for (hours, widest) in [(1..10, "9:59 PM"), (10..13, "12:59 PM")] {
+        for hour in hours {
+            let width = clock_rect(&format!("{hour}:07 PM")).width;
+            assert_eq!(width, clock_rect(widest).width, "at {hour} o'clock");
+            assert!(width < CLARA_BW_METRICS.width / 3);
+        }
+    }
+
     let reference = clock_rect("00:00");
     for time in ["07:59", "08:00", "11:11", "23:59", "10:38"] {
         assert_eq!(

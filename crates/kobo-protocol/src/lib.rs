@@ -5,6 +5,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+pub use kobo_ui::TimeFormat;
 use kobo_ui::{
     Accent, ActionId, BannerLevel, BarAction, BarStyle, BottomAction, Caret, Cell, ControlState,
     FieldKind, FontHandle, Freeform, Glyph, LandscapeTurn, NavBar, Node, NodeId, Orientation,

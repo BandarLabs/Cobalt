@@ -15,6 +15,7 @@
 //! on the screen also makes it the most exercised path in the system, which is
 //! exactly where the reliability is wanted.
 
+use kobo_sdk::clock::{learn_time_format, reader_time_format, TimeFormat, TIME_FORMAT_KEY};
 use kobo_sdk::{
     action_id, ActionId, AppInfo, Capability, Context, DeviceIdentity, DeviceRequest, DeviceResult,
     Glyph, KoboApp, ScreenBuilder, StoreResult, Tile, TileShape,
@@ -605,6 +606,21 @@ impl KoboApp for Launcher {
             }
             return;
         }
+        if key == TIME_FORMAT_KEY {
+            if let StoreResult::Loaded {
+                value: Some(word), ..
+            } = result
+            {
+                let format = TimeFormat::from_word(&String::from_utf8_lossy(&word));
+                if let Some(format) = format.filter(|it| *it != reader_time_format()) {
+                    learn_time_format(format);
+                    if matches!(self.view, View::Notices { .. }) {
+                        self.show(context);
+                    }
+                }
+            }
+            return;
+        }
         if key == RECENT {
             // Nothing recent and a store that can say so: perhaps a new
             // owner. The first paint waits for one or two more small reads
@@ -980,6 +996,9 @@ impl Launcher {
         self.fresh.clear();
         self.notice_trouble = None;
         self.note_fresh(context);
+        // The launcher is open for the whole session, so it asks each time
+        // rather than keep the choice it was started with.
+        context.store().load(TIME_FORMAT_KEY);
         self.view = View::Notices {
             page: 0,
             asking: false,
@@ -1118,6 +1137,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::whats_new::{parse, Change, Release, DONE, SEEN};
     use super::{opening, Entry, Launcher, View, BOOKS, ENTRIES, RECENT, RECENT_KEPT, SETTINGS};
+    use super::{reader_time_format, TimeFormat, TIME_FORMAT_KEY};
     use kobo_sdk::{
         action_id, AppInfo, AppRunner, Command, DeviceRequest, DeviceResult, Glyph, Lifecycle,
         StoreRequest, StoreResult,
@@ -3036,6 +3056,39 @@ Tailscale: the app shows how much data the reader has received and sent.
             entry.unread = false;
         }
         assert!(repainted(runner.notices(read)).is_none());
+    }
+
+    #[test]
+    fn the_list_takes_up_a_time_format_chosen_since_the_launcher_started() {
+        let asked = |commands: &[Command]| {
+            commands
+                .iter()
+                .filter_map(|command| match command {
+                    Command::Store(StoreRequest::Load { key }) => Some(key.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut runner = AppRunner::new(Launcher::default());
+        let mut waiting = asked(&runner.start());
+        while !waiting.is_empty() {
+            let key = waiting.remove(0);
+            waiting.extend(asked(
+                &runner.store_result(StoreResult::Loaded { key, value: None }),
+            ));
+        }
+        runner.notices(kept(false));
+        for (word, turns) in [("24", false), ("12", true)] {
+            let opened = runner.action(action_id("notifications"));
+            assert_eq!(asked(&opened), [TIME_FORMAT_KEY]);
+            let answered = runner.store_result(StoreResult::Loaded {
+                key: TIME_FORMAT_KEY.to_owned(),
+                value: Some(word.into()),
+            });
+            assert_eq!(repainted(answered).is_some(), turns, "told {word}");
+            runner.action(kobo_sdk::ActionId::BACK);
+        }
+        assert_eq!(reader_time_format(), TimeFormat::Hours12);
     }
 
     #[test]

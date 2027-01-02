@@ -17,11 +17,12 @@ const MONTHS: [&str; 12] = [
 /// `moment`, in milliseconds since 1970, as it would be said at `now`.
 ///
 /// "Today, 08:13" for earlier the same day on the reader's calendar, with
-/// the time, because on the day itself the time is the news. "Yesterday" for
-/// the day before, with no time, because by then the day is. "3 Nov" for
-/// anything else this year, and "3 Nov 2025" for any other year. A moment
-/// later today, from a clock a little ahead of the reader's, is still today;
-/// one on a later day is written as its date.
+/// the time, because on the day itself the time is the news. That is
+/// "Today, 8:13 AM" where the owner chose 12-hour time in Settings.
+/// "Yesterday" for the day before, with no time, because by then the day is.
+/// "3 Nov" for anything else this year, and "3 Nov 2025" for any other year.
+/// A moment later today, from a clock a little ahead of the reader's, is
+/// still today; one on a later day is written as its date.
 ///
 /// `None` only when either moment is outside what a [`Snapshot`] can hold,
 /// so a caller can fall back to saying nothing rather than something wrong.
@@ -34,8 +35,7 @@ pub fn spoken(moment: u64, now: Snapshot) -> Option<String> {
     let (day, today) = (then.local_day()?, now.local_day()?);
     let date = then.date()?;
     if day == today {
-        let (hour, minute) = then.hour_minute()?;
-        return Some(format!("Today, {hour:02}:{minute:02}"));
+        return Some(format!("Today, {}", then.time_of_day()?));
     }
     if day + 1 == today {
         return Some("Yesterday".to_owned());
@@ -249,6 +249,14 @@ mod tests {
 
     #[test]
     fn earlier_today_is_said_with_its_time() {
+        assert_eq!(said("2026-11-06T08:13:00Z", 0), "Today, 08:13");
+    }
+
+    #[test]
+    fn earlier_today_is_said_in_12_hour_time_where_the_owner_chose_it() {
+        crate::clock::learn_time_format(crate::clock::TimeFormat::Hours12);
+        assert_eq!(said("2026-11-06T08:13:00Z", 0), "Today, 8:13 AM");
+        crate::clock::learn_time_format(crate::clock::TimeFormat::Hours24);
         assert_eq!(said("2026-11-06T08:13:00Z", 0), "Today, 08:13");
     }
 

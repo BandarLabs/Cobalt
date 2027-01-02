@@ -890,6 +890,7 @@ impl Picker {
                 .and_then(|since| i64::try_from(since.as_secs()).ok())
                 .unwrap_or(0),
             offset_minutes: kobo_sdk::clock::reader_offset_minutes(),
+            time_format: kobo_sdk::clock::reader_time_format(),
         };
         match SleepScene::from_name(&name) {
             Some(scene) => {

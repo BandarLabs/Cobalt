@@ -368,7 +368,7 @@ impl Browser {
             return false;
         };
         if filling.keyboard().is_none() {
-            let screen = filling.picker().owns_back(true);
+            let screen = filling.picker(&metrics).owns_back(true);
             context.set_screen(screen.build());
             return true;
         }
