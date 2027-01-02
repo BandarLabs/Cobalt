@@ -326,7 +326,7 @@ fn read(file: &[u8]) -> Option<Art> {
     let text = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(file);
     let first = text.iter().find(|b| !b.is_ascii_whitespace());
     let drawing = |size, ratio| Art::Drawing {
-        svg: in_old_words(&crate::script::decode(file, None)).into(),
+        svg: on_its_ground(&in_old_words(&crate::script::decode(file, None))).into(),
         size,
         ratio,
     };
@@ -396,6 +396,88 @@ fn in_old_words(svg: &str) -> Cow<'_, str> {
     }
     out.push_str(&svg[kept..]);
     out.into()
+}
+/// A drawing with the color that its first tag has behind it painted as its
+/// first shape. Who paints drawings only knows one of the two names for that
+/// color, and has it end where the coordinates do and not the picture.
+fn on_its_ground(svg: &str) -> Cow<'_, str> {
+    ground(svg).map_or(Cow::Borrowed(svg), |([style, inner], shape)| {
+        // So that it is not painted there once more.
+        let (head, tail) = svg.split_at(inner);
+        let (head, rest) = head.split_at(style);
+        format!("{head};background-color:none{rest}{shape}{tail}").into()
+    })
+}
+/// That shape, if there is such a color, with where the style of the first tag
+/// ends and where what is in that tag begins.
+fn ground(svg: &str) -> Option<([usize; 2], String)> {
+    let start = svg.find("<svg")? + "<svg".len();
+    let mut rest = &svg[start..];
+    let (mut style, mut end, mut view) = ("", 0, None);
+    loop {
+        let name = rest.trim_start();
+        if let Some(inner) = name.strip_prefix('>') {
+            rest = inner;
+            break;
+        }
+        // One that ends here comes to this too, and has nothing to see.
+        let (before, value) = name.split_once('=')?;
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, after) = value[1..].split_once(quote)?;
+        match before.trim_end() {
+            "style" => (style, end) = (value, svg.len() - after.len() - 1),
+            "viewBox" => view = Some(value),
+            _ => {}
+        }
+        rest = after;
+    }
+    let mut behind = None;
+    for one in style.split(';') {
+        let Some((name, value)) = one.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        let is_it = ["background", "background-color"]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n));
+        // Programs write words here that no browser knows. Those say nothing.
+        if let Some(c) = super::read::color(value.trim()).filter(|_| is_it) {
+            behind = Some(c);
+        }
+    }
+    let Color([r, g, b, a]) = behind.filter(|c| c.0[3] > 0)?;
+    // A rule that counts shapes would count this one.
+    if svg.contains("-child") || svg.contains("-of-type") {
+        return None;
+    }
+    // It goes past the shape of the drawing to the edges of its box.
+    let place = match view {
+        None => "width=\"100%\" height=\"100%\"".to_string(),
+        Some(view) => {
+            let all = view.split([' ', ',', '\t', '\n', '\r']);
+            let all = all.filter(|x| !x.is_empty()).map(str::parse::<f64>);
+            let all = all.collect::<Result<Vec<_>, _>>().ok()?;
+            let [x, y, w, h] = all[..] else {
+                return None;
+            };
+            let far = 50.0 * w.max(h);
+            format!(
+                "x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+                x - far,
+                y - far,
+                w + 2.0 * far,
+                h + 2.0 * far
+            )
+        }
+    };
+    let a = f32::from(a) / 255.0;
+    let shape = format!(
+        "<rect {place} style=\"fill:#{r:02x}{g:02x}{b:02x};fill-opacity:{a:.3};stroke:none;\
+         opacity:1;display:inline;visibility:visible;transform:none;filter:none;mask:none;\
+         clip-path:none\"/>"
+    );
+    Some(([end, svg.len() - rest.len()], shape))
 }
 impl Pictures {
     /// Makes room for so many bytes of files. For one that is waited for on
@@ -1778,6 +1860,45 @@ mod tests {
             "<text>lab(1 2 3)</text>",
             "<a style='fill:lab(oops)'>",
             "a:color(",
+        ] {
+            assert_eq!(of(same), same);
+        }
+    }
+    #[test]
+    fn a_drawing_has_the_color_behind_it_that_its_first_tag_names() {
+        let of = |t: &str| on_its_ground(t).into_owned();
+        let shape = |t: &str| {
+            let all = of(t);
+            let from = all.find("<rect ").expect("a shape of that color");
+            let end = from + all[from..].find("/>").unwrap() + 2;
+            let rest = [&all[..from], &all[end..]].concat();
+            let same = rest.replacen(";background-color:none", "", 1);
+            assert!(same == t && same != rest, "nothing else changes: {rest}");
+            all[from..end].to_string()
+        };
+        let whole = shape("<?xml?><svg style='background: green' width='9'><g/></svg>");
+        assert!(whole.contains("width=\"100%\" height=\"100%\""), "{whole}");
+        assert!(whole.contains("fill:#008000;fill-opacity:1.000"), "{whole}");
+
+        // The box may have another shape than what is drawn in it.
+        let wide = shape(
+            "<svg viewBox='10,20 4 2' style='top:0;background-color:rgba(0, 0, 255, 0.5)'>\
+             <g/></svg>",
+        );
+        let place = "x=\"-190\" y=\"-180\" width=\"404\" height=\"402\"";
+        assert!(wide.contains(place), "{wide}");
+        assert!(wide.contains("fill:#0000ff;fill-opacity:0.50"), "{wide}");
+
+        for same in [
+            "<svg width='9'><g style='background:red'/></svg>",
+            // What a drawing program writes, which is no color.
+            "<svg style='enable-background:new 0 0 9 9;background:new 0 0 9 9'><g/></svg>",
+            "<svg style='background:transparent'><g/></svg>",
+            "<svg style='background:red'/>",
+            // One more shape would change which of them is the first.
+            "<svg style='background:red'><style>rect:first-child{fill:blue}</style></svg>",
+            "<svg style='background:red",
+            "no drawing",
         ] {
             assert_eq!(of(same), same);
         }
