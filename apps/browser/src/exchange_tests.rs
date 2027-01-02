@@ -44,6 +44,48 @@ pub(super) fn site(asking: &Asking<'_>, url: &str) -> Option<(u16, Vec<String>, 
             ],
             "<p>Download words</p>".into(),
         )),
+        ("GET", "https://desk.example/account") => Some((
+            200,
+            vec![
+                "Content-Type: text/html".into(),
+                "Set-Cookie: sid=7; HttpOnly; Secure".into(),
+            ],
+            "<title>Account</title><p>Here</p><a id=get href=/export download>Get</a>".into(),
+        )),
+        // Only for whoever is signed in. Anybody else is asked to do that.
+        ("GET", "https://desk.example/export") if of("cookie").contains("sid=7") => Some((
+            200,
+            vec![
+                "Content-Type: text/csv".into(),
+                "Content-Disposition: attachment; filename=\"june;final.csv\"".into(),
+            ],
+            "day,spent\n1,40\n".into(),
+        )),
+        ("GET", "https://desk.example/export") => page("<p>Sign in first"),
+        ("GET", "https://desk.example/sheet") => Some((
+            200,
+            vec![
+                "Content-Type: text/csv".into(),
+                "Content-Disposition: attachment; filename=sheet.csv".into(),
+            ],
+            "a,b\n1,2\n".into(),
+        )),
+        ("GET", "https://desk.example/leaves") => page(
+            "<title>Leaves</title><p id=p>Here</p><button id=more>More</button>
+            <button id=go>Get</button><script>let n = 0;
+            more.onclick = () => { p.textContent = 'Pressed ' + ++n; };
+            go.onclick = () => { location.href = '/sheet'; };</script>",
+        ),
+        ("GET", "https://desk.example/leaves-by-itself") => page(
+            "<title>Leaves</title><p id=p>Here</p><button id=more>More</button><script>
+            more.onclick = () => { p.textContent = 'Pressed'; };
+            setTimeout(() => { location.href = '/sheet'; }, 3000);</script>",
+        ),
+        ("GET", "https://desk.example/made") => page(
+            "<title>Made</title><p id=p>Here</p><a id=get>Get</a><script>
+            get.href = URL.createObjectURL(new Blob(['{\"a\": 1}'], {type: 'application/json'}));
+            </script>",
+        ),
         ("GET", DESK) => page(
             "<title>Desk</title><form method=post action=/take enctype=multipart/form-data>
             <input type=file name=work id=work accept=.epub>
@@ -374,6 +416,64 @@ fn declared_text_and_attachments_are_not_markup() {
         r.runner.app_mut().downloads.note(),
         Some(crate::downloads::Note::Saving(..) | crate::downloads::Note::Saved(_))
     ));
+}
+
+/// The names and the bytes of what was kept since the reader was opened.
+fn kept(reader: &Reader) -> Vec<(String, Vec<u8>)> {
+    let shelf = &reader.store.as_ref().expect("a shelf").shelf;
+    let new = shelf
+        .iter()
+        .filter(|(key, _)| key.starts_with("download-") && !key.contains("0123456789abcdef"));
+    new.map(|(key, bytes)| (crate::downloads::download_name(key), bytes.clone()))
+        .collect()
+}
+
+#[test]
+fn a_file_of_an_account_is_asked_for_by_whoever_is_signed_in_and_takes_its_servers_name() {
+    let mut r = reader();
+    visit(&mut r, "https://desk.example/account");
+    tap(&mut r, "get");
+    assert_eq!(
+        kept(&r),
+        [("june_final.csv".to_owned(), b"day,spent\n1,40\n".to_vec())]
+    );
+    assert!(r.text().contains("Here"), "{}", r.text());
+}
+
+#[test]
+fn a_page_whose_button_leads_to_a_file_stays_and_its_buttons_still_work() {
+    let mut r = reader();
+    visit(&mut r, "https://desk.example/leaves");
+    tap(&mut r, "go");
+    let sheet = ("sheet.csv".to_owned(), b"a,b\n1,2\n".to_vec());
+    assert_eq!(kept(&r), [sheet]);
+    assert!(r.text().contains("Here"), "{}", r.text());
+    assert_eq!(r.runner.app().history.entries().len(), 1);
+    // The line is put away, and the page behind it is no picture of itself.
+    r.act("back");
+    tap(&mut r, "more");
+    assert!(r.text().contains("Pressed 1"), "{}", r.text());
+}
+
+#[test]
+fn a_page_that_leads_to_a_file_by_itself_keeps_nothing_and_goes_on() {
+    let mut r = reader();
+    visit(&mut r, "https://desk.example/leaves-by-itself");
+    assert!(kept(&r).is_empty());
+    assert_eq!(r.runner.app().downloads.note(), None);
+    assert!(matches!(r.runner.app().view, View::Page));
+    tap(&mut r, "more");
+    assert!(r.text().contains("Pressed"), "{}", r.text());
+    assert!(kept(&r).is_empty());
+}
+
+#[test]
+fn a_link_to_what_the_page_has_made_is_kept_as_well_when_the_page_does_not_mark_it() {
+    let mut r = reader();
+    visit(&mut r, "https://desk.example/made");
+    tap(&mut r, "get");
+    assert_eq!(kept(&r), [("file.json".to_owned(), b"{\"a\": 1}".to_vec())]);
+    assert!(r.text().contains("Here"), "{}", r.text());
 }
 
 #[test]

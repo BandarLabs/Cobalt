@@ -1358,6 +1358,26 @@ fn a_file_that_a_button_of_the_page_writes_is_kept_at_once_and_the_page_stays() 
 }
 
 #[test]
+fn turning_a_page_after_a_file_was_kept_is_no_touch_that_another_may_come_for() {
+    let words = "<p>Words of a long report.</p>".repeat(200);
+    let page = WRITES.replace(
+        "</script>",
+        "let heard = 0; addEventListener('scroll', () => {\
+        heard++; save('unasked.json', '{}', 'application/json'); });</script>",
+    ) + &words;
+    let mut reader = Reader::with_shelf(&[(HOME, &page)]);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    tap(&mut reader, TargetKind::Press);
+    assert_eq!(kept(&reader).len(), 1);
+    reader.act("back");
+    reader.act("next-page");
+    reader.wait();
+    assert_eq!(kept(&reader).len(), 1);
+    assert_eq!(line(&reader), None);
+}
+
+#[test]
 fn a_kept_file_opens_from_its_line_and_closing_it_leads_back_to_the_page() {
     let mut reader = writes();
     tap(&mut reader, TargetKind::Press);

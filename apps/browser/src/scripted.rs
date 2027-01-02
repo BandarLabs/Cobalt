@@ -432,8 +432,11 @@ pub(crate) struct Scripted {
     woken: bool,
     /// When the page arrived or was last tapped.
     touched: Instant,
-    /// The touch that the file kept last was for.
-    kept_for: Option<Instant>,
+    /// The owner has touched something of the page, and neither a file nor
+    /// another page has come of it yet. Turning a page is no such touch.
+    is_tapped: bool,
+    /// Whether the page leaves because of one.
+    leaves_for_tap: bool,
     /// When what it looks like was last found to be new.
     showed_new: Instant,
     /// When a key was last tapped on a keyboard that is open over the page.
@@ -615,7 +618,8 @@ impl Scripted {
             naps_long: false,
             woken: false,
             touched: now,
-            kept_for: None,
+            is_tapped: false,
+            leaves_for_tap: false,
             showed_new: now,
             typed: None,
             held_up: false,
@@ -899,8 +903,8 @@ impl Scripted {
         for ask in self.live.asks() {
             match ask {
                 // Kept, not gone to: the page stays, and nothing of what it
-                // still does is lost.
-                Ask::Go(to) if to.download.is_some() => self.keep(to),
+                // still does is lost. What a page has made is nowhere to go to.
+                Ask::Go(to) if to.download.is_some() || to.is_made_here() => self.keep(to),
                 Ask::Go(to) => {
                     let Ok(url) = Url::parse(&to.url) else {
                         continue;
@@ -908,6 +912,7 @@ impl Scripted {
                     let url = url.upgraded();
                     self.leaves = to.request().from;
                     self.referrer = self.live.referrer(&to);
+                    self.leaves_for_tap = to.by_reader && std::mem::take(&mut self.is_tapped);
                     if to.method == "POST" {
                         let kind = to.content_type.unwrap_or_default();
                         leaves = Some(News::Post(url, kind, to.body));
@@ -984,6 +989,11 @@ impl Scripted {
         &self.leaves
     }
 
+    /// Whether it leaves because its owner has just touched something, and not
+    /// by itself. What comes may be a file then, and is kept.
+    pub(crate) fn leaves_for_tap(&self) -> bool {
+        self.leaves_for_tap
+    }
     /// What the page that it leads to may hear of this one.
     pub(crate) fn referrer(&mut self) -> Option<String> {
         self.referrer.take()
@@ -1596,6 +1606,7 @@ impl Scripted {
     /// there.
     pub(crate) fn fill(&mut self, context: &mut Context, entries: &[(u32, Entry)]) {
         self.stir();
+        self.is_tapped = true;
         self.waits_for_scripts();
         for (node, entry) in entries {
             self.live.fill(*node, entry);
@@ -1642,7 +1653,7 @@ impl Scripted {
     /// or sends one by itself, fills the reader with what nobody asked for,
     /// and is not asked whether it may.
     fn keep(&mut self, to: kobo_page::ask::Navigation) {
-        if !to.by_reader || self.kept_for == Some(self.touched) {
+        if !to.by_reader || !self.is_tapped {
             return;
         }
         let name = to.download.clone().unwrap_or_default();
@@ -1650,11 +1661,15 @@ impl Scripted {
             Keep::Made(name, to.content_type, to.body)
         } else {
             match Url::parse(&to.url) {
-                Ok(url) => Keep::At(url.upgraded(), name),
+                Ok(url) => {
+                    self.leaves = to.request().from;
+                    self.referrer = self.live.referrer(&to);
+                    Keep::At(url.upgraded(), name)
+                }
                 Err(_) => return,
             }
         };
-        self.kept_for = Some(self.touched);
+        self.is_tapped = false;
         self.wishes.keep = Some(keep);
     }
     /// What the page wants of Browse since this was last asked.
@@ -1678,6 +1693,7 @@ impl Scripted {
     /// left to do it.
     pub(crate) fn send_form(&mut self, context: &mut Context, node: u32) -> Option<News> {
         self.stir();
+        self.is_tapped = true;
         self.waits_for_scripts();
         if !self.live.send(node) {
             return None;
@@ -1711,6 +1727,7 @@ impl Scripted {
     /// link by itself.
     pub(crate) fn tap(&mut self, context: &mut Context, node: u32) -> Option<News> {
         self.stir();
+        self.is_tapped = true;
         let leads = self.live.link(node);
         let go = |to: &str| {
             Url::parse(to).ok().map(|to| News::Link {
@@ -1721,6 +1738,7 @@ impl Scripted {
         // While a script is half done the page comes to a tap only when it is
         // over. Whoever taps a link that no script would hear of need not wait.
         if let (true, Some((to, false))) = (self.live.is_aside(), &leads) {
+            self.is_tapped = false;
             return go(to);
         }
         self.waits_for_scripts();

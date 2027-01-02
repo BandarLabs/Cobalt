@@ -303,15 +303,20 @@ enum Held {
 
 /// A page that is asked for next.
 enum Next {
-    /// With where history was before a step whose page this is.
-    Get(Url, Option<usize>, Option<LedBy>),
+    /// With where history was before a step whose page this is. The last of
+    /// each is [`Pending::unasked`].
+    Get(Url, Option<usize>, Option<LedBy>, bool),
     /// With what a form sends.
-    Post(Url, String, Arc<Vec<u8>>, Option<LedBy>),
+    Post(Url, String, Arc<Vec<u8>>, Option<LedBy>, bool),
     /// One that its server has sent on.
     On(Box<Pending>),
 }
 
 /// A fetch in flight, and what to do with history when it lands.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own about the request"
+)]
 struct Pending {
     report_address: bool,
     post: bool,
@@ -333,6 +338,9 @@ struct Pending {
     /// Its server sends it to be kept, not shown: under this name, as this
     /// type.
     attached: Option<(String, Option<String>)>,
+    /// A page has led there by itself: what comes is shown if it is a page, and
+    /// is not kept if it is a file.
+    unasked: bool,
 }
 
 /// One index for Back. Native resources share the automatic page budget.
@@ -539,6 +547,8 @@ struct Browser {
     stepped_from: Option<usize>,
     /// Who leads to the next page, for as long as it is being asked for.
     led: Option<LedBy>,
+    /// A page leads there by itself, for as long: see [`Pending::unasked`].
+    unasked: bool,
     /// The last page that failed, for Retry.
     retry: Option<Url>,
     /// A zero-second nap that brings control back to paginate some more of
@@ -643,6 +653,7 @@ impl Default for Browser {
             next: None,
             stepped_from: None,
             led: None,
+            unasked: false,
             retry: None,
             pager: None,
             clock: Heartbeat::every(2),
@@ -761,7 +772,9 @@ impl Browser {
         if self.downloads.is_in_the_way() {
             return;
         }
-        if downloads::supported(url) {
+        // A page that leads to a file by itself keeps nothing. What comes is
+        // looked at as a page is, which says what it is.
+        if downloads::supported(url) && !self.unasked {
             if self.pending.is_some() || self.reading.is_some() {
                 self.stop(context);
             }
@@ -826,7 +839,7 @@ impl Browser {
             }
         }
         let waiting = match self.next.take() {
-            Some(Next::Get(_, position, _)) => position,
+            Some(Next::Get(_, position, _, _)) => position,
             Some(Next::On(pending)) => pending.stepped_from,
             _ => None,
         };
@@ -919,6 +932,11 @@ impl Browser {
         shown_as: Kind,
     ) -> bool {
         if let Some((name, kind)) = pending.attached.take() {
+            // Its server says that it is no page, and nobody has asked for a
+            // file: the page before it stays, and that is all.
+            if pending.unasked {
+                return true;
+            }
             let name = if name.is_empty() {
                 pending.url.path().to_owned()
             } else {
@@ -939,6 +957,7 @@ impl Browser {
         // What its server calls a page or a text is shown as one, whatever
         // its first bytes look like.
         !pending.post
+            && !pending.unasked
             && matches!(shown_as, Kind::Unsupported(_))
             && self
                 .downloads
@@ -966,6 +985,9 @@ impl Browser {
                         } else {
                             View::Start
                         };
+                        // It was put aside for the page that was to come, and
+                        // its controls work again only once it is back.
+                        self.stay(context);
                         self.show(context);
                         return;
                     }
@@ -1041,6 +1063,7 @@ impl Browser {
             }
             // Nothing has gone out yet, and it is sent as it always was.
             jar::Led::Older(request) => {
+                self.unasked = pending.unasked;
                 if pending.post {
                     let mut all = request.headers.into_iter();
                     let kind = all.find(|h| h.0 == "Content-Type").map(|h| h.1);
@@ -1052,6 +1075,7 @@ impl Browser {
                         next.refreshes = pending.refreshes;
                     }
                 }
+                self.unasked = false;
                 None
             }
             jar::Led::Failed(why) => Some((pending, TaskOutcome::Failed(why))),
@@ -1428,6 +1452,19 @@ impl Browser {
         use scripted::News;
         self.follow_address();
         self.hear_page(context);
+        self.unasked = match &news {
+            News::Go(_) | News::Post(..) => !self
+                .scripted
+                .as_ref()
+                .is_some_and(scripted::Scripted::leaves_for_tap),
+            News::Reload | News::Travel(_) => true,
+            _ => false,
+        };
+        self.follow_news(context, news);
+        self.unasked = false;
+    }
+    fn follow_news(&mut self, context: &mut Context, news: scripted::News) {
+        use scripted::News;
         match news {
             News::Nothing => self.see_to_wishes(context),
             News::Page(html) => {
@@ -1846,15 +1883,19 @@ impl Browser {
     /// Asks for the page that had to wait for a place.
     fn ask_for_next(&mut self, context: &mut Context) {
         match self.next.take() {
-            Some(Next::Get(url, stepped_from, led)) => {
+            Some(Next::Get(url, stepped_from, led, unasked)) => {
                 self.led = led;
+                self.unasked = unasked;
                 self.fetch(context, &url, stepped_from);
                 self.led = None;
+                self.unasked = false;
             }
-            Some(Next::Post(url, kind, body, led)) => {
+            Some(Next::Post(url, kind, body, led, unasked)) => {
                 self.led = led;
+                self.unasked = unasked;
                 self.post(context, url, kind, body);
                 self.led = None;
+                self.unasked = false;
             }
             Some(Next::On(pending)) => self.send_on(context, *pending),
             None => {}
@@ -1918,6 +1959,7 @@ impl Browser {
                     leaves_no_copy: false,
                     rules: rules::Rules::new(),
                     attached: None,
+                    unasked: self.unasked,
                 });
                 self.view = View::Loading(url);
                 self.clock.stop(context);
@@ -1925,7 +1967,7 @@ impl Browser {
             }
             Err(Held::ForNow) => {
                 self.view = View::Loading(url.clone());
-                self.next = Some(Next::Post(url, kind, body, self.led.clone()));
+                self.next = Some(Next::Post(url, kind, body, self.led.clone(), self.unasked));
             }
             Err(Held::ForGood) => self.view = View::PostFailed(Failure::Unreachable),
         }
@@ -1941,7 +1983,12 @@ impl Browser {
         let (task, errand) = match self.ask_for(context, url, None) {
             Ok(asked) => asked,
             Err(Held::ForNow) => {
-                self.next = Some(Next::Get(url.clone(), stepped_from, self.led.clone()));
+                self.next = Some(Next::Get(
+                    url.clone(),
+                    stepped_from,
+                    self.led.clone(),
+                    self.unasked,
+                ));
                 return;
             }
             Err(Held::ForGood) => {
@@ -1961,6 +2008,7 @@ impl Browser {
             leaves_no_copy: false,
             rules: rules::Rules::new(),
             attached: None,
+            unasked: self.unasked,
         });
         // A new request is a new wait.
         self.clock.stop(context);
@@ -2024,9 +2072,11 @@ impl Browser {
             return false;
         };
         let site = LedBy::Site(pending.url.origin());
+        self.unasked = pending.unasked;
         self.led(site, |browser| {
             browser.fetch(context, &next, pending.stepped_from);
         });
+        self.unasked = false;
         if let Some(request) = &mut self.pending {
             request.refreshes = pending.refreshes + 1;
         }
@@ -3927,6 +3977,7 @@ impl Browser {
                 leaves_no_copy: false,
                 rules: rules::Rules::new(),
                 attached: None,
+                unasked: false,
             });
             self.view = View::Loading(url);
             self.clock.start(context);

@@ -173,6 +173,23 @@ impl Browser {
         }
     }
 
+    /// How to ask for a file the page in front wants kept, when its site knows
+    /// who is asking. Without that an export of an account is a page to sign in
+    /// on. `None` for a file that everybody gets, which comes in pieces.
+    fn site_of_file(&mut self, url: &super::Url) -> Option<super::downloads::Site> {
+        if !self.kept.cookies().is_open() {
+            return None;
+        }
+        let (by, mut errand) = (self.who_leaves(), None);
+        self.led(by, |browser| errand = browser.with_cookies(url, None));
+        let errand = errand?;
+        let is_known = errand.is_known(&mut self.kept.cookies());
+        is_known.then(|| super::downloads::Site {
+            errand: Box::new(errand),
+            kept: self.kept.clone(),
+        })
+    }
+
     /// Does what the page wants of Browse besides showing another page.
     pub(super) fn see_to_wishes(&mut self, context: &mut Context) {
         let Some(page) = &mut self.scripted else {
@@ -190,7 +207,8 @@ impl Browser {
                 self.downloads.keep(context, &name, kind.as_deref(), bytes);
             }
             Some(Keep::At(url, name)) => {
-                self.downloads.keep_from(context, &url, Some(&name), false);
+                let site = self.site_of_file(&url);
+                self.downloads.keep_from_site(context, &url, &name, site);
             }
             None => {}
         }

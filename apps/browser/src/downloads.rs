@@ -4,7 +4,9 @@
 //! stays where it is: nobody is asked whether they meant it, as no browser
 //! asks. What became of the file stands in one line over the bar, which
 //! [`Downloads::note`] words, with a way to open it.
+use crate::jar;
 use crate::reader_mode::{Places, ReaderMode, Step};
+use crate::scripted::{wanted_whole, Kept};
 use kobo_paint::careful::or_none;
 use kobo_sdk::ScreenBuilder;
 use kobo_web_document::Url;
@@ -15,6 +17,8 @@ pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const CHUNK: usize = 256 * 1024;
 const LIST_ROWS: usize = 2;
 const MAX_WAITING: usize = 8;
+/// How much of what pages made may wait its turn: it is held in memory.
+const MAX_HELD: usize = 8 * 1024 * 1024;
 pub(crate) const BOOK_LIMIT: usize = 4 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -198,6 +202,17 @@ fn is_read(name: &str) -> bool {
         || DATA.iter().any(|ending| has_extension(name, ending))
 }
 
+/// The name a kept file is opened under. A table or a record is shown as it is
+/// written, also when something in it looks like a page or a heading.
+fn read_as(name: &str) -> String {
+    let is_data = ["json", "csv", "xml", "log"];
+    if is_data.iter().any(|ending| has_extension(name, ending)) {
+        format!("{name}.txt")
+    } else {
+        name.to_owned()
+    }
+}
+
 fn has_extension(name: &str, extension: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(extension))
@@ -252,6 +267,9 @@ pub const STOP_KEEPING: &str = "stop-keeping";
 const NO_SUCH_KIND: &str = "Browse cannot keep this kind of file.";
 const TOO_LARGE: &str = "This file is too large.";
 const NOT_AS_NAMED: &str = "This file does not match its format.";
+const TOO_MANY: &str = "Too many files at once. Try again when these are saved.";
+const NOT_STARTED: &str = "The download could not start. Try again.";
+const NOT_HERE: &str = "The download failed. Check the connection and try again.";
 
 impl Note {
     pub fn words(&self) -> String {
@@ -287,7 +305,58 @@ struct Wish {
 enum Source {
     /// The page made it, and this is all of it.
     Here(Vec<u8>),
-    There(Url),
+    There(Url, Option<Site>),
+}
+impl Wish {
+    /// How much of it is held in memory while it waits.
+    fn held(&self) -> usize {
+        match &self.from {
+            Source::Here(bytes) => bytes.len(),
+            Source::There(..) => 0,
+        }
+    }
+}
+
+/// How a site is asked for a file it gives only to those it knows: with its
+/// cookies, and with who leads there, as it is asked for a page. An answer of
+/// this kind comes whole, so that one too long for a page is asked for once
+/// more in pieces, without them.
+pub(crate) struct Site {
+    pub(crate) errand: Box<jar::Errand>,
+    pub(crate) kept: Kept,
+}
+
+/// What of a whole file is written to the shelf. `None` when it is not what it
+/// is said to be.
+fn whole(kind: Format, title: &str, bytes: Vec<u8>) -> Option<Vec<u8>> {
+    match kind {
+        Format::Pdf => (bytes.starts_with(b"%PDF-") && bytes.trim_ascii_end().ends_with(b"%%EOF"))
+            .then_some(bytes),
+        kind => kind.prepare(title, bytes),
+    }
+}
+
+/// The first second of 2027, before which no name said when its file came.
+const FIRST_DATED: u64 = 1_798_761_600;
+/// What tells two files of one name apart. It begins with the second the file
+/// came in, so that the newest can be listed first in every later session too.
+fn tag_now() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed).rotate_left(30);
+    (now.as_secs() << 32) | (u64::from(now.subsec_nanos()) ^ (serial & u64::from(u32::MAX)))
+}
+/// When a kept file came, by its tag. The tags of older files were made of
+/// their addresses and say nothing, nor do those of a reader whose clock was
+/// not set.
+fn dated(key: &str) -> Option<u64> {
+    let stem = key.rsplit_once('.').map_or(key, |(stem, _)| stem);
+    let (_, tag) = stem.rsplit_once('-')?;
+    let tag = (tag.len() == 16).then(|| u64::from_str_radix(tag, 16).ok())??;
+    (FIRST_DATED..=tag_now() >> 32)
+        .contains(&(tag >> 32))
+        .then_some(tag)
 }
 
 /// Whether the beginning of a file may be text: a letter cut in two at the
@@ -443,12 +512,7 @@ impl Transfer {
     /// for the file when nothing says yet what it is.
     fn named(url: Url, stem: &str, format: Option<Format>) -> Self {
         let mut named = Self::with_format(url, format);
-        let tag = named
-            .key
-            .rsplit_once('.')
-            .map_or(named.key.as_str(), |(stem, _)| stem)
-            .rsplit_once('-')
-            .map_or_else(String::new, |(_, tag)| tag.to_owned());
+        let tag = format!("{:016x}", tag_now());
         named.key = format!("download-{stem}-{tag}");
         if let Some(kind) = format {
             named.key = format!("{}.{}", named.key, kind.ending());
@@ -855,6 +919,168 @@ mod tests {
         );
     }
 
+    /// Says that all that was written since has reached the shelf, and gives
+    /// back the files of it by the names they are shown under.
+    fn written(downloads: &mut Downloads, c: &mut kobo_sdk::Context) -> Vec<(String, Vec<u8>)> {
+        use kobo_sdk::{Command, StoreRequest, StoreResult};
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for command in c.take_commands() {
+            if let Command::Store(StoreRequest::ShelfWrite { name, bytes, .. }) = command {
+                let size = u32::try_from(bytes.len()).unwrap();
+                files.push((download_name(&name), bytes));
+                let wrote = StoreResult::ShelfWritten {
+                    name: name.clone(),
+                    size,
+                };
+                assert!(downloads.shelf(c, &name, &wrote));
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn files_that_wait_keep_their_names_and_what_the_page_made_and_come_in_order() {
+        use kobo_sdk::{Context, TaskOutcome};
+        let mut downloads = Downloads::default();
+        let mut c = Context::default();
+        let url = |path: &str| Url::parse(&format!("https://example.org{path}")).unwrap();
+        downloads.keep_from(&mut c, &url("/export?id=1"), Some("one.csv"), false);
+        named(&mut downloads, &mut c);
+        downloads.keep(&mut c, "two.json", None, b"{}".to_vec());
+        downloads.keep_from(&mut c, &url("/export?id=3"), Some("three.csv"), false);
+        // One that cannot be kept says so and stops nothing that is coming.
+        downloads.keep(&mut c, "tool.exe", None, vec![0, 159]);
+        assert_eq!(downloads.note(), Some(Note::Refused(NO_SUCH_KIND.into())));
+        assert!(downloads.let_go_of_note());
+        assert_eq!(downloads.note(), Some(Note::Saving("one.csv".into(), 0)));
+        let _ = c.take_commands();
+        let task = downloads.task.unwrap();
+        assert!(downloads.task(&mut c, task, &TaskOutcome::Completed(b"1".to_vec())));
+        assert_eq!(
+            written(&mut downloads, &mut c),
+            [("one.csv".to_owned(), b"1".to_vec())]
+        );
+        named(&mut downloads, &mut c);
+        assert_eq!(
+            written(&mut downloads, &mut c),
+            [("two.json".to_owned(), b"{}".to_vec())]
+        );
+        assert_eq!(downloads.note(), Some(Note::Saving("three.csv".into(), 0)));
+    }
+
+    #[test]
+    fn more_than_may_wait_is_refused_in_a_line_and_the_rest_still_comes() {
+        let mut downloads = Downloads::default();
+        let mut c = kobo_sdk::Context::default();
+        let url = Url::parse("https://example.org/one.pdf").unwrap();
+        downloads.keep_from(&mut c, &url, None, false);
+        named(&mut downloads, &mut c);
+        let long = vec![b'a'; BOOK_LIMIT];
+        for name in ["a.txt", "b.txt"] {
+            downloads.keep(&mut c, name, None, long.clone());
+            assert!(matches!(downloads.note(), Some(Note::Saving(..))));
+        }
+        downloads.keep(&mut c, "c.txt", None, b"c".to_vec());
+        assert_eq!(downloads.note(), Some(Note::Refused(TOO_MANY.into())));
+        assert_eq!(downloads.waiting.len(), 2);
+        assert!(downloads.busy());
+    }
+
+    #[test]
+    fn giving_up_a_file_that_waits_for_its_name_begins_the_next() {
+        let mut downloads = Downloads::default();
+        let mut c = kobo_sdk::Context::default();
+        downloads.keep(&mut c, "one.json", None, b"{}".to_vec());
+        downloads.keep(&mut c, "two.json", None, b"[]".to_vec());
+        downloads.stop_keeping(&mut c);
+        assert_eq!(downloads.note(), Some(Note::Saving("two.json".into(), 0)));
+        let _ = c.take_commands();
+        named(&mut downloads, &mut c);
+        assert_eq!(
+            written(&mut downloads, &mut c),
+            [("two.json".to_owned(), b"[]".to_vec())]
+        );
+    }
+
+    #[test]
+    fn a_marked_link_is_kept_as_what_its_address_says_when_the_page_gives_no_name() {
+        let url = Url::parse("https://example.org/data/report.json").unwrap();
+        let marked = Downloads::wish_at(&url, Some(""), None, false);
+        assert_eq!(marked.format, Some(Format::Data("json")));
+        // One that is only followed is a page until its server says otherwise.
+        assert_eq!(Downloads::wish_at(&url, None, None, false).format, None);
+    }
+
+    #[test]
+    fn a_name_is_taken_from_when_its_file_is_kept_and_by_files_of_earlier_days() {
+        use kobo_sdk::{Context, StoreResult, TaskOutcome};
+        let mut downloads = Downloads::default();
+        let mut c = Context::default();
+        let url = Url::parse("https://example.org/guide.pdf").unwrap();
+        // This one has the screen at once. The shelf says meanwhile that there
+        // is one of its name already.
+        downloads.keep_from(&mut c, &url, None, true);
+        let older = "download-guide-00000000000000aa.pdf".to_owned();
+        assert!(!downloads.hear_list(&mut c, &StoreResult::Shelf(vec![(older, 1)])));
+        let task = downloads.task.unwrap();
+        let _ = c.take_commands();
+        let pdf = TaskOutcome::Completed(b"%PDF-1.4\n%%EOF".to_vec());
+        assert!(downloads.task(&mut c, task, &pdf));
+        assert_eq!(written(&mut downloads, &mut c)[0].0, "guide-2.pdf");
+        assert!(downloads.names.contains(&"guide-2.pdf".to_owned()));
+    }
+
+    #[test]
+    fn the_newest_file_is_listed_first_in_a_later_session_too() {
+        use kobo_sdk::{Context, StoreResult};
+        let now = tag_now() >> 32;
+        let file = |name: &str, tag: u64| (format!("download-{name}-{tag:016x}.pdf"), 1);
+        let shelf = vec![
+            file("hashed", u64::MAX - 5),
+            file("first", (now - 90) << 32),
+            file("last", (now - 2) << 32),
+            file("unset", 1_000 << 32),
+            file("second", (now - 60) << 32),
+        ];
+        let mut downloads = Downloads::default();
+        downloads.hear_list(&mut Context::default(), &StoreResult::Shelf(shelf));
+        let names: Vec<_> = downloads
+            .files
+            .iter()
+            .map(|f| download_name(&f.0))
+            .collect();
+        let order = ["last", "second", "first", "hashed", "unset"];
+        assert_eq!(names, order.map(|name| format!("{name}.pdf")));
+        let (a, b) = (tag_now(), tag_now());
+        assert!(a != b && a >> 32 >= now);
+    }
+
+    #[test]
+    fn an_answer_about_something_else_does_not_begin_a_file() {
+        use kobo_sdk::{Context, StoreError, StoreResult};
+        let mut downloads = Downloads::default();
+        let mut c = Context::default();
+        downloads.keep(&mut c, "one.json", None, b"{}".to_vec());
+        let other = StoreResult::Forgotten {
+            key: "bookmarks".into(),
+        };
+        assert!(!downloads.hear_list(&mut c, &other));
+        assert!(downloads.wish.is_some());
+        // Without a list it is kept all the same.
+        assert!(downloads.hear_list(&mut c, &StoreResult::Denied(StoreError::Unwritable)));
+        assert!(downloads.upload.is_some());
+    }
+
+    #[test]
+    fn a_table_or_a_record_is_opened_as_it_is_written() {
+        let log = b"<html><p>Line one</p>";
+        let words = |name: &str| format!("{:?}", kobo_doc::read(&read_as(name), log).unwrap());
+        for name in ["a.json", "a.csv", "a.xml", "a.LOG"] {
+            assert!(words(name).contains("<p>"), "{name}");
+        }
+        assert!(!words("a.html").contains("<p>"));
+    }
+
     #[test]
     fn a_file_opened_from_the_line_leads_back_to_the_page_when_it_is_closed() {
         use kobo_sdk::{ActionId, Context};
@@ -1010,7 +1236,13 @@ pub struct Downloads {
     from_note: bool,
     /// The file kept last, which the list begins with.
     newest: Option<String>,
-    waiting: std::collections::VecDeque<Url>,
+    /// What was asked for while another file was on its way, in that order.
+    waiting: std::collections::VecDeque<Wish>,
+    /// How the file in hand is asked for, if its site is to know who asks.
+    site: Option<Site>,
+    /// The page or the address gave it this name, and its number waits for
+    /// the shelf to say which names are taken.
+    called: Option<String>,
     overflow: bool,
     task: Option<kobo_sdk::TaskId>,
     local: Option<kobo_sdk::ShelfDownload>,
@@ -1254,16 +1486,16 @@ impl Downloads {
         url: &Url,
         bytes: &[u8],
     ) -> bool {
-        if self.visible || self.engaged() {
+        if self.visible {
             return false;
         }
         let Some(kind) = Format::of_bytes(bytes) else {
             return false;
         };
-        self.wish_for(
+        self.take_up(
             c,
             Wish {
-                from: Source::There(url.clone()),
+                from: Source::There(url.clone(), None),
                 name: url.path().to_owned(),
                 format: Some(kind),
                 in_front: kind == Format::Pdf,
@@ -1281,9 +1513,6 @@ impl Downloads {
         kind: Option<&str>,
         bytes: Vec<u8>,
     ) {
-        if self.visible || self.engaged() {
-            return;
-        }
         let format = ending_of(name)
             .and_then(Format::of_ending)
             .or_else(|| kind.and_then(Format::of_type))
@@ -1294,7 +1523,7 @@ impl Downloads {
         if bytes.len() > format.limit() {
             return self.refuse(TOO_LARGE);
         }
-        self.wish_for(
+        self.take_up(
             c,
             Wish {
                 from: Source::Here(bytes),
@@ -1317,40 +1546,81 @@ impl Downloads {
         name: Option<&str>,
         in_front: bool,
     ) {
-        // One waits its turn behind a file that is on its way. Behind a
-        // screen of Browse's own nothing would ever take it up again.
-        if self.engaged() {
-            if self.waiting.len() < MAX_WAITING {
-                self.waiting.push_back(url.clone());
-            }
-            return;
-        }
-        if self.visible {
-            return;
-        }
+        let wish = Self::wish_at(url, name, None, in_front);
+        self.take_up(c, wish);
+    }
+    /// The same for a file a page marks to be kept, which its site gives only
+    /// to those it knows.
+    pub(crate) fn keep_from_site(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        url: &Url,
+        name: &str,
+        site: Option<Site>,
+    ) {
+        self.take_up(c, Self::wish_at(url, Some(name), site, false));
+    }
+    fn wish_at(url: &Url, name: Option<&str>, site: Option<Site>, in_front: bool) -> Wish {
+        // A file that is asked for to be kept is kept as what its address says
+        // it is. An address that was only followed may end like a table and
+        // lead to a page about one.
+        let format = match name {
+            Some(name) => ending_of(name)
+                .and_then(Format::of_ending)
+                .or_else(|| ending_of(url.path()).and_then(Format::of_ending)),
+            None => Format::of(url),
+        };
         let name = name.filter(|name| !name.trim().is_empty());
-        let format = name
-            .and_then(ending_of)
-            .and_then(Format::of_ending)
-            .or_else(|| Format::of(url));
-        self.wish_for(
-            c,
-            Wish {
-                from: Source::There(url.clone()),
-                name: name.unwrap_or(url.path()).to_owned(),
-                format,
-                in_front,
-            },
-        );
+        Wish {
+            from: Source::There(url.clone(), site),
+            name: name.unwrap_or(url.path()).to_owned(),
+            format,
+            in_front,
+        }
+    }
+
+    /// Begins with a file, or lets it wait behind one that is on its way.
+    /// Behind a screen of Browse's own nothing would ever take it up again.
+    fn take_up(&mut self, c: &mut kobo_sdk::Context, wish: Wish) {
+        if self.engaged() {
+            self.line_up(wish);
+        } else if !self.visible {
+            self.refused = None;
+            self.wish_for(c, wish);
+        }
+    }
+    /// Lets a file wait its turn as it was asked for, with what the page made
+    /// of it. It comes behind the page then, which its reader has gone on with.
+    fn line_up(&mut self, mut wish: Wish) {
+        let held: usize = self.waiting.iter().map(Wish::held).sum();
+        if self.waiting.len() >= MAX_WAITING || held + wish.held() > MAX_HELD {
+            self.overflow = true;
+            return self.refuse(TOO_MANY);
+        }
+        wish.in_front = false;
+        self.waiting.push_back(wish);
+    }
+    /// Begins with the next file that waits. True when there was one.
+    fn start_next(&mut self, c: &mut kobo_sdk::Context) -> bool {
+        let next = self.waiting.pop_front();
+        let is_one = next.is_some();
+        if let Some(wish) = next {
+            self.wish_for(c, wish);
+        }
+        is_one
     }
 
     /// Whether a file is on its way or waits for its name.
     fn engaged(&self) -> bool {
         self.wish.is_some() || self.busy()
     }
+    /// Says why a file is not kept. One that is on its way goes on coming.
     fn refuse(&mut self, why: &'static str) {
-        self.transfer = None;
         self.refused = Some(why);
+        if self.engaged() {
+            return;
+        }
+        self.transfer = None;
         self.quiet = true;
         self.hushed = false;
     }
@@ -1359,16 +1629,17 @@ impl Downloads {
     /// there is something on it.
     fn wish_for(&mut self, c: &mut kobo_sdk::Context, wish: Wish) {
         self.transfer = None;
-        self.refused = None;
         self.hushed = false;
         self.from_note = false;
         self.quiet = !wish.in_front;
         self.visible = wish.in_front;
         self.listing = false;
         if wish.in_front {
-            return self.begin(c, wish);
+            self.called = Some(wish.name.clone());
+            self.begin(c, wish);
+        } else {
+            self.wish = Some(wish);
         }
-        self.wish = Some(wish);
         c.shelf().list();
     }
     /// A name nobody has yet: the second file of a name is told from the
@@ -1402,7 +1673,7 @@ impl Downloads {
         } = wish;
         let stem = self.free_stem(&name, format);
         let url = match &from {
-            Source::There(url) => url.clone(),
+            Source::There(url, _) => url.clone(),
             Source::Here(_) => Url::parse("https://downloads.invalid/local").unwrap(),
         };
         let mut t = Transfer::named(url, &stem, format);
@@ -1413,22 +1684,19 @@ impl Downloads {
         self.preview_failed = false;
         self.open_pdf = in_front && format == Some(Format::Pdf);
         match from {
-            Source::There(_) => {
+            Source::There(_, site) => {
                 t.reserved();
                 self.transfer = Some(t);
+                self.site = site;
                 self.fetch(c);
             }
             Source::Here(bytes) => {
-                let whole = match format {
-                    // One that a page made is all here, and is not streamed.
-                    Some(Format::Pdf) => (bytes.starts_with(b"%PDF-")
-                        && bytes.trim_ascii_end().ends_with(b"%%EOF"))
-                    .then_some(bytes),
-                    Some(kind) => kind.prepare(t.title(), bytes),
-                    None => None,
-                };
-                let Some(data) = whole else {
-                    return self.refuse(NOT_AS_NAMED);
+                // One that a page made is all here, and is not streamed.
+                let data = format.and_then(|kind| whole(kind, t.title(), bytes));
+                let Some(data) = data else {
+                    self.refuse(NOT_AS_NAMED);
+                    self.start_next(c);
+                    return;
                 };
                 t.phase = Phase::Saving;
                 let mut upload = kobo_sdk::ShelfUpload::new(t.key.clone(), data);
@@ -1474,6 +1742,8 @@ impl Downloads {
         };
         if matches!(note, Note::Saving(..)) {
             self.hushed = true;
+        } else if self.engaged() {
+            self.refused = None;
         } else {
             self.transfer = None;
             self.refused = None;
@@ -1497,6 +1767,7 @@ impl Downloads {
     pub fn stop_keeping(&mut self, c: &mut kobo_sdk::Context) {
         if self.wish.take().is_some() {
             self.quiet = false;
+            self.start_next(c);
             return;
         }
         if self.quiet && self.busy() {
@@ -1534,7 +1805,19 @@ impl Downloads {
                 Phase::Complete | Phase::Failed(_) | Phase::Cancelled
             )
         });
-        if !self.quiet || !done {
+        if !done {
+            return;
+        }
+        let kept = self.transfer.as_ref();
+        let kept = kept.filter(|t| t.phase == Phase::Complete && t.key.starts_with("download-"));
+        if let Some(name) = kept.map(|t| download_name(&t.key)) {
+            // The next of this name is another file, also when the shelf has
+            // not been looked at since.
+            if !self.names.contains(&name) {
+                self.names.push(name);
+            }
+        }
+        if !self.quiet {
             return;
         }
         self.hushed = false;
@@ -1553,9 +1836,7 @@ impl Downloads {
             self.transfer = None;
             self.quiet = false;
         }
-        if let Some(url) = self.waiting.pop_front() {
-            self.keep_from(c, &url, None, false);
-        }
+        self.start_next(c);
     }
 
     fn delete_action(&mut self, c: &mut kobo_sdk::Context, a: kobo_sdk::ActionId) -> bool {
@@ -1599,7 +1880,8 @@ impl Downloads {
             return false;
         }
         if self.waiting.len() < MAX_WAITING {
-            self.waiting.push_back(url.clone());
+            self.waiting
+                .push_back(Self::wish_at(url, None, None, false));
         } else {
             self.overflow = true;
         }
@@ -1609,9 +1891,7 @@ impl Downloads {
         self.visible = false;
         self.overflow = false;
         self.transfer = None;
-        if let Some(url) = self.waiting.pop_front() {
-            self.keep_from(c, &url, None, false);
-        }
+        self.start_next(c);
     }
     pub fn list(&mut self, c: &mut kobo_sdk::Context) {
         if self.busy() || !self.waiting.is_empty() {
@@ -1637,18 +1917,41 @@ impl Downloads {
                 .filter(|(name, _)| kept(name) && (is_read(name) || has_extension(name, "pdf")))
                 .cloned()
                 .collect();
-            // Stable, so that all but the newest stay as the shelf has them.
-            self.files
-                .sort_by_key(|(name, _)| self.newest.as_ref() != Some(name));
+            // Stable, so that those which do not say when they came stay as
+            // the shelf has them, behind those which do.
+            self.files.sort_by_key(|(name, _)| {
+                let is_newest = self.newest.as_ref() == Some(name);
+                (!is_newest, std::cmp::Reverse(dated(name)))
+            });
+            self.number();
+        } else if !matches!(result, kobo_sdk::StoreResult::Denied(_)) {
+            // It is about something else that was asked of the storage.
+            return false;
         }
-        // An answer that is no list is still one: the shelf is there, and a
-        // name that may be taken is better than a file that never comes.
+        // No list is an answer as well: a name that may be taken is better
+        // than a file that never comes.
         match self.wish.take() {
             Some(wish) => {
                 self.begin(c, wish);
                 true
             }
             None => false,
+        }
+    }
+    /// Gives a file that was begun before the shelf had answered a name nobody
+    /// has, as long as nothing of it is written.
+    fn number(&mut self) {
+        let Some(name) = self.called.take() else {
+            return;
+        };
+        let begun = |t: &&Transfer| t.phase == Phase::Fetching && t.done == 0;
+        if let Some(t) = self.transfer.as_ref().filter(begun) {
+            let (url, format) = (t.url.clone(), t.format);
+            let stem = self.free_stem(&name, format);
+            let key = Transfer::named(url, &stem, format).key;
+            if let Some(t) = &mut self.transfer {
+                t.key = key;
+            }
         }
     }
     /// Whether a file holds the screen and may not be left: one that is kept
@@ -1666,6 +1969,20 @@ impl Downloads {
             })
     }
     fn fetch(&mut self, c: &mut kobo_sdk::Context) {
+        if let Some(site) = self.site.take() {
+            let most = super::page_length(c);
+            let task = site.errand.task(&mut site.kept.cookies(), most);
+            let task = task.map(|task| wanted_whole(task, most));
+            match task.map(|task| site.errand.send(c, task)) {
+                Some(jar::Sent::As(task)) => {
+                    self.task = Some(task);
+                    self.site = Some(site);
+                    return;
+                }
+                Some(jar::Sent::Crowded) => return self.fail(c, NOT_STARTED),
+                Some(jar::Sent::Never) | None => {}
+            }
+        }
         let Some(t) = &self.transfer else {
             return;
         };
@@ -1677,13 +1994,94 @@ impl Downloads {
             headers: Vec::new(),
         });
         if self.task.is_none() {
-            self.fail(c, "The download could not start. Try again.");
+            self.fail(c, NOT_STARTED);
         }
     }
     fn clear_buffers(&mut self) {
         self.incoming = Vec::new();
         self.upload = None;
+        self.site = None;
         self.pdf_tail.clear();
+    }
+    /// Takes one step with a file that its site is asked for as a page is.
+    fn hear_site(
+        &mut self,
+        c: &mut kobo_sdk::Context,
+        site: Site,
+        outcome: &kobo_sdk::TaskOutcome,
+    ) {
+        if matches!(outcome, kobo_sdk::TaskOutcome::Cancelled) {
+            return self.fail(c, "The download stopped before it was saved.");
+        }
+        let Site { errand, kept } = site;
+        let led = errand.answered(&mut kept.cookies(), outcome);
+        if jar::are_on() {
+            let _ = kept.cookies().keep(c);
+        }
+        match led {
+            jar::Led::On(errand) => {
+                self.site = Some(Site { errand, kept });
+                self.fetch(c);
+            }
+            // Nothing has gone out yet, and it is asked for as it always was.
+            jar::Led::Older(_) => self.fetch(c),
+            jar::Led::Done(answer) => self.site_sent(c, answer),
+            jar::Led::Failed(_) | jar::Led::Stopped(_) | jar::Led::Who(..) => {
+                self.fail(c, NOT_HERE);
+            }
+        }
+    }
+    /// Keeps what a site has sent in answer to that.
+    fn site_sent(&mut self, c: &mut kobo_sdk::Context, answer: jar::Answer) {
+        if !(200..=299).contains(&answer.status) {
+            return self.fail(c, NOT_HERE);
+        }
+        // One that fills all an answer may hold is likely cut off there.
+        if u32::try_from(answer.body.len()).map_or(true, |long| long >= super::page_length(c)) {
+            return self.fetch(c);
+        }
+        let Some(t) = &self.transfer else {
+            return;
+        };
+        let attached = answer.attached();
+        let says = answer.kind();
+        // Whoever has to sign in first is shown a page to do it on.
+        let is_page = says.and_then(Format::of_type) == Some(Format::Data("html"));
+        if is_page && attached.is_none() && t.format.is_some_and(|k| k != Format::Data("html")) {
+            return self.fail(c, NOT_AS_NAMED);
+        }
+        let called = attached.map(|(name, _)| name).unwrap_or_default();
+        let kind = t
+            .format
+            .or_else(|| ending_of(&called).and_then(Format::of_ending))
+            .or_else(|| says.and_then(Format::of_type))
+            .or_else(|| Format::of_whole(&answer.body));
+        let Some(kind) = kind else {
+            return self.fail(c, NO_SUCH_KIND);
+        };
+        if answer.body.len() > kind.limit() {
+            return self.fail(c, TOO_LARGE);
+        }
+        if t.format.is_none() {
+            let (url, title) = (t.url.clone(), t.title().to_owned());
+            let called = if called.is_empty() { title } else { called };
+            let stem = self.free_stem(&called, Some(kind));
+            let mut named = Transfer::named(url, &stem, Some(kind));
+            named.reserved();
+            self.transfer = Some(named);
+        }
+        let Some(t) = &mut self.transfer else {
+            return;
+        };
+        match whole(kind, t.title(), answer.body) {
+            Some(data) => {
+                t.phase = Phase::Saving;
+                let mut upload = kobo_sdk::ShelfUpload::new(t.key.clone(), data);
+                upload.start(c);
+                self.upload = Some(upload);
+            }
+            None => self.fail(c, NOT_AS_NAMED),
+        }
     }
     fn fail(&mut self, c: &mut kobo_sdk::Context, reason: &str) {
         self.clear_buffers();
@@ -1731,6 +2129,10 @@ impl Downloads {
             if !matches!(outcome, kobo_sdk::TaskOutcome::Cancelled) {
                 self.fetch(c);
             }
+            return true;
+        }
+        if let Some(site) = self.site.take() {
+            self.hear_site(c, site, outcome);
             return true;
         }
         match outcome {
@@ -1813,16 +2215,10 @@ impl Downloads {
                 });
                 if self.task.is_none() {
                     self.retry_wait = false;
-                    self.fail(
-                        c,
-                        "The download failed. Check the connection and try again.",
-                    );
+                    self.fail(c, NOT_HERE);
                 }
             }
-            kobo_sdk::TaskOutcome::Failed(_) => self.fail(
-                c,
-                "The download failed. Check the connection and try again.",
-            ),
+            kobo_sdk::TaskOutcome::Failed(_) => self.fail(c, NOT_HERE),
             kobo_sdk::TaskOutcome::Cancelled => {
                 self.fail(c, "The download stopped before it was saved.");
             }
@@ -2100,7 +2496,10 @@ impl Downloads {
                     }
                     if !is_read(&key)
                         || (has_extension(&key, "epub") && !bytes.starts_with(b"PK\x03\x04"))
-                        || self.book.open_bytes(c, &key, &bytes, memory).is_err()
+                        || self
+                            .book
+                            .open_bytes(c, &read_as(&key), &bytes, memory)
+                            .is_err()
                     {
                         if let Some(t) = &mut self.transfer {
                             t.phase = Phase::OpenFailed(
