@@ -1502,11 +1502,9 @@ fn set(vm: &mut Vm, c: &Call) -> Res<Value> {
                 return Ok(Value::UNDEFINED);
             }
         }
-        part => {
-            let doc = page(vm).doc();
-            let encoding = encoding_of(vm, doc);
-            crate::url_class::set_part(&mut url, part, &v, encoding);
-        }
+        // Setting search parses just the query in UTF-8. Assigning a whole
+        // address above still uses the calling document's encoding.
+        part => crate::url_class::set_part(&mut url, part, &v, encoding_rs::UTF_8),
     }
     let from = caller(vm);
     navigate(vm, &url.href(), false, from)?;
