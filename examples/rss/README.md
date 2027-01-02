@@ -4,7 +4,7 @@ Follow websites and read their articles offline.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/articles.png" alt="Unread articles from a feed"><br>Unread articles from a feed</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/articles.png" alt="Unread articles from The Public Domain Review"><br>Unread articles from The Public Domain Review</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="An article with its photo and caption"><br>An article with its photo and caption</td>
 </tr>
 <tr>

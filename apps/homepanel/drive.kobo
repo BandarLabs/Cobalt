@@ -101,7 +101,9 @@ wait-for No tiles
 tap Settings
 wait-for Wall panel
 expect https://ha.example.net
-expect Two tiles per row.
+expect Smaller tiles, more on a page.
+expect Stay awake
+expect Keep it on a charger.
 expect 0 of 12
 clean
 shot homepanel-settings-empty
@@ -119,7 +121,7 @@ wait-for No tiles
 tap Settings
 wait-for One large tile per row, for a reader by the door.
 tap Wall panel
-wait-for Two tiles per row.
+wait-for Smaller tiles, more on a page.
 # Tapping the address opens setup with it in the field; back returns.
 tap https://ha.example.net
 wait-for Connect Home Assistant

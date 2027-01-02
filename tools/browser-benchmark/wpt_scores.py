@@ -256,7 +256,7 @@ def panel(kinds, reports, output):
     return counts
 
 
-def compare(folder, cache, directory, browser_report=None):
+def compare(folder, cache, directory, browser_report=None, *, archives=None):
     directory.mkdir(parents=True, exist_ok=True)
     meta = json.loads((folder / 'metadata.json').read_text())
     if meta['revision'] != wpt.REVISION:
@@ -271,7 +271,9 @@ def compare(folder, cache, directory, browser_report=None):
     for run in wpt.RUNS:
         name = run['browser_name']
         info = {}
-        reports[name] = summarize(peer_rows(run, cache, directory, info), kinds)
+        reports[name] = summarize(
+            peer_rows(run, cache, archives or directory, info), kinds
+        )
         evidence[name] = dict(id=run['id'], sha256=ARCHIVES[name], run_info=info)
         print(name, len(reports[name]), flush=True)
     if browser_report:
@@ -295,6 +297,7 @@ def compare(folder, cache, directory, browser_report=None):
     (directory / 'scores.json').write_text(json.dumps(result, indent=2) + '\n')
     for kind, panel_rows in result.get('matched_names', {}).items():
         print(kind, panel_rows)
+    return result
 
 
 if __name__ == '__main__':

@@ -797,6 +797,28 @@ fn dots_and_spaces_mean_what_the_language_lists() {
 }
 
 #[test]
+fn repeated_characters_capture_only_the_last_one_on_long_text() {
+    let text = "a".repeat(750_000) + "z";
+    matches("^([a-z])+a+z$", "", &text, &[&text, "a"]);
+    matches("^([a-z])+z$", "", &text, &[&text, "a"]);
+    for pattern in ["^([a-z])+$", "^([a-z])*$", "^([a-z])+?$"] {
+        matches(pattern, "", &text, &[&text, "z"]);
+    }
+}
+
+#[test]
+fn a_run_can_give_back_its_capture_or_leave_it_unset() {
+    matches("^([a-z])+cd$", "", "abcd", &["abcd", "b"]);
+    matches("^([a-z])*?cd$", "", "abcd", &["abcd", "b"]);
+    matches("^(a)*a$", "", "a", &["a", "-"]);
+    matches("^(a)*?a$", "", "a", &["a", "-"]);
+    matches(r"^([a-z])+\1$", "", "abb", &["abb", "b"]);
+    matches("^(.)+.$", "u", "a🌿z", &["a🌿z", "🌿"]);
+    matches("^([A-Z])+?$", "i", "aBc", &["aBc", "c"]);
+    matches("^(?:(a)*b)+$", "", "aabb", &["aabb", "-"]);
+}
+
+#[test]
 fn long_runs_give_back_only_what_has_to_follow() {
     let mut text = "x".repeat(100_000);
     fails("^x*y", "", &text);

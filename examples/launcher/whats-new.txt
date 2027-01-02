@@ -9,5 +9,5 @@
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
 0.3.100
-Browse: pages that search the same long list repeatedly can respond faster.
-Text layout: measuring spaces between words uses less temporary memory.
+Updates: Settings now says Restart Cobalt when an update is ready to install.
+Needles: Use a personal key to sync your Ravelry library, queue and favorites.

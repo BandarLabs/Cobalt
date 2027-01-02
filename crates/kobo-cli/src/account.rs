@@ -157,7 +157,7 @@ pub(crate) const ACCOUNTS: &[Account] = &[
         auth: Auth::Bearer,
         fixed_server: None,
         probe: "/api/",
-        token_hint: "Create a long-lived access token on your Home Assistant profile page.",
+        token_hint: "Create a long-lived access token on your Home Assistant profile page, signed in as an administrator.",
         server_example: "https://homeassistant.example:8123",
     },
     Account {

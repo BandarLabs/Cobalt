@@ -13,7 +13,7 @@ lifecycle foreground
 wait-for as of
 wait-idle 60000
 wait-for Ready offline:
-expect Top stories
+expect 4 sources
 expect 1 of
 clean
 shot brief-ready

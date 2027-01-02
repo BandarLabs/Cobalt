@@ -82,7 +82,7 @@ fn uri_error(vm: &mut Vm) -> Throw {
 }
 
 /// How long the encoded text is; `None` when half of a pair stands alone.
-fn encoded_len(s: View<'_>, keep: fn(u8) -> bool) -> Option<usize> {
+fn encoded_len(s: View<'_>, keep: impl Fn(u8) -> bool) -> Option<usize> {
     if let View::Latin1(s) = s {
         return Some(
             s.iter()
@@ -115,12 +115,32 @@ fn encoded_len(s: View<'_>, keep: fn(u8) -> bool) -> Option<usize> {
     Some(n)
 }
 
-fn encode(vm: &mut Vm, c: &Call, keep: fn(u8) -> bool) -> Res<Value> {
+// Keep long native scans interruptible even when encoding needs no new string.
+const URI_CHUNK: usize = 32 * 1024;
+
+fn encode(vm: &mut Vm, c: &Call, keep: impl Fn(u8) -> bool + Copy) -> Res<Value> {
     let v = c.arg(vm, 0);
     let s = vm.to_string(v)?;
-    let Some(len) = encoded_len(vm.heap.view(s), keep) else {
-        return Err(uri_error(vm));
-    };
+    let units = vm.heap.str_len(s);
+    vm.heap.work(units);
+    let view = vm.heap.view(s);
+    let mut from = 0;
+    let mut len = 0usize;
+    while from < units {
+        let mut to = (from + URI_CHUNK).min(units);
+        if to < units && (0xd800..=0xdbff).contains(&view.at(to - 1)) {
+            // Leave a leading surrogate with the following code unit.
+            to -= 1;
+        }
+        let Some(bytes) = encoded_len(view.slice(from, to), keep) else {
+            return Err(uri_error(vm));
+        };
+        len = len.saturating_add(bytes);
+        from = to;
+        if from < units && vm.watch.is_over() {
+            return Err(vm.end(crate::watch::Ended::Time));
+        }
+    }
     // Nothing gets shorter, so the same length means the same text.
     if len == vm.heap.str_len(s) {
         return Ok(s.into());
@@ -133,21 +153,27 @@ fn encode(vm: &mut Vm, c: &Call, keep: fn(u8) -> bool) -> Res<Value> {
     let mut out = Vec::with_capacity(len);
     let mut i = 0;
     while i < view.len() {
-        let (c, units) = view.code_point(i);
-        if c < 0x80 {
-            if keep(c as u8) {
-                out.push(c as u8);
+        let end = (i + URI_CHUNK).min(view.len());
+        while i < end {
+            let (c, units) = view.code_point(i);
+            if c < 0x80 {
+                if keep(c as u8) {
+                    out.push(c as u8);
+                } else {
+                    push_escape(&mut out, c as u8);
+                }
             } else {
-                push_escape(&mut out, c as u8);
+                let mut buf = [0; 4];
+                let c = char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER);
+                for &b in c.encode_utf8(&mut buf).as_bytes() {
+                    push_escape(&mut out, b);
+                }
             }
-        } else {
-            let mut buf = [0; 4];
-            let c = char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER);
-            for &b in c.encode_utf8(&mut buf).as_bytes() {
-                push_escape(&mut out, b);
-            }
+            i += units;
         }
-        i += units;
+        if i < view.len() && vm.watch.is_over() {
+            return Err(vm.end(crate::watch::Ended::Time));
+        }
     }
     Ok(vm.new_latin1(out))
 }

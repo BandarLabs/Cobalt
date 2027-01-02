@@ -8,19 +8,25 @@ expect refreshes when you open it
 expect not fetched yet
 clean
 shot brief-empty
-tap Source
-wait-for All four are public Hacker News lists
+tap Sources
+wait-for shared between the sources ticked
+expect Global Voices
+expect NASA Science
 expect What held up over several days
 clean
 shot brief-sources
-tap-id source-best
-wait-for Best
-tap Brief
+# One list on its own, so what is checked below does not wait on four sites.
+tap-id source-0
+tap-id source-1
+tap-id source-2
+tap-id source-4
+tap-id source-5
+wait-idle
+# Leaving a changed list fetches the new brief without a second tap.
+tap Done
 wait-for Daily brief
-expect Best
-tap Refresh
 wait-for as of
-expect Best of the week
+expect Best of Hacker News
 # The time is said as the reader's own ("as of today, 22:12"), and the stories
 # behind the headlines are being kept for reading offline. A check for "UTC"
 # missing matched live headlines such as "Dutch", so the route looks for the
