@@ -8,7 +8,6 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.101
-Time: Choose 24-hour or 12-hour time in Settings for the clock, sleep screens and apps.
-Home servers: Account apps can now use a server on your home network that has no https.
-Readeck: Scan a code with your phone to sign in, without typing a token.
+0.3.102
+Sleep wallpaper: Settings lists the pictures again, so you can change the one shown during sleep.
+Browse: The Downloads list fills the page, and every file in it can be deleted.
