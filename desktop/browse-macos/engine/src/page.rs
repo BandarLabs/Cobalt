@@ -1057,30 +1057,7 @@ impl View {
             || (self.looked.elapsed() > looks && !matches!(status, Status::Idle | Status::Stopped));
         self.due = (is_new && !self.p.is_aside()).then(|| last + pause);
         if is_due && (asked || is_new) && !self.p.is_aside() {
-            self.due = None;
-            let (start, before) = (Instant::now(), used());
-            self.looked = start;
-            self.version = version;
-            let news = self.p.pictures().0;
-            // Nothing but what moves is made anew while that is all there is.
-            let moved = self.scene.clone().filter(|_| !asked && !news);
-            let moved = moved.and_then(|last| self.p.scene_after(&last));
-            let scene = moved.or_else(|| self.p.scene());
-            self.numbers.layout += used() - before;
-            self.took = start.elapsed();
-            if let Some(scene) = scene {
-                let same = self.scene.as_ref().is_some_and(|s| *s == scene) && !self.p.pictures().0;
-                self.news |= news;
-                if !same || (news && self.tiles.on) {
-                    self.bands = Bands::of(&scene);
-                    self.scene = Some(scene);
-                    self.moved = true;
-                } else {
-                    self.refresh_lock();
-                    self.moved |= self.touched;
-                }
-            }
-            self.touched = false;
+            self.update_scene(version, asked);
         }
         if let Some(at) = self.zones_due() {
             self.moved |= at <= Instant::now();
@@ -1102,6 +1079,32 @@ impl View {
         } else if self.moved || !self.shown {
             self.paint();
         }
+    }
+    fn update_scene(&mut self, version: u64, asked: bool) {
+        self.due = None;
+        let (start, before) = (Instant::now(), used());
+        self.looked = start;
+        self.version = version;
+        let news = self.p.pictures().0;
+        // Nothing but what moves is made anew while that is all there is.
+        let moved = self.scene.clone().filter(|_| !asked && !news);
+        let moved = moved.and_then(|last| self.p.scene_after(&last));
+        let scene = moved.or_else(|| self.p.scene());
+        self.numbers.layout += used() - before;
+        self.took = start.elapsed();
+        if let Some(scene) = scene {
+            let same = self.scene.as_ref().is_some_and(|s| *s == scene) && !self.p.pictures().0;
+            self.news |= news;
+            if !same || (news && self.tiles.on) {
+                self.bands = Bands::of(&scene);
+                self.scene = Some(scene);
+                self.moved = true;
+            } else {
+                self.refresh_lock();
+                self.moved |= self.touched;
+            }
+        }
+        self.touched = false;
     }
     fn paint(&mut self) {
         let before = used();
@@ -1177,6 +1180,12 @@ impl View {
     /// asks for has a number, which goes back with the answer: it may have gone
     /// on to another page.
     fn picture_of(&mut self, number: &[u8], top: f32, high: u32) {
+        // Editing a stylesheet can change the picture without changing the
+        // DOM version. An explicit capture cannot wait for the next frame.
+        if self.scene.is_some() && !self.p.is_aside() {
+            let version = self.p.page().dom.version;
+            self.update_scene(version, true);
+        }
         // A page with only a root background may never trigger first_screen.
         // For an explicit capture, lay out the loaded page without telling
         // the window that it has shown a first frame.
