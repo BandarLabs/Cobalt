@@ -261,6 +261,37 @@ impl Vm {
             Some(Ordering::Greater | Ordering::Equal)
         ))
     }
+    /// Ordinary objects can only have keys the heap already knows. A proxy,
+    /// host object or lazy prototype can observe even a previously unseen key.
+    #[inline(always)]
+    pub(crate) fn read_key(&mut self, o: Obj, key: Value, own: bool) -> Res<Atom> {
+        if let Some(s) = key.as_string() {
+            let name = self.heap.known_key(s);
+            if !name.is_none() || self.ordinary_keys(o, own) {
+                return Ok(name);
+            }
+            return Ok(self.heap.str_atom(s));
+        }
+        self.to_key(key)
+    }
+
+    #[inline(never)]
+    pub(crate) fn ordinary_keys(&self, mut o: Obj, own: bool) -> bool {
+        // Bound this extra walk on unusual prototype chains.
+        for _ in 0..8 {
+            let ob = self.heap.obj(o);
+            if ob.has(flag::EXOTIC | flag::LAZY) || !matches!(ob.kind, Kind::Plain | Kind::Array(_))
+            {
+                return false;
+            }
+            o = self.heap.shapes.proto(ob.shape);
+            if own || o.is_none() {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn is_in(&mut self, key: Value, o: Value) -> Res<bool> {
         let Some(o) = o.as_object() else {
             let (k, t) = (self.show(key), self.show(o));
@@ -268,7 +299,10 @@ impl Vm {
                 "Cannot use 'in' operator to search for {k} in {t}"
             )));
         };
-        let key = self.to_key(key)?;
+        let key = self.read_key(o, key, false)?;
+        if key.is_none() {
+            return Ok(false);
+        }
         self.has(o, key)
     }
 
@@ -616,11 +650,15 @@ impl Vm {
                 "Cannot read properties of {what} (reading {shown})"
             )));
         }
-        let key = self.to_key(key)?;
-        match v.as_object() {
-            Some(o) => self.lookup(o, key, v),
-            None => self.get_v(v, key),
+        if let Some(o) = v.as_object() {
+            let key = self.read_key(o, key, false)?;
+            if key.is_none() {
+                return Ok(Value::UNDEFINED);
+            }
+            return self.lookup(o, key, v);
         }
+        let key = self.to_key(key)?;
+        self.get_v(v, key)
     }
     #[inline(never)]
     pub(crate) fn put_elem(

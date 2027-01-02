@@ -101,6 +101,7 @@ impl<'a> View<'a> {
             View::Wide(_) => false,
         }
     }
+    #[inline]
     fn hash(self) -> u32 {
         let mut h = 0x811c_9dc5_u32;
         match self {
@@ -319,6 +320,9 @@ pub fn array_index(s: View<'_>) -> Option<u32> {
     if first == u16::from(b'0') {
         return (len == 1).then_some(0);
     }
+    if !(49..=57).contains(&first) {
+        return None;
+    }
     let mut n = 0_u64;
     for u in s.units() {
         if !(48..58).contains(&u) {
@@ -423,6 +427,7 @@ impl Atoms {
     }
 
     /// The atom for a string if it has one, without making one.
+    #[inline(always)]
     pub fn find(&self, s: View<'_>) -> Option<Atom> {
         if let Some(i) = array_index(s).filter(|&i| i < INDEX) {
             return Some(Atom::from_index(i));
