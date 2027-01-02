@@ -335,14 +335,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-abi"
-version = "0.3.100"
+version = "0.3.101"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.100"
+version = "0.3.101"
 dependencies = [
  "base64",
  "kobo-faces",
@@ -361,22 +361,22 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.100"
+version = "0.3.101"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.100"
+version = "0.3.101"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-json"
-version = "0.3.100"
+version = "0.3.101"
 
 [[package]]
 name = "kobo-net"
-version = "0.3.100"
+version = "0.3.101"
 dependencies = [
  "brotli-decompressor",
  "bytes",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-opds"
-version = "0.3.100"
+version = "0.3.101"
 dependencies = [
  "kobo-json",
  "kobo-xml",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-opml"
-version = "0.3.100"
+version = "0.3.101"
 dependencies = [
  "kobo-net",
  "kobo-xml",
@@ -416,14 +416,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-protocol"
-version = "0.3.100"
+version = "0.3.101"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.100"
+version = "0.3.101"
 dependencies = [
  "kobo-image",
  "qrcodegen",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-xml"
-version = "0.3.100"
+version = "0.3.101"
 
 [[package]]
 name = "libc"
