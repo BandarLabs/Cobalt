@@ -429,7 +429,7 @@ impl Hn {
             let title = self
                 .open
                 .and_then(|index| self.stories.get(index))
-                .map_or_else(String::new, |story| story.title.clone());
+                .map_or_else(String::new, |story| legible(&story.title));
             let screen = self.book.screen(&title).unwrap_or_else(|| {
                 ScreenBuilder::new("hn-article")
                     .top_bar(title)
@@ -539,7 +539,7 @@ impl Hn {
         for &index in indices {
             if let Some(story) = self.stories.get(index) {
                 if let (Some(site), Some(url)) = (&story.site, &story.link) {
-                    turning = turning.row_source(format!("story-{index}"), url, site);
+                    turning = turning.row_source(format!("story-{index}"), url, &legible(site));
                 }
             }
         }
@@ -659,7 +659,7 @@ impl Hn {
     /// sometimes three clauses long is a mark nobody finds. Only the few rows
     /// that have been touched carry one at all.
     fn row_summary(&self, story: &Story) -> String {
-        let summary = model::summary(story, self.now);
+        let summary = legible(&model::summary(story, self.now));
         if self.tab == Tab::Saved {
             // On the saved list the one thing worth knowing first is whether
             // the article will open without the radio.
@@ -746,7 +746,7 @@ impl Hn {
         let bar = if self.thread_page == 0 {
             "Discussion".to_owned()
         } else {
-            story.title.clone()
+            legible(&story.title)
         };
         let mut screen = ScreenBuilder::new("hn-thread").top_bar(bar);
         // The word on the control is the acknowledgement. "Saving" while the
@@ -834,12 +834,15 @@ impl Hn {
     // Keep the feed for scanning. The source already names the destination
     // here, including while comments load and when a story is opened offline.
     fn story_heading(&self, screen: ScreenBuilder, story: &Story) -> ScreenBuilder {
-        let screen = screen.heading(story.title.clone());
-        let line = story_line(story, self.now);
+        let screen = screen.heading(legible(&story.title));
+        let line = legible(&story_line(story, self.now));
         match (&story.site, &story.link) {
-            (Some(site), Some(url)) if !site.is_empty() && kobo_sdk::is_web_url(url) => screen
-                .section_with_value(site, line)
-                .section_link(url, site),
+            (Some(site), Some(url)) if !site.is_empty() && kobo_sdk::is_web_url(url) => {
+                let site = legible(site);
+                screen
+                    .section_with_value(&site, line)
+                    .section_link(url, &site)
+            }
             _ => screen.secondary(line),
         }
     }
@@ -1765,7 +1768,7 @@ impl Hn {
             .iter()
             .map(|story| {
                 context.clamped_row_beside(
-                    self.tab.headline(&story.title),
+                    &legible(self.tab.headline(&story.title)),
                     &model::score(story),
                     TITLE_LINES,
                     true,
@@ -1836,7 +1839,7 @@ impl Hn {
         self.titles = self
             .stories
             .iter()
-            .map(|story| context.clamped_row_with_menu(&story.title, TITLE_LINES, true))
+            .map(|story| context.clamped_row_with_menu(&legible(&story.title), TITLE_LINES, true))
             .collect();
         let summaries = self
             .stories
@@ -1930,7 +1933,10 @@ impl Hn {
     }
 
     fn repaginate_thread(&mut self, context: &Context) {
-        let paragraphs = self.thread_paragraphs();
+        let mut paragraphs = self.thread_paragraphs();
+        for (.., text) in &mut paragraphs {
+            *text = legible(text);
+        }
         let borrowed = paragraphs
             .iter()
             .map(|(tag, depth, role, text)| (*tag, *depth, *role, text.as_str()))
@@ -2370,6 +2376,13 @@ impl Hn {
     }
 }
 
+/// Words somebody else wrote, as a screen can draw them: a headline may hold an
+/// emoji that no face here has. Used where they are measured and drawn, so what
+/// is kept and searched stays as it came.
+fn legible(text: &str) -> String {
+    kobo_sdk::drawable(text).into_owned()
+}
+
 /// Why the article behind a story did not open, said under the discussion.
 ///
 /// Offline, the Wi-Fi is already on the banner above, so this says the one
@@ -2607,6 +2620,47 @@ mod tests {
         let task = spawned(runner);
         runner.task_outcome(task, TaskOutcome::Completed(RANKING.as_bytes().to_vec()));
         answer_lanes(runner, &fixture(FRONT_PAGE));
+    }
+
+    /// One such headline on the live front page stopped the application.
+    #[test]
+    fn words_with_a_character_no_face_has_are_still_drawn() {
+        kobo_text::install(CLARA_BW_METRICS).expect("the bundled faces load");
+        let (mut runner, index) = opened_thread();
+        let mut context = runner.context();
+        let app = runner.app_mut();
+        app.stories[index].title = "Prompting \u{1f7f0} thinking".to_owned();
+        app.stories[index].text = Some("More \u{1f7f0} here".to_owned());
+        app.comments[0].author = "tide\u{1f7f0}".to_owned();
+        app.comments[0].body = "Agreed \u{1f7f0}".to_owned();
+        // Setting a screen with an undrawable character on it panics here.
+        app.repaginate_thread(&context);
+        app.show(&mut context);
+        let drawn = format!("{:?}", app.thread());
+        for words in [
+            "Prompting \u{25a1} thinking",
+            "More \u{25a1} here",
+            "Agreed \u{25a1}",
+        ] {
+            assert!(drawn.contains(words), "{words}: {drawn}");
+        }
+        app.view = View::List;
+        for tab in [Tab::Top, Tab::Saved] {
+            app.tab = tab;
+            app.repaginate_list(&context);
+            app.page = app
+                .pages
+                .iter()
+                .position(|page| page.contains(&index))
+                .expect("the story is on a page");
+            app.show(&mut context);
+            let drawn = format!("{:?}", app.list());
+            assert!(drawn.contains("Prompting \u{25a1} thinking"), "{drawn}");
+        }
+        assert!(
+            app.stories[index].title.contains('\u{1f7f0}'),
+            "kept as it came"
+        );
     }
 
     /// Opens the captured thread and answers every item it asks for.
