@@ -33,10 +33,11 @@ wait-for Thursday 24 December 2026
 expect Choose a day
 clean
 shot featured-kept-list
+# It opens on this month, whichever that is, so no month is named.
 tap-id day
-wait-for December
+wait-for-id month-less
 tap-id month-less
-wait-for November
+wait-idle
 clean
 shot featured-kept-day
 tap-id 4294967295

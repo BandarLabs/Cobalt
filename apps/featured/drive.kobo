@@ -3,6 +3,11 @@
 # found by its date: the article for 29 February 2020 does not change.
 wait-for Featured Article
 shot featured-fetching
+# The words come first and are read in short turns, which is not counted as
+# work, so the wait is started again for the pictures. A long article has more
+# than a dozen, and the title is shown once they are all here.
+wait-idle 60000
+wait 3000
 wait-idle 60000
 wait-for Read,
 # The picture is drawn after the words.

@@ -4,6 +4,11 @@ expect What you write today is kept here
 expect kobo send FILE --to diary
 clean
 shot diary-new
+# With nothing written, this month says so, whichever month it is.
+tap Dates
+wait-for Nothing is written in this month.
+tap-id 4294967295
+wait-for What you write today is kept here
 # An entry written on the keys on the panel.
 tap Write
 wait-for-id kb.enter
@@ -69,7 +74,5 @@ clean
 shot diary-dates
 tap-id month-after
 wait-for February
-tap-id month-after
-wait-for Nothing is written in this month.
 tap-id 4294967295
 wait-for 1 January
