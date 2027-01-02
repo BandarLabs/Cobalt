@@ -20,9 +20,6 @@
 //! subscription reads as articles whether or not its feed carries them.
 
 mod cache;
-mod discover;
-mod feed;
-mod head;
 mod illustrations;
 mod opml;
 mod progress;
@@ -31,6 +28,7 @@ mod status;
 mod whole;
 
 use kobo_bookview::offline::{Heard, Keeper};
+use kobo_feed::{discover, feed, head};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, BannerShape, Context, Failure, Glyph, KoboApp, LogLevel,
