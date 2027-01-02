@@ -1020,6 +1020,7 @@ impl Audiobook {
         if drawn {
             // Those of our own that are not here yet come after the last.
             order.extend(books.len()..books.len() + self.offered().len());
+            self.shelf.lined = self.place_is_known(order.first());
             self.pages = self.stock().pages(shelf::room(context), &order);
             self.page = self.page.min(self.pages.len().saturating_sub(1));
             return;

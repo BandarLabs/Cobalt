@@ -2,7 +2,7 @@
 # A puzzle's verdict belongs to that puzzle: the next one opens without it.
 tap Puzzles
 wait-for 3 puzzles are waiting.
-tap Resume puzzle
+tap-id solve
 wait-for-id skip-puzzle
 tap-id square-e2
 tap-id square-e3

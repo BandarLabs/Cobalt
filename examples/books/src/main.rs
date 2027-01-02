@@ -48,7 +48,7 @@ use kobo_read::Outcome;
 use kobo_reading_stats::grouped;
 use kobo_sdk::clock::Clock as _;
 use kobo_sdk::keyboard::{TextEntry, Typing};
-use kobo_sdk::places::{LibraryTabs, AUDIOBOOKS};
+use kobo_sdk::places::{LibraryTabs, ALL_BOOKS, AUDIOBOOKS, LIBRARY};
 use kobo_sdk::{
     action_id, document_preview, ActionId, BandAlign, BannerLevel, Context, DeviceRequest,
     DeviceResult, Glyph, KoboApp, LibraryEntry, PictureHandle, Position, Screen, ScreenBuilder,
@@ -383,7 +383,7 @@ impl Shelf {
 
     const fn name(self) -> &'static str {
         match self {
-            Self::Library => "shelf-library",
+            Self::Library => ALL_BOOKS,
             Self::Articles => "shelf-articles",
             Self::Recent => "shelf-recent",
             Self::KoboReader => "shelf-kobo-reader",
@@ -837,13 +837,13 @@ impl Books {
         if was_starting && !self.starting {
             self.leave_for_home(context);
         }
-        // The library is what Books opens on. Somebody who needs the laid
-        // out screens gets the piles there instead.
+        // The first of Library's tabs is what Books opens on. Somebody who
+        // needs the laid out screens gets the piles there instead.
         if self.view == View::Home
             && self.may_draw(context)
-            && !self.members(Shelf::Library).is_empty()
+            && !self.members(self.first_shelf()).is_empty()
         {
-            self.view = View::Shelf(Shelf::Library);
+            self.view = View::Shelf(self.first_shelf());
         }
         self.on_panel.clear();
         self.settle_magazine(context);
@@ -1558,6 +1558,16 @@ impl Books {
                 BannerLevel::Info,
                 "Books did not reach every folder on this reader. Some books are not shown.",
             )
+        }
+    }
+
+    /// The page Library opens on: what was opened or sent lately, and the
+    /// whole shelf where nothing was yet.
+    fn first_shelf(&self) -> Shelf {
+        if self.members(Shelf::Recent).is_empty() {
+            Shelf::Library
+        } else {
+            Shelf::Recent
         }
     }
 
@@ -3678,6 +3688,10 @@ impl KoboApp for Books {
         match pile {
             Some(pile) => self.on_action(context, action_id(pile.name())),
             None if place == printed::PILE => self.on_action(context, action_id(place)),
+            // The laid out screens have no tabs, and show every book instead.
+            None if place == LIBRARY && !self.may_draw(context) => {
+                self.on_action(context, action_id(ALL_BOOKS));
+            }
             None => self.go_home(context),
         }
     }
@@ -4495,6 +4509,31 @@ mod tests {
     }
 
     #[test]
+    fn library_opens_on_what_was_read_last_and_on_every_book_before_that() {
+        for read in [false, true] {
+            let mut books = Books::seeded();
+            books.pages.drawn_in_tests = true;
+            if read {
+                books.recent = vec![super::Recent {
+                    id: books.documents[0].id.clone(),
+                    page: 1,
+                    pages: 10,
+                }];
+            }
+            let mut runner = AppRunner::new(books);
+            runner.start();
+            let first = if read { Shelf::Recent } else { Shelf::Library };
+            runner.open_document("place:shelf-library".into());
+            assert_eq!(runner.app().view, View::Shelf(first));
+            // The tab of every book is a page of its own from everywhere.
+            runner.open_document("place:shelf-books".into());
+            assert_eq!(runner.app().view, View::Shelf(Shelf::Library));
+            runner.action(ActionId::BACK);
+            assert_eq!(runner.app().view, View::Shelf(first));
+        }
+    }
+
+    #[test]
     fn archived_articles_only_offer_the_views_they_support() {
         let mut books = with_articles();
         books.pages.drawn_in_tests = true;
@@ -4895,7 +4934,7 @@ mod tests {
     fn the_library_shelf_is_portrait_covers_of_what_opens_here() {
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
-        let screen = shown(runner.action(action_id("shelf-library")));
+        let screen = shown(runner.action(action_id("shelf-books")));
         let tiles = portrait_tiles(&screen);
         let here = fixtures()
             .iter()
@@ -5800,7 +5839,7 @@ mod tests {
         use kobo_sdk::Orientation;
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
-        runner.action(action_id("shelf-library"));
+        runner.action(action_id("shelf-books"));
         open(&mut runner, Kind::Pdf);
         let landscape = runner.held(Some(Orientation::Landscape));
         assert!(landscape.contains(&Command::SetOrientation(Orientation::Landscape)));
@@ -5819,7 +5858,7 @@ mod tests {
     fn a_document_notice_closes_the_previous_pdf_before_opening_an_article() {
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
-        runner.action(action_id("shelf-library"));
+        runner.action(action_id("shelf-books"));
         open(&mut runner, Kind::Pdf);
         assert!(runner.app().pdf.is_some());
         runner.open_document("0/Articles/river.epub".to_owned());
@@ -5916,7 +5955,7 @@ mod tests {
     fn pdf_opens_from_the_library_and_returns_to_its_shelf() {
         let mut runner = AppRunner::new(Books::seeded());
         runner.start();
-        runner.action(action_id("shelf-library"));
+        runner.action(action_id("shelf-books"));
         open(&mut runner, Kind::Pdf);
         assert!(runner.app().pdf.is_some());
         assert!(!runner.app().book.is_open());
@@ -6082,7 +6121,7 @@ mod tests {
                 id: "0/sea.epub".to_owned(),
                 bytes: small.clone(),
             }));
-            let shelf = words(&shown(runner.action(action_id("shelf-library"))));
+            let shelf = words(&shown(runner.action(action_id("shelf-books"))));
             assert!(
                 shelf.contains("Too large to open here"),
                 "{other:?}: {shelf}"
@@ -6204,7 +6243,7 @@ mod tests {
             serve(&mut runner, answered, &mut |request| {
                 super::ranges::tests::answer(request, &book, 1)
             });
-            runner.action(action_id("shelf-library"));
+            runner.action(action_id("shelf-books"));
             let opening = runner.action(action_id("book-0"));
             let first = requests(&opening).remove(0);
             let left = runner.action(leave);
@@ -6226,7 +6265,7 @@ mod tests {
             entries: vec![entry("0/letter.txt", "A Letter Home", 4, listed, true)],
             truncated: false,
         });
-        runner.action(action_id("shelf-library"));
+        runner.action(action_id("shelf-books"));
         runner
     }
 
@@ -6527,7 +6566,7 @@ mod tests {
     #[test]
     fn the_book_last_read_is_offered_to_continue_at_its_page() {
         let mut runner = started_with(None, None);
-        let first = words(&shown(runner.action(action_id("shelf-library"))));
+        let first = words(&shown(runner.action(action_id("shelf-books"))));
         assert!(!first.contains("Continue reading"), "{first}");
         runner.action(action_id("book-0"));
         let mut recent = None;
@@ -6580,7 +6619,7 @@ mod tests {
         // and only what the page turns wrote is there to start from.
         let recent = recent.expect("turning a page wrote the book down as being read");
         let mut runner = started_with(record, Some(recent));
-        runner.action(action_id("shelf-library"));
+        runner.action(action_id("shelf-books"));
         let home = words(&shown(runner.action(ActionId::BACK)));
         assert!(home.contains("Continue reading"), "{home}");
         assert!(home.contains("Page 4 of"), "{home}");
@@ -6800,7 +6839,7 @@ mod tests {
         );
         assert!(home.validate(&CLARA_BW_METRICS).is_empty());
 
-        let first = shown(runner.action(action_id("shelf-library")));
+        let first = shown(runner.action(action_id("shelf-books")));
         assert_eq!(portrait_tiles(&first).len(), SHELF_PAGE);
         assert!(first.validate(&CLARA_BW_METRICS).is_empty());
         let second = words(&shown(runner.action(action_id(super::NEXT))));
@@ -6990,7 +7029,7 @@ mod tests {
             entries,
             truncated: false,
         });
-        runner.action(action_id("shelf-library"));
+        runner.action(action_id("shelf-books"));
         runner
     }
 
@@ -7086,7 +7125,7 @@ mod tests {
         assert_eq!(titles(&recent), ["Arrived", "Old"]);
         // And it leads the Library, ahead of what its title would give it.
         runner.action(ActionId::BACK);
-        let library = shown(runner.action(action_id("shelf-library")));
+        let library = shown(runner.action(action_id("shelf-books")));
         assert_eq!(titles(&library), ["Arrived", "Old"]);
 
         // The same listing again finds nothing new and writes nothing.
@@ -7323,7 +7362,7 @@ mod tests {
             ["Cloud"]
         );
         runner.action(ActionId::BACK);
-        let local = shown(runner.action(action_id("shelf-library")));
+        let local = shown(runner.action(action_id("shelf-books")));
         assert_eq!(titles(&local).len(), 2);
         assert!(words(&local).contains("Recent first"));
         assert_eq!(
@@ -7582,7 +7621,7 @@ mod tests {
     #[test]
     fn back_from_a_page_closes_the_book_rather_than_leaving_books() {
         let mut runner = started_with(None, None);
-        runner.action(action_id("shelf-library"));
+        runner.action(action_id("shelf-books"));
         let page = shown(runner.action(action_id("book-0")));
         assert_eq!(runner.app().view, View::Reading);
         // The device decides from the screen alone whether Back is offered to

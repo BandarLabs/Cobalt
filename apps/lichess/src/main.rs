@@ -16,8 +16,9 @@ use kobo_sdk::credentials::{CredentialEvent, CredentialSetup};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
     action_id, ActionId, BandAlign, BannerLevel, Context, ControlState, DeviceRequest,
-    DeviceResult, Failure, Glyph, Heartbeat, KoboApp, Orientation, Screen, ScreenBuilder,
-    SlotWidth, StoreResult, Task, TaskError, TaskId, TaskOutcome,
+    DeviceResult, Failure, Glyph, Heartbeat, KoboApp, Orientation, PictureHandle, PictureLink,
+    Screen, ScreenBuilder, SlotWidth, StoreResult, Task, TaskError, TaskId, TaskOutcome,
+    TilePicture,
 };
 #[cfg(any(test, debug_assertions))]
 use model::ChallengeTime;
@@ -713,7 +714,7 @@ impl Lichess {
             Route::Home => self.home(context),
             Route::Online => self.online_screen(context),
             Route::HowTo => self.how_to_screen(context),
-            Route::Puzzles => self.puzzles_screen(),
+            Route::Puzzles => self.puzzles_screen(context),
             Route::Solve => self.solve_screen(),
             Route::PuzzleResult => self.puzzle_result(),
             Route::Play => self.play_screen(),
@@ -921,40 +922,111 @@ impl Lichess {
         self.local_game && self.game.as_ref().is_some_and(Game::active)
     }
 
-    fn puzzles_screen(&self) -> Screen {
-        // How many are waiting, in a sentence. "Ready 0" and "Current None"
-        // were a database's fields, and the current puzzle's id meant
-        // nothing to anybody solving it.
-        let remaining = self.remaining_puzzles();
-        let mut screen = ScreenBuilder::new("lichess-puzzles")
-            .top_bar("Puzzles")
-            .text(match remaining {
-                0 if self.puzzles.is_empty() => {
-                    "No puzzles yet. Download a set to solve them offline.".to_owned()
-                }
-                0 => "Every downloaded puzzle is done. Download a new set for more.".to_owned(),
-                1 => "One puzzle is waiting.".to_owned(),
-                count => format!("{count} puzzles are waiting."),
-            });
-        if let Some(notice) = &self.notice {
-            screen = screen.banner(notice.level, &notice.text);
-        }
+    /// The board that is next, and the one thing to do with it at the foot.
+    ///
+    /// The position says more about what is waiting than a count does, and it
+    /// is the one that goes on Home as well. Getting other puzzles is a row
+    /// under it, because it takes away the ones that are here.
+    fn puzzles_screen(&self, context: &mut Context) -> Screen {
         let fetching = self.has_pending(|pending| matches!(pending, Pending::Puzzle));
-        screen = screen.button_with_state(
-            "new-puzzles",
-            if fetching {
-                "Downloading…"
-            } else {
-                "Download 32 puzzles"
-            },
-            enabled(!fetching),
-        );
-        // Resume appears only when there is a puzzle to resume; a grey button
-        // beside Download only repeated that none had been downloaded yet.
-        if self.remaining_puzzles() > 0 {
-            screen = screen.button("solve", "Resume puzzle");
+        let mut top = ScreenBuilder::new("lichess-puzzles").top_bar("Puzzles");
+        if let Some(notice) = &self.notice {
+            top = top.banner(notice.level, &notice.text);
         }
-        screen.build()
+        let Some(index) = self.next_unsolved() else {
+            let screen = top.text(if self.puzzles.is_empty() {
+                "No puzzles yet. Download a set to solve them offline."
+            } else {
+                "Every downloaded puzzle is done. Download a new set for more."
+            });
+            return if fetching {
+                screen.secondary("Downloading 32 puzzles\u{2026}").build()
+            } else {
+                screen
+                    .bottom_action("new-puzzles", "Download 32 puzzles")
+                    .build()
+            };
+        };
+        let puzzle = &self.puzzles[index];
+        let waiting = self.remaining_puzzles();
+        let begun = puzzle.cursor > 0 || (index == self.current_puzzle && self.puzzle_wrong > 0);
+        let picture = Self::board_picture(context, &puzzle.fen);
+        let screen = |tall: u16| {
+            let mut screen = top.clone();
+            if let Some(picture) = picture.filter(|_| tall > 0) {
+                let (width, height) = picture.source;
+                screen = screen
+                    .unframed_picture(picture, tall)
+                    .picture_links(vec![PictureLink {
+                        action: action_id("solve"),
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    }]);
+            }
+            screen
+                .heading(if chess::side_to_move(&puzzle.fen) == Some('b') {
+                    "Black to move"
+                } else {
+                    "White to move"
+                })
+                .secondary(match waiting {
+                    1 => "One puzzle is waiting.".to_owned(),
+                    count => format!("{count} puzzles are waiting."),
+                })
+                .rows([if fetching {
+                    (
+                        "new-puzzles",
+                        "Downloading 32 puzzles\u{2026}",
+                        String::new(),
+                        Glyph::Download,
+                    )
+                } else {
+                    (
+                        "new-puzzles",
+                        "Download 32 new puzzles",
+                        match waiting {
+                            1 => "Replaces the one that is waiting".to_owned(),
+                            count => format!("Replaces the {count} that are waiting"),
+                        },
+                        Glyph::Download,
+                    )
+                }])
+                .bottom_action(
+                    "solve",
+                    if begun {
+                        "Resume puzzle"
+                    } else {
+                        "Solve puzzle"
+                    },
+                )
+                .build()
+        };
+        // The board gives way where the letters are large or the reader is
+        // held sideways.
+        let metrics = context.metrics();
+        let chrome = kobo_sdk::Chrome::measuring(true);
+        [70, 55, 40]
+            .into_iter()
+            .map(&screen)
+            .find(|page| !page.diagnostics(&metrics, &chrome).has_errors())
+            .unwrap_or_else(|| screen(0))
+    }
+
+    /// A position as a picture, from the side that is to move.
+    fn board_picture(context: &mut Context, fen: &str) -> Option<TilePicture> {
+        const SIDE: u32 = 800;
+        let room = kobo_sdk::Room {
+            width: SIDE,
+            height: SIDE,
+            across: 320,
+        };
+        let mut board = kobo_sdk::Drawing::new(room, false)?;
+        draw_position(&mut board, fen);
+        board.frame(kobo_sdk::Part::new(0, 0, 320, 320), 1, [0; 3]);
+        let (grey, _) = board.finish()?.into_planes();
+        context.put_picture_shown(PictureHandle(1), SIDE, SIDE, grey, None)
     }
 
     /// What How to play says, a paragraph at a time.
@@ -4855,6 +4927,27 @@ impl Lichess {
     }
 }
 
+/// A position on a board that is 320 each way, from the side that is to move.
+fn draw_position(board: &mut kobo_sdk::Drawing, fen: &str) {
+    let black = chess::side_to_move(fen) == Some('b');
+    for (y, rank) in (1..=8).rev().enumerate() {
+        for (x, file) in (b'a'..=b'h').enumerate() {
+            let square = format!("{}{rank}", char::from(file));
+            let pos = |n: usize| {
+                let n = i32::try_from(n).unwrap_or(0);
+                40 * if black { 7 - n } else { n }
+            };
+            let (left, top) = (pos(x), pos(y));
+            if (x + y) % 2 == 1 {
+                board.fill(kobo_sdk::Part::new(left, top, 40, 40), [175; 3]);
+            }
+            if let Some(glyph) = chess::piece_at(fen, &square).and_then(piece_glyph) {
+                board.glyph((left + 1, top + 1), glyph, 38, [0; 3]);
+            }
+        }
+    }
+}
+
 impl KoboApp for Lichess {
     fn on_open_place(&mut self, context: &mut Context, place: &str) {
         if matches!(place, "home-display" | "puzzles") || place.starts_with("puzzle-") {
@@ -4887,26 +4980,7 @@ impl KoboApp for Lichess {
                 "",
             )
             .at(puzzle.place())
-            .illustrated(|board| {
-                for (y, rank) in (1..=8).rev().enumerate() {
-                    for (x, file) in (b'a'..=b'h').enumerate() {
-                        let square = format!("{}{rank}", char::from(file));
-                        let pos = |n: usize| {
-                            let n = i32::try_from(n).unwrap_or(0);
-                            40 * if black { 7 - n } else { n }
-                        };
-                        let (left, top) = (pos(x), pos(y));
-                        if (x + y) % 2 == 1 {
-                            board.fill(kobo_sdk::Part::new(left, top, 40, 40), [175; 3]);
-                        }
-                        if let Some(glyph) =
-                            chess::piece_at(&puzzle.fen, &square).and_then(piece_glyph)
-                        {
-                            board.glyph((left + 1, top + 1), glyph, 38, [0; 3]);
-                        }
-                    }
-                }
-            }),
+            .illustrated(|board| draw_position(board, &puzzle.fen)),
         )
     }
 
@@ -5343,7 +5417,7 @@ impl KoboApp for Lichess {
         } else if action == action_id("new-puzzles") {
             if !self.has_pending(|pending| matches!(pending, Pending::Puzzle)) {
                 let _ = self.spawn(context, Pending::Puzzle, api::puzzle(false), true);
-                self.notice = Some(Notice::info("Downloading 32 puzzles."));
+                self.notice = None;
             }
         } else if action == action_id("solve") {
             if let Some(index) = self.next_unsolved() {
@@ -6736,10 +6810,13 @@ mod tests {
     }
 
     #[test]
-    fn the_puzzles_screen_offers_resume_only_when_a_puzzle_is_ready() {
-        let empty = format!("{:?}", Lichess::default().puzzles_screen());
+    fn the_puzzles_screen_offers_to_solve_only_when_a_puzzle_is_ready() {
+        let empty = format!(
+            "{:?}",
+            Lichess::default().puzzles_screen(&mut Context::default())
+        );
         assert!(empty.contains("Download 32 puzzles"));
-        assert!(!empty.contains("Resume puzzle"));
+        assert!(!empty.contains("Solve puzzle"));
 
         let fen = super::chess::START.to_owned();
         let ready = Lichess {
@@ -6751,7 +6828,54 @@ mod tests {
             }],
             ..Lichess::default()
         };
-        assert!(format!("{:?}", ready.puzzles_screen()).contains("Resume puzzle"));
+        assert!(
+            format!("{:?}", ready.puzzles_screen(&mut Context::default())).contains("Solve puzzle")
+        );
+    }
+
+    #[test]
+    fn a_puzzle_that_was_begun_is_resumed_and_a_download_says_what_it_replaces() {
+        let puzzle = |id: &str| Puzzle {
+            id: id.to_owned(),
+            fen: super::chess::START.to_owned(),
+            solution: vec!["e2e4".to_owned(), "e7e5".to_owned(), "d2d4".to_owned()],
+            cursor: 0,
+        };
+        let mut app = Lichess {
+            puzzles: vec![puzzle("one"), puzzle("two")],
+            ..Lichess::default()
+        };
+        let words = |app: &Lichess| format!("{:?}", app.puzzles_screen(&mut Context::default()));
+        assert!(words(&app).contains("Solve puzzle"));
+        assert!(words(&app).contains("Replaces the 2 that are waiting"));
+        app.puzzles[0].cursor = 2;
+        assert!(words(&app).contains("Resume puzzle"));
+        app.puzzles[0].cursor = 3;
+        assert!(words(&app).contains("Solve puzzle"));
+        assert!(words(&app).contains("Replaces the one that is waiting"));
+    }
+
+    #[test]
+    fn the_puzzles_screen_fits_every_size_of_letters_both_ways_up() {
+        let app = Lichess {
+            puzzles: vec![Puzzle {
+                id: "one".to_owned(),
+                fen: super::chess::START.to_owned(),
+                solution: vec!["e2e4".to_owned()],
+                cursor: 0,
+            }],
+            ..Lichess::default()
+        };
+        for scale in [TextScale::Default, TextScale::Large, TextScale::ExtraLarge] {
+            let mut metrics = CLARA_BW_METRICS;
+            metrics.text_scale = scale;
+            for metrics in [metrics, metrics.oriented(Orientation::Landscape)] {
+                let mut context = AppRunner::with_metrics(Lichess::default(), metrics).context();
+                let screen = app.puzzles_screen(&mut context);
+                let found = screen.diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true));
+                assert!(!found.has_errors(), "{scale:?} {found:?}");
+            }
+        }
     }
 
     #[test]
@@ -10220,13 +10344,17 @@ mod tests {
             current_puzzle: 1,
             ..Lichess::default()
         };
-        let screen = format!("{:?}", done.puzzles_screen());
+        let screen = format!("{:?}", done.puzzles_screen(&mut Context::default()));
         assert!(
             screen.contains("Every downloaded puzzle is done."),
             "{screen}"
         );
         assert!(!screen.contains("No puzzles yet"), "{screen}");
-        assert!(format!("{:?}", Lichess::default().puzzles_screen()).contains("No puzzles yet"));
+        assert!(format!(
+            "{:?}",
+            Lichess::default().puzzles_screen(&mut Context::default())
+        )
+        .contains("No puzzles yet"));
     }
 
     #[test]

@@ -100,10 +100,10 @@ scenario normal
 tap Retry saving
 wait-idle
 expect-missing could not save your place
-# Reading is one drawn picture, so a finger held on the book asks what it is
+# The page is one drawn picture, so a finger held on the book asks what it is
 # and how far in it was left.
 wait-for-id book-0
-input touch 3 47 0;3 57 9;3 53 470;3 54 892;0 0 0
+input touch 3 47 0;3 57 9;3 53 350;3 54 892;0 0 0
 wait 700
 input touch 3 57 -1;0 0 0
 wait-for Page 2 of

@@ -42,6 +42,7 @@ fn every_book_is_on_one_page_and_nothing_on_a_page_covers_anything_else() {
             let stock = Stock {
                 books,
                 own,
+                placed: books > 0,
                 turns: false,
             };
             let order: Vec<usize> = (0..books + offered).collect();
@@ -95,6 +96,7 @@ fn a_reader_with_nothing_of_its_owners_says_how_to_add_a_book_on_the_first_page(
             let stock = Stock {
                 books,
                 own: false,
+                placed: books > 0,
                 turns: false,
             };
             let order: Vec<usize> = (0..9).collect();
@@ -114,6 +116,7 @@ fn a_library_longer_than_a_page_says_how_to_add_a_book_after_the_last_one() {
             let stock = Stock {
                 books: count,
                 own: true,
+                placed: count > 0,
                 turns: false,
             };
             let order: Vec<usize> = (0..count).collect();

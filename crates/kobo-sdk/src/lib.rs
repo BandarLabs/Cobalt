@@ -4352,7 +4352,12 @@ impl<A: KoboApp> AppRunner<A> {
     /// Tells the application it gained or lost the panel.
     pub fn lifecycle(&mut self, state: Lifecycle) -> Vec<Command> {
         match state {
-            Lifecycle::Foreground => self.dispatch(KoboApp::on_foreground),
+            Lifecycle::Foreground => {
+                // An app left running is visited again without being started
+                // again, and Home wants to see it after that visit too.
+                self.publication.requested = true;
+                self.dispatch(KoboApp::on_foreground)
+            }
             Lifecycle::Background => {
                 // Somebody else has the panel now, so the next screen this
                 // application builds must be sent even if it is the same one
@@ -6050,6 +6055,35 @@ mod tests {
     }
 
     #[test]
+    fn every_visit_to_a_running_app_shows_home_what_it_has_become() {
+        #[derive(Default)]
+        struct Tasks(usize);
+        impl KoboApp for Tasks {
+            fn on_start(&mut self, _: &mut super::Context) {}
+            fn on_action(&mut self, _: &mut super::Context, _: ActionId) {
+                self.0 += 1;
+            }
+            fn home_display(&self) -> Option<super::HomeDisplay> {
+                Some(super::HomeDisplay::new(
+                    "Tasks",
+                    format!("{} open", self.0),
+                    "",
+                ))
+            }
+        }
+        let mut runner = AppRunner::new(Tasks::default());
+        runner.start();
+        for changes in [1, 1, 0] {
+            runner.lifecycle(Lifecycle::Foreground);
+            for _ in 0..changes {
+                runner.action(action_id("add"));
+            }
+            let commands = runner.lifecycle(Lifecycle::Background);
+            assert_eq!(commands.len(), changes, "{commands:?}");
+        }
+    }
+
+    #[test]
     fn runner_collects_lifecycle_commands() {
         let mut runner = AppRunner::new(Example);
         assert!(matches!(runner.start().as_slice(), [Command::SetScreen(_)]));
@@ -7210,9 +7244,11 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
     let mut runner = AppRunner::with_metrics(app, client.metrics())
         .showing_colour(client.colour_panel())
         .playing_audio(client.plays_audio());
-    // Listed providers are discoverable without rendering. Independent
-    // apps get one chance to introduce themselves on their first visit.
-    runner.publication.requested = !on_home::SUGGESTIONS.iter().any(|(known, _)| *known == name);
+    // Every app shows itself to Home once a visit, as it is left. This is the
+    // first visit; coming forward asks again for each later one. The owner
+    // chooses a display by how it looks, and one that waited to be asked had
+    // nothing to be seen by until it was opened a second time for that.
+    runner.publication.requested = true;
     client.send_commands(runner.start())?;
 
     // A test harness needs the application to settle and leave rather than wait

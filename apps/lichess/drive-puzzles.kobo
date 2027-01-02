@@ -4,11 +4,12 @@
 expect Play the computer
 tap Puzzles
 wait-for 3 puzzles are waiting.
-expect Download 32 puzzles
-expect Resume puzzle
+expect Download 32 new puzzles
+expect Replaces the 3 that are waiting
+expect Solve puzzle
 clean
 shot puzzles-waiting
-tap Resume puzzle
+tap-id solve
 wait-for-id skip-puzzle
 expect White
 # Only the solving side's pieces can be picked up.
@@ -47,7 +48,7 @@ restart
 wait-for Play the computer
 tap Puzzles
 wait-for 2 puzzles are waiting.
-tap Resume puzzle
+tap-id solve
 wait-for-id skip-puzzle
 # Two wrong moves end the puzzle and name the first move.
 tap-id square-a1
@@ -79,7 +80,7 @@ tap Next puzzle
 wait-for Download 32 puzzles
 expect Every downloaded puzzle is done.
 expect-missing No puzzles yet
-expect-missing Resume puzzle
+expect-missing Solve puzzle
 clean
 shot puzzles-done
 tap Back

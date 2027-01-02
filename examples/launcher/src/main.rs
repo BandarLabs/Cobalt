@@ -318,6 +318,7 @@ struct Launcher {
 
 impl Launcher {
     fn show(&mut self, context: &mut Context) {
+        self.listen(context);
         // The first tappable grid must already have its final order. Wait
         // for the app list, recent order and choice of start page.
         if let Some(startup) = &self.startup {
@@ -1043,6 +1044,10 @@ impl KoboApp for Launcher {
         } else if place == GET_BROWSER {
             self.ask_for_browse(context);
         }
+    }
+
+    fn on_key(&mut self, context: &mut Context, press: kobo_sdk::KeyPress) {
+        self.search_key(context, press);
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {

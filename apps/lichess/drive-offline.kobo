@@ -6,7 +6,7 @@ scenario offline
 tap Puzzles
 wait-for Download 32 puzzles
 expect No puzzles yet. Download a set to solve them offline.
-expect-missing Resume puzzle
+expect-missing Solve puzzle
 tap Download 32 puzzles
 wait-for This reader is not on a network. Join Wi-Fi and try again.
 expect Download 32 puzzles

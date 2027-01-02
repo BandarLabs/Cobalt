@@ -193,6 +193,30 @@ fn answers(screen: &Screen, context: &Context) -> Vec<ActionId> {
 }
 
 #[test]
+fn a_book_never_opened_leaves_the_room_of_its_line_to_the_next_ones() {
+    let (mut context, mut app) = library(CLARA_BW_METRICS, 12);
+    let heard = app.pages[0].len();
+    app.places.clear();
+    app.repage(&context);
+    assert!(app.pages[0].len() > heard, "{} {heard}", app.pages[0].len());
+
+    // Opened from there, it has the line again and nothing is pushed off.
+    app.places.push(Place {
+        id: app.library.as_ref().unwrap()[app.pages[0][0]].id.clone(),
+        position_ms: 1_200_000,
+        duration_ms: 3_600_000,
+        last_played: 9,
+        ..Place::default()
+    });
+    let screen = app.drawn_library(&mut context).expect("a drawn page");
+    assert_eq!(app.pages[0].len(), heard);
+    let found = answers(&screen, &context);
+    for index in &app.pages[0] {
+        assert!(found.contains(&action_id(&play_action(*index))), "{index}");
+    }
+}
+
+#[test]
 fn every_book_and_every_free_one_can_be_tapped_on_the_page_it_is_drawn_on() {
     for metrics in panels() {
         for count in [0, 1, 3, 40] {

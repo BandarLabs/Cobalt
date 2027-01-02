@@ -306,7 +306,7 @@ fn row(on: &mut Drawing, part: Part, item: &Thing, covers: &Covers, places: &mut
     places.push((part, item.action.clone()));
 }
 
-pub(super) fn display_height(item: &HomeDisplay) -> i32 {
+fn display_height(item: &HomeDisplay) -> i32 {
     if item.grey.is_empty() {
         if item.detail.is_empty() {
             224
@@ -320,7 +320,7 @@ pub(super) fn display_height(item: &HomeDisplay) -> i32 {
 
 /// Use the same type hierarchy as a library row. The position, when
 /// present, is the subject. Its caption stays at reading size.
-pub(super) fn display(on: &mut Drawing, part: Part, name: &str, item: &HomeDisplay) {
+fn display(on: &mut Drawing, part: Part, name: &str, item: &HomeDisplay) {
     let mut x = part.x;
     if !item.grey.is_empty() {
         let side = (part.height - 58).min(part.width * 2 / 5);
@@ -359,6 +359,137 @@ pub(super) fn display(on: &mut Drawing, part: Part, name: &str, item: &HomeDispl
         50,
         INK,
     );
+}
+
+/// One display to choose, as it is drawn for that.
+pub(super) struct Card<'a> {
+    pub id: &'a str,
+    pub app: &'a str,
+    pub shows: &'a str,
+    pub glyph: Glyph,
+    pub said: &'a str,
+    pub chosen: bool,
+    pub display: Option<&'a HomeDisplay>,
+}
+
+/// The least height of a card's window and the most, and the name below it.
+const WINDOW: (i32, i32) = (250, 300);
+const NAME: i32 = 64;
+const CARDS_APART: (i32, i32) = (32, 30);
+
+pub(super) fn card_columns(across: i32) -> usize {
+    usize::try_from(Room::fit(across + CARDS_APART.0, 440, 2)).unwrap_or(2)
+}
+
+pub(super) fn card_rows(height: i32) -> usize {
+    usize::try_from((height + CARDS_APART.1) / (WINDOW.0 + NAME + CARDS_APART.1))
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// The displays side by side, each in a window of its own with the app it is
+/// from under it.
+pub(super) fn cards(on: &mut Drawing, cards: &[Card]) -> Vec<Place> {
+    let columns = card_columns(on.across());
+    let apart = CARDS_APART.0;
+    let wide = (on.across() - apart * (units(columns) - 1)) / units(columns);
+    let rows = units(card_rows(on.height()));
+    let window = ((on.height() + CARDS_APART.1) / rows - CARDS_APART.1 - NAME).min(WINDOW.1);
+    let high = window + NAME;
+    let mut places = Vec::new();
+    for (i, card) in cards.iter().enumerate() {
+        let x = units(i % columns) * (wide + apart);
+        let y = units(i / columns) * (high + CARDS_APART.1);
+        let window = Part::new(x, y, wide, window);
+        if let Some(shown) = card.display {
+            in_window(on, window, shown);
+        } else {
+            // Nothing of its own yet, so its mark on a ground that says so.
+            on.plate(window, [240; 3]);
+            let side = 96;
+            let left = x + (wide - side) / 2;
+            on.app_mark(
+                (left, y + window.height / 2 - 80),
+                card.id,
+                card.glyph,
+                side,
+                [70; 3],
+            );
+            let words = on.shortened(card.shows, Letters::Plain, 30, wide - 40);
+            let left = x + (wide - on.width(&words, Letters::Plain, 30)) / 2;
+            on.words(
+                (left, y + window.height / 2 + 44),
+                &words,
+                Letters::Plain,
+                30,
+                QUIET,
+            );
+        }
+        if card.chosen {
+            on.frame(window, 6, INK);
+        } else if card.display.is_some() {
+            on.frame(window, 2, INK);
+        }
+        let under = y + window.height + 14;
+        let said = on.width(card.said, Letters::Plain, 28);
+        let ink = if card.chosen { INK } else { QUIET };
+        on.words(
+            (x + wide - said, under + 3),
+            card.said,
+            Letters::Plain,
+            28,
+            ink,
+        );
+        let room = wide - said - if said > 0 { 20 } else { 0 };
+        let name = on.shortened(card.app, Letters::Plain, 32, room);
+        on.words((x, under), &name, Letters::Plain, 32, INK);
+        let place = Part::new(x, y, wide, high);
+        places.push((place, format!("display-{}", card.id)));
+    }
+    places
+}
+
+/// What a display shows, in less room than it has on Home.
+fn in_window(on: &mut Drawing, window: Part, item: &HomeDisplay) {
+    let pad = 16;
+    let mut x = window.x + 24;
+    if !item.grey.is_empty() {
+        let side = window.height - 2 * pad;
+        let square = Part::new(window.x + pad, window.y + pad, side, side);
+        let art = Art {
+            width: HomeDisplay::SIDE,
+            height: HomeDisplay::SIDE,
+            grey: &item.grey,
+            colour: None,
+        };
+        on.art(square, art);
+        x = square.x + side + 20;
+    }
+    let room = window.x + window.width - pad - x;
+    let size = on.unbroken(
+        &item.title,
+        Letters::Reading,
+        if item.grey.is_empty() { 46 } else { 34 },
+        room,
+    );
+    let leading = size * 122 / 100;
+    let title = on.count(&item.title, Letters::Reading, size, room).min(3);
+    let value = on.count(&item.value, Letters::Plain, 29, room).min(2);
+    let detail = i32::from(!item.detail.is_empty());
+    let high = title * leading + 8 + value * 36 + detail * 36;
+    let y = window.y + ((window.height - high) / 2).max(8);
+    let y = on.lines(
+        (x, y),
+        &item.title,
+        Letters::Reading,
+        size,
+        (room, leading),
+        3,
+        INK,
+    ) + 8;
+    let y = on.lines((x, y), &item.value, Letters::Plain, 29, (room, 36), 2, INK);
+    let detail = on.shortened(&item.detail, Letters::Plain, 27, room);
+    on.words((x, y), &detail, Letters::Plain, 27, QUIET);
 }
 
 fn empty_copy(tab: usize, query: &str) -> (&'static str, &'static str, &'static str, &'static str) {

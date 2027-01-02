@@ -87,7 +87,7 @@ input touch 3 57 -1;0 0 0
 wait-for A Letter Home
 tap-id 4294967295
 wait-idle
-tap-id shelf-library
+tap-id shelf-books
 wait-for-id shelf-sort
 wait-idle
 tap-id next

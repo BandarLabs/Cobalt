@@ -62,9 +62,11 @@ if you recognise them. Open **Library → Printed** to read the pages.
   position. You can also hold its icon and choose **Move on Home**. When all
   eight positions are taken, **Replace** lets you choose which pin to change.
   **Apps → Pinned** always shows the full set.
-- Tap **••• → Add display** to see what apps can show on Home. Open an app once to
-  get its first snapshot, then preview it and choose **Add to Home**. Tap a
-  display to open the app. **••• → Change display** lets you replace it or remove it.
+- Tap **••• → Add display** to see what each app would show, and tap one to put it
+  on Home. An app marked **Open to set up** opens first, and its display is on
+  Home when you come back. Tap a display to open the app. **••• → Change display**
+  lets you choose another or remove it.
+- Tap the magnifier and type. The apps that match are listed with each letter.
 - **Browse** is the first default pin. You can move or unpin it. Saved pin
   orders stay as you left them. If Browse is missing, tap its icon and choose
   **Get Browse** or **Not now**.
@@ -81,9 +83,10 @@ if you recognise them. Open **Library → Printed** to read the pages.
 
 <img width="260" src="screenshots/reorder.png" alt="Choose a new position for Feeds">
 
+<img width="260" src="screenshots/search.png" alt="Apps found as a name is typed">
+
 ## Home displays
 
-Tap a preview to try the app before pinning. Back returns to the preview.
 Browse shows your position on the open page without its title or address.
 Tap to return to that page while it is open. After a restart, Browse opens
 at its start page. See the [Browse walkthrough](drive-browse-display.kobo).
@@ -98,7 +101,6 @@ Nonograms and Deck also offer displays. Each app updates its display when
 you leave it. Home can show the last value offline.
 
 <img width="200" src="screenshots/display-picker.png" alt="Choose a display">
-<img width="200" src="screenshots/display-preview.png" alt="Preview the puzzle before pinning">
 <img width="200" src="screenshots/chess.png" alt="A Lichess puzzle pinned to Home">
 <img width="200" src="screenshots/puzzle.png" alt="The same position in Lichess">
 
@@ -108,7 +110,7 @@ you leave it. Home can show the last value offline.
 
 See the [SDK example](../../SDK.md#a-display-on-home) to add a display to an app.
 The [simulator walkthrough](drive-home-display.kobo) uses an offline puzzle
-and shows how to replace it with Todo and remove the display.
+and shows how to change it for Todo and back, and remove the display.
 
 The launcher is an ordinary app built with the public SDK. It has no private
 drawing path or hardware access. Its only extra permission is listing and

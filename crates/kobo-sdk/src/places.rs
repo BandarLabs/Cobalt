@@ -130,7 +130,8 @@ impl Place {
             Self::Home => ("launcher", None),
             Self::Apps => ("launcher", Some("apps")),
             Self::Store => ("store", None),
-            Self::Library => ("books", Some("shelf-library")),
+            // Not one of the tabs. Books picks the first there is.
+            Self::Library => ("books", Some(LIBRARY)),
             Self::Articles => ("books", Some("shelf-articles")),
             // A launcher shortcut opens the start page, a link opens its URL.
             Self::Browse => (BROWSER, Some(BROWSER_START)),
@@ -174,6 +175,12 @@ pub struct LibraryTabs {
 /// What a tap on the tab of the audiobooks sends, and the start of what their
 /// application calls that page.
 pub const AUDIOBOOKS: &str = "shelf-audio";
+/// Library as a whole, which opens on the first of its tabs. It was the name
+/// of the page of every book while that was the first one, so applications
+/// from before then come out at the right page as well.
+pub const LIBRARY: &str = "shelf-library";
+/// The page of every book there is.
+pub const ALL_BOOKS: &str = "shelf-books";
 const RECENT: &str = "shelf-recent";
 const KOBO_READER: &str = "shelf-kobo-reader";
 const PRINTED: &str = "shelf-printed";
@@ -184,8 +191,10 @@ impl LibraryTabs {
     #[must_use]
     pub fn all(self) -> Vec<(&'static str, &'static str)> {
         [
-            (true, ("shelf-library", "Books")),
+            // What somebody comes back for is nearly always what they opened
+            // last, so that is the first page and the whole shelf the next.
             (self.recent, (RECENT, "Recent")),
+            (true, (ALL_BOOKS, "Books")),
             (true, ("shelf-articles", "Articles")),
             (self.audiobooks, (AUDIOBOOKS, "Audiobooks")),
             (
