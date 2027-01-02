@@ -916,6 +916,7 @@ fn own_move(vm: &mut Vm, n: NodeId) -> Option<M> {
             "scale",
             "translate",
             "transform-origin",
+            "transform-box",
         ]
         .iter()
         .any(|p| names.has(crate::css::props::id(p)))
@@ -923,14 +924,17 @@ fn own_move(vm: &mut Vm, n: NodeId) -> Option<M> {
     if of_style {
         return crate::scene::drawing::moved_by(vm, n).map(|m| plane(m.map(f64::from)));
     }
-    let tag = page(vm).dom.local(n).map(ToString::to_string);
-    let name = match tag.as_deref() {
-        Some("pattern") => "patternTransform",
-        Some("linearGradient" | "radialGradient") => "gradientTransform",
-        _ => "transform",
-    };
+    let name = transform_name(page(vm).dom.local(n)?);
     let text = shown(vm, n, name)?;
     Some(transform(&text))
+}
+/// The presentation attribute for the CSS transform of a drawing element.
+pub fn transform_name(tag: &str) -> &'static str {
+    match tag {
+        "pattern" => "patternTransform",
+        "linearGradient" | "radialGradient" => "gradientTransform",
+        _ => "transform",
+    }
 }
 /// Whether an element is only there for others to name it, with all that is in
 /// it.
@@ -1053,6 +1057,13 @@ fn has_place(vm: &mut Vm, n: NodeId) -> bool {
 }
 /// The box around an element and what is in it, in its own coordinates.
 pub fn bounds(vm: &mut Vm, top: NodeId) -> Option<Rect> {
+    // Rounded corners have the same bounds. A chart can ask for the
+    // transform box of every bar without building each outline.
+    if is(&page(vm).dom, top, "rect") {
+        let mut at = |name: &str| length(vm, top, name).unwrap_or(0.0);
+        let (x, y, w, h) = (at("x"), at("y"), at("width"), at("height"));
+        return (w > 0.0 && h > 0.0).then(|| Rect::new(x, y, w, h));
+    }
     around_all(vm, top, false)
 }
 /// The same with room for the lines around the shapes, which may be more than
