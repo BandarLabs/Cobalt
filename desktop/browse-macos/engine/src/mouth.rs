@@ -37,6 +37,8 @@ impl Owed {
 struct Packet {
     head: Vec<u8>,
     pixels: Vec<u8>,
+    /// A tile without its pixels, as the window may have memory for those.
+    tile: Option<Msg>,
 }
 
 impl Packet {
@@ -50,6 +52,7 @@ impl Packet {
         m.prefix(&mut head, tail).expect("writing to a vector");
         Self {
             head,
+            tile: (tail.is_some() && m.kind == b'i').then(|| m.clone()),
             pixels: pixels.unwrap_or_default(),
         }
     }
@@ -59,6 +62,11 @@ impl Packet {
     }
 
     fn send(&self, out: &mut impl Write) -> std::io::Result<()> {
+        if let Some(tile) = &self.tile {
+            if let Some(place) = crate::board::put(&self.pixels) {
+                return tile.clone().with("").with(place).send(out);
+            }
+        }
         out.write_all(&self.head)?;
         out.write_all(&self.pixels)?;
         out.flush()

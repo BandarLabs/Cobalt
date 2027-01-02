@@ -14,6 +14,7 @@
 //! them to that even if a page takes one of them over.
 
 mod agent;
+mod board;
 mod broker;
 mod emoji;
 mod fetch;

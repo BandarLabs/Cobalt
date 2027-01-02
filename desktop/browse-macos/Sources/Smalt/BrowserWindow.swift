@@ -45,8 +45,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
     /// Somebody wanted the page that is on its way.
     private var isWanted = false, wentAt = 0.0
     private var watches: [NSObjectProtocol] = []
-    /// A tab of an earlier window, which is loaded when it is looked at.
-    private var isAsleep = false
+    /// A tab of an earlier window, or one that nobody has looked at for long.
+    /// It is loaded when somebody looks at it.
+    private(set) var isAsleep = false
     /// Who waits for the next picture of the page, or its next answer.
     /// What was asked of the page and has no answer yet. With another page
     /// there none comes any more, and an answer that is late is not taken for
@@ -449,18 +450,32 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             asked.removeValue(forKey: Int(m.number(0)))?(m)
             return
         case "Z":
-            logins.dismiss()
-            (logins.site, loginSite) = (nil, nil)
-            isLoading = false
-            page.films.stop()
-            cityEstimate?.cancel()
-            cityEstimate = nil
-            arrivals += 1
-            sheet?(nil)
+            isLeft()
             stopped(m.text(0), byItself: m.text(1) == "1")
+        case "&":
+            isLeft()
+            // What it was asked last has no answer any more.
+            let left = asked
+            asked = [:]
+            left.values.forEach { $0(nil) }
+            isAsleep = true
+            page.sleeps()
+            // Somebody has come back to it in this very moment.
+            if page.isInFront { looksWhetherSeen() }
         default: return
         }
         update()
+    }
+    /// There is no page in this tab any more.
+    private func isLeft() {
+        logins.dismiss()
+        (logins.site, loginSite) = (nil, nil)
+        isLoading = false
+        page.films.stop()
+        cityEstimate?.cancel()
+        cityEstimate = nil
+        arrivals += 1
+        sheet?(nil)
     }
     // MARK: The whole screen
 
@@ -856,10 +871,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         let url = about.text(1), hidden = engine.isPrivate || i.tag == 2
         BrowserWindow.show(url, beside: i.tag == 0 ? window : nil, behind: i.tag == 0, private: hidden)
     }
-    @objc private func saveLink() { page.send("S", [about.text(1), "", "save"]) }
+    @objc private func saveLink() { page.save(about.text(1)) }
     @objc private func copyLink() { copy(about.text(1)) }
     @objc private func openImage() { BrowserWindow.show(about.text(3), beside: window, private: engine.isPrivate) }
-    @objc private func saveImage() { page.send("S", [about.text(3), "", "save"]) }
+    @objc private func saveImage() { page.save(about.text(3)) }
     @objc private func copyImageAddress() { copy(about.text(3)) }
     @objc private func copyImage() {
         page.send("S", [about.text(3), "", "copy"])
@@ -1077,16 +1092,26 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         default: return true
         }
     }
-    func windowDidChangeOcclusionState(_: Notification) {
+    func windowDidChangeOcclusionState(_: Notification) { looksWhetherSeen() }
+    func windowDidChangeScreen(_: Notification) { page.isElsewhere() }
+    private var isSeen: Bool {
         #if CHECKS
-        // Whoever checks it has other windows in front of it.
-        let seen = true
+        // Whoever checks it has other windows in front of it, so the tab that
+        // is chosen counts as seen.
+        return window?.tabGroup?.selectedWindow.map { $0 === window } ?? true
         #else
-        let seen = window?.occlusionState.contains(.visible) ?? true
+        return window?.occlusionState.contains(.visible) ?? true
         #endif
+    }
+    func looksWhetherSeen(onlyNews: Bool = false) {
+        let seen = isSeen
+        if onlyNews, seen == page.isInFront { return }
         page.isInFront = seen
         page.send("Q", [seen ? "0" : "1"])
-        if seen, isAsleep, let url = trail.reload() { go(url) }
+        if seen, isAsleep, let url = trail.reload() {
+            page.wakes()
+            go(url)
+        }
     }
     func windowDidBecomeMain(_: Notification) { Self.note() }
     func windowWillClose(_: Notification) {

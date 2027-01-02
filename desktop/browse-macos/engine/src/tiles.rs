@@ -70,6 +70,8 @@ pub struct Tiles {
     size: [u32; 2],
     scale: f32,
     room: usize,
+    /// Nobody looks at it, so nothing is made ready around the screen.
+    is_behind: bool,
     /// How fast it is scrolled, in CSS pixels a second.
     speed: f32,
     heard: Option<Instant>,
@@ -104,6 +106,7 @@ impl Default for Tiles {
             size: [0; 2],
             scale: 0.0,
             room: ROOM,
+            is_behind: false,
             speed: 0.0,
             heard: None,
             moves: 0,
@@ -135,6 +138,9 @@ impl Tiles {
     }
     pub fn has_work(&mut self) {
         self.rests = false;
+    }
+    pub fn is_seen(&mut self, yes: bool) {
+        (self.is_behind, self.rests) = (!yes, false);
     }
     /// Whether a tile on the screen was painted without all of its pictures.
     pub fn lacks_some(&self, top: f32) -> bool {
@@ -284,6 +290,9 @@ impl Tiles {
     }
     /// How far tiles are made ready against the way and along it.
     fn ahead(&self) -> [f32; 2] {
+        if self.is_behind {
+            return [0.0; 2];
+        }
         let high = self.size[1] as f32;
         let screen = self.dots(self.size[0] as f32) as f32 * self.dots(high) as f32 * 4.0;
         let more = (self.room as f32 / screen.max(1.0) - 2.0).clamp(0.5, 9.0) * high;
@@ -322,8 +331,11 @@ impl Tiles {
     }
     /// Takes out what is too far away to be of use, and says what that was.
     fn far_away(&mut self, top: f32) -> Vec<Place> {
-        let high = self.size[1] as f32;
-        let [above, below] = self.ahead().map(|a| a + high);
+        let more = match self.is_behind {
+            true => 0.0,
+            false => self.size[1] as f32,
+        };
+        let [above, below] = self.ahead().map(|a| a + more);
         let near: HashMap<u32, std::ops::Range<i32>> = self
             .plates
             .iter()
@@ -338,14 +350,16 @@ impl Tiles {
     }
     /// A new scene: tiles of the last one that it changes nothing of stay.
     fn takes(&mut self, scene: &Rc<Scene>, size: [u32; 2], scale: f32, news: bool) {
-        if (size, scale) != (self.size, self.scale) {
+        // A window that is only higher or lower has the same tiles, and those
+        // that this changes something of are found as after any other change.
+        if (size[0], scale) != (self.size[0], self.scale) {
             for h in self.have.values_mut() {
                 h.old = true;
                 // They would never be taken for the same.
                 h.mark = 0;
             }
-            (self.size, self.scale) = (size, scale);
         }
+        (self.size, self.scale) = (size, scale);
         let new = split(scene, size.map(|s| s as f32), &mut self.movers);
         let old = std::mem::replace(&mut self.plates, new);
         let high = HIGH as f32 / scale;
@@ -730,6 +744,7 @@ impl View {
                         plan: self.tiles.plan,
                         moves: self.tiles.moves,
                         room: self.tiles.room,
+                        is_behind: self.tiles.is_behind,
                         owes: true,
                         ..Tiles::default()
                     };
@@ -738,6 +753,8 @@ impl View {
                 }
                 self.tiles.on = on;
                 self.moved |= self.shown;
+                // So that it is there when the first ones are painted.
+                self.asks_for_board();
             }
             // Where the window is by now.
             b'y' => {
@@ -768,9 +785,19 @@ impl View {
             _ => {}
         }
     }
+    /// Has memory made that its tiles fit in, unless there is some.
+    fn asks_for_board(&self) {
+        let wide = (self.size[0] as f32 * self.scale).ceil() as usize;
+        if self.tiles.on && !self.behind.is_one() {
+            if let Some(m) = crate::board::lacks(wide, HIGH as usize) {
+                say(&m);
+            }
+        }
+    }
     /// Shows what is new of the page in the window.
     pub(super) fn lays(&mut self, news: bool) {
         let before = used();
+        self.asks_for_board();
         let Some(scene) = self.scene.clone() else {
             return;
         };
@@ -838,10 +865,17 @@ impl View {
         (self.moved, self.shown) = (false, true);
         self.painted = Instant::now();
     }
+    /// Has the window give up what is too far away to be of use.
+    pub(super) fn gives_up_far_ones(&mut self) {
+        let gone = self.tiles.far_away(self.top);
+        if !gone.is_empty() {
+            say(&Msg::new(b'g', 0).with(places(&gone)));
+        }
+    }
     /// Paints some of what will be seen soon. Not for long, as the page has
     /// other things to do.
     pub(super) fn paints_ahead(&mut self) {
-        if !self.tiles.on || !self.shown || self.moved || self.touched {
+        if !self.tiles.on || !self.shown || self.moved || self.touched || self.behind.rests() {
             return;
         }
         self.hears_of_pictures();
@@ -855,10 +889,7 @@ impl View {
         if !is_scrolled {
             self.tiles.speed = 0.0;
         }
-        let gone = self.tiles.far_away(self.top);
-        if !gone.is_empty() {
-            say(&Msg::new(b'g', 0).with(places(&gone)));
-        }
+        self.gives_up_far_ones();
         let most = Duration::from_millis(if is_scrolled { 25 } else { 10 });
         while start.elapsed() < most {
             // What is on the screen first, whatever its sheet.
@@ -1258,6 +1289,69 @@ mod tests {
             }
             assert!(tiles.visible(top, near).next().is_none());
         }
+    }
+
+    #[test]
+    fn tiles_outlast_another_height_of_the_window_but_not_another_width() {
+        let scene = Rc::new(Scene {
+            size: [640.0, 9000.0],
+            ..Scene::default()
+        });
+        let mut tiles = Tiles::default();
+        tiles.takes(&scene, [640, 1024], 2.0, false);
+        let there = Have {
+            at: [0, 0, 1280, HIGH],
+            mark: 7,
+            lacks: Default::default(),
+            old: false,
+            news: None,
+            is_whole: true,
+        };
+        let place = (tiles.plates[0].id, 0);
+        tiles.have.insert(place, there);
+        // A bar of tabs has come above the page.
+        tiles.takes(&scene, [640, 996], 2.0, false);
+        let have = &tiles.have[&place];
+        assert_eq!((have.old, have.mark), (false, 7));
+        tiles.takes(&scene, [600, 996], 2.0, false);
+        let have = &tiles.have[&place];
+        assert_eq!((have.old, have.mark), (true, 0));
+    }
+
+    #[test]
+    fn a_page_behind_keeps_its_screen_and_nothing_around_it() {
+        let scene = Rc::new(Scene {
+            size: [640.0, 9000.0],
+            ..Scene::default()
+        });
+        let mut tiles = Tiles::default();
+        tiles.takes(&scene, [640, 1024], 2.0, false);
+        let (top, id) = (2560.0, tiles.plates[0].id);
+        let all = tiles.rows(&tiles.plates[0], top, 2000.0, 2000.0);
+        for row in all.clone() {
+            let there = Have {
+                at: [0; 4],
+                mark: 0,
+                lacks: Default::default(),
+                old: false,
+                news: None,
+                is_whole: true,
+            };
+            tiles.have.insert((id, row), there);
+        }
+        tiles.is_seen(false);
+        let gone = tiles.far_away(top);
+        let mut left: Vec<i32> = tiles.have.keys().map(|p| p.1).collect();
+        left.sort_unstable();
+        // A screen of 2048 dots that begins with a tile.
+        assert_eq!(left, [10, 11, 12, 13]);
+        assert_eq!(gone.len() + left.len(), all.len());
+        let [above, below] = tiles.ahead();
+        assert_eq!(tiles.next(top, above, below, false), None);
+        // What is around it is made again once somebody looks.
+        tiles.is_seen(true);
+        let [above, below] = tiles.ahead();
+        assert!(tiles.next(top, above, below, false).is_some());
     }
 
     fn fill(at: [f32; 2], size: [f32; 2], brush: Brush) -> Item {

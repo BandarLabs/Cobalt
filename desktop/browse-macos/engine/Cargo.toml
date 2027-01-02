@@ -24,10 +24,11 @@ kobo-web-document = { path = "../../../crates/kobo-web-document" }
 rustybuzz = "0.20.1"
 # How much memory a page has.
 libc = "0.2.189"
-nix = { version = "0.31", default-features = false, features = ["fs", "resource", "time"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "mman", "resource", "socket", "time", "uio"] }
 
 [lints.rust]
-# Allowed in few places: `haste.rs`, `hand.rs`, `memory.rs` and `gpu`.
+# Allowed in few places: `haste.rs`, `hand.rs`, `memory.rs`, `board.rs` and
+# `gpu`.
 unsafe_code = "deny"
 
 # As Browse is built for a reader, so that what is measured here is what a

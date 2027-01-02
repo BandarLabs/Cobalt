@@ -1,0 +1,25 @@
+[package]
+name = "smalt-host"
+description = "What every window of Smalt has to know, whichever system it is on."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nix = { version = "0.31", default-features = false, features = ["fs", "mman"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# As in the engine: one library that checks who a site is, and not two.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+
+[features]
+default = ["fetch"]
+# Gets files that somebody wants to keep. The Mac does that with its own means.
+fetch = ["dep:rustls", "dep:ureq"]
+
+[lints.rust]
+# Allowed in one place: where the memory is seen that pages write in.
+unsafe_code = "deny"

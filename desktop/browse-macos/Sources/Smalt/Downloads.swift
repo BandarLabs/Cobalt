@@ -47,22 +47,13 @@ final class Downloads: NSObject, URLSessionDownloadDelegate {
     func seen(private hidden: Bool) -> [Download] { all.filter { $0.isPrivate == hidden } }
 
     /// A name that stays within its folder and hides nothing of itself.
-    static func safe(_ name: String) -> String {
-        let bad = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:")).union(CharacterSet(charactersIn: "\u{202A}"..."\u{202E}")).union(CharacterSet(charactersIn: "\u{2066}"..."\u{2069}"))
-        var s = name.components(separatedBy: bad).joined(separator: "_").trimmingCharacters(in: .whitespaces)
-        while s.hasPrefix(".") { s.removeFirst() }
-        if s.utf8.count > 200 {
-            let end = (s as NSString).pathExtension.prefix(12)
-            s = String(s.prefix(60)) + (end.isEmpty ? "" : "." + end)
-        }
-        return s.isEmpty ? "Download" : s
-    }
-    /// A place in the folder where nothing is yet.
+    static func safe(_ name: String) -> String { Shared.asks("n", name) ?? "Download" }
     /// A name for something that came with none, or with no hint of what it is.
     static func named(_ name: String, _ kind: String) -> String {
         guard (name as NSString).pathExtension.isEmpty, let end = UTType(mimeType: kind)?.preferredFilenameExtension else { return name }
         return (name.isEmpty ? "download" : name) + "." + end
     }
+    /// A place in the folder where nothing is yet.
     static func place(_ name: String, in folder: URL = folder) -> URL {
         let s = safe(name) as NSString
         let (base, end) = (s.deletingPathExtension, s.pathExtension)
