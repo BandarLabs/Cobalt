@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
-  "version": "0.1.43",
-  "release_notes": "Strengthens separation between sites and keeps plain text and downloads from opening as web pages.",
+  "version": "0.1.44",
+  "release_notes": "Large pages with hidden charts can finish building their results. This update also includes the latest fixes for deeply nested layouts and JavaScript memory use.",
   "glyph": "reader",
   "capabilities": [
     "network",

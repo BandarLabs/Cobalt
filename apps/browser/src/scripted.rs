@@ -107,6 +107,15 @@ const CALM: Duration = Duration::from_secs(4);
 /// What scripts may use. Without swap an app has 256 MB in all, and the page
 /// has to be laid out beside them.
 const HEAP: usize = 64 * 1024 * 1024;
+/// What a page may keep beside its scripts: nodes with their styles and boxes,
+/// texts, files. It is counted by the piece, at what a piece costs once it is
+/// laid out, and a page that is mostly not on the screen is counted at several
+/// times what it takes. A benchmark that ends with some sixty thousand nodes in
+/// charts nobody has opened yet came to 81 MB that way, of which the reader
+/// gave 18, and lost its scripts at the old 60 MB before it could say how it
+/// went. Whether there is room in truth is [`crate::room`]'s to find out, which
+/// asks the reader and not a count.
+const BESIDE: usize = 120 * 1024 * 1024;
 /// How many screens further down a page may fetch what it would only fetch
 /// when it is reached. A turned page is drawn once, and a picture that comes
 /// after it makes the panel flash again.
@@ -522,6 +531,7 @@ impl Scripted {
             // when they are kept in greys only.
             grey: if color { 0 } else { 4 },
             heap: HEAP,
+            beside: BESIDE,
             patience: LONGEST,
             slice: Some(SLICE),
             pulse: Some(Rc::new(move || {
