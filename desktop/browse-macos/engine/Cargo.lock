@@ -1083,14 +1083,14 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "kobo-abi"
-version = "0.3.101"
+version = "0.3.102"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "kobo-article"
-version = "0.3.101"
+version = "0.3.102"
 dependencies = [
  "dom_query",
  "dom_smoothie",
@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-doc"
-version = "0.3.101"
+version = "0.3.102"
 dependencies = [
  "base64",
  "kobo-faces",
@@ -1152,18 +1152,18 @@ dependencies = [
 
 [[package]]
 name = "kobo-html"
-version = "0.3.101"
+version = "0.3.102"
 
 [[package]]
 name = "kobo-image"
-version = "0.3.101"
+version = "0.3.102"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "kobo-js"
-version = "0.3.101"
+version = "0.3.102"
 dependencies = [
  "libm",
  "miniz_oxide 0.9.1",
@@ -1174,11 +1174,11 @@ dependencies = [
 
 [[package]]
 name = "kobo-json"
-version = "0.3.101"
+version = "0.3.102"
 
 [[package]]
 name = "kobo-net"
-version = "0.3.101"
+version = "0.3.102"
 dependencies = [
  "brotli-decompressor",
  "bytes",
@@ -1260,14 +1260,14 @@ dependencies = [
 
 [[package]]
 name = "kobo-protocol"
-version = "0.3.101"
+version = "0.3.102"
 dependencies = [
  "kobo-ui",
 ]
 
 [[package]]
 name = "kobo-ui"
-version = "0.3.101"
+version = "0.3.102"
 dependencies = [
  "kobo-image",
  "qrcodegen",
