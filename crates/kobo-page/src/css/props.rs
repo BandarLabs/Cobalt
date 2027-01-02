@@ -224,6 +224,7 @@ const LONG: &[Long] = longs! {
     "hyphenate-character" "i" "auto" "auto | <string>";
     "hyphenate-limit-chars" "i" "auto" "[ auto | <integer> ]{1,3}";
     "hyphens" "i" "manual" "none | manual | auto";
+    "image-animation" "i" "normal" "normal | paused | stopped | running";
     "image-orientation" "i" "from-image" "from-image | none";
     "image-rendering" "i" "auto" "auto | smooth | high-quality | pixelated | crisp-edges | -webkit-optimize-contrast | optimizespeed | optimizequality";
     "initial-letter" "" "normal" "normal | [ <number1> && [ drop | raise ] ] | [ <number1> <integer1>? ]";

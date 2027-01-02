@@ -7,9 +7,10 @@
 //! as fast as they are meant.
 
 use super::super::helpers::Helpers;
+use super::clocks::file_of;
 use super::{Key, Pictures};
 
-use kobo_paint::scene::{Frames, Image, Loose};
+use kobo_paint::scene::{Frames, Image, Loose, Place};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -18,9 +19,14 @@ use std::time::{Duration, Instant};
 pub struct Reel {
     job: u64,
     makes: Option<Box<dyn Frames>>,
-    next: Option<(Image, Duration)>,
+    next: Option<(Image, Duration, Place)>,
+    /// Which of them is shown, once it is one that was made here.
+    pub(super) place: Option<Place>,
     /// So long the one that is shown now stays.
     until: Option<Instant>,
+    /// It stays at the one that is shown, and after that so long.
+    pub(super) is_held: bool,
+    rest: Option<Duration>,
     /// What is kept to make them.
     bytes: usize,
     /// There is none after the one that is shown.
@@ -39,7 +45,7 @@ pub struct Played {
 
 /// Whether the file of a picture may have more than one. Most kinds say so
 /// near their beginning.
-fn may_move(file: &[u8]) -> bool {
+pub(super) fn may_move(file: &[u8]) -> bool {
     if file.starts_with(b"RIFF") {
         return file.get(12..16) == Some(b"VP8X") && file.get(20).is_some_and(|b| b & 2 > 0);
     }
@@ -60,8 +66,17 @@ fn may_move(file: &[u8]) -> bool {
 impl Pictures {
     /// A picture has been made of a file, which may have others after it.
     pub(super) fn opens(&mut self, key: &Key) {
-        let file = match self.files.get(&key.0).map(|e| &e.file) {
-            Some(super::File::Here(b)) if self.helpers.is_some() && may_move(b) => b.clone(),
+        if let Some((place, is_held)) = self.begins_at(&key.0) {
+            self.opens_at(key, place, is_held);
+        }
+    }
+    /// The same for one that was seen up to some place already.
+    pub(super) fn opens_at(&mut self, key: &Key, place: Place, is_held: bool) {
+        let file = match self.files.get(file_of(&key.0)) {
+            Some(e) if self.helpers.is_some() && e.moves => match &e.file {
+                super::File::Here(b) => b.clone(),
+                _ => return,
+            },
             _ => return,
         };
         if self.reels.contains_key(key) {
@@ -82,10 +97,11 @@ impl Pictures {
         self.jobs += 1;
         let reel = Reel {
             job: self.jobs,
+            is_held,
             ..Reel::default()
         };
         self.reels.insert(key.clone(), reel);
-        self.asks(|h, job| h.opens(job, file, key.1, key.2));
+        self.asks(|h, job| h.opens(job, file, (key.1, key.2), place));
     }
     fn asks(&mut self, what: impl FnOnce(&mut Helpers, u64)) {
         if let Some(h) = &mut self.helpers {
@@ -104,7 +120,7 @@ impl Pictures {
             return;
         };
         let picture = Image::from(picture).lean(one / each(key.2), key.2);
-        reel.next = picture.map(|p| (p, stays));
+        reel.next = picture.map(|p| (p, stays, makes.place()));
         reel.bytes = makes.bytes();
         reel.makes = Some(makes);
     }
@@ -121,9 +137,17 @@ impl Pictures {
             if *seen < since {
                 continue;
             }
+            if !reel.is_held {
+                reel.until = reel.rest.take().map(|r| now + r).or(reel.until);
+            } else if reel.place.is_some() {
+                let until = reel.until.take();
+                reel.rest = until.map(|t| t - now).or(reel.rest);
+                continue;
+            }
             let is_due = reel.until.is_none_or(|t| t <= now);
             if is_due {
-                if let Some((picture, stays)) = reel.next.take() {
+                if let Some((picture, stays, place)) = reel.next.take() {
+                    reel.place = Some(place);
                     *image = Some(picture);
                     out.others.push(key.0.clone());
                     // A little late is made up for, and more is not.

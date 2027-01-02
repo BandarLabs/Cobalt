@@ -416,10 +416,11 @@ fn border_picture(out: &mut Sink, b: &BorderPicture, f: &Frame, art: &mut dyn Ga
         let items = match (&b.picture, &found) {
             (Picture::Address(url), Some(Art::Pixels(size))) => {
                 if once {
-                    out.repeated(url.clone(), *size, all, shown, [false; 2], b.coarse);
+                    out.repeated(art.name(url), *size, all, shown, [false; 2], b.coarse);
                     continue;
                 }
-                let Some(image) = art.pixels(url, all.size) else {
+                let name = art.name(url);
+                let Some(image) = art.pixels(&name, all.size) else {
                     continue;
                 };
                 vec![Item::Image {
@@ -630,8 +631,11 @@ pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn G
             let close = |i: usize| step[i] == 0.0 || (step[i] - tile.size[i]).abs() < 0.01;
             if close(0) && close(1) {
                 let repeats = step.map(|s| s > 0.0);
-                out.repeated(url.clone(), natural, tile, shown, repeats, l.coarse);
-            } else if let Some(image) = art.pixels(url, tile.size) {
+                out.repeated(art.name(url), natural, tile, shown, repeats, l.coarse);
+                return;
+            }
+            let name = art.name(url);
+            if let Some(image) = art.pixels(&name, tile.size) {
                 let one = Item::Image {
                     image,
                     to: tile,

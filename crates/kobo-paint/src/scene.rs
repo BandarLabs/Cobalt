@@ -209,7 +209,15 @@ pub trait Frames: Send {
     fn next(&mut self) -> Option<(Loose, std::time::Duration)>;
     /// What is kept for it meanwhile.
     fn bytes(&self) -> usize;
+    /// Which of them the last one was.
+    fn place(&self) -> Place;
+    /// Has the next one be that one. Only for what has not given any yet.
+    fn go_to(&mut self, place: Place);
 }
+/// How often a file has begun with its first picture, and how many there were
+/// since it last did.
+pub type Place = (u64, usize);
+pub const FIRST: Place = (1, 1);
 impl From<Loose> for Image {
     fn from(l: Loose) -> Image {
         Image {

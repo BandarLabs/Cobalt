@@ -7,7 +7,7 @@
 
 use super::boxes::{self, Frame};
 use super::depth::Moved;
-use super::pictures::{Art, For, Gallery, Of};
+use super::pictures::{Art, By, Gallery, Of};
 use super::read::{self, Picture, Size};
 use super::sheets::{Part, Sheet};
 use super::skin::{self, get, Area, Fit, Skin, P};
@@ -388,7 +388,7 @@ impl Painter<'_, '_> {
         }
         self.add_cover(f.border, self.targets.len() as u32);
         self.glass(&skin, &f, false);
-        let mut of = Of(self.vm);
+        let mut of = By(self.vm, Some(k));
         boxes::paint(&mut self.sinks[self.on], &skin, &f, None, &mut of);
         if opacity.is_some() {
             self.push(Item::Pop);
@@ -949,7 +949,7 @@ impl Painter<'_, '_> {
             }
             let is_control = self.canvas != Some(id) && self.control_back(id, &skin);
             if skin.has_back() && !is_control && !self.fieldset(id, &skin) {
-                let who = match skin.layers.is_empty() {
+                let who = match skin.layers.is_empty() && skin.border_picture.is_none() {
                     true => None,
                     false => self.d.key(self.vm, id),
                 };
@@ -978,12 +978,7 @@ impl Painter<'_, '_> {
                         consumed += extent;
                     }
                     let sink = &mut self.sinks[self.on];
-                    match who {
-                        Some((n, _)) => {
-                            boxes::paint(sink, &skin, f, whole.as_ref(), &mut For(self.vm, n));
-                        }
-                        None => boxes::paint(sink, &skin, f, whole.as_ref(), &mut Of(self.vm)),
-                    }
+                    boxes::paint(sink, &skin, f, whole.as_ref(), &mut By(self.vm, who));
                 }
             }
         }
@@ -1098,7 +1093,8 @@ impl Painter<'_, '_> {
             f.border.at[across] += down;
         }
         f.border.size[across] -= down;
-        let mut of = Of(self.vm);
+        let who = self.d.key(self.vm, id);
+        let mut of = By(self.vm, who);
         let sink = &mut self.sinks[self.on];
         boxes::grounds(sink, skin, &f, None, &mut of);
         let edge = f.shape(skin, Area::Border);
@@ -1139,6 +1135,7 @@ impl Painter<'_, '_> {
         if !skin.visible || !skin.has_back() {
             return;
         }
+        let who = self.d.key(self.vm, id);
         let whole = self.frame(id);
         let mut table = id;
         while matches!(
@@ -1232,7 +1229,7 @@ impl Painter<'_, '_> {
                                 })
                             })
                             .map_or(&whole, |(_, origin)| origin);
-                        let mut of = Of(self.vm);
+                        let mut of = By(self.vm, who);
                         let sink = &mut self.sinks[self.on];
                         boxes::background(sink, skin, &f, Some(origin), &mut of);
                     }
@@ -1319,7 +1316,10 @@ impl Painter<'_, '_> {
             return;
         };
         match Of(self.vm).art(&address) {
-            Some(Art::Pixels(s)) => self.out().picture(address, s, room.rect, room),
+            Some(Art::Pixels(s)) => {
+                let name = By(self.vm, Some(k)).name(&address);
+                self.out().picture(name, s, room.rect, room);
+            }
             art => {
                 if let Some(svg) = art.and_then(|a| a.drawing(room.rect.size)) {
                     self.push(Item::Drawing {
@@ -1392,7 +1392,9 @@ impl Painter<'_, '_> {
     }
     /// Paints the picture of an element that has this address.
     fn picture_at(&mut self, n: NodeId, room: Shape, address: Option<String>) {
-        let art = address.as_ref().and_then(|a| For(self.vm, n).art(a));
+        let art = address
+            .as_ref()
+            .and_then(|a| By(self.vm, Some((n, 0))).art(a));
         let (Some(address), Some(art)) = (address, art) else {
             // Its words, if it has failed, are a text of its own.
             return;
@@ -1402,8 +1404,8 @@ impl Painter<'_, '_> {
         self.keep_whole(r);
         match &art {
             Art::Pixels(s) => {
-                self.out()
-                    .repeated(address.as_str().into(), *s, to, room, [false; 2], coarse);
+                let name = By(self.vm, Some((n, 0))).name(&address.into());
+                self.out().repeated(name, *s, to, room, [false; 2], coarse);
             }
             Art::Drawing { .. } => {
                 if let Some(svg) = art.drawing(to.size) {

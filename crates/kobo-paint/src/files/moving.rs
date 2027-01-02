@@ -7,7 +7,7 @@
 
 use super::shrink::Shrink;
 use super::Order;
-use crate::scene::{Frames, Loose};
+use crate::scene::{Frames, Loose, Place};
 use image_webp::{LoopCount, WebPDecoder};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -275,6 +275,15 @@ impl Frames for Moving {
     fn bytes(&self) -> usize {
         self.now.len() + self.before.capacity() + self.own.capacity()
     }
+    fn place(&self) -> Place {
+        (self.rounds, self.count)
+    }
+    fn go_to(&mut self, (rounds, count): Place) {
+        self.rounds = rounds;
+        while self.count + 1 < count && self.step().is_some() {
+            self.count += 1;
+        }
+    }
 }
 fn begin(before: &mut Vec<u8>, now: &[u8], after: After) {
     if after == After::Before {
@@ -387,6 +396,23 @@ mod tests {
             said(&[("rr..", 100), ("gg..", 100)])
         );
         assert_eq!(seen(file(&all, Some(gif::Repeat::Finite(2))), 9).len(), 6);
+    }
+    #[test]
+    fn one_may_go_on_from_where_another_one_is() {
+        let all = [0, 1, 2].map(|c| part(c, [c as u8; 2], 5, gif::DisposalMethod::Keep));
+        let file = file(&all, Some(gif::Repeat::Finite(1)));
+        let whole = seen(file.clone(), 9);
+        assert_eq!(whole.len(), 6);
+        let mut first = frames(file.clone(), [4, 1], false).unwrap();
+        for i in 0..whole.len() {
+            first.next().expect("another one");
+            let mut other = frames(file.clone(), [4, 1], false).unwrap();
+            other.go_to(first.place());
+            let rest: Vec<_> = std::iter::from_fn(|| other.next())
+                .map(|(i, d)| (colors(&i), d.as_millis() as u64))
+                .collect();
+            assert_eq!(rest, whole[i..], "from {i}");
+        }
     }
     #[test]
     fn a_picture_that_stands_still_has_no_others() {

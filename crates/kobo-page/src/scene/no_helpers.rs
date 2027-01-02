@@ -1,7 +1,7 @@
 //! What stands for the helpers in a build without them. There can never be one,
 //! so the compiler leaves out all that would ask it for something.
 
-use kobo_paint::scene::{Frames, Loose};
+use kobo_paint::scene::{Frames, Loose, Place};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ impl Helpers {
     pub fn begin(&mut self, _: u64, _: Arc<Vec<u8>>, _: ([u32; 2], bool), _: bool) -> bool {
         match *self {}
     }
-    pub fn opens(&mut self, _: u64, _: Arc<Vec<u8>>, _: [u32; 2], _: bool) {
+    pub fn opens(&mut self, _: u64, _: Arc<Vec<u8>>, _: ([u32; 2], bool), _: Place) {
         match *self {}
     }
     pub fn done(&self, _: bool) -> Option<(u64, Did)> {

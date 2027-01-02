@@ -3,7 +3,7 @@
 
 use super::boxes::{self, plain, Frame};
 use super::cuts::short_line;
-use super::pictures::Of;
+use super::pictures::By;
 use super::read::Shadow;
 use super::skin::{id as number_of, Area, Skin, P};
 use super::Painter;
@@ -896,7 +896,7 @@ impl Painter<'_, '_> {
             ..Frame::default()
         };
         let sink = &mut self.sinks[self.on];
-        boxes::paint(sink, &skin, &f, None, &mut Of(self.vm));
+        boxes::paint(sink, &skin, &f, None, &mut By(self.vm, Some(k)));
     }
     fn length(&mut self, k: (NodeId, u16), p: P) -> Option<f32> {
         let t = super::skin::get(self.vm, k, p);
@@ -1096,7 +1096,7 @@ impl Painter<'_, '_> {
                     ..Frame::default()
                 };
                 let sink = &mut self.sinks[self.on];
-                boxes::paint(sink, &skin, &f, None, &mut Of(self.vm));
+                boxes::paint(sink, &skin, &f, None, &mut By(self.vm, b.key));
             }
         }
         if !b.is_styled {

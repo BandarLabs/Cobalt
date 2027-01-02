@@ -102,6 +102,7 @@ names! {
     MixBlendMode "mix-blend-mode"
     ObjectFit "object-fit"
     ObjectPosition "object-position"
+    ImageAnimation "image-animation"
     ImageRendering "image-rendering"
     OffsetPath "offset-path"
     Opacity "opacity"

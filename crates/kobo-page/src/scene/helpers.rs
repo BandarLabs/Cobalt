@@ -6,7 +6,7 @@
 //! page there has no helpers.
 
 use kobo_paint::careful::or_none;
-use kobo_paint::scene::{Frames, Loose};
+use kobo_paint::scene::{Frames, Loose, Place};
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -26,8 +26,9 @@ const STACK: usize = 16 << 20;
 /// What there is to do. The file is shared, not copied.
 enum Work {
     Decode(Arc<Vec<u8>>, [u32; 2], bool),
-    /// The first of the pictures that a file has, and the next one of them.
-    Begin(Arc<Vec<u8>>, [u32; 2], bool),
+    /// The first that is wanted of the pictures that a file has, and the next
+    /// one of them.
+    Begin(Arc<Vec<u8>>, [u32; 2], bool, Place),
     Next(Box<dyn Frames>),
 }
 struct Job {
@@ -119,9 +120,16 @@ impl Helpers {
     ) -> bool {
         self.does(ticket, Work::Decode(file, need, greys), is_seen)
     }
-    /// Has the first picture made of a file that may have one after another.
-    pub fn opens(&mut self, ticket: u64, file: Arc<Vec<u8>>, need: [u32; 2], greys: bool) {
-        self.does(ticket, Work::Begin(file, need, greys), true);
+    /// Has the picture at some place made of a file that may have one after
+    /// another.
+    pub fn opens(
+        &mut self,
+        ticket: u64,
+        file: Arc<Vec<u8>>,
+        (need, greys): ([u32; 2], bool),
+        place: Place,
+    ) {
+        self.does(ticket, Work::Begin(file, need, greys, place), true);
     }
     /// Has the next one made, before it is time for it.
     pub fn goes_on(&mut self, ticket: u64, all: Box<dyn Frames>) {
@@ -161,9 +169,11 @@ impl Helpers {
                     Work::Decode(file, need, greys) => {
                         Did::Made(or_none(|| decode(&file, need, greys)))
                     }
-                    Work::Begin(file, need, greys) => {
-                        Did::Next(or_none(|| next(moves(file, need, greys)?)))
-                    }
+                    Work::Begin(file, need, greys, place) => Did::Next(or_none(|| {
+                        let mut all = moves(file, need, greys)?;
+                        all.go_to(place);
+                        next(all)
+                    })),
                     Work::Next(all) => Did::Next(or_none(|| next(all))),
                 };
                 if tell.send((job.ticket, did)).is_err() {
