@@ -46,6 +46,8 @@ const BESIDE_THE_FIRST: usize = 10;
 /// one may never come.
 const FIRST_FOR: Duration = Duration::from_secs(3);
 const HOPS: u32 = 20;
+/// Redirect between a page and a direct transport, in both directions.
+pub(crate) const REDIRECT: u8 = 29;
 /// The number under which a page itself is fetched.
 /// Stands among the headers of a page that is only the article of another.
 const READER: &str = ":reader";
@@ -661,6 +663,123 @@ fn read_request(m: &Msg, at: usize) -> Request {
     }
 }
 
+fn redirect_target(r: &Request, last: &Url, to: &str) -> Option<Url> {
+    let mut u = Url::parse(to, Some(last))?;
+    if u.fragment.is_none() {
+        u.fragment.clone_from(&last.fragment);
+    }
+    Some(r.led_to(u))
+}
+
+/// A host using the page pipe directly can return a redirect with the
+/// original request. Reuse the browser's request policy at every hop.
+pub(crate) fn redirect(mut m: Msg) -> Result<Msg, &'static str> {
+    // id, status, hop, number of header pairs, headers, original request
+    let id = m.get::<u64>(0);
+    let status = m.get::<u16>(1);
+    let hop = m.get::<u32>(2);
+    if !matches!(status, 301..=303 | 307 | 308) || !(1..HOPS).contains(&hop) {
+        return Err("invalid redirect or too many redirects");
+    }
+    let start = m.get::<usize>(3).saturating_mul(2).saturating_add(4);
+    if m.fields.len().saturating_sub(start) < 15 {
+        return Err("missing request");
+    }
+    let mut r = read_request(&m, start);
+    if !r.follow {
+        return Err("redirect not requested");
+    }
+    m.fields.truncate(start);
+    let head = Head {
+        url: r.url.clone(),
+        status,
+        headers: m.pairs(4),
+        ..Head::default()
+    };
+    if let Some(why) = r.refuses(&head) {
+        return Err(why);
+    }
+    let last = Url::parse(&r.url, None).ok_or("invalid request URL")?;
+    let next = head
+        .header("location")
+        .and_then(|s| redirect_target(&r, &last, s))
+        .ok_or("invalid redirect URL")?;
+    if !matches!(&*next.scheme, "http" | "https")
+        || !next.username.is_empty()
+        || !next.password.is_empty()
+    {
+        return Err("redirect refused");
+    }
+    if let Some(stop) = r.is_stopped_at(&next) {
+        // Match the native broker. The page needs the refused destination
+        // to dispatch its policy violation event. No further request is sent.
+        return Ok(stopped(id, 0, stop));
+    }
+    r.is_sent_on(&head, &last, &next);
+    r.url = next.href();
+    Ok(write_request(Msg::new(REDIRECT, 0).num(hop).num(id), &r))
+}
+
+fn stopped(id: u64, tab: u32, stop: Head) -> Msg {
+    Msg::new(b'H', tab)
+        .num(id)
+        .num(stop.status)
+        .with(stop.url)
+        .with("")
+}
+
+#[test]
+fn a_stopped_redirect_reports_its_destination_to_the_page() {
+    let mut r = Request::get("https://first.example/");
+    r.mode = Mode::SameOrigin;
+    r.from = "https://first.example".into();
+    let other = "https://other.example/next";
+    let reply = Msg::new(REDIRECT, 0)
+        .num(17)
+        .num(302)
+        .num(1)
+        .num(1)
+        .with("Location")
+        .with(other);
+    let message = redirect(write_request(reply, &r)).unwrap();
+    assert_eq!(message.kind, b'H');
+    assert_eq!(message.get::<u64>(0), 17);
+    assert_eq!(message.text(2), other);
+    assert!(message.bytes(3).is_empty());
+}
+
+#[test]
+fn page_pipe_redirect_uses_the_remaining_referrer_and_request_policy() {
+    let mut r = Request::get("https://one.example/first");
+    r.mode = Mode::NoCors;
+    r.from = "https://one.example".into();
+    r.told = "https://one.example/page?private".into();
+    r.policy = "strict-origin-when-cross-origin";
+    r.say_from(&Url::parse(&r.url, None).unwrap());
+    let hop = |r: &Request, url: &str| {
+        let reply = Msg::new(REDIRECT, 0)
+            .num(42)
+            .num(302)
+            .num(1)
+            .num(1)
+            .with("Location")
+            .with(url);
+        redirect(write_request(reply, r)).map(|m| {
+            assert_eq!(m.kind, REDIRECT);
+            assert_eq!(m.get::<u32>(0), 1);
+            assert_eq!(m.get::<u64>(1), 42);
+            read_request(&m, 2)
+        })
+    };
+    let away = hop(&r, "https://two.example/away").unwrap();
+    assert_eq!(away.referrer(), Some("https://one.example/"));
+    let back = hop(&away, "https://one.example/again").unwrap();
+    assert_eq!(back.referrer(), Some("https://one.example/"));
+    assert!(hop(&r, "file:///tmp/file").is_err());
+    r.follow = false;
+    assert!(hop(&r, "/other").is_err());
+}
+
 /// What is under way for one tab.
 #[derive(Clone, Copy, Default)]
 struct Load {
@@ -1201,12 +1320,7 @@ impl Broker {
             return self.more();
         }
         if let (true, true, Some((_, to))) = (moved, f.request.follow, to) {
-            let next = Url::parse(to, Some(&f.url)).map(|mut u| {
-                if u.fragment.is_none() {
-                    u.fragment.clone_from(&f.url.fragment);
-                }
-                f.request.led_to(u)
-            });
+            let next = redirect_target(&f.request, &f.url, to);
             let next = next.and_then(|u| protected(&u.href()));
             f.hops += 1;
             let Some(next) = next.filter(|_| f.hops < HOPS) else {
@@ -1225,8 +1339,7 @@ impl Broker {
             };
             if let Some(stop) = f.request.is_stopped_at(&next) {
                 if let Some((_, p)) = self.pages.get(&f.page) {
-                    let m = Msg::new(b'H', f.tab).num(f.id).num(stop.status);
-                    let _ = p.to.send(m.with(stop.url).with(""));
+                    let _ = p.to.send(stopped(f.id, f.tab, stop));
                 }
                 return self.more();
             }

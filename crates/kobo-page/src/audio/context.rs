@@ -749,18 +749,26 @@ fn make_offline(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 
 pub(super) fn install(vm: &mut Vm) {
-    for i in [&BASE, &CONTEXT, &OFFLINE, &STATS] {
+    let offline_only = page(vm).options.offline_audio_only;
+    for i in [&BASE, &OFFLINE] {
         crate::idl::install(vm, i);
+    }
+    if !offline_only {
+        crate::idl::install(vm, &CONTEXT);
+        crate::idl::install(vm, &STATS);
     }
     if !crate::window::is_secure(vm) {
         return;
     }
-    crate::idl::install(vm, &SINK);
     let base = crate::idl::install(vm, &BASE);
     let worklet = ro("audioWorklet", |vm, c| {
         one_of(vm, c, |h| &mut h.worklet, super::worklet::object)
     });
     members(vm, base, &[worklet], &[]);
+    if offline_only {
+        return;
+    }
+    crate::idl::install(vm, &SINK);
     let own = crate::idl::install(vm, &CONTEXT);
     let sink = ro("sinkId", |vm, c| {
         let (id, _) = of_kind(vm, c, false)?;

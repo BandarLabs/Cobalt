@@ -79,6 +79,39 @@ const LOOKS: Duration = Duration::from_millis(500);
 const OVER: u8 = 0;
 const READY: u8 = 1;
 
+fn response_head(m: &Msg) -> Head {
+    Head {
+        status: m.get(1),
+        // Complete header pairs may be followed by the HTTP/1
+        // reason phrase. Older transports and HTTP/2 omit it.
+        reason: if m.fields.len() % 2 == 1 {
+            m.text(m.fields.len() - 1)
+        } else {
+            String::new()
+        },
+        url: m.text(2),
+        headers: m.pairs(4),
+    }
+}
+
+#[test]
+fn status_text_is_optional_and_not_a_header() {
+    let m = Msg::new(b'H', 0)
+        .num(1)
+        .num(201)
+        .with("https://example.com/")
+        .with("")
+        .with("X-Test")
+        .with("yes");
+    let old = response_head(&m);
+    assert!(old.reason.is_empty());
+    let head = response_head(&m.with("Unusual"));
+    assert_eq!(head.status, 201);
+    assert_eq!(head.reason, "Unusual");
+    assert_eq!(head.header("x-test"), Some("yes"));
+    assert_eq!(head.headers, old.headers);
+}
+
 struct Desk {
     from: Receiver<Msg>,
     came: VecDeque<(u64, Arrival)>,
@@ -102,6 +135,20 @@ impl Desk {
     }
     fn take(&mut self, m: Msg) {
         match m.kind {
+            // A transport asking the page to apply its redirect policy.
+            crate::broker::REDIRECT => {
+                let id = m.get(0);
+                if self.open.contains(&id) {
+                    match crate::broker::redirect(m) {
+                        Ok(head) if head.kind == b'H' => self.take(head),
+                        Ok(next) => say(&next),
+                        Err(why) => {
+                            self.open.remove(&id);
+                            self.came.push_back((id, Arrival::Failed(why.into())));
+                        }
+                    }
+                }
+            }
             b'H' => {
                 let id = m.get(0);
                 if id == desk::ICON {
@@ -113,12 +160,7 @@ impl Desk {
                 if !self.open.remove(&id) {
                     return;
                 }
-                let head = Head {
-                    status: m.get(1),
-                    reason: String::new(),
-                    url: m.text(2),
-                    headers: m.pairs(4),
-                };
+                let head = response_head(&m);
                 if head.status >= 400 {
                     self.failed.push(format!("{} {}", head.status, head.url));
                 }
@@ -499,6 +541,8 @@ fn live(from: Receiver<Msg>, ready: Sender<Msg>) {
         moves: headers.iter().all(|h| h.0 != crate::broker::STILL),
         glides: headers.iter().all(|h| h.0 != crate::broker::STILL),
         preloads: true,
+        // Neither desktop host pulls samples from the page process yet.
+        offline_audio_only: true,
         keeps_scripts: true,
         headers: headers.clone(),
         ..Options::default()

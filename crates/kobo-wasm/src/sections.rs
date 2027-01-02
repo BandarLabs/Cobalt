@@ -13,6 +13,8 @@ pub struct Module {
     /// The names of what it gives, in their order. The interpreter has them in
     /// an order of its own.
     pub exports: Vec<String>,
+    /// Function indices in export order, excluding other kinds of export.
+    pub function_indices: Vec<u32>,
 }
 
 const CUSTOM: u8 = 0;
@@ -115,12 +117,16 @@ impl Module {
             }
         }
         let mut exports = Vec::new();
+        let mut function_indices = Vec::new();
         if let Some(own) = find(EXPORT) {
             let mut r = Reader(own);
             for _ in 0..r.count()? {
                 exports.push(r.name()?.to_owned());
-                r.byte()?;
-                r.number()?;
+                let kind = r.byte()?;
+                let index = r.number()?;
+                if kind == 0 {
+                    function_indices.push(u32::try_from(index).ok()?);
+                }
             }
         }
         let mut given = Vec::new();
@@ -161,6 +167,7 @@ impl Module {
             bytes: out,
             starts: !given.is_empty(),
             exports,
+            function_indices,
         })
     }
 }
@@ -193,6 +200,7 @@ mod tests {
         let m = Module::read(BYTES).expect("a module");
         assert!(m.starts);
         assert_eq!(m.exports, ["m", "g"]);
+        assert_eq!(m.function_indices, [1]);
         let engine = Engine::default();
         let compiled = wasmi::Module::new(&engine, &m.bytes).expect("still a module");
         let ask = compiled.imports().next().expect("its memory");

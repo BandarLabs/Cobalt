@@ -283,7 +283,7 @@ fn from_wasm(vm: &mut Vm, v: &Val, group: Group) -> Res<Value> {
         Val::F64(n) => Value::num(f64::from(*n)),
         Val::V128(_) => return Err(vm.type_error("A script has no value of the type v128")),
         Val::FuncRef(f) => match f.func().copied() {
-            Some(f) => function(vm, f, group).into(),
+            Some(f) => function(vm, f, group, None).into(),
             None => Value::NULL,
         },
         Val::ExternRef(r) => {
@@ -312,7 +312,7 @@ fn known(vm: &mut Vm, key: &str, group: Group) -> Option<Obj> {
     Some(o)
 }
 /// What scripts see of a function of a module, the same each time.
-fn function(vm: &mut Vm, f: Func, group: Group) -> Obj {
+fn function(vm: &mut Vm, f: Func, group: Group, index: Option<u32>) -> Obj {
     let key = format!("{f:?}");
     if let Some(o) = known(vm, &key, group) {
         return o;
@@ -331,6 +331,12 @@ fn function(vm: &mut Vm, f: Func, group: Group) -> Obj {
     };
     let o = vm.new_closure(native, vec![Value::from_usize(n)]);
     vm.root(o.into());
+    // An exported function is named for its module index, including imports.
+    // Aliases and re-exports keep the object first returned above.
+    if let Some(index) = index {
+        let name = vm.index_key(f64::from(index));
+        vm.set_fn_name(o, name, None);
+    }
     let w = wasm(vm);
     w.funcs.push(Some((f, o, group)));
     w.func_of.insert(o, n);
@@ -462,11 +468,74 @@ fn run_on(vm: &mut Vm, f: Func, ty: &FuncType, args: &[Val]) -> Res<Vec<Val>> {
 
 // ---- Modules ----
 
+/// The interpreter links functions, tables, memories and globals in groups.
+/// Script getters and Module.imports observe the original declaration order.
+/// Only modules with mixed, out-of-order imports need a permanent permutation.
+fn import_order(bytes: &[u8]) -> Option<Rc<[u32]>> {
+    use wasmparser::{Parser, Payload, TypeRef};
+    for payload in Parser::new(0).parse_all(bytes) {
+        let section = match payload.ok()? {
+            Payload::Version { .. } | Payload::CustomSection(_) | Payload::TypeSection(_) => {
+                continue
+            }
+            Payload::ImportSection(section) => section,
+            _ => return None,
+        };
+        let mut counts = [0u32; 4];
+        let mut kinds = Vec::new();
+        for entry in section {
+            let kind: u8 = match entry.ok()?.ty {
+                TypeRef::Func(_) => 0,
+                TypeRef::Table(_) => 1,
+                TypeRef::Memory(_) => 2,
+                TypeRef::Global(_) => 3,
+                TypeRef::Tag(_) => return None,
+            };
+            counts[kind as usize] += 1;
+            kinds.push(kind);
+        }
+        if kinds.is_sorted() {
+            return None;
+        }
+        let [f, t, m, _] = counts;
+        let mut offset = [0, f, f + t, f + t + m];
+        return Some(
+            kinds
+                .into_iter()
+                .map(|kind| {
+                    let slot = &mut offset[kind as usize];
+                    let index = *slot;
+                    *slot += 1;
+                    index
+                })
+                .collect(),
+        );
+    }
+    None
+}
+
+#[derive(Clone)]
 struct Module {
+    order: Option<Rc<[u32]>>,
     module: wasmi::Module,
     exports: Rc<Vec<String>>,
+    function_indices: Rc<[u32]>,
     starts: bool,
     bytes: usize,
+}
+impl Module {
+    fn imports(&self) -> impl Iterator<Item = wasmi::ImportType<'_>> {
+        let mut direct = self.module.imports();
+        let mut grouped = Vec::new();
+        if self.order.is_some() {
+            grouped.extend(direct.by_ref().map(Some));
+        }
+        self.order
+            .iter()
+            .flat_map(|order| order.iter())
+            .map(move |&slot| grouped[slot as usize].take().expect("one entry per import"))
+            .chain(direct)
+    }
 }
 impl HostData for Module {
     fn as_any(&self) -> &dyn Any {
@@ -477,6 +546,8 @@ impl HostData for Module {
     }
     fn weigh(&self) -> usize {
         self.bytes * 2
+            + self.function_indices.len() * 4
+            + self.order.as_ref().map_or(0, |o| o.len() * 4)
     }
 }
 fn bytes_of(vm: &mut Vm, v: Value) -> Res<Vec<u8>> {
@@ -496,10 +567,17 @@ fn compile(vm: &mut Vm, bytes: &[u8]) -> Res<Module> {
     let engine = wasm(vm).world().0.clone();
     match wasmi::Module::new(&engine, own) {
         Ok(module) => {
+            let order = if module.imports().len() > 1 {
+                import_order(own)
+            } else {
+                None
+            };
             let read = read.unwrap_or_default();
             Ok(Module {
+                order,
                 module,
                 exports: Rc::new(read.exports),
+                function_indices: read.function_indices.into(),
                 starts: read.starts,
                 bytes: bytes.len(),
             })
@@ -515,9 +593,9 @@ fn kind_of(ty: &ExternType) -> &'static str {
         ExternType::Global(_) => "global",
     }
 }
-fn module_of(vm: &mut Vm, v: Value) -> Res<(wasmi::Module, Rc<Vec<String>>, bool)> {
+fn module_of(vm: &mut Vm, v: Value) -> Res<Module> {
     match vm.host_data::<Module>(v) {
-        Some(m) => Ok((m.module.clone(), m.exports.clone(), m.starts)),
+        Some(m) => Ok(m.clone()),
         None => Err(vm.type_error("This is no WebAssembly.Module")),
     }
 }
@@ -536,7 +614,11 @@ static MODULE: Interface = Interface {
     statics: &[
         op("exports", 1, |vm, c| {
             let v = c.arg(vm, 0);
-            let (module, names, _) = module_of(vm, v)?;
+            let Module {
+                module,
+                exports: names,
+                ..
+            } = module_of(vm, v)?;
             let mut out = Vec::new();
             for name in names.iter() {
                 let kind = module.get_export(name).map_or("", |t| kind_of(&t));
@@ -549,7 +631,7 @@ static MODULE: Interface = Interface {
         }),
         op("imports", 1, |vm, c| {
             let v = c.arg(vm, 0);
-            let (module, ..) = module_of(vm, v)?;
+            let module = module_of(vm, v)?;
             let mut out = Vec::new();
             for i in module.imports().filter(|i| i.module() != OWN) {
                 let all = [i.module(), i.name(), kind_of(i.ty())].map(|s| {
@@ -564,10 +646,10 @@ static MODULE: Interface = Interface {
         }),
         op("customSections", 2, |vm, c| {
             let (v, name) = (c.arg(vm, 0), c.arg(vm, 1));
-            let (module, ..) = module_of(vm, v)?;
+            let module = module_of(vm, v)?;
             let name = vm.to_text(name)?;
             let mut out = Vec::new();
-            for s in module.custom_sections().filter(|s| s.name() == name) {
+            for s in module.module.custom_sections().filter(|s| s.name() == name) {
                 let o = vm.new_buffer(s.data().to_vec());
                 out.push(vm.root(o.into()));
             }
@@ -673,8 +755,8 @@ fn put_together(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
     busy(vm, |vm| instance(vm, module, imports))
 }
 fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
-    let (module, names, starts) = module_of(vm, module)?;
-    let is_asking = module.imports().any(|i| i.module() != OWN);
+    let module = module_of(vm, module)?;
+    let is_asking = module.module.imports().any(|i| i.module() != OWN);
     if (is_asking || !imports.is_undefined()) && !imports.is_object() {
         return Err(vm.type_error("The imports of a module are to be in an object"));
     }
@@ -709,6 +791,21 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
             }
         }
     }
+    // Link in interpreter order only after all script-visible reads.
+    if let Some(order) = &module.order {
+        let mut linked = all.clone();
+        for (&slot, item) in order.iter().zip(all) {
+            linked[slot as usize] = item;
+        }
+        all = linked;
+    }
+    let Module {
+        module,
+        exports: names,
+        function_indices,
+        starts,
+        ..
+    } = module;
     let store = wasm(vm).store();
     let _ = store.set_fuel(u64::MAX / 2);
     let made = wasmi::Instance::new(&mut *store, &module, &all);
@@ -719,13 +816,14 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
     };
     let exports = vm.new_with(Obj::NONE, Kind::PLAIN);
     vm.root(exports.into());
+    let mut indices = function_indices.iter().copied();
     for name in names.iter() {
         let store = wasm(vm).store();
         let Some(x) = made.get_export(&*store, name) else {
             continue;
         };
         let o = match x {
-            Extern::Func(f) => function(vm, f, group),
+            Extern::Func(f) => function(vm, f, group, indices.next()),
             Extern::Memory(m) => memory::object(vm, m, group),
             Extern::Table(t) => objects::table(vm, t, group),
             Extern::Global(g) => objects::global(vm, g, group),
@@ -749,9 +847,12 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
 fn from_bytes(vm: &mut Vm, bytes: &[u8], imports: Option<Value>) -> Res<Value> {
     let m = compile(vm, bytes)?;
     let module: Value = new_object(vm, &MODULE, m).into();
-    let Some(imports) = imports else {
-        return Ok(module);
-    };
+    match imports {
+        None => Ok(module),
+        Some(imports) => instantiated_source(vm, module, imports),
+    }
+}
+fn instantiated_source(vm: &mut Vm, module: Value, imports: Value) -> Res<Value> {
     let exports = put_together(vm, module, imports)?;
     let instance = new_object(vm, &INSTANCE, Instance(exports)).into();
     Ok(conv::dict(vm, &[("module", module), ("instance", instance)]).into())
@@ -769,12 +870,30 @@ fn compile_later(vm: &mut Vm, c: &Call) -> Res<Value> {
 }
 fn instantiate(vm: &mut Vm, c: &Call) -> Res<Value> {
     let (v, imports) = (c.arg(vm, 0), c.arg(vm, 1));
-    let r = if vm.host_data::<Module>(v).is_some() {
-        put_together(vm, v, imports).map(|e| new_object(vm, &INSTANCE, Instance(e)).into())
-    } else {
-        bytes_of(vm, v).and_then(|b| from_bytes(vm, &b, Some(imports)))
-    };
-    as_promise(vm, r).map(Value::from)
+    if vm.host_data::<Module>(v).is_some() {
+        let r = put_together(vm, v, imports).map(|e| new_object(vm, &INSTANCE, Instance(e)).into());
+        return as_promise(vm, r).map(Value::from);
+    }
+    // Capture the bytes now, before the caller can change or detach them.
+    // Only the buffer overload waits until a later task to read the imports.
+    crate::idl::promised(vm, |vm| {
+        let bytes = bytes_of(vm, v)?;
+        let module = from_bytes(vm, &bytes, None)?;
+        let promise = vm.new_promise();
+        vm.root(promise.into());
+        let job = vm.new_array(vec![module, imports, promise.into()]);
+        crate::task::queue(vm, instantiate_compiled, job.into());
+        Ok(promise.into())
+    })
+}
+fn instantiate_compiled(vm: &mut Vm, job: Value) -> Res<()> {
+    let args = vm.list_from(job)?;
+    let promise = args[2].as_object().expect("the instantiation promise");
+    match crate::streams::caught(instantiated_source(vm, args[0], args[1]))? {
+        Ok(result) => vm.resolve_promise(promise, result),
+        Err(reason) => vm.reject_promise(promise, reason),
+    }
+    Ok(())
 }
 /// `compileStreaming` and `instantiateStreaming`. The whole module is there
 /// before any of it is compiled.

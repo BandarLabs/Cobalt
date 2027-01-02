@@ -58,6 +58,28 @@ fn touch(p: &mut LivePage) {
     p.run(Duration::from_secs(5));
 }
 
+#[test]
+fn a_host_without_live_output_can_render_a_buffer() {
+    let options = Options {
+        offline_audio_only: true,
+        ..Options::default()
+    };
+    let mut p = LivePage::new("https://example.org/", options, Box::new(Offline::new()));
+    p.read("<!DOCTYPE html><script>var log=[]; const say=x=>log.push(x)</script>");
+    p.end();
+    p.run(Duration::from_secs(5));
+    let render = "say(typeof AudioContext);
+        const c = new OfflineAudioContext(1, 256, 44100);
+        const source = c.createConstantSource();
+        source.offset.value = 0.25;
+        source.connect(c.destination);
+        source.start();
+        const buffer = await c.startRendering();
+        say(buffer.length); say(buffer.getChannelData(0)[128]); say(c.state)";
+    assert_eq!(heard(&mut p, render), "undefined; 256; 0.25; closed");
+    assert!(!p.plays_sound());
+}
+
 // ---- What is heard ----
 
 #[test]
