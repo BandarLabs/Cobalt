@@ -4,6 +4,11 @@
 //! processes. A page may be somebody else's by the time it writes to us, so
 //! what it says of itself is checked against what was put into it.
 
+#[path = "lend.rs"]
+mod lend;
+#[path = "sleep.rs"]
+mod sleep;
+
 use crate::fetch::{END, MORE};
 use crate::fresh::{Fresh, Key};
 use crate::jar::Answer;
@@ -193,10 +198,18 @@ struct Page {
     url: kobo_web_document::Url,
     /// The origins of whose `localStorage` it has been told.
     reads: HashSet<String>,
+    /// It has something that loading it again would not bring back.
+    stays: bool,
+    /// Somebody has clicked in it or pressed a key, which may have changed
+    /// something of it.
+    is_clicked: bool,
+    lent: lend::Lent,
 }
 #[derive(Default)]
 struct Tab {
     size: [String; 3],
+    /// What its window has said of the display.
+    beat: Option<Msg>,
     /// Its window puts tiles together and scrolls them by itself.
     has_tiles: bool,
     /// Which page is in it, and which will be once it has come.
@@ -207,6 +220,7 @@ struct Tab {
     behind: Option<u64>,
     /// Nobody sees the window of this tab.
     is_hidden: bool,
+    rest: sleep::Rest,
     /// `sessionStorage` by origin.
     session: Kept,
     wanted: VecDeque<Wanted>,
@@ -286,6 +300,11 @@ struct Broker {
     as_text: HashSet<u64>,
     /// What was asked for in a new tab, until the window has made that.
     opening: VecDeque<(u64, Request)>,
+    sleep: sleep::Sleep,
+    /// The window can read what its pages write in memory, and how many pieces
+    /// of that there have been.
+    lends: bool,
+    boards: u64,
 }
 
 pub fn run() {
@@ -342,6 +361,9 @@ pub fn run() {
         lost: HashMap::new(),
         as_text: HashSet::new(),
         opening: VecDeque::new(),
+        sleep: sleep::Sleep::default(),
+        lends: false,
+        boards: 0,
     };
     for n in heard {
         match n {
@@ -353,6 +375,7 @@ pub fn run() {
             News::Net(m) => b.answer(m),
             News::Look => {
                 b.look();
+                b.looks_for_tired_ones();
                 b.keep();
             }
             News::WindowGone | News::NetGone => break,
@@ -377,16 +400,22 @@ fn start(what: &str, rules: &str) -> std::io::Result<Started> {
     let (i, o) = pipes.ok_or(std::io::ErrorKind::BrokenPipe)?;
     Ok((child, i, o))
 }
-/// A page, with something to speak into for whoever draws for it.
-fn start_page() -> std::io::Result<(Started, UnixStream)> {
+/// A page, with something to speak into for whoever draws for it, and something
+/// that it is given memory over.
+fn start_page() -> std::io::Result<(Started, [UnixStream; 2])> {
     let (mouth, ear) = crate::hand::pair()?;
+    let (takes, gives) = UnixStream::pair()?;
     let mut c = program("page", PAGE_RULES)?;
     let c = c.stdin(Stdio::piped()).stdout(Stdio::piped());
     // Nobody else is started meanwhile, as one thread does all of that.
-    let mut child = crate::hand::over(&mouth, |n| c.arg(n.to_string()).spawn())?;
+    let mut child = crate::hand::over(&mouth, |mouth| {
+        crate::hand::over(&takes, |takes| {
+            c.arg(mouth.to_string()).arg(takes.to_string()).spawn()
+        })
+    })?;
     let pipes = child.stdin.take().zip(child.stdout.take());
     let (i, o) = pipes.ok_or(std::io::ErrorKind::BrokenPipe)?;
-    Ok(((child, i, o), ear))
+    Ok(((child, i, o), [ear, gives]))
 }
 fn start_drawer(ear: UnixStream) -> std::io::Result<Drawer> {
     let other = OwnedFd::from(ear.try_clone()?);
@@ -677,6 +706,14 @@ fn protected(url: &str) -> Option<Url> {
 impl Broker {
     fn window(&mut self, m: Msg) {
         let tab = m.tab;
+        let (stays, is_click) = (sleep::leaves_something(&m), matches!(m.kind, b'd' | b'k'));
+        if stays || is_click {
+            let page = self.tabs.get(&tab).and_then(|t| t.page);
+            if let Some((_, p)) = page.and_then(|p| self.pages.get_mut(&p)) {
+                p.stays |= stays;
+                p.is_clicked |= is_click;
+            }
+        }
         match m.kind {
             crate::logins::KIND => {
                 if let Some(p) = self.login_page(tab, m.get(0)) {
@@ -703,14 +740,22 @@ impl Broker {
                 self.tabs.entry(tab).or_default().size = size;
                 self.pass(m);
             }
+            b';' => {
+                self.tabs.entry(tab).or_default().beat = Some(m.clone());
+                self.pass(m);
+            }
             b'h' => {
                 self.tabs.entry(tab).or_default().has_tiles = m.get::<u8>(0) == 1;
                 self.pass(m);
             }
             b'Q' => {
-                self.tabs.entry(tab).or_default().is_hidden = m.get::<u8>(0) == 1;
+                let t = self.tabs.entry(tab).or_default();
+                t.is_hidden = m.get::<u8>(0) == 1;
+                t.rest.is_seen(!t.is_hidden);
                 self.pass(m);
             }
+            sleep::KIND => self.sleep.hears(&m),
+            crate::board::KIND => self.window_says_of_board(&m),
             // Back from its article to the page itself.
             b'|' => self.leaves_article(tab),
             b'x' => {
@@ -1209,6 +1254,10 @@ impl Broker {
                 headers.push((GOES_ON.into(), "1".into()));
             }
             self.show(f.tab, f.page, &f.url.href(), status, m.bytes(3), headers);
+            // What a form was answered with comes only once.
+            if let Some((_, p)) = self.pages.get_mut(&f.page) {
+                p.stays |= f.request.method != "GET";
+            }
             // It keeps its place among what is under way, and is called off with
             // the page.
             if m.kind == b'h' && self.pages.contains_key(&f.page) {
@@ -1376,7 +1425,7 @@ impl Broker {
             true => self.sets_aside(tab),
             false => self.close(tab),
         }
-        let ((child, i, o), ear) = match start_page() {
+        let ((child, i, o), [ear, hand]) = match start_page() {
             Ok(all) => all,
             Err(why) => {
                 return tell(&Msg::new(b'Z', tab).with(format!("No page could be started: {why}")))
@@ -1426,13 +1475,16 @@ impl Broker {
             owner: Owner::at(url),
             url: document,
             reads: HashSet::new(),
+            stays: is_article || is_text || !(200..300).contains(&status),
+            is_clicked: false,
+            lent: lend::Lent::over(hand),
         };
         self.pages.insert(page, (tab, p));
         let cookies = self.cookies_for(page);
         let t = self.tabs.entry(tab).or_default();
         t.page = Some(page);
         let [w, h, scale] = t.size.clone();
-        let (has_tiles, is_hidden) = (t.has_tiles, t.is_hidden);
+        let (has_tiles, is_hidden, beat) = (t.has_tiles, t.is_hidden, t.beat.clone());
         let mut m = Msg::new(b'I', tab)
             .with(w)
             .with(h)
@@ -1473,6 +1525,9 @@ impl Broker {
             let _ = p.to.send(m);
             if has_tiles {
                 let _ = p.to.send(Msg::new(b'h', tab).num(1));
+            }
+            if let Some(beat) = beat {
+                let _ = p.to.send(beat);
             }
         }
     }
@@ -1577,6 +1632,11 @@ impl Broker {
     }
 
     fn page(&mut self, page: u64, m: Msg) {
+        if sleep::waits_for_answer(&m) {
+            if let Some((_, p)) = self.pages.get_mut(&page) {
+                p.stays = true;
+            }
+        }
         let Some((tab, p)) = self.pages.get(&page) else {
             return;
         };
@@ -1615,7 +1675,15 @@ impl Broker {
                 out.fields.extend(m.fields);
                 let _ = self.net.send(out);
             }
-            b'a' => self.film(tab, page, m),
+            b'a' => {
+                // Where it was played to is not written down anywhere.
+                if let Some((_, p)) = self.pages.get_mut(&page) {
+                    p.stays = true;
+                }
+                self.film(tab, page, m);
+            }
+            sleep::KIND => self.is_tired(tab, page, &m),
+            crate::board::KIND => self.page_asks_for_board(tab, page, &m),
             b'R' => {
                 let id: u64 = m.get(0);
                 let mut r = read_request(&m, 1);
@@ -1817,6 +1885,8 @@ impl Broker {
                 let waits = |t: &Tab| m.kind == b'L' && t.next != page;
                 if t.is_some_and(|t| !waits(t)) {
                     tell(&Msg { tab, ..m });
+                } else {
+                    self.is_not_shown(page, &m);
                 }
             }
             // It has something to be drawn, for the first time.
@@ -1963,6 +2033,7 @@ impl Broker {
         }
     }
     fn end(&mut self, page: u64) {
+        self.ends_lending(page);
         if let Some((_, mut p)) = self.pages.remove(&page) {
             let _ = p.child.kill();
             let _ = p.child.wait();
@@ -2022,6 +2093,7 @@ impl Broker {
     }
     /// A page ended by itself, which none does that is well.
     fn gone(&mut self, page: u64) {
+        self.ends_lending(page);
         let Some((tab, mut p)) = self.pages.remove(&page) else {
             return;
         };
@@ -2210,7 +2282,7 @@ fn stand_in(kind: &str, url: &str, body: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2343,7 +2415,7 @@ mod tests {
 
     /// A broker with one page in each of two tabs, and what it says to the
     /// network process.
-    fn broker() -> (Broker, std::sync::mpsc::Receiver<Msg>) {
+    pub(super) fn broker() -> (Broker, std::sync::mpsc::Receiver<Msg>) {
         let (net, said) = channel();
         let mut b = Broker {
             news: sync_channel(1).0,
@@ -2366,6 +2438,9 @@ mod tests {
             lost: HashMap::new(),
             as_text: HashSet::new(),
             opening: VecDeque::new(),
+            sleep: sleep::Sleep::default(),
+            lends: false,
+            boards: 0,
         };
         for tab in [1, 2] {
             let page = u64::from(tab);
@@ -2385,6 +2460,9 @@ mod tests {
                 owner: Owner::at(url),
                 url: kobo_web_document::Url::parse(url).unwrap(),
                 reads: HashSet::new(),
+                stays: false,
+                is_clicked: false,
+                lent: lend::Lent::default(),
             };
             b.pages.insert(page, (tab, p));
             b.tabs.entry(tab).or_default().page = Some(page);

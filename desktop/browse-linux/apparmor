@@ -1,0 +1,10 @@
+# Lets the page engine of Smalt make the namespaces that its pages are locked
+# into with bubblewrap. It takes nothing away from it.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile smalt /usr/lib/smalt/browse-engine flags=(unconfined) {
+  userns,
+
+  include if exists <local/smalt>
+}

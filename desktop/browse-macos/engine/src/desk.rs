@@ -47,6 +47,18 @@ pub enum Place {
     Behind,
 }
 
+/// Whether a field of the page is another than it came. A click changes some of
+/// them without a key.
+const CHANGED: &str =
+    "Array.from(document.querySelectorAll('input,textarea,select,[contenteditable]')).some(e => \
+    e.isContentEditable ? e === document.activeElement : \
+    e.type === 'hidden' ? false : \
+    e.type === 'checkbox' || e.type === 'radio' ? e.checked !== e.defaultChecked : \
+    e.options ? Array.from(e.options).some(o => o.selected !== o.defaultSelected) && \
+        (e.multiple || e.selectedIndex > 0 || \
+        Array.from(e.options).some(o => o.defaultSelected)) : \
+    e.value !== e.defaultValue)";
+
 impl View {
     /// Does what the window has sent of all this. False if it is not of this.
     pub(super) fn hears_of_desk(&mut self, m: &Msg) -> bool {
@@ -63,9 +75,19 @@ impl View {
                 };
                 say(&Msg::new(b'~', 0).num(is_there).with(&*what).with(&*url));
             }
+            b'&' => {
+                let is_changed = self.p.eval(CHANGED);
+                let is_as_it_came = is_changed.is_ok_and(|said| said == "false");
+                say(&Msg::new(b'&', 0).num(u8::from(!is_as_it_came)));
+            }
+            b';' => {
+                self.beat.hears(m);
+                self.p.page().options.frame = self.beat.every;
+            }
             b'Q' => {
                 let is_hidden = m.get::<u8>(0) == 1;
                 crate::haste::is_looked_at(!is_hidden);
+                self.is_seen(!is_hidden);
                 self.on_page(move |vm| ui::set_hidden(vm, is_hidden));
             }
             // Another page of a site has changed what the site keeps, or the
@@ -848,5 +870,33 @@ mod tests {
         let middle = (h / 2 * w + w / 2) as usize * 4;
         assert_eq!(rgba[middle..middle + 4], [255, 102, 0, 255]);
         assert!(icon_from(b"<html>no such page</html>").is_none());
+    }
+    #[test]
+    fn what_was_changed_in_a_field_is_told_from_how_it_came() {
+        use kobo_page::live::{LivePage, Options};
+        let net = Box::new(kobo_page::net::Offline::new());
+        let mut p = LivePage::new("https://front.example/", Options::default(), net);
+        p.read(
+            "<!doctype html><input id=w value=a><input id=b type=checkbox checked>\
+            <input type=hidden id=h><select id=plain><option>1<option>2</select>\
+            <select id=chosen><option>1<option selected>2</select>",
+        );
+        p.end();
+        p.run(Duration::from_secs(1));
+        let mut is_changed = |by: &str| {
+            p.eval(by).unwrap();
+            p.eval(CHANGED).unwrap() == "true"
+        };
+        assert!(!is_changed("h.value='set by the page'"));
+        for (there, back) in [
+            ("w.value='b'", "w.value='a'"),
+            ("b.checked=false", "b.checked=true"),
+            ("plain.selectedIndex=1", "plain.selectedIndex=0"),
+            // The first one is not how this one came.
+            ("chosen.selectedIndex=0", "chosen.selectedIndex=1"),
+        ] {
+            assert!(is_changed(there), "{there}");
+            assert!(!is_changed(back), "{back}");
+        }
     }
 }

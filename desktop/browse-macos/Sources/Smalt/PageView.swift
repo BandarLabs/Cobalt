@@ -1,4 +1,5 @@
 import AppKit
+import IOSurface
 
 /// Shows a page and passes on the mouse and the keys.
 ///
@@ -34,7 +35,8 @@ final class PageView: NSView, NSTextInputClient {
     private var tiles: [Tile.Place: Tile] = [:]
     /// Those that belong to a plan that has not come yet.
     private var next: [Tile] = []
-    private var bytes = 0
+    private(set) var bytes = 0
+    var count: Int { tiles.count }
     /// What is shown is still the page before.
     private var isPast = true
     /// The top of what the page takes for its window, in its own pixels.
@@ -44,7 +46,14 @@ final class PageView: NSView, NSTextInputClient {
 
     /// Bytes for the tiles of a page in front and of one behind others.
     private static let room = [160 << 20, 40 << 20]
-    var isInFront = true { didSet { if isInFront != oldValue { tell(now: true) } } }
+    var isInFront = true {
+        didSet {
+            guard isInFront != oldValue else { return }
+            tell(now: true)
+            if !isInFront { dropSpares() }
+            keepsStep()
+        }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -92,7 +101,7 @@ final class PageView: NSView, NSTextInputClient {
             CATransaction.setDisableActions(true)
             put(t)
             CATransaction.commit()
-        } else if next.count < 2000 {
+        } else if next.count < 2000, next.reduce(t.bytes, { $0 + $1.bytes }) <= 200 << 20 {
             next.append(t)
         }
     }
@@ -139,6 +148,7 @@ final class PageView: NSView, NSTextInputClient {
             scroll.reflectScrolledClipView(clip)
         }
         isPlacing = false
+        keepsStep()
         mark(p.marks)
         moved()
         placeFilms()
@@ -150,14 +160,19 @@ final class PageView: NSView, NSTextInputClient {
         guard let s = sheets[t.place.sheet] else { return }
         if t.isPart {
             guard var whole = tiles[t.place] else { return }
+            let before = whole.bytes
             whole.takes(t)
+            bytes += whole.bytes - before
             tiles[t.place] = whole
             s.tiles[t.place.row]?.contents = whole.surface
+            spareAt = CACurrentMediaTime()
+            restsSoon()
             return
         }
         // A page says less than this. One that does not is not to be trusted.
         guard bytes + t.bytes - (tiles[t.place]?.bytes ?? 0) < 400 << 20 else { return }
         bytes += t.bytes - (tiles[t.place]?.bytes ?? 0)
+        if let was = tiles[t.place] { throwsAway(was.surfaces) }
         tiles[t.place] = t
         let l = s.tiles[t.place.row] ?? {
             let l = CALayer()
@@ -174,9 +189,66 @@ final class PageView: NSView, NSTextInputClient {
         l.contents = t.surface
         l.backgroundColor = t.color
     }
+    /// A second surface of each tile that changes saves making one for every
+    /// step. It is as large as the tile, so it goes once nothing has changed
+    /// for so many seconds.
+    private static let spareStays = 2.0
+    private var spareAt = 0.0
+    private var willDropSpares = false
+    private func restsSoon(after: Double = PageView.spareStays) {
+        guard !willDropSpares else { return }
+        willDropSpares = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+            guard let self else { return }
+            willDropSpares = false
+            let left = Self.spareStays - (CACurrentMediaTime() - spareAt)
+            left > 0.01 ? restsSoon(after: left) : dropSpares()
+        }
+    }
+    private func dropSpares() {
+        for (place, t) in tiles where t.hasSpare {
+            bytes -= t.bytes
+            tiles[place]?.rests()
+            bytes += tiles[place]?.bytes ?? 0
+            throwsAway(t.surfaces.filter { $0 !== t.surface })
+        }
+    }
+    /// The system holds on to what a window has shown until it draws that
+    /// window again, which it does not while nobody sees it. So the pixels are
+    /// thrown away here, once the layers have something else or are gone. That
+    /// goes for the last ones before the window was hidden too, as another tab
+    /// often changes the height of this one on its way.
+    private var past: [IOSurface] = []
+    private func throwsAway(_ all: [IOSurface]) {
+        guard !all.isEmpty else { return }
+        past += all
+        guard past.count == all.count else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            if !isInFront { past.forEach { _ = $0.setPurgeable(.purgeableEmpty, oldState: nil) } }
+            past = []
+        }
+    }
+    /// Its page is gone until somebody looks at it again. What was seen of it
+    /// last may stay for that, as long as nothing else needs the memory.
+    func sleeps() {
+        for t in tiles.values { t.surfaces.forEach { _ = $0.setPurgeable(.purgeableVolatile, oldState: nil) } }
+    }
+    /// Shows that until the page is there again, where it is left.
+    func wakes() {
+        for (place, t) in tiles {
+            let isGone = t.surfaces.contains { s in
+                // None of the states is the one that nothing is taken from.
+                var was: IOSurfacePurgeabilityState = []
+                return s.setPurgeable([], oldState: &was) != KERN_SUCCESS || was == .purgeableEmpty
+            }
+            if isGone { drop(place) }
+        }
+    }
     private func drop(_ p: Tile.Place) {
         guard let t = tiles.removeValue(forKey: p) else { return }
         bytes -= t.bytes
+        throwsAway(t.surfaces)
         sheets[p.sheet]?.tiles.removeValue(forKey: p.row)?.removeFromSuperlayer()
     }
     private func order(_ p: Plan) {
@@ -264,16 +336,51 @@ final class PageView: NSView, NSTextInputClient {
     private var movedAt = 0.0
 
     /// Tells the page where it stands, but not more often than it can use.
+    /// How long the display shows a picture, and when it was last asked.
+    private var refresh = 1.0 / 60
+    private var askedDisplayAt = -Double.infinity
+    private var display: CADisplayLink?
+    /// Its clock and ours go apart by a thousandth of a second in this time.
+    private static let goesApart = 10.0
+    /// Tells the page when the display shows something new, so that what moves
+    /// there is in step with it. One of its pictures is enough to know the
+    /// next ones by, so nothing ticks while nothing happens.
+    private func keepsStep() {
+        guard isInFront, window != nil else {
+            display?.invalidate()
+            display = nil
+            return
+        }
+        guard display == nil, CACurrentMediaTime() - askedDisplayAt > Self.goesApart else { return }
+        display = displayLink(target: self, selector: #selector(hasShown))
+        display?.add(to: .main, forMode: .common)
+    }
+    @objc private func hasShown(_ d: CADisplayLink) {
+        d.invalidate()
+        display = nil
+        guard d.duration > 0 else { return }
+        (refresh, askedDisplayAt) = (d.duration, CACurrentMediaTime())
+        send(";", ["\(Int(d.duration * 1e9))", "\(Int(d.timestamp * 1e9))"])
+    }
+    override func viewDidMoveToWindow() { keepsStep() }
+    /// Another display, or none any more.
+    func isElsewhere() {
+        askedDisplayAt = -.infinity
+        keepsStep()
+    }
+
     private var toldAt = 0.0
     private var willTell = false
     private var told = -1.0
     func tell(now: Bool = false) {
         guard let plan, !isPast else { return }
         let t = CACurrentMediaTime()
-        if !now, t - toldAt < 0.016 {
+        // The system scrolls with each picture of the display, and one that comes
+        // a little early is still the next one.
+        if !now, t - toldAt < refresh * 0.75 {
             if !willTell {
                 willTell = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + refresh) { [weak self] in
                     self?.willTell = false
                     self?.tell()
                 }
@@ -537,6 +644,11 @@ final class PageView: NSView, NSTextInputClient {
         123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown", 126: "ArrowUp",
         122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8",
     ]
+    /// Somebody has chosen it in a menu, which may have been open for long.
+    func save(_ url: String) {
+        touchedAt = CACurrentMediaTime()
+        send("S", [url, "", "save"])
+    }
     private func key(_ name: String, _ held: String) {
         touchedAt = CACurrentMediaTime()
         send("k", [name, held])

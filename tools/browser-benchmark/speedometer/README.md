@@ -132,7 +132,7 @@ Kobo and does not estimate e-ink responsiveness.
 
 ## Linux
 
-Build [Smalt for Ubuntu](../../../desktop/browse-ubuntu/README.md) or just its Rust engine.
+Build [Smalt for Linux](../../../desktop/browse-linux/README.md) or just its Rust engine.
 The driver starts the page and GPU binaries directly. Neither GTK nor a display
 server is needed. For a separate Chrome for Testing installation, set
 `CHROME_BIN` to the trusted Chrome executable before running with `CHROME=1`.

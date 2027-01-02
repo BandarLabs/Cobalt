@@ -1,28 +1,13 @@
 import AppKit
 
-/// Where a search goes.
+/// Where a search goes, by its name in desktop/smalt-host.
 enum Search: String, CaseIterable {
     case duckduckgo = "DuckDuckGo", google = "Google", bing = "Bing", brave = "Brave", kagi = "Kagi"
-    var start: String {
-        switch self {
-        case .duckduckgo: return "https://duckduckgo.com/"
-        case .google: return "https://www.google.com/search"
-        case .bing: return "https://www.bing.com/search"
-        case .brave: return "https://search.brave.com/search"
-        case .kagi: return "https://kagi.com/search"
-        }
-    }
     static var chosen: Search {
         get { UserDefaults.standard.string(forKey: "search").flatMap(Search.init) ?? .duckduckgo }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "search") }
     }
-    func url(for words: String) -> String {
-        var c = URLComponents(string: start)!
-        c.queryItems = [URLQueryItem(name: "q", value: words)]
-        // A plus is a space to those who read this.
-        c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        return c.string ?? start
-    }
+    func url(for words: String) -> String { Shared.asks("s", words, rawValue) ?? "" }
 }
 
 /// Turns what was typed into an address: one as it is, the name of a site with
@@ -30,24 +15,7 @@ enum Search: String, CaseIterable {
 ///
 /// `nil` for what is neither: no name of a site after https, or the name of a
 /// file on this Mac, which is nobody's business and so is not searched for.
-func address(from typed: String) -> String? {
-    let t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-    if t.isEmpty { return nil }
-    let low = t.lowercased()
-    for start in ["https://", "http://", "view-source:https://"] where low.hasPrefix(start) {
-        return t.dropFirst(start.count).first.map { !"/?#:".contains($0) } == true ? t : nil
-    }
-    let isPath = t.hasPrefix("/") && t.dropFirst().contains("/")
-    if low.hasPrefix("file:") || t.hasPrefix("~/") || isPath { return nil }
-    // Whatever comes behind the name may have any letters in it.
-    let site = t.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { "/?#".contains($0) })[0]
-    let name = site.split(separator: ":").first.map(String.init) ?? ""
-    let end = name.split(separator: ".").last ?? ""
-    let isName = !t.contains(where: \.isWhitespace) && name.contains(".") && !name.hasPrefix(".") && !name.hasSuffix(".")
-        && !site.contains("@") && end.count > 1 && !end.allSatisfy(\.isNumber)
-    if isName, let u = URL(string: "https://" + t), u.host != nil { return u.absoluteString }
-    return Search.chosen.url(for: t)
-}
+func address(from typed: String) -> String? { Shared.asks("a", typed, Search.chosen.rawValue) }
 
 /// The field with the address, and a list beneath it of what may be meant.
 final class AddressField: NSTextField, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {

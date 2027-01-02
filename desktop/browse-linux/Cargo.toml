@@ -1,0 +1,19 @@
+[package]
+name = "smalt"
+description = "The window of Smalt for Linux."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What is in the oldest systems that this is for: GNOME 46, as in Ubuntu 24.04.
+adw = { package = "libadwaita", version = "0.8", features = ["v1_5"] }
+gtk = { package = "gtk4", version = "0.10", features = ["v4_14"] }
+async-channel = "2"
+serde_json = "1"
+smalt-host = { path = "../smalt-host" }
+
+[lints.rust]
+unsafe_code = "forbid"
