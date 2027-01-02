@@ -108,7 +108,11 @@ fn open(file: &Arc<Vec<u8>>) -> Option<(Kind, [usize; 2])> {
         d.set_transformations(png::Transformations::normalize_to_color8());
         let d = d.read_info().ok()?;
         let info = d.info();
-        info.animation_control.filter(|a| a.num_frames > 1)?;
+        // The picture before the first of those that move may not be one of
+        // them. Then even a single one takes its place.
+        let is_apart = info.frame_control.is_none();
+        info.animation_control
+            .filter(|a| a.num_frames > 1 || is_apart && a.num_frames == 1)?;
         let size = [info.width, info.height].map(|n| n as usize);
         return Some((Kind::Png(Box::new(d)), size));
     }
@@ -425,6 +429,27 @@ mod tests {
         w.finish().unwrap();
         let want = [("rrrr", 40), ("rbrr", 40), ("rg.r", 40), ("rrrr", 40)];
         assert_eq!(seen(Arc::new(out), 4), said(&want));
+    }
+    #[test]
+    fn the_only_picture_that_moves_takes_the_place_of_one_that_does_not() {
+        let png = |is_apart: bool| {
+            let mut out = Vec::new();
+            let mut e = png::Encoder::new(&mut out, 4, 1);
+            e.set_color(png::ColorType::Rgba);
+            e.set_animated(1, 0).unwrap();
+            e.set_sep_def_img(is_apart).unwrap();
+            let mut w = e.write_header().unwrap();
+            w.write_image_data(&[255, 0, 0, 255].repeat(4)).unwrap();
+            if is_apart {
+                w.write_image_data(&[0, 255, 0, 255].repeat(4)).unwrap();
+            }
+            w.finish().unwrap();
+            Arc::new(out)
+        };
+        let is = seen(png(true), 3);
+        assert_eq!(is.len(), 1, "it is shown once and stays");
+        assert_eq!(is[0].0, "gggg");
+        assert!(frames(png(false), [4, 1], false).is_none());
     }
     #[test]
     fn a_webp_that_moves_has_more_than_its_first_picture() {
