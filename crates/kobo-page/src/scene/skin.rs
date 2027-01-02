@@ -667,9 +667,9 @@ fn border_picture(vm: &mut Vm, k: Key) -> Option<BorderPicture> {
     })
 }
 /// Whether pictures that are drawn larger are to have sharp edges.
+/// What is around an element may say that for it.
 pub fn is_coarse(vm: &mut Vm, k: Key) -> bool {
-    cascade::names(vm, k).has(id(P::ImageRendering))
-        && matches!(&*get(vm, k, P::ImageRendering), "pixelated" | "crisp-edges")
+    matches!(&*get(vm, k, P::ImageRendering), "pixelated" | "crisp-edges")
 }
 fn radius(t: &str) -> [Size; 2] {
     let (a, b) = match t.split_once(' ') {
@@ -1281,6 +1281,26 @@ pub fn times(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hard_edges_go_down_from_what_is_around_an_element() {
+        let options = crate::Options::default();
+        let net = Box::new(crate::net::Offline::new());
+        let mut p = crate::live::LivePage::new("https://a.test/", options, net);
+        p.read(
+            "<!DOCTYPE html><p></p><div style='image-rendering:pixelated'>\
+             <b></b><i style='image-rendering:auto'></i></div>",
+        );
+        p.end();
+        let found = ["p", "div", "b", "i"].map(|name| {
+            let doc = p.page().doc();
+            let dom = &p.page().dom;
+            let all: Vec<_> = dom.descendants(doc).collect();
+            let is = |n: &kobo_dom::NodeId| dom.local(*n).is_some_and(|l| **l == *name);
+            let n = all.into_iter().find(is);
+            is_coarse(&mut p.vm, (n.expect("it is there"), 0))
+        });
+        assert_eq!(found, [false, true, true, false]);
+    }
     #[test]
     fn a_box_moved_by_half_of_itself_stays_in_the_middle() {
         let m = Moves {

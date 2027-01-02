@@ -11,6 +11,7 @@ pub mod reels;
 #[cfg(any(test, feature = "helpers"))]
 use super::helpers::{Decode, Moves, Wake};
 use super::helpers::{Did, Helpers};
+use crate::css::{decl, props};
 use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, Page, Part};
 use crate::picture_size::{look, Look};
@@ -401,19 +402,31 @@ fn in_old_words(svg: &str) -> Cow<'_, str> {
 /// first shape. Who paints drawings only knows one of the two names for that
 /// color, and has it end where the coordinates do and not the picture.
 fn on_its_ground(svg: &str) -> Cow<'_, str> {
-    ground(svg).map_or(Cow::Borrowed(svg), |([style, inner], shape)| {
-        // So that it is not painted there once more.
-        let (head, tail) = svg.split_at(inner);
-        let (head, rest) = head.split_at(style);
-        format!("{head};background-color:none{rest}{shape}{tail}").into()
+    ground(svg).map_or(Cow::Borrowed(svg), |([from, to, inner], shape)| {
+        // So that it is not painted there once more, by whatever declaration.
+        let style = &svg[from..to];
+        let lower = style.to_ascii_lowercase();
+        let mut quiet = String::with_capacity(style.len() + 8);
+        let mut at = 0;
+        for (i, name) in lower.match_indices("background-color") {
+            quiet.push_str(&style[at..i]);
+            quiet.push_str("-was-");
+            quiet.push_str(name);
+            at = i + name.len();
+        }
+        quiet.push_str(&style[at..]);
+        [&svg[..from], &quiet, &svg[to..inner], &shape, &svg[inner..]]
+            .concat()
+            .into()
     })
 }
 /// That shape, if there is such a color, with where the style of the first tag
-/// ends and where what is in that tag begins.
-fn ground(svg: &str) -> Option<([usize; 2], String)> {
+/// begins and ends and where what is in that tag begins.
+fn ground(svg: &str) -> Option<([usize; 3], String)> {
     let start = svg.find("<svg")? + "<svg".len();
     let mut rest = &svg[start..];
     let (mut style, mut end, mut view) = ("", 0, None);
+    let (mut own, mut sides) = (None, [None; 2]);
     loop {
         let name = rest.trim_start();
         if let Some(inner) = name.strip_prefix('>') {
@@ -428,27 +441,38 @@ fn ground(svg: &str) -> Option<([usize; 2], String)> {
         match before.trim_end() {
             "style" => (style, end) = (value, svg.len() - after.len() - 1),
             "viewBox" => view = Some(value),
+            "color" => own = Some(value),
+            "width" => sides[0] = Some(value),
+            "height" => sides[1] = Some(value),
             _ => {}
         }
         rest = after;
     }
-    let mut behind = None;
-    for one in style.split(';') {
-        let Some((name, value)) = one.split_once(':') else {
-            continue;
-        };
-        let name = name.trim();
-        let is_it = ["background", "background-color"]
-            .iter()
-            .any(|n| name.eq_ignore_ascii_case(n));
-        // Programs write words here that no browser knows. Those say nothing.
-        if let Some(c) = super::read::color(value.trim()).filter(|_| is_it) {
-            behind = Some(c);
-        }
+    if !style.to_ascii_lowercase().contains("background") {
+        return None;
     }
-    let Color([r, g, b, a]) = behind.filter(|c| c.0[3] > 0)?;
-    // A rule that counts shapes would count this one.
-    if svg.contains("-child") || svg.contains("-of-type") {
+    // Programs write words here that no browser knows. Those say nothing, and
+    // of the others one counts as it would on a page.
+    let block = decl::block_of(style, decl::Holds::default());
+    let value = said(&block, "background-color")?;
+    let has_rules = svg.contains("<style");
+    let behind = if value.eq_ignore_ascii_case("currentcolor") {
+        match said(&block, "color").as_deref().or(own) {
+            Some(c) => super::read::color(c)?,
+            // Rules may give it one, which are not looked at here.
+            None if has_rules => return None,
+            None => Color([0, 0, 0, 255]),
+        }
+    } else if value.to_ascii_lowercase().contains("currentcolor") {
+        return None;
+    } else {
+        super::read::color(&value)?
+    };
+    let Color([r, g, b, a]) = behind;
+    // A rule that counts shapes would count this one, or find that another one
+    // comes after it.
+    let counts = ["-child", "-of-type", "~", "+"];
+    if a == 0 || has_rules && counts.iter().any(|c| svg.contains(c)) {
         return None;
     }
     // It goes past the shape of the drawing to the edges of its box.
@@ -461,7 +485,12 @@ fn ground(svg: &str) -> Option<([usize; 2], String)> {
             let [x, y, w, h] = all[..] else {
                 return None;
             };
-            let far = 50.0 * w.max(h);
+            // What is drawn is made to fit into a box that may be much longer.
+            let long = match sides.map(|s| pixels(s?)) {
+                [Some(a), Some(b)] if a > 0.0 && b > 0.0 => a.max(b) / (a / w).min(b / h),
+                _ => 0.0,
+            };
+            let far = (50.0 * w.max(h)).max(long);
             format!(
                 "x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
                 x - far,
@@ -477,7 +506,26 @@ fn ground(svg: &str) -> Option<([usize; 2], String)> {
          opacity:1;display:inline;visibility:visible;transform:none;filter:none;mask:none;\
          clip-path:none\"/>"
     );
-    Some(([end, svg.len() - rest.len()], shape))
+    Some(([end - style.len(), end, svg.len() - rest.len()], shape))
+}
+/// What the declarations of an element come to for one property.
+fn said(block: &decl::Block, name: &str) -> Option<String> {
+    let id = props::id(name);
+    let mut all = block.list.iter().filter(|d| d.name == decl::Name::Long(id));
+    let first = all.next()?;
+    let last = all.fold(first, |a, b| match a.important && !b.important {
+        true => a,
+        false => b,
+    });
+    match &last.val {
+        decl::Val::Text(t) => Some(t.to_string()),
+        _ => None,
+    }
+}
+/// A length in an attribute, where it is a number of pixels.
+fn pixels(t: &str) -> Option<f64> {
+    let t = t.trim();
+    t.strip_suffix("px").unwrap_or(t).parse().ok()
 }
 impl Pictures {
     /// Makes room for so many bytes of files. For one that is waited for on
@@ -1872,8 +1920,12 @@ mod tests {
             let from = all.find("<rect ").expect("a shape of that color");
             let end = from + all[from..].find("/>").unwrap() + 2;
             let rest = [&all[..from], &all[end..]].concat();
-            let same = rest.replacen(";background-color:none", "", 1);
-            assert!(same == t && same != rest, "nothing else changes: {rest}");
+            let same = rest.replace("-was-background-color", "background-color");
+            assert_eq!(same, t, "nothing else changes");
+            // Who paints it has a name for that color too.
+            assert!(!rest
+                .replace("-was-background-color", "")
+                .contains("background-color"));
             all[from..end].to_string()
         };
         let whole = shape("<?xml?><svg style='background: green' width='9'><g/></svg>");
@@ -1888,8 +1940,37 @@ mod tests {
         let place = "x=\"-190\" y=\"-180\" width=\"404\" height=\"402\"";
         assert!(wide.contains(place), "{wide}");
         assert!(wide.contains("fill:#0000ff;fill-opacity:0.50"), "{wide}");
+        // One that is fitted into a line leaves most of that line beside it.
+        let long = shape(
+            "<svg width='1000' height='1px' viewBox='0 0 1 1' style='background:red'><g/></svg>",
+        );
+        assert!(
+            long.contains("x=\"-1000\"") && long.contains("width=\"2001\""),
+            "{long}"
+        );
+
+        // Of more than one the same counts as on a page.
+        for (style, fill) in [
+            (
+                "background-color:green!important;background-color:red",
+                "#008000",
+            ),
+            ("background:none;background-color:green", "#008000"),
+            ("background:green;background:new 0 0 9 9", "#008000"),
+            ("color:red;background-color:currentColor", "#ff0000"),
+            ("background:currentColor", "#000000"),
+        ] {
+            let svg = shape(&format!("<svg style='{style}'><g/></svg>"));
+            assert!(svg.contains(&format!("fill:{fill};")), "{style}: {svg}");
+        }
+        let blue = shape("<svg color='blue' style='background:currentcolor'><g/></svg>");
+        assert!(blue.contains("fill:#0000ff;"), "{blue}");
 
         for same in [
+            "<svg style='background:red;background:none'><g/></svg>",
+            // Nobody has looked at that rule yet.
+            "<svg style='background:currentColor'><style>svg{color:red}</style></svg>",
+            "<svg style='background:red'><style>rect ~ rect{fill:blue}</style><rect/></svg>",
             "<svg width='9'><g style='background:red'/></svg>",
             // What a drawing program writes, which is no color.
             "<svg style='enable-background:new 0 0 9 9;background:new 0 0 9 9'><g/></svg>",

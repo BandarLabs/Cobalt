@@ -1432,10 +1432,7 @@ impl Painter<'_, '_> {
         };
         let fit = one(self.vm, P::ObjectFit);
         let place = one(self.vm, P::ObjectPosition);
-        let coarse = matches!(
-            &*one(self.vm, P::ImageRendering),
-            "pixelated" | "crisp-edges"
-        );
+        let coarse = skin::is_coarse(self.vm, k);
         let part = crate::boxes::looked_at::part(self.vm, n, whole);
         let (natural, ratio) = match part {
             Some([_, [w, h]]) => ([Some(w), Some(h)], Some(w / h)),
