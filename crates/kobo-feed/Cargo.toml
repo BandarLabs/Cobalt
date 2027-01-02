@@ -1,0 +1,17 @@
+[package]
+name = "kobo-feed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-html = { path = "../kobo-html" }
+kobo-json = { path = "../kobo-json" }
+kobo-net = { path = "../kobo-net" }
+kobo-sdk = { path = "../kobo-sdk" }
+kobo-xml = { path = "../kobo-xml" }
+
+[lints]
+workspace = true

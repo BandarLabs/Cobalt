@@ -1,0 +1,58 @@
+[package]
+name = "browse-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "The page engine of Smalt for a window on the Mac, each page in a process of its own."
+
+[dependencies]
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+# Asks the system for the addresses of a name, one kind at a time.
+dns-lookup = "4.0.2"
+# Finds the article of a page, for Browse on the Kobo and for Send to Kobo too.
+kobo-article = { path = "../../../crates/kobo-article" }
+kobo-dom = { path = "../../../crates/kobo-dom" }
+kobo-flow = { path = "../../../crates/kobo-flow" }
+kobo-js = { path = "../../../crates/kobo-js" }
+kobo-net = { path = "../../../crates/kobo-net" }
+kobo-page = { path = "../../../crates/kobo-page", features = ["locked", "helpers", "movement", "wasm", "large", "gl", "offline"] }
+kobo-paint = { path = "../../../crates/kobo-paint", features = ["drawings", "files", "large", "aside"] }
+kobo-protocol = { path = "../../../crates/kobo-protocol" }
+kobo-web-document = { path = "../../../crates/kobo-web-document" }
+# The version that the painter has. It finds the pictures in the Mac's own font.
+rustybuzz = "0.20.1"
+# How much memory a page has.
+libc = "0.2.189"
+nix = { version = "0.31", default-features = false, features = ["fs", "resource", "time"] }
+
+[lints.rust]
+# Allowed in few places: `haste.rs`, `hand.rs`, `memory.rs` and `gpu`.
+unsafe_code = "deny"
+
+# As Browse is built for a reader, so that what is measured here is what a
+# reader runs. A picture that breaks its decoder is only that; see `goes_on` for
+# all else.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "unwind"
+strip = "debuginfo"
+
+# For trying things out: almost as fast, and built in a fraction of the time.
+[profile.quick]
+inherits = "release"
+codegen-units = 16
+lto = false
+
+# The loop that runs WebAssembly is slower in pieces.
+[profile.quick.package.wasmi]
+codegen-units = 1
+
+[patch.crates-io]
+zune-jpeg = { path = "../../../vendor/zune-jpeg" }
+tiny-skia-path = { path = "../../../vendor/tiny-skia-path" }
+html5ever = { path = "../../../vendor/html5ever" }
+heifer-av1-dec = { path = "../../../vendor/heifer-av1-dec" }
+
+[workspace]

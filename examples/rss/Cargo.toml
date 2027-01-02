@@ -10,6 +10,7 @@ publish = false
 kobo-doc = { path = "../../crates/kobo-doc" }
 kobo-image = { path = "../../crates/kobo-image" }
 kobo-bookview = { path = "../../crates/kobo-bookview" }
+kobo-feed = { path = "../../crates/kobo-feed" }
 kobo-read = { path = "../../crates/kobo-read" }
 kobo-net = { path = "../../crates/kobo-net" }
 kobo-html = { path = "../../crates/kobo-html" }

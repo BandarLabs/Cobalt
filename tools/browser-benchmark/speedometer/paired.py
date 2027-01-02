@@ -14,7 +14,7 @@ def positive(value):
 def load(folder):
     """Verify the launch order before pairing equal indices of A and B."""
     manifests, names, dates, engines, runs = set(), set(), [], {}, {}
-    drivers = set()
+    drivers, platforms = set(), set()
     chrome = any(folder.glob('C.*.jsonl'))
     for key in 'ABC' if chrome else 'AB':
         path = folder / f'{key}.timing.jsonl'
@@ -22,6 +22,12 @@ def load(folder):
         if len(rows) != 4 or len({r['engine'] for r in rows}) != 1:
             raise ValueError(f'{path} needs four launches of one engine')
         engines[key] = rows[0]['engine']
+        if key == 'C':
+            flags = {r.get('flags', '') for r in rows}
+            if len(flags) != 1:
+                raise ValueError(f'{path} mixed Chrome flags')
+            if rows[0].get('flags'):
+                engines['flags'] = rows[0]['flags']
         runs[key] = []
         for row in rows:
             stats = row.get('stats', {})
@@ -29,6 +35,7 @@ def load(folder):
                     or stats.get('cuts') or row['mode'] != 'timing' or row['rounds'] != 3
                     or len(row['result']) != 3 or not row['engine'] or not row['manifest']):
                 raise ValueError(f'{path} failed or incomplete launch')
+            platforms.add(row.get('platform'))
             manifests.add(row['manifest'])
             if key in ('A', 'B'):
                 drivers.add(row.get('driver', 'legacy'))
@@ -54,7 +61,9 @@ def load(folder):
         raise ValueError(f'{folder} needs different builds and one manifest')
     if len(drivers) != 1:
         raise ValueError(f'{folder} mixed page drivers')
-    return (engines, manifests.pop(), names.pop(), drivers.pop()), runs
+    if len(platforms) != 1:
+        raise ValueError(f'{folder} mixed platforms')
+    return (engines, manifests.pop(), names.pop(), drivers.pop(), platforms.pop()), runs
 
 
 def spread(values):
@@ -66,16 +75,19 @@ def spread(values):
 def report(folders):
     identity = None
     pairs, seen, lines = [], set(), []
+    candidates, chrome = [], []
     for folder in folders:
         info, runs = load(folder)
         if identity and identity != info:
-            raise ValueError(f'{folder} changed engines, control, manifest, suites or driver')
+            raise ValueError(f'{folder} changed engines, control, manifest, suites, driver or platform')
         identity = info
-        engines, manifest, names, driver = info
+        engines, manifest, names, driver, platform = info
         stamps = {t for rows in runs.values() for t, _, _ in rows}
         if stamps & seen:
             raise ValueError(f'{folder} repeats launches')
         seen.update(stamps)
+        candidates.extend(row[1] for row in runs['B'])
+        chrome.extend(row[1] for row in runs.get('C', []))
         changes = []
         for i, (a, b) in enumerate(zip(runs['A'], runs['B'])):
             # The two Chrome launches enclose a whole four-launch block.
@@ -88,6 +100,21 @@ def report(folders):
     if not pairs:
         raise ValueError('Supply at least one run directory')
     lines.insert(0, f'Engines {engines}\nManifest {manifest}\nPage driver {driver}')
+    if chrome:
+        candidate, control = median(candidates), median(chrome)
+        # Old logs have no platform. Keep their original target even if a
+        # report is regenerated on a different machine.
+        target = 0.8 * control
+        goal = '80% of Chrome on Linux'
+        if platform != 'linux':
+            target = max(40, target)
+            goal = '40 or 80% of Chrome, whichever is higher'
+        comparison = f'Timing only. B {candidate:.2f} is {100 * candidate / control:.1f}% of Chrome {control:.2f}.'
+        if 'flags' in engines:
+            lines.append(f"{comparison} Diagnostic control with {engines['flags']}.")
+        else:
+            lines.append(f'{comparison} Target {target:.2f} ({goal}).')
+        lines.append('Check the interaction and tooltip audits separately.')
     lines.append('Paired changes in percent, median  MAD  [min, max]')
     lines.append('Score (higher is better)  ' + spread([r[0] for r in pairs]))
     lines.append('Time (lower is better)                     median    MAD    [min, max]      faster   B ms'

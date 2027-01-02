@@ -326,6 +326,8 @@ struct Pending {
     errand: Option<jar::Errand>,
     /// Its server wants no copy to stay behind.
     leaves_no_copy: bool,
+    /// Present when the final response determines how to show the body.
+    declared: Option<Kind>,
     /// What its server has said that holds for the page.
     rules: rules::Rules,
     /// Its server sends it to be kept, not shown: under this name, as this
@@ -909,7 +911,13 @@ impl Browser {
     /// Keeps what came in place of a page when it is a file: one its server
     /// sent to be kept, or one that says itself that it is no page. The page
     /// the reader was on stays.
-    fn kept_instead(&mut self, context: &mut Context, pending: &mut Pending, page: &[u8]) -> bool {
+    fn kept_instead(
+        &mut self,
+        context: &mut Context,
+        pending: &mut Pending,
+        page: &[u8],
+        shown_as: Kind,
+    ) -> bool {
         if let Some((name, kind)) = pending.attached.take() {
             let name = if name.is_empty() {
                 pending.url.path().to_owned()
@@ -928,7 +936,10 @@ impl Browser {
             }
             return true;
         }
+        // What its server calls a page or a text is shown as one, whatever
+        // its first bytes look like.
         !pending.post
+            && matches!(shown_as, Kind::Unsupported(_))
             && self
                 .downloads
                 .keep_instead_of_page(context, &pending.url, page)
@@ -945,7 +956,8 @@ impl Browser {
                     Some(body.as_slice())
                 };
                 if let Some(page) = page {
-                    if self.kept_instead(context, &mut pending, page) {
+                    let kind = pending.declared.unwrap_or_else(|| fetch::sniff(page));
+                    if self.kept_instead(context, &mut pending, page, kind) {
                         if let Some(position) = pending.stepped_from {
                             self.history.return_to(position);
                         }
@@ -957,15 +969,16 @@ impl Browser {
                         self.show(context);
                         return;
                     }
-                    if self.follow_refresh(context, &pending, page) {
+                    if kind == Kind::Html && self.follow_refresh(context, &pending, page) {
                         self.show(context);
                         return;
                     }
                     self.guards_page = pending.leaves_no_copy;
                     if pending.post {
-                        self.display(context, pending.url, None, page, None);
+                        self.rules = pending.rules;
+                        self.display(context, pending.url, None, page, None, kind);
                     } else {
-                        self.arrived(context, &pending, page);
+                        self.arrived(context, &pending, page, kind);
                     }
                 } else {
                     self.failed(
@@ -1055,6 +1068,7 @@ impl Browser {
         pending.report_address = false;
         // What a server shows instead of the page is nothing to keep.
         pending.leaves_no_copy = !answer.may_be_kept() || answer.is_refusal();
+        pending.declared = fetch::declared(&answer.headers);
         pending.rules = rules::among(&answer.headers);
         pending.attached = answer.attached();
         if let Ok(url) = Url::parse(&answer.url) {
@@ -1900,6 +1914,7 @@ impl Browser {
                     url: url.clone(),
                     stepped_from: None,
                     errand,
+                    declared: None,
                     leaves_no_copy: false,
                     rules: rules::Rules::new(),
                     attached: None,
@@ -1942,6 +1957,7 @@ impl Browser {
             url: url.clone(),
             stepped_from,
             errand,
+            declared: None,
             leaves_no_copy: false,
             rules: rules::Rules::new(),
             attached: None,
@@ -2001,7 +2017,7 @@ impl Browser {
     // Follow immediate HTTPS refreshes from the head or a noscript fallback.
     // Keep them within the current navigation, with a separate hop limit.
     fn follow_refresh(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) -> bool {
-        if pending.refreshes >= 4 || !matches!(fetch::sniff(body), Kind::Html) {
+        if pending.refreshes >= 4 {
             return false;
         }
         let Some(next) = kobo_web_document::immediate_refresh(body, &pending.url) else {
@@ -2017,11 +2033,21 @@ impl Browser {
         true
     }
 
-    fn arrived(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) {
+    fn arrived(&mut self, context: &mut Context, pending: &Pending, body: &[u8], kind: Kind) {
+        if matches!(kind, Kind::Unsupported(_)) {
+            self.display(
+                context,
+                pending.url.clone(),
+                pending.stepped_from,
+                body,
+                None,
+                kind,
+            );
+            return;
+        }
         let adapted = archive::Page::for_url(&pending.url).and_then(|page| page.render(body));
         // Painted, the page has its own order and brings its own menus.
-        let article = self
-            .plain
+        let article = (self.plain && kind == Kind::Html)
             .then(|| wikipedia::article(&pending.url, body))
             .flatten();
         let remade = adapted.as_deref().or(article.as_deref());
@@ -2031,6 +2057,7 @@ impl Browser {
             None => pending.rules.clone(),
         };
         let body = remade.unwrap_or(body);
+        let kind = if remade.is_some() { Kind::Html } else { kind };
         self.rules.clone_from(&rules);
         if self.display(
             context,
@@ -2038,9 +2065,20 @@ impl Browser {
             pending.stepped_from,
             body,
             None,
+            kind,
         ) && !pending.leaves_no_copy
         {
-            if let Some(copy) = rules::behind(body, &rules) {
+            // Preserve a server's classification even when the leading bytes
+            // suggest something else. Keep the old format for untyped HTML.
+            let copy = match kind {
+                Kind::Plain => Some([PLAIN_COPY, body].concat()),
+                Kind::Html if pending.declared.is_some() || remade.is_some() => {
+                    rules::behind([HTML_COPY, body].concat(), &rules)
+                }
+                Kind::Html => rules::behind(body, &rules),
+                Kind::Unsupported(_) => None,
+            };
+            if let Some(copy) = copy {
                 self.saved.keep(context, &cache_key(&pending.url), &copy);
             }
         }
@@ -2055,10 +2093,11 @@ impl Browser {
         stepped_from: Option<usize>,
         body: &[u8],
         note: Option<String>,
+        kind: Kind,
     ) -> bool {
         self.zoom_panel = false;
         self.menu_open = false;
-        match fetch::sniff(body) {
+        match kind {
             Kind::Unsupported(what) => {
                 if let Some(position) = stepped_from {
                     self.history.return_to(position);
@@ -2240,7 +2279,8 @@ impl Browser {
                     None => format!("Saved copy: {why}, so it may not be the latest."),
                 };
                 self.saved.touch(context, &key);
-                self.display(context, url, stepped_from, &bytes, Some(note));
+                let (body, kind) = saved_body(&bytes);
+                self.display(context, url, stepped_from, body, Some(note), kind);
             }
             _ => self.show_failure(&url, failure, stepped_from),
         }
@@ -3883,6 +3923,7 @@ impl Browser {
                 url: url.clone(),
                 stepped_from: matches!(self.view, View::Page).then(|| self.history.position()),
                 errand: None,
+                declared: None,
                 leaves_no_copy: false,
                 rules: rules::Rules::new(),
                 attached: None,
@@ -6942,6 +6983,20 @@ fn failure(error: TaskError) -> Failure {
         TaskError::RateLimited(seconds) => Failure::Busy {
             retry_after_seconds: seconds,
         },
+    }
+}
+
+/// Cache metadata only. Remove before decoding the document and its rules.
+const HTML_COPY: &[u8] = b"\0Browse html\0";
+const PLAIN_COPY: &[u8] = b"\0Browse text\0";
+
+fn saved_body(bytes: &[u8]) -> (&[u8], Kind) {
+    if let Some(html) = bytes.strip_prefix(HTML_COPY) {
+        return (html, Kind::Html);
+    }
+    match bytes.strip_prefix(PLAIN_COPY) {
+        Some(text) => (text, Kind::Plain),
+        None => (bytes, fetch::sniff(bytes)),
     }
 }
 

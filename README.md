@@ -109,7 +109,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 </tr>
 <tr>
 <td width="33%" valign="top"><a href="apps/crossword/README.md"><img width="230" src="docs/media/site/apps/crossword.png" alt="Crossword grid on a Kobo with an answer filled in, the current clue above it and every clue below it."></a><br><b><a href="apps/crossword/README.md">Crossword</a></b><br>Sixty-one offline crosswords with clue navigation and saved progress.</td>
-<td width="33%" valign="top"><a href="examples/brief/README.md"><img width="230" src="docs/media/site/apps/brief.png" alt="A numbered daily news brief on a Kobo"></a><br><b><a href="examples/brief/README.md">Daily Brief</a></b><br>A daily news brief that fetches a fresh one when you open it and keeps every story for offline reading.</td>
+<td width="33%" valign="top"><a href="examples/brief/README.md"><img width="230" src="docs/media/site/apps/brief.png" alt="A numbered daily news brief on a Kobo"></a><br><b><a href="examples/brief/README.md">Daily Brief</a></b><br>A daily news brief from the sites and feeds you choose, with every story kept for offline reading.</td>
 <td width="33%" valign="top"><a href="apps/deck/README.md"><img width="230" src="docs/media/site/apps/deck.png" alt="Deck paired with a computer, showing Test, Format, Lint, Docs and Deploy command pads."></a><br><b><a href="apps/deck/README.md">Deck</a></b><br>Turn your Kobo into a remote control for your computer. Needs your computer.</td>
 </tr>
 <tr>
@@ -462,6 +462,15 @@ Stable when that commit is promoted. See
 [Open or join a device thread](https://github.com/BandarLabs/Cobalt/issues)
 with your model, firmware and whether you can run attended tests. See
 [device testing](CONTRIBUTING.md#device-testing).
+
+## Browser engine
+
+Develop the browser on `beta`. [Kobo Browse](apps/browser/README.md),
+[Smalt for macOS](desktop/browse-macos/README.md),
+[Smalt for Ubuntu](desktop/browse-ubuntu/README.md) and
+[embedded Rust hosts](crates/kobo-page/README.md) use the same local engine
+crates. Send shared fixes in one pull request to `beta`.
+[Check engine dependencies and run benchmarks](tools/browser-benchmark/README.md#verify-the-shared-engine-in-browse-and-smalt).
 
 ## Repository layout
 

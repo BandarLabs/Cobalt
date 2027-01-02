@@ -1595,3 +1595,23 @@ fn an_svg_object_measured_before_its_root_arrives_takes_the_drawings_ratio() {
         "50,100"
     );
 }
+
+#[test]
+fn media_queries_are_reported_in_creation_order_after_css_slots_are_reused() {
+    let (mut p, _) = shown(Frames::All, "<p></p>", "");
+    p.resize(300, 400, 1.0);
+    // Give the collector several CSS objects whose slots can be reused.
+    p.eval("for (let i = 0; i < 8; i++) getComputedStyle(document.body);")
+        .unwrap();
+    p.vm.collect_garbage();
+    p.eval(
+        "let calls = '';
+         const first = matchMedia('(min-width: 500px)');
+         const second = matchMedia('(min-width: 500px)');
+         second.addListener(() => calls += '2');
+         first.addListener(() => calls += '1');",
+    )
+    .unwrap();
+    p.resize(600, 400, 1.0);
+    assert_eq!(ask(&mut p, "calls"), "12");
+}

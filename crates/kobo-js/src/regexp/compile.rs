@@ -1457,6 +1457,23 @@ impl Compiler {
         follow: &Follow,
         back: bool,
     ) {
+        // In a run of a single captured character only the last capture
+        // survives. Match the earlier characters as a run, leaving the last
+        // one to the normal group instructions. The run must be able to give
+        // characters back even when the whole repetition ends the pattern.
+        if !back && max == INFINITE && min <= 1 {
+            if let Ir::Group(_, ch) = body {
+                if let Some(single) = self.single(ch) {
+                    let empty = (min == 0).then(|| self.fork(greedy, NONE));
+                    self.emit_run(ch, single, (0, INFINITE), greedy, &UNKNOWN, false);
+                    self.emit(body, follow, false);
+                    if let Some(fork) = empty {
+                        self.land(fork);
+                    }
+                    return;
+                }
+            }
+        }
         if let Some(single) = self.single(body) {
             let points = matches!(single, Single::Class(c) if self.classes[c as usize].points);
             // A lazy run keeps its limit as a position, which a count of

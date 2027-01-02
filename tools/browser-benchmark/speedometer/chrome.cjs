@@ -19,7 +19,12 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
     assert(['timing', 'audit', 'tooltip'].includes(mode));
     const untimed = mode !== 'timing';
     const rounds = mode === 'timing' ? 3 : 1;
-    const browser = await chromium.launch({channel:'chrome', headless:true, chromiumSandbox:true});
+    const executable = process.env.CHROME_BIN
+        ? {executablePath:process.env.CHROME_BIN}
+        : {channel:'chrome'};
+    const flags = process.env.CHROME === 'ignition' ? '--no-sparkplug --no-maglev --no-turbofan' : '';
+    const args = flags ? ['--js-flags=' + flags] : [];
+    const browser = await chromium.launch({...executable, headless:true, chromiumSandbox:true, args});
     try {
         const ctx = await browser.newContext({viewport:{width:1280,height:900},deviceScaleFactor:2,serviceWorkers:'block'});
         const page = await ctx.newPage();
@@ -41,9 +46,14 @@ for (const [url,[sha,contentType]] of Object.entries(JSON.parse(manifest))) {
         });
         const date = new Date();
         await page.goto(home+'?iterationCount='+rounds+'&startAutomatically=true'+(mode === 'tooltip' ? '&suite=Charts-chartjs' : ''));
-        await page.waitForFunction(() => document.title.startsWith('RESULT '),null,{timeout:90000});
-        const result = JSON.parse((await page.title()).slice(7));
-        const row = {date,engine:browser.version(),manifest:hash(manifest),mode,rounds,absent:[...absent],errors,result};
+        // Speedometer can restore its title before a second Playwright call reads it.
+        const captured = await page.waitForFunction(() => {
+            const title = document.title;
+            return title.startsWith('RESULT ') && title;
+        }, null, {timeout:90000});
+        const result = JSON.parse((await captured.jsonValue()).slice(7));
+        const row = {date,platform:process.platform,engine:browser.version(),manifest:hash(manifest),mode,rounds,absent:[...absent],errors,result};
+        if (flags) row.flags = flags;
         if (mode === 'timing') row.score=result.reduce((s,r) => s+r.score,0)/rounds;
         if (untimed) row.tooltip = audit.tooltipReport(result, row.manifest);
         console.log(JSON.stringify(row));

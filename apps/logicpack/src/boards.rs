@@ -1,6 +1,10 @@
 //! Board geometry derived from the same collection rules used for checking.
 use crate::collection::{loop_edges, Puzzle, Rules};
 use kobo_sdk::{action_id, PencilBoard, PencilEdge, PencilMark, PencilMarkKind as Ink};
+/// The size of a square on a page with room to spare, in tenths of a
+/// millimetre. The layout makes it smaller until the board fits, so this only
+/// keeps a small puzzle on a large panel from looking like a poster.
+const LARGEST: u16 = 240;
 fn mark(column: u8, row: u8, kind: Ink) -> PencilMark {
     PencilMark {
         column,
@@ -45,7 +49,7 @@ pub fn pencil(puzzle: &Puzzle, cells: &[u8; 64]) -> PencilBoard {
             PencilBoard {
                 columns: byte(side * 2 + 1),
                 rows: byte(side * 2 + 1),
-                cell_tenth_mm: if *side == 2 { 100 } else { 80 },
+                cell_tenth_mm: LARGEST,
                 marks,
                 edges,
             }
@@ -73,7 +77,7 @@ pub fn pencil(puzzle: &Puzzle, cells: &[u8; 64]) -> PencilBoard {
             PencilBoard {
                 columns: *width,
                 rows: *height,
-                cell_tenth_mm: if *width <= 5 && *height <= 5 { 100 } else { 80 },
+                cell_tenth_mm: LARGEST,
                 marks,
                 edges,
             }
@@ -130,7 +134,7 @@ fn cross_sum(
     PencilBoard {
         columns: byte(mask[0].len()),
         rows: byte(mask.len()),
-        cell_tenth_mm: if mask.len() <= 3 { 160 } else { 100 },
+        cell_tenth_mm: LARGEST,
         marks,
         edges: vec![],
     }

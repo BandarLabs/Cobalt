@@ -1,0 +1,17 @@
+[Unit]
+Description=Upstream WPT for the completed Smalt nightly
+After=smalt-nightly.service
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/flock --nonblock %h/.local/share/smalt-nightly/official/batch.lock /usr/bin/true
+ExecStart=/bin/bash %h/.local/share/smalt-nightly/official/runner/batch.sh
+TimeoutStartSec=15h
+Nice=16
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=5G
+MemoryMax=7G
+TasksMax=700
+LimitCORE=0

@@ -185,3 +185,35 @@ fn an_undone_skip_leaves_the_day_plainly_not_done() {
     assert!(habit.done.is_empty());
     assert!(!habit.unskip(4));
 }
+
+#[test]
+fn days_since_1970_are_read_as_dates() {
+    for (day, year, month, of_month, name, length) in [
+        (0, 1970, 1, 1, "Thursday", 31),
+        (11_016, 2000, 2, 29, "Tuesday", 29),
+        (20_453, 2025, 12, 31, "Wednesday", 31),
+        (20_454, 2026, 1, 1, "Thursday", 31),
+        (20_819, 2027, 1, 1, "Friday", 31),
+        (20_877, 2027, 2, 28, "Sunday", 28),
+    ] {
+        let date = model::Date::of(day);
+        assert_eq!((date.year, date.month, date.day), (year, month, of_month));
+        assert_eq!(model::weekday_name(day), name);
+        assert_eq!(model::month_of(day), (day + 1 - of_month, length));
+    }
+    assert_eq!(model::Date::of(20_819).month_name(), "January");
+}
+
+#[test]
+fn a_day_counts_what_was_due_and_what_was_done_on_it() {
+    let (friday, saturday) = (20_819, 20_820);
+    let mut daily = model::Habit::new("Read".into());
+    daily.toggle_complete(friday);
+    let mut weekdays = model::Habit::new("Stretch".into());
+    weekdays.schedule = model::Schedule::Weekdays;
+    let mut gone = model::Habit::new("Gone".into());
+    gone.archived = true;
+    let habits = [daily, weekdays, gone];
+    assert_eq!(model::day_summary(&habits, friday), (2, 1));
+    assert_eq!(model::day_summary(&habits, saturday), (1, 0));
+}

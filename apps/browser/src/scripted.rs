@@ -10,7 +10,10 @@
 //! loads, waits of less than a second are skipped, since nobody would see what
 //! they are for, and the page is shown once it has come to rest. After that its
 //! clock only moves once a second, and stops altogether when nothing has been
-//! touched for a while, so a page left open costs no battery.
+//! touched for a while and the page has shown nothing new either, so a page
+//! left open costs no battery. One that shows its reader something new every
+//! so often goes on by itself: a page that counts down, one that follows a
+//! match, or a test that runs for half an hour and ends with a number.
 
 use crate::decoder::Files;
 use crate::fresh::{Fresh, Key};
@@ -99,7 +102,8 @@ const UNASKED: Duration = Duration::from_secs(5);
 /// So long after somebody has last done something, what may be wanted next is
 /// got ready.
 const QUIET: Duration = Duration::from_secs(3);
-/// How long a page keeps its clock after the last tap.
+/// How long a page keeps its clock after the last tap, and after it last
+/// showed something new by itself.
 const AWAKE: Duration = Duration::from_secs(60);
 /// Work after which a page that shows nothing new is let rest. Some keep the
 /// processor to themselves for a minute more, with nothing to be seen of it.
@@ -107,6 +111,15 @@ const CALM: Duration = Duration::from_secs(4);
 /// What scripts may use. Without swap an app has 256 MB in all, and the page
 /// has to be laid out beside them.
 const HEAP: usize = 64 * 1024 * 1024;
+/// What a page may keep beside its scripts: nodes with their styles and boxes,
+/// texts, files. It is counted by the piece, at what a piece costs once it is
+/// laid out, and a page that is mostly not on the screen is counted at several
+/// times what it takes. A benchmark that ends with some sixty thousand nodes in
+/// charts nobody has opened yet came to 81 MB that way, of which the reader
+/// gave 18, and lost its scripts at the old 60 MB before it could say how it
+/// went. Whether there is room in truth is [`crate::room`]'s to find out, which
+/// asks the reader and not a count.
+const BESIDE: usize = 120 * 1024 * 1024;
 /// How many screens further down a page may fetch what it would only fetch
 /// when it is reached. A turned page is drawn once, and a picture that comes
 /// after it makes the panel flash again.
@@ -421,6 +434,8 @@ pub(crate) struct Scripted {
     touched: Instant,
     /// The touch that the file kept last was for.
     kept_for: Option<Instant>,
+    /// When what it looks like was last found to be new.
+    showed_new: Instant,
     /// When a key was last tapped on a keyboard that is open over the page.
     typed: Option<Instant>,
     /// The page wanted to do something while somebody was typing.
@@ -535,6 +550,7 @@ impl Scripted {
             // when they are kept in greys only.
             grey: if color { 0 } else { 4 },
             heap: HEAP,
+            beside: BESIDE,
             patience: LONGEST,
             slice: Some(SLICE),
             pulse: Some(Rc::new(move || {
@@ -600,6 +616,7 @@ impl Scripted {
             woken: false,
             touched: now,
             kept_for: None,
+            showed_new: now,
             typed: None,
             held_up: false,
             settling: true,
@@ -806,7 +823,7 @@ impl Scripted {
         let due = if falls_asleep {
             true
         } else if self.settling {
-            rests || self.touched.elapsed() > PATIENCE
+            rests || self.touched.elapsed() > Self::patience()
         } else {
             let since = self.handed_over.elapsed();
             (rests && since > UNASKED)
@@ -845,13 +862,23 @@ impl Scripted {
         } else {
             News::Nothing
         };
+        // What is about to be shown is looked at now. A page that an answer
+        // has woken long after its minute, and that shows something new for
+        // it, has its clock again from here on. Its owner paints it only
+        // after this, when whether to wake it once more is long decided, and
+        // a timer it has just begun would never come round.
+        if !matches!(news, News::Nothing) {
+            if let Some(scene) = self.ready.clone() {
+                self.saw(&scene);
+            }
+        }
         // What has come too soon after the page was last shown is shown when
         // its time has come, though nothing else may happen until then. The
         // clock of a page that nobody has touched for long stays still.
         let is_owed = matches!(news, News::Nothing)
             && !self.settling
             && status != Status::Busy
-            && (self.live.pictures().0 || self.touched.elapsed() < AWAKE)
+            && (self.live.pictures().0 || self.is_awake())
             && self.has_changed();
         if is_owed {
             let left = UNASKED.saturating_sub(self.handed_over.elapsed());
@@ -1031,7 +1058,7 @@ impl Scripted {
     fn sleep(&mut self, context: &mut Context, status: Status) {
         let seconds = match status {
             Status::Busy => 0,
-            Status::Until(_) if self.touched.elapsed() < AWAKE => 1,
+            Status::Until(_) if self.is_awake() => 1,
             // It is shown after a while even if an answer never comes.
             _ if self.settling || self.held => 1,
             // What arrives from the network wakes the page by itself.
@@ -1142,7 +1169,32 @@ impl Scripted {
     /// This is what the page looks like now.
     fn saw(&mut self, scene: &Scene) {
         let height = self.live.page().options.height;
-        self.calm.saw(scene, self.top, height);
+        if self.calm.saw(scene, self.top, height) {
+            self.showed_new = Instant::now();
+        }
+    }
+
+    /// How long a page that waits for an answer is kept back before it is
+    /// shown as far as it has come.
+    fn patience() -> Duration {
+        #[cfg(test)]
+        if let Some(patience) = tests::PATIENT_FOR.get() {
+            return patience;
+        }
+        PATIENCE
+    }
+
+    /// Whether the page's clock still moves. Somebody has touched it not long
+    /// ago, or it has shown something new by itself since: a page that gets
+    /// on with what its reader came for is not stopped because they only
+    /// watch. What a page does that nobody can see keeps it awake no longer
+    /// than it did, and that is most of what pages do when left alone.
+    fn is_awake(&self) -> bool {
+        #[cfg(not(test))]
+        let awake = AWAKE;
+        #[cfg(test)]
+        let awake = tests::AWAKE_FOR.get().unwrap_or(AWAKE);
+        self.touched.elapsed() < awake || self.showed_new.elapsed() < awake
     }
 
     /// Whether the pictures of the screen in front are there while there is
@@ -2075,6 +2127,12 @@ pub(crate) mod tests {
         pub(crate) static BREAKS_OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// The work after which a page may rest, if a test cannot wait for it.
         pub(crate) static CALM_AFTER: std::cell::Cell<Option<std::time::Duration>> =
+            const { std::cell::Cell::new(None) };
+        /// How long a page is kept back for an answer, if a test cannot wait.
+        pub(crate) static PATIENT_FOR: std::cell::Cell<Option<std::time::Duration>> =
+            const { std::cell::Cell::new(None) };
+        /// How long a page keeps its clock, if a test cannot wait a minute.
+        pub(crate) static AWAKE_FOR: std::cell::Cell<Option<std::time::Duration>> =
             const { std::cell::Cell::new(None) };
     }
 

@@ -41,6 +41,35 @@ class PairedTests(unittest.TestCase):
     def test_optional_chrome(self):
         text = paired.report([self.run_folder(order='ABBABAAB')])
         self.assertNotIn('B-C ms', text)
+        self.assertNotIn('of Chrome', text)
+
+    def test_target_uses_the_larger_score_and_pools_launches(self):
+        text = paired.report([self.run_folder()])
+        self.assertIn('B 10.50 is 26.2% of Chrome 40.00. Target 40.00', text)
+
+        def faster_chrome(row):
+            if row['engine'] == 'C':
+                row['score'] = 80
+                for iteration in row['result']:
+                    iteration['score'] = 80
+
+        fast = self.run_folder(2, change=faster_chrome)
+        self.assertIn('Target 64.00', paired.report([fast]))
+        self.assertIn('Target 48.00', paired.report([self.run_folder(), fast]))
+
+    def test_linux_target_uses_recorded_platform(self):
+        linux = self.run_folder(change=lambda r: r.update(platform='linux'))
+        self.assertIn('Target 32.00 (80% of Chrome on Linux)', paired.report([linux]))
+        mac = self.run_folder(2, change=lambda r: r.update(platform='darwin'))
+        self.assertIn('Target 40.00', paired.report([mac]))
+        with self.assertRaisesRegex(ValueError, 'platform'):
+            paired.report([linux, mac])
+
+    def test_chrome_and_smalt_must_share_platform(self):
+        def tag(row):
+            row['platform'] = 'linux' if row['engine'] == 'C' else 'darwin'
+        with self.assertRaisesRegex(ValueError, 'mixed platforms'):
+            paired.report([self.run_folder(change=tag)])
 
     def test_reject_mixed_runs_and_repeated_launches(self):
         original = self.run_folder()
@@ -56,6 +85,25 @@ class PairedTests(unittest.TestCase):
                        self.run_folder(change=lambda r: r['result'][0]['suites'].update(suite7=0))]:
             with self.assertRaises(ValueError):
                 paired.report([folder])
+
+    def test_chrome_tiers_are_separate_controls(self):
+        def ignition(row):
+            if row['engine'] == 'C':
+                row['flags'] = '--no-sparkplug --no-maglev --no-turbofan'
+
+        diagnostic = self.run_folder(2, change=ignition)
+        text = paired.report([diagnostic])
+        self.assertIn('--no-sparkplug', text)
+        self.assertNotIn('Target ', text)
+        with self.assertRaisesRegex(ValueError, 'control'):
+            paired.report([self.run_folder(), diagnostic])
+
+        def mixed(row):
+            if 'T01:00:' in row['date']:
+                ignition(row)
+
+        with self.assertRaisesRegex(ValueError, 'mixed Chrome flags'):
+            paired.report([self.run_folder(change=mixed)])
 
     def test_reject_mixed_page_drivers(self):
         def switch(row):
