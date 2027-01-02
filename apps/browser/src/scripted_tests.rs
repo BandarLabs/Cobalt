@@ -1321,6 +1321,35 @@ fn a_page_for_which_there_is_no_memory_loses_its_scripts_and_can_still_be_read()
     assert!(!reader.text().contains("Scripts ran"));
 }
 
+#[test]
+fn a_page_that_ends_with_far_more_than_is_on_the_screen_keeps_its_scripts() {
+    // What a page keeps beside its scripts is counted by the node, each as if
+    // it were laid out. A test of half an hour that ends by putting its
+    // figures into charts nobody has opened yet came to 81 MB by that count,
+    // though the reader gave it a quarter of that, and it lost its scripts
+    // one step before it could say how it went. A sheet hides the charts, as
+    // on that page, so that the count cannot know they are not laid out.
+    let page = "<style>#charts { display: none }</style>
+        <body><p id=a>Working</p><div id=charts></div>
+        <script>
+          setTimeout(() => {
+            charts.innerHTML = '<span>1.5</span>'.repeat(34000);
+            a.textContent = `Done with ${charts.children.length}`;
+          }, 1);
+        </script>";
+    let mut reader = Reader::new(&[(HOME, page)]);
+    reader.open(HOME);
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        reader.wait();
+    }
+    assert!(
+        reader.text().contains("Done with 34000"),
+        "{}",
+        reader.text()
+    );
+}
+
 /// How long Browse does not listen while a page from a file is opened, step by
 /// step. For a look at what keeps its reader waiting.
 #[test]
