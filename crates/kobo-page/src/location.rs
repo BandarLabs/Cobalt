@@ -1885,8 +1885,29 @@ static CLIPBOARD: &[Attr] = &[ro("clipboard", |vm, c| {
         Ok(idl::single(vm, &crate::clipboard::CLIPBOARD).into())
     })
 })];
-/// Once, this let pages of one owner on several hosts reach into each other.
-/// Nothing does that here, so only the wrong values are told apart.
+/// An ancestor must still be within the original registrable domain.
+/// An exact match also permits hosts without a registrable parent.
+fn domain_fits(host: &str, wanted: &str) -> bool {
+    !wanted.is_empty()
+        && (host == wanted
+            || host
+                .strip_suffix(wanted)
+                .is_some_and(|rest| rest.ends_with('.'))
+                && crate::suffixes::owned(host).is_some_and(|owner| wanted.len() >= owner.len()))
+}
+
+#[test]
+fn domains_stop_at_the_registered_name() {
+    assert!(domain_fits("a.example.co.uk", "example.co.uk"));
+    assert!(domain_fits("a.b.example.com", "b.example.com"));
+    assert!(domain_fits("localhost", "localhost"));
+    assert!(!domain_fits("a.example.co.uk", "co.uk"));
+    assert!(!domain_fits("a.example.com", "ample.com"));
+    assert!(!domain_fits("a.github.io", "github.io"));
+    assert!(!domain_fits("127.0.0.1", "0.0.1"));
+    assert!(!domain_fits("a.example.com", ""));
+}
+
 pub fn set_domain(vm: &mut Vm, c: &Call) -> Res<Value> {
     let doc = conv::this_document(vm, c)?;
     let v = c.arg(vm, 0);
@@ -1894,13 +1915,7 @@ pub fn set_domain(vm: &mut Vm, c: &Call) -> Res<Value> {
     let of_window = page(vm).document == Some(doc);
     let host = page(vm).origin.host();
     let wanted = crate::url::Host::parse(&wanted, true).map_or_else(String::new, |h| h.text());
-    let fits = !wanted.is_empty()
-        && (host == wanted
-            || wanted.contains('.')
-                && host
-                    .strip_suffix(&wanted)
-                    .is_some_and(|rest| rest.ends_with('.')));
-    if !fits {
+    if !domain_fits(&host, &wanted) {
         let why = "The page's host is not within this domain.";
         return Err(dom_error(vm, "SecurityError", why));
     }

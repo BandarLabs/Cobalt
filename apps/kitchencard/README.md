@@ -14,6 +14,9 @@ time.
 </tr>
 </table>
 
+The recipes shown are from *The Boston Cooking-School Cook Book* by Fannie
+Merritt Farmer (1896), which is in the public domain.
+
 ## Features
 
 - Pick tonight's recipe and cook one large instruction at a time.

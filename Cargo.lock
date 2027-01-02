@@ -1581,9 +1581,12 @@ version = "0.3.99"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
+ "kobo-feed",
+ "kobo-html",
  "kobo-json",
  "kobo-read",
  "kobo-sdk",
+ "kobo-text",
  "kobo-ui",
 ]
 
@@ -1821,6 +1824,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-feed"
+version = "0.3.99"
+dependencies = [
+ "kobo-html",
+ "kobo-json",
+ "kobo-net",
+ "kobo-sdk",
+ "kobo-xml",
+]
+
+[[package]]
 name = "kobo-fieldbook"
 version = "0.3.99"
 dependencies = [
@@ -1985,6 +1999,7 @@ dependencies = [
  "kobo-json",
  "kobo-read",
  "kobo-sdk",
+ "kobo-text",
  "kobo-ui",
 ]
 
@@ -2420,6 +2435,7 @@ version = "0.3.99"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
+ "kobo-feed",
  "kobo-html",
  "kobo-image",
  "kobo-json",
@@ -2427,6 +2443,7 @@ dependencies = [
  "kobo-opml",
  "kobo-read",
  "kobo-sdk",
+ "kobo-text",
  "kobo-ui",
  "kobo-xml",
 ]

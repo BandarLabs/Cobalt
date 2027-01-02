@@ -23,7 +23,7 @@ mod tiles;
 
 pub use again::{parts_that_differ, Last};
 pub use area::Area;
-pub use bands::Bands;
+pub use bands::{places, Bands};
 pub use blend::Blend;
 pub use picture::Drawings;
 pub use tiles::{opaque_rgba, TilePlan};

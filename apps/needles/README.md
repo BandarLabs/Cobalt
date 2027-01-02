@@ -4,11 +4,12 @@ Row counters and your Ravelry library, with patterns you own readable offline.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/project.png" alt="The row count for the section being knitted"><br>The row count for the section being knitted</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/pattern.png" alt="One of the three included patterns"><br>One of the three included patterns</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/project.png" alt="Row 18 of the heel of a 1917 sock pattern"><br>Row 18 of the heel of a 1917 sock pattern</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/pattern.png" alt="A pattern from the Khaki Knitting Book, 1917, with its photograph"><br>A pattern from the Khaki Knitting Book, 1917, with its photograph</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/patterns.png" alt="Your patterns and the included ones"><br>Your patterns and the included ones</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/ravelry.png" alt="Patterns synced from a Ravelry library"><br>Patterns synced from a Ravelry library</td>
 </tr>
 </table>
 
@@ -42,14 +43,19 @@ patterns stay available offline.
 ## Setup
 
 Set up the reader once over USB with `kobo setup`, if you have not already.
-For Ravelry, install your credential on the reader:
+For Ravelry, sign in at [ravelry.com/pro/developer](https://www.ravelry.com/pro/developer),
+make an app there and give it a **Basic Auth: personal account access** key.
+Ravelry does not show your library, queue or favorites to a read-only key.
+Then install the key on the reader. It is typed as the username Ravelry gives,
+a colon and the personal key:
 
 ```sh
 kobo secret set ravelry
 ```
 
-Needles can only use it for Ravelry's read-only Library, Queue and Favorites
-endpoints, and never sees it.
+Ravelry lets such a key do anything your account can. Cobalt sends it only to
+read whose key it is and your library, queue and favorite patterns, and Needles
+never sees it. Each list brings up to 60 patterns.
 
 ## Adding a pattern you own
 

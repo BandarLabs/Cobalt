@@ -54,8 +54,15 @@ const REPEATS: [u8; 4] = [4, 8, 12, 16];
 /// Ravelry, as every failed sync is told. The key is installed from a
 /// computer, so the fix is the command that installs it there and the
 /// banner offers no sign-in on the reader.
-const RAVELRY: Service<'static> =
-    Service::new("Ravelry").fixed_by("Run kobo secret set ravelry on your computer.");
+///
+/// Ravelry also gives out read-only keys, and turns one away from everything
+/// that belongs to somebody, so the kind is named.
+const RAVELRY: Service<'static> = Service::new("Ravelry").fixed_by(
+    "It needs a personal account access key. Run kobo secret set ravelry on your computer.",
+);
+/// Who the key belongs to. Ravelry files every collection under its owner's
+/// name and has no word for "mine".
+const WHO: &str = "https://api.ravelry.com/current_user.json";
 /// What the counter says when a pattern it was asked to open has gone.
 const PATTERN_GONE: &str =
     "That pattern is no longer on this Kobo. Send it again from your computer.";
@@ -134,17 +141,20 @@ impl Collection {
         }
     }
 
-    const fn url(self) -> &'static str {
-        match self {
-            Self::Library => "https://api.ravelry.com/people/me/library/list.json",
-            Self::Queue => "https://api.ravelry.com/people/me/queue/list.json",
-            Self::Favorites => "https://api.ravelry.com/people/me/favorites/list.json",
-        }
+    /// As many as are kept ([`MAX_PATTERNS`]), and of the favorites only the
+    /// patterns: yarns, shops and projects can be favorites too.
+    fn url(self, owner: &str) -> String {
+        let list = match self {
+            Self::Library => "library/search.json?page=1&page_size=60",
+            Self::Queue => "queue/list.json?page=1&page_size=60",
+            Self::Favorites => "favorites/list.json?types=pattern&page=1&page_size=60",
+        };
+        format!("https://api.ravelry.com/people/{owner}/{list}")
     }
 
     const fn result_key(self) -> &'static str {
         match self {
-            Self::Library => "patterns",
+            Self::Library => "volumes",
             Self::Queue => "queued_projects",
             Self::Favorites => "favorites",
         }
@@ -274,6 +284,9 @@ struct Needles {
     /// The page of the section list on show.
     sections_page: u16,
     task: Option<(TaskId, Collection)>,
+    /// Whose collections these are, once Ravelry has said. Until then a sync
+    /// asks that first.
+    owner: Option<String>,
     loading: Option<ShelfDownload>,
     /// The charts the open pattern refers to, waiting their turn to be read
     /// off the shelf.
@@ -1443,9 +1456,17 @@ impl Needles {
         if self.task.is_some() {
             return;
         }
-        let collection = self.collection;
+        self.fetch_collection(context, self.collection);
+    }
+
+    /// Asks for a collection, or for whose it is while that is not known.
+    fn fetch_collection(&mut self, context: &mut Context, collection: Collection) {
+        let url = self
+            .owner
+            .as_deref()
+            .map_or_else(|| WHO.to_owned(), |owner| collection.url(owner));
         if let Some(task) = context.spawn_retrying(Task::Fetch {
-            url: collection.url().to_owned(),
+            url,
             offset: 0,
             max_bytes: MAX_JSON,
             credential: Some(Credential::basic("ravelry")),
@@ -1713,6 +1734,7 @@ impl Default for Needles {
             sync_problem: None,
             sections_page: 0,
             task: None,
+            owner: None,
             loading: None,
             charts: VecDeque::new(),
             chart: None,
@@ -1744,26 +1766,48 @@ fn offers_try_again(problem: &Problem) -> bool {
     problem.retryable && problem.cause != Cause::Offline
 }
 
+/// The name Ravelry files this key's collections under.
+///
+/// The runtime lets the key go to these letters and no others, so a name with
+/// anything else in it is one that could not be asked for.
+fn owner_in(bytes: &[u8]) -> Option<String> {
+    let value = kobo_json::parse(std::str::from_utf8(bytes).ok()?).ok()?;
+    let name = value.get("user")?.get("username")?.as_str()?;
+    let usual = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    ((1..=64).contains(&name.len()) && name.bytes().all(usual)).then(|| name.to_owned())
+}
+
+/// One thing in a collection, which each collection writes in its own way: a
+/// volume in the library, a place in the queue, and a favorite around the
+/// pattern it is for. A field that is there may still hold nothing.
 fn pattern_from(value: &Value) -> Option<Pattern> {
-    let nested = value.get("pattern");
-    let title = value
-        .get("name")
-        .or_else(|| value.get("pattern_name"))
-        .or_else(|| nested.and_then(|pattern| pattern.get("name")))
-        .and_then(Value::as_str)?
-        .trim();
-    if title.is_empty() {
-        return None;
-    }
-    let detail = value
-        .get("designer")
-        .or_else(|| value.get("pattern_author"))
-        .or_else(|| nested.and_then(|pattern| pattern.get("designer")))
-        .and_then(Value::as_str)
-        .map_or_else(|| "Ravelry pattern".to_owned(), str::to_owned);
+    let inner = ["favorited", "pattern"]
+        .into_iter()
+        .filter_map(|name| value.get(name));
+    let places: Vec<&Value> = std::iter::once(value).chain(inner).collect();
+    let words = |names: &[&str]| {
+        places.iter().find_map(|place| {
+            names
+                .iter()
+                .filter_map(|name| place.get(name))
+                // A designer comes as a name, or as somebody who has one.
+                .filter_map(|found| found.as_str().or_else(|| found.get("name")?.as_str()))
+                .map(str::trim)
+                // A blank field is no answer, and a later one may have it.
+                .find(|words| !words.is_empty())
+        })
+    };
+    let title = words(&["title", "pattern_name", "name", "short_pattern_name"])?;
+    let detail = words(&[
+        "author_name",
+        "pattern_author_name",
+        "designer",
+        "pattern_author",
+    ])
+    .map_or_else(|| "Ravelry pattern".to_owned(), str::to_owned);
     Some(Pattern {
-        title: title.to_owned(),
-        detail,
+        title: kobo_sdk::drawable(title).into_owned(),
+        detail: kobo_sdk::drawable(&detail).into_owned(),
     })
 }
 
@@ -2182,6 +2226,30 @@ impl KoboApp for Needles {
         let Some((_, collection)) = self.task.take_if(|(known, _)| *known == task) else {
             return;
         };
+        if self.owner.is_none() {
+            if let TaskOutcome::Completed(bytes) = &outcome {
+                self.owner = owner_in(bytes);
+                if self.owner.is_some() {
+                    self.fetch_collection(context, collection);
+                    self.show(context);
+                    return;
+                }
+            }
+        }
+        if matches!(outcome, TaskOutcome::Failed(_)) {
+            // The key may have been changed for somebody else's since.
+            self.owner = None;
+        }
+        // An older Cobalt holds the key to addresses Ravelry never had.
+        if outcome == TaskOutcome::Failed(kobo_sdk::TaskError::Denied) {
+            self.sync_problem = None;
+            self.notice = Some((
+                BannerLevel::Error,
+                "Ravelry needs a newer Cobalt. Update Cobalt, then sync again.".to_owned(),
+            ));
+            self.show(context);
+            return;
+        }
         // A failed sync is told in Ravelry's terms: a refused or missing key
         // is an error whose fix is the computer command, and a server that
         // did not answer offers Try again on the banner that says so.
@@ -2227,7 +2295,10 @@ mod tests {
         hex, parse_pattern, pattern_from, Collection, Counter, Needles, Route, PATTERN_GONE,
         PATTERN_UNREADABLE, SECTIONS,
     };
-    use kobo_sdk::{action_id, ActionId, AppRunner, BannerLevel, Context, KoboApp, StoreResult};
+    use kobo_sdk::{
+        action_id, ActionId, AppRunner, BannerLevel, Command, Context, KoboApp, StoreResult, Task,
+        TaskError, TaskOutcome,
+    };
     use kobo_ui::{Chrome, DisplayMetrics, Orientation, TextScale, CLARA_BW_METRICS};
 
     /// A 300 ppi Clara at `text_scale`, held `orientation`.
@@ -2610,6 +2681,105 @@ mod tests {
         app.on_action(&mut context, action_id("project-0"));
         assert_eq!(app.current, 0);
         assert_eq!(app.counter().row, 0);
+    }
+
+    /// Each collection as Ravelry's documentation writes it, with a shape of
+    /// its own: a volume, a place in the queue, and a favorite around the
+    /// pattern it is for.
+    #[test]
+    fn each_collection_is_read_the_way_ravelry_writes_it() {
+        let read = |collection: Collection, answer: &str| {
+            let mut app = Needles::default();
+            assert!(app.read_library(answer.as_bytes(), collection), "{answer}");
+            app.libraries[collection.index()]
+                .iter()
+                .map(|pattern| (pattern.title.clone(), pattern.detail.clone()))
+                .collect::<Vec<_>>()
+        };
+        let pair = |title: &str, detail: &str| (title.to_owned(), detail.to_owned());
+        assert_eq!(
+            read(
+                Collection::Library,
+                r#"{"paginator":{"results":2},"volumes":[
+                {"id":1,"title":"Harbour Shawl","author_name":"Ada Reed","pattern_id":7},
+                {"id":2,"title":"Winter Mitts","author_name":null}]}"#
+            ),
+            [
+                pair("Harbour Shawl", "Ada Reed"),
+                pair("Winter Mitts", "Ravelry pattern")
+            ]
+        );
+        assert_eq!(
+            read(
+                Collection::Queue,
+                r#"{"queued_projects":[{"name":null,"pattern_name":"Plain Socks",
+                "pattern_author_name":"Ben Dale","short_pattern_name":"Socks"}]}"#
+            ),
+            [pair("Plain Socks", "Ben Dale")]
+        );
+        assert_eq!(
+            read(
+                Collection::Queue,
+                r#"{"queued_projects":[{"pattern_name":" ","name":"My sweater",
+                "author_name":"","designer":{"name":"Ada Reed"}}]}"#
+            ),
+            [pair("My sweater", "Ada Reed")]
+        );
+        assert_eq!(
+            read(
+                Collection::Favorites,
+                r#"{"favorites":[{"type":"pattern","comment":"","favorited":
+                {"name":"Cable Hat","designer":{"id":3,"name":"Cleo Marsh"}}}]}"#
+            ),
+            [pair("Cable Hat", "Cleo Marsh")]
+        );
+    }
+
+    /// Ravelry files a collection under its owner's name, which only the
+    /// first answer gives.
+    #[test]
+    fn a_sync_asks_whose_key_it_is_once_and_then_for_the_collection() {
+        let asked = |commands: &[Command]| {
+            commands.iter().find_map(|command| match command {
+                Command::Spawn {
+                    task,
+                    work: Task::Fetch { url, .. },
+                    ..
+                } => Some((*task, url.clone())),
+                _ => None,
+            })
+        };
+        let mut runner = AppRunner::new(Needles::default());
+        runner.action(action_id("library"));
+        let (task, url) = asked(&runner.action(action_id("sync"))).expect("a question");
+        assert_eq!(url, "https://api.ravelry.com/current_user.json");
+        let answer = br#"{"user":{"id":4,"username":"quiet-knitter"}}"#.to_vec();
+        let (task, url) =
+            asked(&runner.task_outcome(task, TaskOutcome::Completed(answer))).expect("the list");
+        assert_eq!(
+            url,
+            "https://api.ravelry.com/people/quiet-knitter/library/search.json?page=1&page_size=60"
+        );
+        runner.task_outcome(task, TaskOutcome::Completed(br#"{"volumes":[]}"#.to_vec()));
+        assert!(runner.app().synced[0]);
+        runner.action(action_id("favorites-tab"));
+        let (task, url) = asked(&runner.action(action_id("sync"))).expect("the favorites");
+        assert!(
+            url.contains("/quiet-knitter/favorites/list.json?types=pattern"),
+            "{url}"
+        );
+        // The key may since be somebody else's, so a refusal forgets the name.
+        runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unauthorized));
+        let (_, url) = asked(&runner.action(action_id("sync"))).expect("a question");
+        assert_eq!(url, "https://api.ravelry.com/current_user.json");
+    }
+
+    #[test]
+    fn a_name_that_could_not_be_part_of_an_address_is_not_used() {
+        for name in ["", "a/b", "me?x=1", "..", "a b"] {
+            let answer = format!(r#"{{"user":{{"username":"{name}"}}}}"#);
+            assert_eq!(super::owner_in(answer.as_bytes()), None, "{name}");
+        }
     }
 
     #[test]
