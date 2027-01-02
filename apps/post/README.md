@@ -9,7 +9,7 @@ on your Kobo.
 <td width="50%" valign="top"><img width="300" src="screenshots/reply-sent.png" alt="A letter with its reply delivered"><br>A letter with its reply delivered</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/draft.png" alt="An unsent draft restored after a restart"><br>An unsent draft restored after a restart</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/draft.png" alt="Writing a reply"><br>Writing a reply</td>
 </tr>
 </table>
 

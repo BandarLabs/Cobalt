@@ -540,6 +540,32 @@ impl Shapes {
         self.len() == 0
     }
 
+    /// Return the current charge, or None to sweep and count again.
+    /// Large objects each have a private table. A few discarded copies of
+    /// one object can cost more than thousands of ordinary shapes.
+    pub(crate) fn retained_bytes(&self, live: &[bool], limit: usize) -> Option<usize> {
+        if self.fresh > 8192 {
+            return None;
+        }
+        // Reuse the ordinary heap tally. Only look at individual shapes
+        // when the tables could plausibly repay a sweep.
+        let bytes = self.bytes();
+        let mut left = (limit / 8).min(8 << 20);
+        if bytes < left || limit == usize::MAX {
+            return Some(bytes);
+        }
+        for (shape, &used) in self.list.iter().zip(live) {
+            if !used && !shape.free && shape.own {
+                let bytes = self.tables[shape.table as usize].bytes();
+                if bytes >= left {
+                    return None;
+                }
+                left -= bytes;
+            }
+        }
+        Some(bytes)
+    }
+
     /// Lets go of shapes no object has. The caller must also forget every
     /// shape number it has written down outside the heap.
     pub fn sweep(&mut self, live: &[bool]) {

@@ -7,39 +7,77 @@
 //! script could find out, and it never ends one.
 
 use crate::live::LivePage;
-use kobo_paint::scene::Item;
-use kobo_paint::{Bands, Scene};
+use kobo_paint::raster::places;
+use kobo_paint::scene::{Color, Item};
+use kobo_paint::Scene;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// What is on the glass, and a screen above and below it.
+/// What a page looks like between two heights.
 #[derive(Debug, PartialEq)]
 struct View {
+    /// What all of it is painted on. A page can change nothing but this.
+    ground: Color,
     items: Vec<Item>,
     fixed: Vec<Item>,
     /// Those whose pixels are not among the items.
     pictures: Vec<(u32, Rc<str>)>,
 }
 impl View {
-    fn of(scene: &Scene, top: f32, height: f32) -> View {
-        // Bands are coarse, and it does no harm to look a little further.
-        let all = Bands::of(scene).between(top - height, top + height * 2.0);
-        let mut pictures = Vec::new();
-        for p in &scene.pictures {
-            let at = u32::try_from(p.item).unwrap_or(u32::MAX);
-            if p.fixed {
-                pictures.push((u32::MAX, p.address.clone()));
-            } else if let Ok(at) = all.binary_search(&at) {
-                pictures.push((u32::try_from(at).unwrap_or(u32::MAX), p.address.clone()));
+    /// Compare borrowed items first. A page that has done nothing visible
+    /// needs no new copies of text runs, pictures or fixed bars.
+    fn update(last: &mut Option<View>, scene: &Scene, items: &[usize], fixed: &[usize]) -> bool {
+        let moving = || items.iter().map(|&i| &scene.items[i]);
+        let still = || fixed.iter().map(|&i| &scene.fixed[i]);
+        let pictures = || {
+            scene.pictures.iter().filter_map(|p| {
+                let indices = if p.fixed { fixed } else { items };
+                let at = indices.binary_search(&p.item).ok()?;
+                Some((
+                    if p.fixed { u32::MAX } else { at as u32 },
+                    p.address.clone(),
+                ))
+            })
+        };
+        if let Some(old) = last {
+            if old.ground == scene.ground
+                && old.items.len() == items.len()
+                && old.fixed.len() == fixed.len()
+                && old.items.iter().eq(moving())
+                && old.fixed.iter().eq(still())
+                && old.pictures.iter().cloned().eq(pictures())
+            {
+                return false;
             }
         }
-        let item = |&at: &u32| scene.items.get(at as usize).cloned();
-        View {
-            items: all.iter().filter_map(item).collect(),
-            fixed: scene.fixed.clone(),
-            pictures,
+        *last = Some(View {
+            ground: scene.ground,
+            items: moving().cloned().collect(),
+            fixed: still().cloned().collect(),
+            pictures: pictures().collect(),
+        });
+        true
+    }
+}
+
+/// A paint band can extend hundreds of pixels below the glass. Use the same
+/// transformed bounds as the painter, then keep each item in only one list.
+fn divide(items: &[Item], top: f32, height: f32) -> (Vec<usize>, Vec<usize>) {
+    let bottom = top + height;
+    let bounds = places(&items.iter().collect::<Vec<_>>(), Some([top, bottom]));
+    let mut visible = Vec::new();
+    let mut nearby = Vec::new();
+    for (i, [left, y, right, end]) in bounds.into_iter().enumerate() {
+        if left > right || end <= top - height || y >= bottom + height {
+            continue;
+        }
+        if end > top && y < bottom {
+            visible.push(i);
+        } else {
+            nearby.push(i);
         }
     }
+    (visible, nearby)
 }
 
 /// After so much work a page is asked whether it was for something.
@@ -54,7 +92,12 @@ pub struct Calm {
     /// The most listeners it has had. While it adds more, it may be making
     /// something work that a tap would find dead.
     listeners: usize,
-    view: Option<View>,
+    /// A screen above and below the glass: where a reader
+    /// is about to be, so that work for it was for something.
+    nearby: Option<View>,
+    /// What is on the glass alone, which is all a reader who only watches
+    /// can see change.
+    glass: Option<View>,
 }
 impl Calm {
     /// Something has happened that the page may have an answer to, so no more
@@ -91,13 +134,22 @@ impl Calm {
         }
     }
     /// This is what the page looks like now, on glass so high that begins at
-    /// `top`.
-    pub fn saw(&mut self, scene: &Scene, top: f32, height: u32) {
-        let view = Some(View::of(scene, top, height as f32));
-        if view != self.view {
+    /// `top`. Whether anything on that glass is new, for a program that lets
+    /// a page go on for as long as it has something to show for it. What
+    /// changes a screen further up or down ends the count of idle work, as a
+    /// reader may be about to turn to it, but it is not something shown: a
+    /// page that counts below the glass would otherwise keep a reader awake
+    /// for as long as it is open, with nothing to be seen of it.
+    pub fn saw(&mut self, scene: &Scene, top: f32, height: u32) -> bool {
+        let height = height as f32;
+        let (visible, nearby) = divide(&scene.items, top, height);
+        let (fixed, _) = divide(&scene.fixed, 0.0, height);
+        let is_new = View::update(&mut self.glass, scene, &visible, &fixed);
+        let changed_nearby = View::update(&mut self.nearby, scene, &nearby, &[]);
+        if is_new || changed_nearby {
             self.worked = Duration::ZERO;
-            self.view = view;
         }
+        is_new
     }
     pub fn worked(&self) -> Duration {
         self.worked
@@ -127,9 +179,54 @@ mod tests {
     fn rest(p: &mut LivePage) {
         while p.step(Duration::ZERO) == Status::Busy {}
     }
-    fn look(calm: &mut Calm, p: &mut LivePage) {
+    fn look(calm: &mut Calm, p: &mut LivePage) -> bool {
         let scene = p.scene().expect("it is laid out");
-        calm.saw(&scene, 0.0, 700);
+        calm.saw(&scene, 0.0, 700)
+    }
+
+    #[test]
+    fn only_what_changes_on_the_glass_is_something_new_to_whoever_watches() {
+        // The second line is a screen and a half down: near enough that work
+        // for it counts as work for something, and still where nobody sees.
+        let mut p = page("<p id=a>one<div style='height:1100px'></div><p id=b>below");
+        let mut calm = Calm::default();
+        assert!(
+            look(&mut calm, &mut p),
+            "a page is new when it is first seen"
+        );
+        assert!(!look(&mut calm, &mut p));
+        calm.add(&mut p, SECOND, false);
+        _ = p.eval("b.textContent = 'counted where nobody looks'");
+        assert!(!look(&mut calm, &mut p));
+        assert_eq!(calm.worked(), Duration::ZERO);
+        _ = p.eval("a.textContent = 'two'");
+        assert!(look(&mut calm, &mut p));
+    }
+
+    #[test]
+    fn the_rest_of_the_last_paint_band_does_not_keep_a_page_awake() {
+        let mut p = page(
+            "<p>one</p><div id=b style='position:absolute;top:820px;width:10px;height:10px;background:red'></div>",
+        );
+        let mut calm = Calm::default();
+        assert!(look(&mut calm, &mut p));
+        calm.add(&mut p, SECOND, false);
+        _ = p.eval("b.style.background = 'blue'");
+        assert!(!look(&mut calm, &mut p));
+        assert_eq!(calm.worked(), Duration::ZERO);
+        _ = p.eval("b.style.transform = 'translateY(-150px)'");
+        assert!(look(&mut calm, &mut p));
+    }
+
+    #[test]
+    fn a_page_that_changes_only_what_it_is_painted_on_shows_something_new() {
+        let mut p = page("<body style='background:#fff'><p>one");
+        let mut calm = Calm::default();
+        look(&mut calm, &mut p);
+        calm.add(&mut p, SECOND, false);
+        _ = p.eval("document.body.style.background = '#000'");
+        assert!(look(&mut calm, &mut p));
+        assert_eq!(calm.worked(), Duration::ZERO);
     }
 
     #[test]

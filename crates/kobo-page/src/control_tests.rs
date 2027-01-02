@@ -292,7 +292,37 @@ fn a_list_opens_for_a_mouse_and_for_keys_but_a_reader_shows_it_by_itself() {
 }
 
 #[test]
-fn where_a_script_puts_the_focus_after_a_press_is_not_drawn() {
+fn script_focus_after_a_press_depends_on_what_took_focus() {
+    for (source, expected) in [
+        ("<div id=hit>tap</div>", "true"),
+        ("<button id=hit>tap</button>", "false"),
+    ] {
+        for blur in ["", "document.activeElement.blur();"] {
+            let mut p = page_of(&format!(
+                "{source}<div id=dest tabindex=0>there</div><script>
+                 hit.onclick = () => {{ {blur} dest.focus() }}
+                 </script>"
+            ));
+            let hit = node(&mut p, "hit");
+            p.tap(hit);
+            assert_eq!(say(&mut p, "document.activeElement.id"), "dest");
+            assert_eq!(say(&mut p, "dest.matches(':focus-visible')"), expected);
+        }
+    }
+}
+
+#[test]
+fn tab_starts_at_the_press_even_when_nothing_took_focus() {
+    let mut p = page_of("<button>before</button><p id=hit>tap</p><button id=after>after</button>");
+    let hit = node(&mut p, "hit");
+    p.tap(hit);
+    let key = crate::ui::Key::named("Tab");
+    p.act(|vm| crate::ui::key_down(vm, &key, false).map(|_| ()));
+    assert_eq!(say(&mut p, "document.activeElement.id"), "after");
+}
+
+#[test]
+fn where_a_script_puts_the_focus_after_pressing_an_input_is_not_drawn() {
     let mut p = page_of(
         "<input id=in><p id=to tabindex=0>x</p><script>in_ = document.getElementById('in');
          in_.onclick = () => to.focus()</script>",

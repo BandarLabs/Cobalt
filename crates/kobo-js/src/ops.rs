@@ -56,6 +56,9 @@ impl Vm {
             return self.join_two(x, y);
         }
         if let (Some(x), Some(n)) = (a.as_string(), b.as_int()) {
+            if let Some(key) = self.heap.short_with_int(x, n) {
+                return Ok(key.into());
+            }
             if (0..10).contains(&n) {
                 let y = self.heap.char(b'0' + n as u8);
                 return self.join_two(x, y);

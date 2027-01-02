@@ -8,8 +8,8 @@ Browse free book libraries and read their books on your Kobo.
 <td width="50%" valign="top"><img width="300" src="screenshots/book.png" alt="A book with its cover, edition and description"><br>A book with its cover, edition and description</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="A Lamp for the Ledger open in the reader"><br>Offline reading</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/bookmarks.png" alt="A bookmark for the opening page"><br>Bookmarks</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="The Adventures of Sherlock Holmes open in the reader"><br>Offline reading</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/bookmarks.png" alt="Two bookmarks with the words on each page"><br>Bookmarks</td>
 </tr>
 </table>
 
