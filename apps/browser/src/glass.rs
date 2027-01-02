@@ -657,9 +657,9 @@ impl EntryRect {
             patch.fill_rect(
                 Rect {
                     x: x + advance,
-                    y: 2,
+                    y,
                     width: 2,
-                    height: h - 4,
+                    height: line,
                 },
                 ink,
             );

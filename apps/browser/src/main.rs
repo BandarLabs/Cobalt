@@ -534,6 +534,9 @@ struct Browser {
     next: Option<Next>,
     /// Where history was before a Back or Forward whose page is being loaded.
     stepped_from: Option<usize>,
+    /// The page that is being asked for takes the place in the history of the
+    /// one in front, which only led on to it.
+    forwarded: bool,
     /// Who leads to the next page, for as long as it is being asked for.
     led: Option<LedBy>,
     /// The last page that failed, for Retry.
@@ -639,6 +642,7 @@ impl Default for Browser {
             pending: None,
             next: None,
             stepped_from: None,
+            forwarded: false,
             led: None,
             retry: None,
             pager: None,
@@ -813,6 +817,7 @@ impl Browser {
 
     /// Stops a page on its way and goes back to the one on screen.
     fn stop(&mut self, context: &mut Context) {
+        self.forwarded = false;
         self.handoff.moved_on(context);
         self.clock.stop(context);
         if let Some((url, _, stepped_from)) = self.reading.take() {
@@ -938,7 +943,8 @@ impl Browser {
                     self.guards_page = pending.leaves_no_copy;
                     if pending.post {
                         self.rules = pending.rules;
-                        self.display(context, pending.url, None, page, None, kind);
+                        let from = pending.stepped_from;
+                        self.display(context, pending.url, from, page, None, kind);
                     } else {
                         self.arrived(context, &pending, page, kind);
                     }
@@ -1420,16 +1426,25 @@ impl Browser {
                 }
             }
             News::Go(url) => {
+                let in_place = self.only_led_on();
                 let site = self.who_leaves();
-                self.led(site, |browser| browser.open(context, &url));
+                self.led(site, |browser| {
+                    if in_place {
+                        browser.forward_to(context, &url);
+                    } else {
+                        browser.open(context, &url);
+                    }
+                });
             }
             News::Post(url, kind, body) => {
+                self.forwarded = self.only_led_on();
                 let site = self.who_leaves();
                 let to = forms::Target::Written(url, kind, body);
                 self.led(site, |browser| browser.submit_target(context, to));
             }
             News::Reload => {
                 if let Some(url) = self.loaded.as_ref().map(|page| page.url.clone()) {
+                    self.forwarded = false;
                     let (page, at) = (self.page_leads(), self.history.position());
                     self.led(page, |browser| browser.fetch(context, &url, Some(at)));
                     self.show(context);
@@ -1446,6 +1461,35 @@ impl Browser {
                 self.led(page, |browser| browser.carry_out(context, go));
             }
         }
+    }
+
+    /// Whether the page that is about to be left was only on the way to the
+    /// next one.
+    fn only_led_on(&self) -> bool {
+        let page = self.scripted.as_ref();
+        page.is_some_and(scripted::Scripted::only_led_on)
+    }
+
+    /// Goes on to where the page in front leads by itself. Back is not to end
+    /// at that page, which would only lead here once more.
+    fn forward_to(&mut self, context: &mut Context, url: &Url) {
+        let url = &url.upgraded();
+        let front = self.loaded.as_ref();
+        let is_within = front.is_some_and(|loaded| loaded.url.same_document(url));
+        if is_within || self.downloads.busy() || downloads::supported(url) || sample(url).is_some()
+        {
+            self.open(context, url);
+            return;
+        }
+        if self.pending.is_some() || self.reading.is_some() {
+            self.stop(context);
+        }
+        self.zoom_panel = false;
+        self.menu_open = false;
+        self.forwarded = true;
+        let at = self.history.position();
+        self.fetch(context, url, Some(at));
+        self.show(context);
     }
 
     /// Who leads away from the page. The engine knows which of its frames it
@@ -1843,6 +1887,7 @@ impl Browser {
 
     /// Sends a form of the page in front.
     fn send_form(&mut self, context: &mut Context, target: forms::Target) {
+        self.forwarded = false;
         let page = self.page_leads();
         self.led(page, |browser| browser.submit_target(context, target));
     }
@@ -1863,7 +1908,8 @@ impl Browser {
 
     /// Sends a form that is written in this way, and shows what comes back.
     fn post(&mut self, context: &mut Context, url: Url, kind: String, body: Arc<Vec<u8>>) {
-        self.put_aside(context, None);
+        let stepped_from = self.forwarded.then(|| self.history.position());
+        self.put_aside(context, stepped_from);
         self.begin_navigation(context);
         match self.ask_for(context, &url, Some((&kind, &body))) {
             Ok((task, errand)) => {
@@ -1873,7 +1919,7 @@ impl Browser {
                     refreshes: 0,
                     task,
                     url: url.clone(),
-                    stepped_from: None,
+                    stepped_from,
                     errand,
                     declared: None,
                     leaves_no_copy: false,
@@ -1893,6 +1939,7 @@ impl Browser {
     }
 
     fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
+        self.forwarded &= stepped_from == Some(self.history.position());
         self.put_aside(context, stepped_from);
         self.begin_navigation(context);
         // Pairing is permission to offer JavaScript, never to share navigation.
@@ -2057,6 +2104,8 @@ impl Browser {
         self.zoom_panel = false;
         self.menu_open = false;
         match kind {
+            // What led here is still in the history, and another try takes
+            // its place there.
             Kind::Unsupported(what) => {
                 if let Some(position) = stepped_from {
                     self.history.return_to(position);
@@ -2065,6 +2114,7 @@ impl Browser {
                 false
             }
             kind => {
+                let forwarded = std::mem::take(&mut self.forwarded);
                 self.hand_to_left();
                 if stepped_from.is_none() {
                     let _ = self.navigate(url.clone());
@@ -2104,7 +2154,7 @@ impl Browser {
                         self.show_document_noted(context, &url, body, note, None);
                     }
                     self.view = View::Page;
-                    let came_back = stepped_from.is_some();
+                    let came_back = stepped_from.is_some() && !forwarded;
                     self.run_scripts(context, &url, body, came_back, kept.as_deref());
                     return true;
                 }
@@ -4583,7 +4633,8 @@ impl Browser {
         } else if action == action_id("reload") {
             if let View::Failed(url, _) | View::Unsupported(url, _) = &self.view {
                 let url = url.clone();
-                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, None));
+                let from = self.forwarded.then(|| self.history.position());
+                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, from));
                 self.show(context);
                 return true;
             }
@@ -6154,6 +6205,14 @@ impl KoboApp for Browser {
             let go = self.history.back();
             self.led(LedBy::Owner, |browser| browser.carry_out(context, go));
             return;
+        } else if self.forwarded
+            && matches!(self.view, View::Loading(_))
+            && (action == action_id("back") || action == ActionId::BACK)
+        {
+            // The page that led here has nothing to show. Back goes past it.
+            self.stop(context);
+            self.on_action(context, action_id("back"));
+            return;
         } else if matches!(self.view, View::Loading(_))
             && (action == action_id("cancel-load")
                 || action == action_id("back")
@@ -6162,7 +6221,8 @@ impl KoboApp for Browser {
             self.stop(context);
         } else if action == action_id("retry") {
             if let Some(url) = self.retry.take() {
-                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, None));
+                let from = self.forwarded.then(|| self.history.position());
+                self.led(LedBy::Owner, |browser| browser.fetch(context, &url, from));
             }
         } else if action == action_id("back")
             && matches!(

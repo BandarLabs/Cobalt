@@ -238,6 +238,49 @@ fn type_query(reader: &mut Reader) -> u32 {
     node
 }
 
+/// The box of a search page often has no room around its text, so that a mark
+/// of the page would stand beside the one that moves, and stay when it is gone.
+#[test]
+fn a_field_has_one_mark_where_the_next_letter_goes_and_none_when_the_keys_are_gone() {
+    let page = "<!doctype html><style>* { margin: 0; outline: none }</style>
+        <input id=query autofocus style='border: 0; padding: 0; width: 220px; height: 36px'>";
+    let mut reader = painted(&[(HOME, page)]);
+    let dark = |reader: &mut Reader| {
+        let app = reader.runner.app_mut();
+        app.glass.as_ref().unwrap().forget();
+        let commands = reader.runner.action(action_id("kb.end"));
+        let dots = commands.iter().find_map(|command| match command {
+            kobo_sdk::Command::PutPicture {
+                handle,
+                width,
+                pixels,
+                ..
+            } if *handle == page_mode::HANDLE => Some((*width as usize, pixels.clone())),
+            _ => None,
+        });
+        reader.serve(commands);
+        let (width, dots) = dots.expect("the page with its field");
+        // Across the middle of the field, where it holds no letters.
+        let row = &dots[36 * width..37 * width];
+        let mut marks = 0;
+        let mut was_dark = false;
+        for dot in row {
+            let is_dark = *dot < 128;
+            marks += usize::from(is_dark && !was_dark);
+            was_dark = is_dark;
+        }
+        marks
+    };
+    let scene = glass(&reader).scene();
+    let black =
+        |item: &kobo_paint::scene::Item| format!("{item:?}").contains("Color([0, 0, 0, 255])");
+    assert!(!scene.items.iter().any(black), "{:?}", scene.items);
+    let node = target(&reader, TargetKind::Entry).node;
+    finger(&mut reader, &format!("glass-{node}"));
+    reader.wait();
+    assert_eq!(dark(&mut reader), 1);
+}
+
 #[test]
 fn painted_search_mirrors_keystrokes_without_repainting_or_sending_a_draft() {
     let page = "<!doctype html><form action=/search><textarea id=query rows=1 name=q
@@ -1061,6 +1104,98 @@ fn back_and_forward_have_the_last_page_as_it_was_and_ask_for_nothing() {
     reader.act("back");
     tap(&mut reader, TargetKind::Link);
     assert_eq!(reader.asked, ["https://example.com/two"]);
+}
+
+/// News sites list stories under an address of their own, whose page sends the
+/// reader on to the newspaper.
+fn news(leads_on: &'static str) -> Reader {
+    painted(&[
+        (HOME, "<body><p>Headlines</p><a href=/read>A story</a>"),
+        ("https://example.com/read", leads_on),
+        ("https://example.org/story", "<body><p>The story</p>"),
+    ])
+}
+const LEADS_ON: [&str; 3] = [
+    "<body><script>location.replace('https://example.org/story')</script>",
+    "<body><script>location.href = 'https://example.org/story'</script>",
+    "<body><p>Opening</p><script>onload = () => setTimeout(() => {
+       location.href = 'https://example.org/story' }, 50)</script>",
+];
+
+#[test]
+fn back_from_a_story_goes_past_the_page_that_led_to_it() {
+    for leads_on in LEADS_ON {
+        let mut reader = news(leads_on);
+        tap(&mut reader, TargetKind::Link);
+        assert!(reader.text().contains("The story"), "{}", reader.text());
+        reader.asked.clear();
+        reader.act("back");
+        assert!(reader.text().contains("Headlines"), "{}", reader.text());
+        // The list is as it was left, and nothing was loaded for it.
+        assert!(reader.asked.is_empty(), "{:?}", reader.asked);
+        reader.act("forward");
+        assert!(reader.text().contains("The story"), "{}", reader.text());
+    }
+}
+
+#[test]
+fn back_while_a_story_is_on_its_way_returns_to_the_list() {
+    let mut reader = news(LEADS_ON[0]);
+    reader.late = Some("https://example.org/story");
+    tap(&mut reader, TargetKind::Link);
+    assert!(matches!(reader.runner.app().view, View::Loading(_)));
+    reader.act("back");
+    assert!(reader.runner.app().on_glass());
+    assert!(reader.text().contains("Headlines"), "{}", reader.text());
+}
+
+/// That Back from the story goes to the list, which was never loaded again.
+fn goes_back_to_the_headlines(reader: &mut Reader) {
+    assert!(reader.text().contains("The story"), "{}", reader.text());
+    reader.asked.clear();
+    reader.act("back");
+    assert!(reader.text().contains("Headlines"), "{}", reader.text());
+    assert!(reader.asked.is_empty(), "{:?}", reader.asked);
+}
+
+#[test]
+fn a_story_that_did_not_come_the_first_time_still_takes_the_place_of_what_led_to_it() {
+    let mut reader = news(LEADS_ON[0]);
+    reader.late = Some("https://example.org/story");
+    tap(&mut reader, TargetKind::Link);
+    reader.lose_late();
+    let app = reader.runner.app();
+    assert!(matches!(app.view, View::Failed(..)), "{:?}", app.view);
+    reader.act("retry");
+    goes_back_to_the_headlines(&mut reader);
+}
+
+#[test]
+fn a_story_that_was_no_page_the_first_time_still_takes_the_place_of_what_led_to_it() {
+    let mut reader = news(LEADS_ON[0]);
+    reader.now_has("https://example.org/story", b"\x89PNG cut short");
+    tap(&mut reader, TargetKind::Link);
+    let app = reader.runner.app();
+    assert!(matches!(app.view, View::Unsupported(..)), "{:?}", app.view);
+    reader.now_has("https://example.org/story", b"<body><p>The story</p>");
+    reader.act("reload");
+    goes_back_to_the_headlines(&mut reader);
+}
+
+/// A link that a script follows after a tap is a step of its own.
+#[test]
+fn back_returns_to_a_page_whose_button_led_on() {
+    let mut reader = painted(&[
+        (
+            HOME,
+            "<body><p>Choose</p><button onclick=\"location.href = '/two'\">Go</button>",
+        ),
+        TWO[1],
+    ]);
+    tap(&mut reader, TargetKind::Press);
+    assert!(reader.text().contains("The second"), "{}", reader.text());
+    reader.act("back");
+    assert!(reader.text().contains("Choose"), "{}", reader.text());
 }
 
 #[test]
