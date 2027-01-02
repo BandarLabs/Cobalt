@@ -494,10 +494,11 @@ pub fn follow_press(vm: &mut Vm, n: NodeId) -> Res<()> {
     let f = page(vm).part::<Focus>();
     f.pressed = types && f.at == to;
     if to.is_none() {
-        // What had the focus is not where the person is any more.
-        let f = page(vm).part::<Focus>();
         if f.at.is_none() {
+            // Tab starts here, but a script moving focus has no focused
+            // control to inherit a hidden ring from.
             f.from = Some(n);
+            f.visible = true;
         }
         // The window itself has been pressed, if nothing in it.
         let p = page(vm);
