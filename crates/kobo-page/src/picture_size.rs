@@ -121,18 +121,38 @@ fn jpeg(b: &[u8]) -> Look {
         }
     }
 }
+/// What a drawing says about how large it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Told {
+    /// Its width and its height, as far as they are said.
+    pub size: [Option<f64>; 2],
+    /// The width of its view by the height.
+    pub ratio: Option<f64>,
+    /// Its view has no room at all, so that nothing of it is drawn.
+    pub is_empty: bool,
+}
+/// Reads that from a file, which has to be a drawing.
+pub fn told(b: &[u8]) -> Option<Told> {
+    read_svg(b).ok()
+}
 fn svg(b: &[u8]) -> Look {
+    match read_svg(b) {
+        Ok(t) => sized(&t),
+        Err(look) => look,
+    }
+}
+fn read_svg(b: &[u8]) -> Result<Told, Look> {
     let s = String::from_utf8_lossy(b);
     let text = s.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
     if !text.starts_with('<') {
-        return Look::None;
+        return Err(Look::None);
     }
     let Some(at) = text.find("<svg") else {
-        return Look::More;
+        return Err(Look::More);
     };
     let tag = &text[at..];
     let Some(end) = tag.find('>') else {
-        return Look::More;
+        return Err(Look::More);
     };
     let tag = &tag[..end];
     let attr = |name: &str| {
@@ -171,6 +191,14 @@ fn svg(b: &[u8]) -> Look {
         [_, _, w, h] if w > 0.0 && h > 0.0 => Some(w / h),
         _ => None,
     };
+    Ok(Told {
+        size: [w, h],
+        ratio,
+        is_empty: matches!(view[..], [_, _, w, h] if w >= 0.0 && h >= 0.0 && w * h == 0.0),
+    })
+}
+fn sized(t: &Told) -> Look {
+    let ([w, h], ratio) = (t.size, t.ratio);
     let known = match (w, h, ratio) {
         (Some(_), Some(_), _) | (Some(_), None, Some(_)) | (None, Some(_), Some(_)) => [true; 2],
         _ => [w.is_some(), h.is_some()],
@@ -243,6 +271,22 @@ mod tests {
             look(b"<svg width='20' height='0' viewBox='0 0 50 100'>"),
             Look::Size(20, 40)
         );
+    }
+
+    #[test]
+    fn a_drawing_says_its_shape_to_the_last_digit_and_whether_there_is_a_view() {
+        let of = |t: &str| told(t.as_bytes()).unwrap();
+        let tall = of("<svg viewBox='0 0 4 64'>");
+        assert_eq!((tall.size, tall.ratio), ([None; 2], Some(0.0625)));
+        assert!(!tall.is_empty);
+        for flat in ["0 0 8 0", "0,0,0,8", "0 0 0 0"] {
+            assert!(of(&format!("<svg width='8px' viewBox='{flat}'>")).is_empty);
+        }
+        // What is wrong there is as if it were not there.
+        for none in ["0 0 -8 0", "0 0 8", ""] {
+            assert!(!of(&format!("<svg viewBox='{none}'>")).is_empty);
+        }
+        assert!(told(b"GIF89a").is_none());
     }
 
     #[test]

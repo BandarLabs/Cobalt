@@ -139,3 +139,24 @@ fn capture_sees_each_change_between_window_paints() {
         assert_eq!(&reply.bytes(3)[pixel..pixel + 3], &expected, "change {i}");
     }
 }
+
+/// Two pictures in one file: red for a twentieth of a second, then green.
+const MOVES: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACGFjVEwAAAACAAAAAYSKo+YAAAAaZmNUTAAAAAAAAAAEAAAABAAAAAAAAAAAAAEAFAAAQcqNmwAAABBJREFUeNpj+M/AAEcMxHEArpMP8ThejBEAAAAaZmNUTAAAAAEAAAAEAAAABAAAAAAAAAAAAAEAFAAA2rlnTwAAABNmZEFUAAAAAnjaY2BoYEAg4jgA0DQIAQ9mNkoAAAAASUVORK5CYII=";
+
+#[test]
+fn a_picture_that_moves_goes_on_in_a_window_without_tiles() {
+    let (_page, mut ask) = loaded(&format!(
+        "<!doctype html><body style='margin:0'><img width=100 height=100 src='{MOVES}'>"
+    ));
+    wait_for_frame(&mut ask);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for n in 3.. {
+        let reply = ask(Msg::new(b'v', 0).num(n).num(0).num(200));
+        let pixel = (20 * 240 + 20) * 3;
+        if reply.bytes(3)[pixel..pixel + 3] == [0, 128, 0] {
+            return;
+        }
+        assert!(Instant::now() < deadline, "it stays at its first picture");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

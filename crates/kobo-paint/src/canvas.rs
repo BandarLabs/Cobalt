@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 pub use tiny_skia::{BlendMode, FillRule, LineCap, LineJoin, Path, PathBuilder, Stroke, Transform};
 use tiny_skia::{
-    FilterQuality, GradientStop, LinearGradient, Mask, Paint, PathStroker, Pattern, Pixmap,
-    PixmapMut, PixmapPaint, Point, PremultipliedColorU8, RadialGradient, Shader, SpreadMode,
-    StrokeDash,
+    FilterQuality, GradientStop, LinearGradient, Mask, Paint, PathSegment, PathStroker, Pattern,
+    Pixmap, PixmapMut, PixmapPaint, Point, PremultipliedColorU8, RadialGradient, Shader,
+    SpreadMode, StrokeDash,
 };
 
 #[cfg(feature = "aside")]
@@ -1202,6 +1202,41 @@ fn color_at(stops: &[(f32, Color)], t: f32) -> tiny_skia::ColorU8 {
         })
     };
     tiny_skia::ColorU8::from_rgba(r, g, b, a)
+}
+
+/// The edges of a line along a path, in short straight lines.
+pub fn edges_of_line(path: &Path, stroke: &Stroke) -> Option<Vec<Vec<[f32; 2]>>> {
+    if !is_near(path, 1e12) || !stroke.width.is_finite() || stroke.width > FAR {
+        return None;
+    }
+    let mut stroke = stroke.clone();
+    stroke.miter_limit = stroke.miter_limit.clamp(1.0, 1000.0);
+    let edges = edges(path, &stroke, &Transform::identity())?;
+    let mut all: Vec<Vec<[f32; 2]>> = Vec::new();
+    for s in edges.segments() {
+        let from = all.last().and_then(|p| p.last()).copied();
+        let mut curve = |at: &dyn Fn(f32, f32) -> [f32; 2]| {
+            if let Some(part) = all.last_mut() {
+                part.extend((1..=8).map(|i| i as f32 / 8.0).map(|t| at(1.0 - t, t)));
+            }
+        };
+        let a = from.unwrap_or_default();
+        match s {
+            PathSegment::MoveTo(p) => all.push(vec![[p.x, p.y]]),
+            PathSegment::LineTo(p) => all.last_mut()?.push([p.x, p.y]),
+            PathSegment::QuadTo(b, c) => curve(&|u, t| {
+                [[a[0], b.x, c.x], [a[1], b.y, c.y]]
+                    .map(|[a, b, c]| u * u * a + 2.0 * u * t * b + t * t * c)
+            }),
+            PathSegment::CubicTo(b, c, d) => curve(&|u, t| {
+                [[a[0], b.x, c.x, d.x], [a[1], b.y, c.y, d.y]].map(|[a, b, c, d]| {
+                    u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+                })
+            }),
+            PathSegment::Close => {}
+        }
+    }
+    Some(all)
 }
 
 /// Whether a point is in a path, or on a line along it.

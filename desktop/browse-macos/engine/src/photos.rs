@@ -209,11 +209,17 @@ impl View {
         self.p.awaits_pictures()
     }
     /// Goes on with the pictures that move, and has the parts of the tiles
-    /// painted again that show them.
+    /// painted again that show them. Without tiles it is the whole window.
     pub(super) fn plays_pictures(&mut self) {
         self.photos.next = None;
-        let is_seen = self.tiles.on && self.shown && !ui::is_hidden(self.p.page());
+        let is_seen = self.shown && !ui::is_hidden(self.p.page());
         if !is_seen || !self.p.has_moving_pictures() {
+            return;
+        }
+        if !self.tiles.on {
+            let played = self.p.play_pictures(Instant::now());
+            self.photos.next = played.next;
+            self.moved |= !played.others.is_empty();
             return;
         }
         let screen = self.screen();

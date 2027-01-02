@@ -11,9 +11,10 @@ pub mod reels;
 #[cfg(any(test, feature = "helpers"))]
 use super::helpers::{Decode, Moves, Wake};
 use super::helpers::{Did, Helpers};
+use crate::css::{decl, props};
 use crate::net::{Arrival, Rank, Request};
 use crate::page::{page, Page, Part};
-use crate::picture_size::{look, Look};
+use crate::picture_size::{look, told, Look};
 use crate::url::Url;
 use kobo_dom::NodeId;
 use kobo_js::Vm;
@@ -325,28 +326,34 @@ fn read(file: &[u8]) -> Option<Art> {
     // All other files begin with bytes that no text begins with.
     let text = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(file);
     let first = text.iter().find(|b| !b.is_ascii_whitespace());
-    let drawing = |size, ratio| Art::Drawing {
-        svg: in_old_words(&crate::script::decode(file, None)).into(),
-        size,
-        ratio,
-    };
-    Some(match look(file) {
-        Look::More | Look::None => return None,
-        // Its own size, whatever its `viewBox` says.
-        Look::Size(w, h) if first == Some(&b'<') => {
-            let (w, h) = (w as f32, h as f32);
-            drawing([Some(w), Some(h)], Some(w / h))
-        }
-        Look::Size(w, h) => Art::Pixels([w as f32, h as f32]),
-        Look::Drawing(w, h, from_file, shaped) => drawing(
-            [
-                from_file[0].then_some(w as f32),
-                from_file[1].then_some(h as f32),
-            ],
-            (shaped && h > 0).then(|| w as f32 / h as f32),
-        ),
-    })
+    let said = (first == Some(&b'<')).then(|| told(file)).flatten();
+    if let Some(t) = said {
+        // Its own size goes before the shape of its view.
+        let (size, ratio) = match (t.size, t.ratio) {
+            // No height at all is none that a drawing could be seen with.
+            ([Some(w), Some(0.0)], Some(r)) if w > 0.0 => ([Some(w), Some(w / r)], Some(r)),
+            ([Some(w), Some(h)], _) => ([Some(w), Some(h)], Some(w / h)),
+            ([Some(w), None], Some(r)) => ([Some(w), Some(w / r)], Some(r)),
+            ([None, Some(h)], Some(r)) => ([Some(h * r), Some(h)], Some(r)),
+            (size, ratio) => (size, ratio),
+        };
+        return Some(Art::Drawing {
+            // A view without any room hides what is in it, and nothing else.
+            svg: match t.is_empty {
+                true => NOTHING.into(),
+                false => on_its_ground(&in_old_words(&crate::script::decode(file, None))).into(),
+            },
+            size: size.map(|x| x.map(|x| x as f32)),
+            ratio: ratio.map(|r| r as f32),
+        });
+    }
+    match look(file) {
+        Look::Size(w, h) => Some(Art::Pixels([w as f32, h as f32])),
+        _ => None,
+    }
 }
+/// A drawing with nothing in it.
+const NOTHING: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
 /// Ways to write a color that who paints drawings does not know.
 const NEWER: [&str; 8] = [
     "color",
@@ -396,6 +403,138 @@ fn in_old_words(svg: &str) -> Cow<'_, str> {
     }
     out.push_str(&svg[kept..]);
     out.into()
+}
+/// A drawing with the color that its first tag has behind it painted as its
+/// first shape. Who paints drawings only knows one of the two names for that
+/// color, and has it end where the coordinates do and not the picture.
+fn on_its_ground(svg: &str) -> Cow<'_, str> {
+    ground(svg).map_or(Cow::Borrowed(svg), |([from, to, inner], shape)| {
+        // So that it is not painted there once more, by whatever declaration.
+        let style = &svg[from..to];
+        let lower = style.to_ascii_lowercase();
+        let mut quiet = String::with_capacity(style.len() + 8);
+        let mut at = 0;
+        for (i, name) in lower.match_indices("background-color") {
+            quiet.push_str(&style[at..i]);
+            quiet.push_str("-was-");
+            quiet.push_str(name);
+            at = i + name.len();
+        }
+        quiet.push_str(&style[at..]);
+        [&svg[..from], &quiet, &svg[to..inner], &shape, &svg[inner..]]
+            .concat()
+            .into()
+    })
+}
+/// That shape, if there is such a color, with where the style of the first tag
+/// begins and ends and where what is in that tag begins.
+fn ground(svg: &str) -> Option<([usize; 3], String)> {
+    let start = svg.find("<svg")? + "<svg".len();
+    let mut rest = &svg[start..];
+    let (mut style, mut end, mut view) = ("", 0, None);
+    let (mut own, mut sides) = (None, [None; 2]);
+    loop {
+        let name = rest.trim_start();
+        if let Some(inner) = name.strip_prefix('>') {
+            rest = inner;
+            break;
+        }
+        // One that ends here comes to this too, and has nothing to see.
+        let (before, value) = name.split_once('=')?;
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, after) = value[1..].split_once(quote)?;
+        match before.trim_end() {
+            "style" => (style, end) = (value, svg.len() - after.len() - 1),
+            "viewBox" => view = Some(value),
+            "color" => own = Some(value),
+            "width" => sides[0] = Some(value),
+            "height" => sides[1] = Some(value),
+            _ => {}
+        }
+        rest = after;
+    }
+    if !style.to_ascii_lowercase().contains("background") {
+        return None;
+    }
+    // Programs write words here that no browser knows. Those say nothing, and
+    // of the others one counts as it would on a page.
+    let block = decl::block_of(style, decl::Holds::default());
+    let value = said(&block, "background-color")?;
+    let has_rules = svg.contains("<style");
+    let behind = if value.eq_ignore_ascii_case("currentcolor") {
+        match said(&block, "color").as_deref().or(own) {
+            Some(c) => super::read::color(c)?,
+            // Rules may give it one, which are not looked at here.
+            None if has_rules => return None,
+            None => Color([0, 0, 0, 255]),
+        }
+    } else if value.to_ascii_lowercase().contains("currentcolor") {
+        return None;
+    } else {
+        super::read::color(&value)?
+    };
+    let Color([r, g, b, a]) = behind;
+    // A rule that counts shapes would count this one, or find that another one
+    // comes after it.
+    let counts = ["-child", "-of-type", "~", "+"];
+    // One that is important would also be for this shape, and who paints it does
+    // not let what an element says itself go before that.
+    let is_met = has_rules && (svg.contains("important") || counts.iter().any(|c| svg.contains(c)));
+    if a == 0 || is_met {
+        return None;
+    }
+    // It goes past the shape of the drawing to the edges of its box.
+    let place = match view {
+        None => "width=\"100%\" height=\"100%\"".to_string(),
+        Some(view) => {
+            let all = view.split([' ', ',', '\t', '\n', '\r']);
+            let all = all.filter(|x| !x.is_empty()).map(str::parse::<f64>);
+            let all = all.collect::<Result<Vec<_>, _>>().ok()?;
+            let [x, y, w, h] = all[..] else {
+                return None;
+            };
+            // What is drawn is made to fit into a box that may be much longer.
+            let long = match sides.map(|s| pixels(s?)) {
+                [Some(a), Some(b)] if a > 0.0 && b > 0.0 => a.max(b) / (a / w).min(b / h),
+                _ => 0.0,
+            };
+            let far = (50.0 * w.max(h)).max(long);
+            format!(
+                "x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+                x - far,
+                y - far,
+                w + 2.0 * far,
+                h + 2.0 * far
+            )
+        }
+    };
+    let a = f32::from(a) / 255.0;
+    let shape = format!(
+        "<rect {place} style=\"fill:#{r:02x}{g:02x}{b:02x};fill-opacity:{a:.3};stroke:none;\
+         opacity:1;display:inline;visibility:visible;transform:none;filter:none;mask:none;\
+         clip-path:none\"/>"
+    );
+    Some(([end - style.len(), end, svg.len() - rest.len()], shape))
+}
+/// What the declarations of an element come to for one property.
+fn said(block: &decl::Block, name: &str) -> Option<String> {
+    let id = props::id(name);
+    let mut all = block.list.iter().filter(|d| d.name == decl::Name::Long(id));
+    let first = all.next()?;
+    let last = all.fold(first, |a, b| match a.important && !b.important {
+        true => a,
+        false => b,
+    });
+    match &last.val {
+        decl::Val::Text(t) => Some(t.to_string()),
+        _ => None,
+    }
+}
+/// A length in an attribute, where it is a number of pixels.
+fn pixels(t: &str) -> Option<f64> {
+    let t = t.trim();
+    t.strip_suffix("px").unwrap_or(t).parse().ok()
 }
 impl Pictures {
     /// Makes room for so many bytes of files. For one that is waited for on
@@ -1783,11 +1922,92 @@ mod tests {
         }
     }
     #[test]
+    fn a_drawing_has_the_color_behind_it_that_its_first_tag_names() {
+        let of = |t: &str| on_its_ground(t).into_owned();
+        let shape = |t: &str| {
+            let all = of(t);
+            let from = all.find("<rect ").expect("a shape of that color");
+            let end = from + all[from..].find("/>").unwrap() + 2;
+            let rest = [&all[..from], &all[end..]].concat();
+            let same = rest.replace("-was-background-color", "background-color");
+            assert_eq!(same, t, "nothing else changes");
+            // Who paints it has a name for that color too.
+            assert!(!rest
+                .replace("-was-background-color", "")
+                .contains("background-color"));
+            all[from..end].to_string()
+        };
+        let whole = shape("<?xml?><svg style='background: green' width='9'><g/></svg>");
+        assert!(whole.contains("width=\"100%\" height=\"100%\""), "{whole}");
+        assert!(whole.contains("fill:#008000;fill-opacity:1.000"), "{whole}");
+
+        // The box may have another shape than what is drawn in it.
+        let wide = shape(
+            "<svg viewBox='10,20 4 2' style='top:0;background-color:rgba(0, 0, 255, 0.5)'>\
+             <g/></svg>",
+        );
+        let place = "x=\"-190\" y=\"-180\" width=\"404\" height=\"402\"";
+        assert!(wide.contains(place), "{wide}");
+        assert!(wide.contains("fill:#0000ff;fill-opacity:0.50"), "{wide}");
+        // One that is fitted into a line leaves most of that line beside it.
+        let long = shape(
+            "<svg width='1000' height='1px' viewBox='0 0 1 1' style='background:red'><g/></svg>",
+        );
+        assert!(
+            long.contains("x=\"-1000\"") && long.contains("width=\"2001\""),
+            "{long}"
+        );
+
+        // Of more than one the same counts as on a page.
+        for (style, fill) in [
+            (
+                "background-color:green!important;background-color:red",
+                "#008000",
+            ),
+            ("background:none;background-color:green", "#008000"),
+            ("background:green;background:new 0 0 9 9", "#008000"),
+            ("color:red;background-color:currentColor", "#ff0000"),
+            ("background:currentColor", "#000000"),
+        ] {
+            let svg = shape(&format!("<svg style='{style}'><g/></svg>"));
+            assert!(svg.contains(&format!("fill:{fill};")), "{style}: {svg}");
+        }
+        let blue = shape("<svg color='blue' style='background:currentcolor'><g/></svg>");
+        assert!(blue.contains("fill:#0000ff;"), "{blue}");
+
+        for same in [
+            "<svg style='background:red;background:none'><g/></svg>",
+            // Nobody has looked at that rule yet.
+            "<svg style='background:currentColor'><style>svg{color:red}</style></svg>",
+            "<svg style='background:red'><style>rect ~ rect{fill:blue}</style><rect/></svg>",
+            "<svg width='9'><g style='background:red'/></svg>",
+            // What a drawing program writes, which is no color.
+            "<svg style='enable-background:new 0 0 9 9;background:new 0 0 9 9'><g/></svg>",
+            "<svg style='background:transparent'><g/></svg>",
+            "<svg style='background:red'/>",
+            // One more shape would change which of them is the first.
+            "<svg style='background:red'><style>rect:first-child{fill:blue}</style></svg>",
+            // Or paint over it, whatever it says itself.
+            "<svg style='background:red'><style>rect{fill:blue ! important}</style></svg>",
+            "<svg style='background:red",
+            "no drawing",
+        ] {
+            assert_eq!(of(same), same);
+        }
+    }
+    #[test]
     fn a_drawing_that_tells_both_its_sides_is_still_a_drawing() {
         let file = br#" <svg height="18" viewBox="4 4 188 188" width="36"><path/></svg>"#;
         let Some(Art::Drawing { size, ratio, .. }) = read(file) else {
             panic!("no drawing");
         };
         assert_eq!((size, ratio), ([Some(36.0), Some(18.0)], Some(2.0)));
+        // Also where its view has no room, and nothing in it is seen.
+        let file = br#"<svg width="200" height="100" viewBox="0 0 0 100"><path/></svg>"#;
+        let Some(Art::Drawing { size, ratio, svg }) = read(file) else {
+            panic!("no drawing");
+        };
+        assert_eq!((size, ratio), ([Some(200.0), Some(100.0)], Some(2.0)));
+        assert!(!svg.contains("path"));
     }
 }

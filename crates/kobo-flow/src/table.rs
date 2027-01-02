@@ -229,6 +229,9 @@ impl Flow {
         self.node_mut(id).boxes = Some(out.clone());
         out
     }
+    pub(crate) fn learn_borders(&mut self, id: Id) {
+        self.cells(id);
+    }
     fn cells(&mut self, id: Id) -> Grid {
         let mut g = Grid::default();
         let all = self.table_boxes(
