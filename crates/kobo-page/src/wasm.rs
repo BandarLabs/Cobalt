@@ -29,7 +29,7 @@ use kobo_wasm::wasmi::{
     self, CompilationMode, Config, Engine, Error, Extern, ExternRef, ExternType, Func, FuncRef,
     FuncType, ResumableCall, StackLimits, Store, Val,
 };
-use kobo_wasm::{Limit, Room, OWN, START};
+use kobo_wasm::{Limit, Ref, Room, Sign, OWN, START};
 use memory::Lent;
 use std::any::Any;
 use std::collections::HashMap;
@@ -61,14 +61,14 @@ struct Wasm {
     /// Functions of modules that scripts have seen, and what they are there.
     /// The numbers of these are in the functions, so that a place stays empty
     /// when its function is gone. It is the same with the lists below.
-    funcs: Vec<Option<(Func, Obj, Group)>>,
+    funcs: Vec<Option<(Func, Obj, Group, Signed)>>,
     func_of: HashMap<Obj, usize>,
     /// The objects for what is in the store, by what that calls itself.
     objects: HashMap<String, (Obj, Group)>,
     /// The native code behind functions that take so many arguments.
     natives: HashMap<u8, u32>,
     /// Functions of scripts that modules call.
-    asked: Vec<Option<(Value, FuncType, Group)>>,
+    asked: Vec<Option<(Value, FuncType, Group, Signed)>>,
     /// Values of scripts that modules hold.
     refs: Vec<Option<(Value, Group)>>,
     ref_of: HashMap<(Value, Group), u32>,
@@ -122,7 +122,7 @@ impl Part for Wasm {
         let stays = |group: Group| groups.is_live(group);
         self.objects.retain(|_, o| stays(o.1));
         for f in &mut self.funcs {
-            if let Some((_, o, _)) = f.take_if(|f| !stays(f.2)) {
+            if let Some((_, o, ..)) = f.take_if(|f| !stays(f.2)) {
                 self.func_of.remove(&o);
             }
         }
@@ -241,6 +241,29 @@ fn wrong(vm: &mut Vm, e: &Error) -> Throw {
 
 /// What a module holds in the place of a value of a script.
 struct Held(u32);
+/// What a function really takes and gives, where the interpreter has another
+/// name for it. See [`kobo_wasm::carried`].
+type Signed = Option<Rc<Sign>>;
+
+/// The same for a reference that the interpreter has under another name.
+fn to_ref(vm: &mut Vm, v: Value, ty: ValType, group: Group, of: Option<Ref>) -> Res<Val> {
+    let Some(of) = of else {
+        return to_wasm(vm, v, ty, group);
+    };
+    // Numbers that fit are those of modules, which have no -0.
+    const MOST: f64 = (1 << 30) as f64;
+    let small = v
+        .as_num()
+        .filter(|n| n.trunc() == *n && (-MOST..MOST).contains(n));
+    let v = match (small, of) {
+        (Some(n), _) => Value::int(n as i32),
+        (None, Ref::Eq) if !v.is_null() => {
+            return Err(vm.type_error("Only null and whole numbers of 31 bits can be held there"))
+        }
+        _ => v,
+    };
+    to_wasm(vm, v, ty, group)
+}
 
 /// `ToWebAssemblyValue`.
 ///
@@ -283,7 +306,7 @@ fn from_wasm(vm: &mut Vm, v: &Val, group: Group) -> Res<Value> {
         Val::F64(n) => Value::num(f64::from(*n)),
         Val::V128(_) => return Err(vm.type_error("A script has no value of the type v128")),
         Val::FuncRef(f) => match f.func().copied() {
-            Some(f) => function(vm, f, group, None).into(),
+            Some(f) => function(vm, f, group, None, None).into(),
             None => Value::NULL,
         },
         Val::ExternRef(r) => {
@@ -302,7 +325,13 @@ fn from_wasm(vm: &mut Vm, v: &Val, group: Group) -> Res<Value> {
 fn func_of(vm: &mut Vm, v: Value) -> Option<(Func, Group)> {
     let w = wasm(vm);
     let n = *w.func_of.get(&v.as_object()?)?;
-    w.funcs[n].map(|f| (f.0, f.2))
+    w.funcs[n].as_ref().map(|f| (f.0, f.2))
+}
+/// What it really takes and gives, if the interpreter does not know that.
+fn sign_of(vm: &mut Vm, v: Value) -> Signed {
+    let w = wasm(vm);
+    let n = *w.func_of.get(&v.as_object()?)?;
+    w.funcs[n].as_ref()?.3.clone()
 }
 /// The object that there is already for something in the store, by its name.
 fn known(vm: &mut Vm, key: &str, group: Group) -> Option<Obj> {
@@ -312,7 +341,7 @@ fn known(vm: &mut Vm, key: &str, group: Group) -> Option<Obj> {
     Some(o)
 }
 /// What scripts see of a function of a module, the same each time.
-fn function(vm: &mut Vm, f: Func, group: Group, index: Option<u32>) -> Obj {
+fn function(vm: &mut Vm, f: Func, group: Group, index: Option<u32>, sign: Signed) -> Obj {
     let key = format!("{f:?}");
     if let Some(o) = known(vm, &key, group) {
         return o;
@@ -338,7 +367,7 @@ fn function(vm: &mut Vm, f: Func, group: Group, index: Option<u32>) -> Obj {
         vm.set_fn_name(o, name, None);
     }
     let w = wasm(vm);
-    w.funcs.push(Some((f, o, group)));
+    w.funcs.push(Some((f, o, group, sign)));
     w.func_of.insert(o, n);
     w.objects.insert(key, (o, group));
     o
@@ -346,14 +375,16 @@ fn function(vm: &mut Vm, f: Func, group: Group, index: Option<u32>) -> Obj {
 fn call(vm: &mut Vm, c: &Call) -> Res<Value> {
     let n = vm.captured(c, 0).as_index().unwrap_or(0) as usize;
     let w = wasm(vm);
-    let Some(&Some((f, _, group))) = w.funcs.get(n) else {
+    let Some(Some((f, _, group, sign))) = w.funcs.get(n) else {
         return Ok(Value::UNDEFINED);
     };
+    let (f, group, sign) = (*f, *group, sign.clone());
     let ty = f.ty(&*w.store());
     let mut args = Vec::with_capacity(ty.params().len());
     for (n, ty) in ty.params().iter().enumerate() {
         let v = c.arg(vm, n);
-        args.push(to_wasm(vm, v, *ty, group)?);
+        let of = sign.as_ref().and_then(|s| s.params[n]);
+        args.push(to_ref(vm, v, *ty, group, of)?);
     }
     let got = run(vm, f, &ty, &args)?;
     match &got[..] {
@@ -381,17 +412,17 @@ impl fmt::Display for Asks {
 impl wasmi::core::HostError for Asks {}
 
 /// A function of a script as modules see it.
-fn asked_for(vm: &mut Vm, run: Value, ty: FuncType, group: Group) -> Func {
+fn asked_for(vm: &mut Vm, run: Value, ty: FuncType, group: Group, sign: Signed) -> Func {
     let w = wasm(vm);
     let n = w.asked.len();
-    w.asked.push(Some((run, ty.clone(), group)));
+    w.asked.push(Some((run, ty.clone(), group, sign)));
     Func::new(w.store(), ty, move |_, args, _| {
         Err(Error::host(Asks(n, args.to_vec())))
     })
 }
 /// Has a script do what a module asks for.
 fn ask(vm: &mut Vm, asks: &Asks) -> Res<Vec<Val>> {
-    let Some(Some((run, ty, group))) = wasm(vm).asked.get(asks.0).cloned() else {
+    let Some(Some((run, ty, group, sign))) = wasm(vm).asked.get(asks.0).cloned() else {
         return Ok(Vec::new());
     };
     let mark = vm.mark();
@@ -401,9 +432,10 @@ fn ask(vm: &mut Vm, asks: &Asks) -> Res<Vec<Val>> {
         args.push(vm.root(v));
     }
     let v = vm.call(run, Value::UNDEFINED, &args)?;
+    let of = |n: usize| sign.as_ref().and_then(|s| s.results[n]);
     let out = match ty.results() {
         [] => Vec::new(),
-        [one] => vec![to_wasm(vm, v, *one, group)?],
+        [one] => vec![to_ref(vm, v, *one, group, of(0))?],
         all => {
             vm.root(v);
             let got = conv::sequence(vm, v)?;
@@ -411,8 +443,8 @@ fn ask(vm: &mut Vm, asks: &Asks) -> Res<Vec<Val>> {
                 return Err(vm.type_error("The module expects another number of results"));
             }
             let mut out = Vec::with_capacity(got.len());
-            for (v, ty) in got.into_iter().zip(all) {
-                out.push(to_wasm(vm, v, *ty, group)?);
+            for (n, (v, ty)) in got.into_iter().zip(all).enumerate() {
+                out.push(to_ref(vm, v, *ty, group, of(n))?);
             }
             out
         }
@@ -520,6 +552,8 @@ struct Module {
     module: wasmi::Module,
     exports: Rc<Vec<String>>,
     function_indices: Rc<[u32]>,
+    /// By the numbers of its functions, where there is any.
+    signs: Rc<[Signed]>,
     starts: bool,
     bytes: usize,
 }
@@ -547,6 +581,7 @@ impl HostData for Module {
     fn weigh(&self) -> usize {
         self.bytes * 2
             + self.function_indices.len() * 4
+            + self.signs.len() * size_of::<Signed>()
             + self.order.as_ref().map_or(0, |o| o.len() * 4)
     }
 }
@@ -562,28 +597,47 @@ fn compile(vm: &mut Vm, bytes: &[u8]) -> Res<Module> {
         return Err(error(vm, COMPILE, "The page does not allow WebAssembly"));
     }
     vm.tick_by(bytes.len() / 64)?;
-    let read = kobo_wasm::Module::read(bytes);
-    let own = read.as_ref().map_or(bytes, |r| &r.bytes);
     let engine = wasm(vm).world().0.clone();
-    match wasmi::Module::new(&engine, own) {
-        Ok(module) => {
-            let order = if module.imports().len() > 1 {
-                import_order(own)
-            } else {
-                None
-            };
-            let read = read.unwrap_or_default();
-            Ok(Module {
-                order,
-                module,
-                exports: Rc::new(read.exports),
-                function_indices: read.function_indices.into(),
-                starts: read.starts,
-                bytes: bytes.len(),
-            })
-        }
+    let made = match built(&engine, bytes) {
+        Ok(m) => Ok((m, Vec::new())),
+        // What is wrong with it is said of the module as it came.
+        Err(e) => match kobo_wasm::carried(bytes) {
+            Some(c) => match built(&engine, &c.bytes) {
+                Ok(m) => Ok((m, c.signs)),
+                Err(_) => Err(e),
+            },
+            None => Err(e),
+        },
+    };
+    match made {
+        Ok((m, signs)) => Ok(Module {
+            signs: signs.into(),
+            bytes: bytes.len(),
+            ..m
+        }),
         Err(e) => Err(error(vm, COMPILE, &e.to_string())),
     }
+}
+/// A module of bytes that the interpreter knows all of.
+fn built(engine: &Engine, bytes: &[u8]) -> Result<Module, Error> {
+    let read = kobo_wasm::Module::read(bytes);
+    let own = read.as_ref().map_or(bytes, |r| &r.bytes);
+    let module = wasmi::Module::new(engine, own)?;
+    let order = if module.imports().len() > 1 {
+        import_order(own)
+    } else {
+        None
+    };
+    let read = read.unwrap_or_default();
+    Ok(Module {
+        order,
+        module,
+        exports: Rc::new(read.exports),
+        function_indices: read.function_indices.into(),
+        signs: [].into(),
+        starts: read.starts,
+        bytes: bytes.len(),
+    })
 }
 fn kind_of(ty: &ExternType) -> &'static str {
     match ty {
@@ -697,6 +751,7 @@ fn import(
     v: Value,
     ty: &ExternType,
     group: Group,
+    sign: Signed,
 ) -> Res<Result<Extern, &'static str>> {
     let joined = |vm: &mut Vm, own| wasm(vm).groups.join(own, group);
     Ok(Ok(match ty {
@@ -706,10 +761,14 @@ fn import(
             }
             Extern::Func(match func_of(vm, v) {
                 Some((f, own)) => {
+                    // The interpreter compares all but this.
+                    if sign_of(vm, v) != sign {
+                        return Ok(Err("imported function does not match the expected type"));
+                    }
                     joined(vm, own);
                     f
                 }
-                None => asked_for(vm, v, ty.clone(), group),
+                None => asked_for(vm, v, ty.clone(), group, sign),
             })
         }
         ExternType::Memory(_) => match memory::of(vm, v) {
@@ -762,6 +821,8 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
     }
     let group = wasm(vm).groups.another();
     let mut all = Vec::new();
+    let sign = |n: usize| module.signs.get(n).cloned().flatten();
+    let mut functions = 0;
     for (n, i) in module.imports().enumerate() {
         if i.module() == OWN {
             let ty = i.ty().memory().copied();
@@ -783,7 +844,14 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
         vm.root(from);
         let v = vm.get_v(from, name)?;
         vm.root(v);
-        match import(vm, v, i.ty(), group)? {
+        let own = match i.ty() {
+            ExternType::Func(_) => {
+                functions += 1;
+                sign(functions - 1)
+            }
+            _ => None,
+        };
+        match import(vm, v, i.ty(), group, own)? {
             Ok(x) => all.push(x),
             Err(why) => {
                 let m = format!("Import #{n} \"{}\" \"{}\": {why}", i.module(), i.name());
@@ -803,6 +871,7 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
         module,
         exports: names,
         function_indices,
+        signs,
         starts,
         ..
     } = module;
@@ -823,7 +892,11 @@ fn instance(vm: &mut Vm, module: Value, imports: Value) -> Res<Obj> {
             continue;
         };
         let o = match x {
-            Extern::Func(f) => function(vm, f, group, indices.next()),
+            Extern::Func(f) => {
+                let n = indices.next();
+                let sign = n.and_then(|n| signs.get(n as usize)?.clone());
+                function(vm, f, group, n, sign)
+            }
             Extern::Memory(m) => memory::object(vm, m, group),
             Extern::Table(t) => objects::table(vm, t, group),
             Extern::Global(g) => objects::global(vm, g, group),
@@ -861,7 +934,9 @@ fn validate(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = c.arg(vm, 0);
     let bytes = bytes_of(vm, v)?;
     let engine = &wasm(vm).world().0;
-    Ok(wasmi::Module::validate(engine, &bytes).is_ok().into())
+    let is_known = |b: &[u8]| wasmi::Module::validate(engine, b).is_ok();
+    let is_one = is_known(&bytes) || kobo_wasm::carried(&bytes).is_some_and(|c| is_known(&c.bytes));
+    Ok(is_one.into())
 }
 fn compile_later(vm: &mut Vm, c: &Call) -> Res<Value> {
     let v = c.arg(vm, 0);

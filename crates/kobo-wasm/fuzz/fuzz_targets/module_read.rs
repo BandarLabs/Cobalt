@@ -5,7 +5,7 @@
 #![no_main]
 
 use kobo_wasm::wasmi::{Config, Engine, Module as Compiled};
-use kobo_wasm::{Module, OWN, START};
+use kobo_wasm::{carried, Module, OWN, START};
 use libfuzzer_sys::arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 
@@ -25,9 +25,38 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(made) = wasm_smith::Module::arbitrary(&mut Unstructured::new(data)) {
         check(&made.to_bytes());
     }
+    // And one that may have references under names the interpreter lacks.
+    let wide = wasm_smith::Config {
+        gc_enabled: true,
+        reference_types_enabled: true,
+        max_tables: 0,
+        max_globals: 0,
+        max_tags: 0,
+        ..wasm_smith::Config::default()
+    };
+    if let Ok(made) = wasm_smith::Module::new(wide, &mut Unstructured::new(data)) {
+        renames(&made.to_bytes());
+    }
 });
 
+/// What goes by other names is as long as it was, and is a good module.
+fn renames(bytes: &[u8]) {
+    let Some(c) = carried(bytes) else {
+        return;
+    };
+    assert_eq!(c.bytes.len(), bytes.len(), "only names change");
+    let taken = Compiled::new(&engine(), &c.bytes);
+    if Compiled::new(&engine(), bytes).is_ok() {
+        assert_eq!(c.bytes, bytes, "there was nothing to rename");
+    }
+    if let Ok(m) = taken {
+        let same = m.exports().filter_map(|e| e.ty().func().cloned()).count();
+        assert!(c.signs.len() >= same || same == 0, "a function has no sign");
+    }
+}
+
 fn check(bytes: &[u8]) {
+    renames(bytes);
     let changed = Module::read(bytes);
     let engine = engine();
     let Ok(before) = Compiled::new(&engine, bytes) else {

@@ -7,10 +7,15 @@
 //! that it asks for, and is given a [`Room`]. In the same way the function that
 //! runs at its start becomes one that is called like any other, which can wait
 //! for a script.
+//!
+//! References that the interpreter does not know go by the name of one that it
+//! does ([`carried`]).
 
+mod refs;
 mod room;
 mod sections;
 
+pub use refs::{carried, Carried, Ref, Sign};
 pub use room::{Limit, Room};
 pub use sections::{Module, OWN, START};
 pub use wasmi;
