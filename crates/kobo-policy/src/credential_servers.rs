@@ -12,6 +12,7 @@ pub fn may_set(app: &str, name: &str) -> bool {
         || (app == "readlater" && name == "wallabag")
         || (app == "readeck" && name == "readeck")
         || (app == "linkwarden" && name == "linkwarden")
+        || (app == "audiobook" && name == "audiobookshelf")
         || (app == "post" && name == "hermes-post")
 }
 
@@ -143,6 +144,7 @@ mod tests {
             ("readlater", "wallabag"),
             ("readeck", "readeck"),
             ("linkwarden", "linkwarden"),
+            ("audiobook", "audiobookshelf"),
         ] {
             assert!(may_set(app, name), "{app}/{name}");
             assert!(!may_set(app, "other"), "{app} set an undeclared name");

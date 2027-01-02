@@ -12,6 +12,8 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
+#[path = "audiobookshelf_credentials.rs"]
+mod audiobookshelf;
 #[path = "linkwarden_credentials.rs"]
 mod linkwarden;
 #[path = "miniflux_credentials.rs"]
@@ -304,6 +306,8 @@ pub fn allowed_request_with_server(
                 readeck::allowed(credential, server, url, usage, body, content_type)
             } else if app == "linkwarden" {
                 linkwarden::allowed(credential, server, url, usage, body, content_type)
+            } else if app == "audiobook" {
+                audiobookshelf::allowed(credential, server, url, usage, body, content_type)
             } else if app == "readlater" {
                 readlater_server_allowed(credential, server, url, usage, body)
             } else if app == "rss-miniflux" {
