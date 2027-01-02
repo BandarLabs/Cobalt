@@ -290,7 +290,7 @@ impl Flow {
         for r in lines.iter().filter(|_| is_known) {
             share_out(&bar, &mut all[r.clone()], room);
         }
-        self.across(&bar, &mut all, &lines, [0.0, f32::INFINITY], false, None)
+        Some(self.across(&bar, &mut all, &lines, &|_, sum| sum, false, None))
     }
 
     /// Lays out a flexible box. Unless it `keeps`, only its size counts.
@@ -344,18 +344,13 @@ impl Flow {
         let edge = [e.inner_along(along), e.inner_along(across)];
         let room = (line - edge[0]).max(0.0);
         let high = named.filter(|_| !by_shape).map(|h| (h - edge[1]).max(0.0));
-        let mut limits = [limits.0 - edge[1], limits.1 - edge[1]].map(|x| x.max(0.0));
-        // The ratio gives a row room for alignment even when its contents
-        // can make it taller. Keep measuring those contents at auto height.
-        if let (true, true, Some(h)) = (bar.is_row, by_shape, named) {
-            limits[0] = limits[0].max(h - edge[1]);
-        }
+        let limits = [limits.0 - edge[1], limits.1 - edge[1]].map(|x| x.max(0.0));
         bar.inner = match bar.is_row {
             true => [Some(room), high],
             false => [high, Some(room)],
         };
         bar.holds = [true; 2];
-        bar.holds[across] = holds || by_shape;
+        bar.holds[across] = offset_basis;
         let mut whole = [None; 2];
         (whole[along], whole[across]) = (Some(room), high.filter(|_| holds));
         bar.gap = self.gaps_of(&look, whole, bar.ways);
@@ -396,21 +391,28 @@ impl Flow {
         }
         let mut parts = Vec::new();
         let asks = (keeps && (look.has_lines || self.has_columns)).then_some(&mut parts);
-        let deep = self.across(&bar, &mut all, &lines, limits, keeps, asks);
-        let content = match bar.is_row {
-            true => deep.unwrap_or(0.0),
-            false => main,
-        };
-        let mut high = content.min(limits[1]).max(limits[0]);
-        if let Some(h) = named {
-            high = (h - edge[1]).max(0.0);
-            if by_shape {
-                let least = content + edge[1];
-                let whole = ask.whole[across];
-                let least = self.resized(id, Which::Least, across, least, whole, &e);
-                high = high.max(least - edge[1]).min(limits[1]);
+        // Resolve the automatic minimum from the content alone. Use the
+        // resulting height for both the box and the alignment of its lines.
+        let height = |flow: &Flow, content: f32| {
+            let Some(h) = named else {
+                return content.min(limits[1]).max(limits[0]);
+            };
+            let preferred = (h - edge[1]).max(0.0);
+            if !by_shape {
+                return preferred;
             }
-        }
+            let least = flow.resized(
+                id,
+                Which::Least,
+                across,
+                content + edge[1],
+                ask.whole[across],
+                &e,
+            );
+            preferred.max(least - edge[1]).min(limits[1])
+        };
+        let deep = self.across(&bar, &mut all, &lines, &height, keeps, asks);
+        let high = if bar.is_row { deep } else { height(self, main) };
         let mut size = [0.0; 2];
         size[along] = line;
         size[across] = high + edge[1];
@@ -900,17 +902,17 @@ impl Flow {
         }
         lines
     }
-    /// How large items and lines are across, and where. Returns how much of
-    /// that there is where nobody said how much there should be.
+    /// How large items and lines are across, and where. Returns the room
+    /// used for alignment, measured from the lines when not already known.
     fn across(
         &mut self,
         bar: &Bar,
         all: &mut [Item],
         lines: &[Range<usize>],
-        limits: [f32; 2],
+        resolve: &dyn Fn(&Flow, f32) -> f32,
         keeps: bool,
         mut parts: Option<&mut Vec<[f32; 2]>>,
-    ) -> Option<f32> {
+    ) -> f32 {
         let cross = bar.ways[1];
         for i in all.iter_mut() {
             let ask = self.last_ask(bar, i, i.across);
@@ -942,19 +944,12 @@ impl Flow {
                     most = most.max(own);
                 }
             }
-            let mut x = most.max(up[0] + down[0]).max(up[1] + down[1]).max(0.0);
-            if is_one {
-                x = match bar.inner[1] {
-                    Some(room) => room,
-                    None if bar.is_row => x.min(limits[1]).max(limits[0]),
-                    None => x,
-                };
-            }
+            let x = most.max(up[0] + down[0]).max(up[1] + down[1]).max(0.0);
             deep.push((x, up));
         }
         let gaps = bar.gap[1] * lines.len().saturating_sub(1) as f32;
         let sum = deep.iter().map(|d| d.0).sum::<f32>() + gaps;
-        let room = bar.inner[1].unwrap_or(sum.min(limits[1]).max(limits[0]));
+        let room = bar.inner[1].unwrap_or_else(|| resolve(self, sum));
         let (mut at, mut more) = (0.0, 0.0);
         if !is_one && !lines.is_empty() {
             let left = room - sum;
@@ -969,6 +964,7 @@ impl Flow {
             }
         }
         for (r, (deep, up)) in lines.iter().zip(deep) {
+            let deep = if is_one { room } else { deep };
             for i in &mut all[r.clone()] {
                 if !is_one {
                     self.widen(bar, i, deep, keeps);
@@ -1018,7 +1014,7 @@ impl Flow {
             }
             at += deep + bar.gap[1] + more;
         }
-        bar.inner[1].is_none().then_some(sum)
+        room
     }
     /// Whether an item stands on a line together with others, and whether that
     /// is its last one.

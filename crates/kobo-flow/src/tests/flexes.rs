@@ -421,3 +421,46 @@ fn a_ratio_gives_relative_offsets_a_height_but_a_minimum_alone_does_not() {
         assert_eq!(p.at(kids[0])[1], y);
     }
 }
+
+#[test]
+fn a_square_rows_automatic_minimum_uses_content_before_alignment() {
+    for (height, expected) in [(10.0, 100.0), (60.0, 120.0)] {
+        let mut p = Page::new(block());
+        let mut row = flex(Tracks {
+            align_items: Some(AlignItems::Center),
+            ..Tracks::default()
+        });
+        row.ratio = Some((1.0, false));
+        let twice = p.flow.resizing(Rc::new(|size, _| size * 2.0));
+        row.resizes(Which::Least, 1, Some(twice));
+        let parent = p.add(p.root, row);
+        let child = p.add(parent, sized(10.0, height));
+        assert_eq!(p.at(parent)[3], expected);
+        assert_eq!(p.at(child)[1], (expected - height) / 2.0);
+    }
+}
+
+#[test]
+fn a_growing_item_in_a_column_keeps_the_height_given_by_the_ratio() {
+    let mut p = Page::new(block());
+    let mut column = flex(Tracks {
+        direction: FlexDirection::Column,
+        ..Tracks::default()
+    });
+    column.ratio = Some((1.0, false));
+    column.min[1] = Len::Px(0.0);
+    let parent = p.add(p.root, column);
+    let growing = p.add(
+        parent,
+        flex(Tracks {
+            grow: 1.0,
+            ..Tracks::default()
+        }),
+    );
+    let mut child = sized(10.0, 10.0);
+    child.position = Position::Relative;
+    child.inset[0] = Len::Part(0.5);
+    let child = p.add(growing, child);
+    assert_eq!(p.at(growing)[3], 100.0);
+    assert_eq!(p.at(child)[1], 50.0);
+}
