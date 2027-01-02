@@ -1,7 +1,7 @@
 //! `matchMedia`, and telling its listeners when an answer changes.
 
 use super::media::{self, Named, Screen};
-use super::objects::{living, make, this, Thing, Watch};
+use super::objects::{make, this, watches, Thing, Watch};
 use crate::conv;
 use crate::event::{Target, QUIET};
 use crate::idl::{illegal_this, op, ro, Interface, INTERFACE};
@@ -165,8 +165,7 @@ fn listen(vm: &mut Vm, c: &Call) -> Res<Value> {
 
 /// Tells listeners what is different now that the window is.
 pub fn look(vm: &mut Vm) -> Res<()> {
-    for (t, o) in living(vm) {
-        let Thing::Watch(w) = t else { continue };
+    for (w, o) in watches(vm) {
         let s = screen_of(vm, w.doc);
         let now = media::matches(&w.list, &s, &named);
         if w.told.replace(now) == now {

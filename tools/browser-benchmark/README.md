@@ -580,9 +580,14 @@ gzip -dc history/latest/changes.tsv.gz | less -S
 less history/latest/visual-changes.tsv
 ```
 
-The report uses only local results. The upstream WPT revision comes from
-`wpt_core.py`. No archived browser scores, third-party browser drivers or
-browser-specific test suites are needed to compute it.
+The worker and renderer use local results. The comparison joins five
+archived wpt.fyi runs from the same revision in `wpt_core.py`. All inputs
+are local during the nightly. The report lists the full automated inventory,
+including types the worker cannot run. It leaves incomplete categories
+unscored. The matched assertion table requires the same URL and the same
+unique assertion names on all six products. A different harness still
+affects results. See `scores.tsv.gz` for each inclusion decision and
+`gaps.tsv` for areas where Chrome passes files that Smalt partially fails.
 
 * The job builds the large page-check worker, the standalone visual renderer
   and a PGO desktop release with locked dependencies. It runs the DOM, page
@@ -596,7 +601,12 @@ browser-specific test suites are needed to compute it.
   This is a review threshold, not a significance test. Repeat without other
   work on the host before accepting a speed claim.
 * Run 13,550 offline image comparisons separately from the two manifest
-  suites. These static tests have scripts disabled. The WPT service runs
+  suites. See `visual-changes.tsv` for verdict changes and `pixel-changes.tsv`
+  for pixel changes even if both sides still match. Each captured PNG
+  contains the test, its reference and a white mask of differing pixels.
+  Save at most eight new failures per run, or eight sample failures at the
+  first baseline. Identical flat frames remain inconclusive.
+  These static tests have scripts disabled. The WPT service runs
   in a network namespace with loopback only. The job records all URLs,
   including failed harnesses. Changes to named assertions remain visible
   even when a file fails on both nights. Inspect lost names separately from
@@ -640,12 +650,21 @@ alongside each calibration. Replacing a fixture starts a new baseline.
 
 ```sh
 kit=checkout/tools/browser-benchmark
-cp "$kit"/{nightly.sh,nightly.py,nightly_visual.py,test_nightly.py,wpt_core.py,wpt_manifest.py,wpt_test262.py,smalt-nightly.service,smalt-nightly.timer} tools/
+cp "$kit"/{nightly.sh,nightly.py,nightly_visual.py,nightly_review.py,test_nightly.py,wpt.py,wpt_scores.py,wpt-runs.json,areas.txt,wpt_core.py,wpt_manifest.py,wpt_test262.py,smalt-nightly.service,smalt-nightly.timer} tools/
 cp checkout/tools/page-check/serve.py tools/
+mkdir -p inputs/peers
+PYTHONPATH=tools python3 -B - <<'PYTHON'
+from pathlib import Path
+import wpt_scores as scores
+cache = Path("inputs/peers")
+for run in scores.wpt.RUNS:
+    scores.wpt.public(run, cache)
+    scores.archive(run, cache)
+PYTHON
 cp "$kit"/speedometer/*.{mjs,json,cjs,html,js,py} tools/speedometer/
 ln -s ../../inputs/assets tools/speedometer/assets
 (sha256sum inputs/{control,eligible.tsv,measured.profdata,wpt/suite.tar.gz,wpt/wpt-*/MANIFEST.json}
- find tools inputs/wpt/vendor -type f ! -path '*/__pycache__/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >inputs.sha256
+ find tools inputs/peers inputs/wpt/vendor -type f ! -path '*/__pycache__/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >inputs.sha256
 bash tools/nightly.sh pilot
 mkdir -p ~/.config/systemd/user
 cp tools/smalt-nightly.{service,timer} ~/.config/systemd/user/

@@ -589,12 +589,7 @@ fn store_app_credential_allowed(
             credential.secret == "ravelry"
                 && matches!(credential.header, SecretHeader::Basic)
                 && usage == CredentialUse::Fetch
-                && matches!(
-                    url,
-                    "https://api.ravelry.com/people/me/library/list.json"
-                        | "https://api.ravelry.com/people/me/queue/list.json"
-                        | "https://api.ravelry.com/people/me/favorites/list.json"
-                )
+                && ravelry_read_address(url)
                 && has_origin(url, "api.ravelry.com", 443)
         }
         "panels" => {
@@ -703,6 +698,33 @@ fn zotero_credential_allowed(credential: &Credential, url: &str) -> bool {
             && target.port == 443
             && zotero_read_api_path(&target.path)
     })
+}
+
+/// Who the key belongs to, and the three lists filed under that name. Nothing
+/// that changes anything, and no message, which the same key could read.
+fn ravelry_read_address(url: &str) -> bool {
+    let Some(path) = url.strip_prefix("https://api.ravelry.com/") else {
+        return false;
+    };
+    if path == "current_user.json" {
+        return true;
+    }
+    let Some((owner, list)) = path
+        .strip_prefix("people/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    (1..=64).contains(&owner.len())
+        && owner
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        && matches!(
+            list,
+            "library/search.json?page=1&page_size=60"
+                | "queue/list.json?page=1&page_size=60"
+                | "favorites/list.json?types=pattern&page=1&page_size=60"
+        )
 }
 
 fn zotero_read_api_path(path_and_query: &str) -> bool {
@@ -1115,7 +1137,7 @@ mod tests {
             (
                 "needles",
                 Credential::basic("ravelry"),
-                "https://api.ravelry.com/people/me/library/list.json",
+                "https://api.ravelry.com/people/quiet-knitter/library/search.json?page=1&page_size=60",
                 CredentialUse::Fetch,
             ),
             (
@@ -1516,6 +1538,40 @@ mod tests {
             None,
             None,
         ));
+    }
+
+    #[test]
+    fn a_ravelry_key_reads_its_owners_lists_and_nothing_else() {
+        let key = Credential::basic("ravelry");
+        let may = |path: &str, usage| {
+            allowed(
+                "needles",
+                &key,
+                &format!("https://api.ravelry.com/{path}"),
+                usage,
+            )
+        };
+        for path in [
+            "current_user.json",
+            "people/quiet-knitter/library/search.json?page=1&page_size=60",
+            "people/quiet_knitter2/queue/list.json?page=1&page_size=60",
+            "people/quiet-knitter/favorites/list.json?types=pattern&page=1&page_size=60",
+        ] {
+            assert!(may(path, CredentialUse::Fetch), "{path}");
+            assert!(!may(path, CredentialUse::Post), "{path}");
+        }
+        for path in [
+            "messages/list.json?folder=inbox",
+            "people/quiet-knitter.json",
+            "people/quiet-knitter/library/search.json",
+            "people/quiet-knitter/library/search.json?page=1&page_size=60&query=x",
+            "people//library/search.json?page=1&page_size=60",
+            "people/../library/search.json?page=1&page_size=60",
+            "people/a/b/queue/list.json?page=1&page_size=60",
+            "people/quiet-knitter/queue/create.json",
+        ] {
+            assert!(!may(path, CredentialUse::Fetch), "{path}");
+        }
     }
 
     #[test]

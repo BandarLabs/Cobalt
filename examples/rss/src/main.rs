@@ -20,9 +20,6 @@
 //! subscription reads as articles whether or not its feed carries them.
 
 mod cache;
-mod discover;
-mod feed;
-mod head;
 mod illustrations;
 mod opml;
 mod progress;
@@ -31,6 +28,7 @@ mod status;
 mod whole;
 
 use kobo_bookview::offline::{Heard, Keeper};
+use kobo_feed::{discover, feed, head};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, BannerShape, Context, Failure, Glyph, KoboApp, LogLevel,
@@ -1329,12 +1327,12 @@ impl Feeds {
             .zip(&unread)
             .map(|(feed, unread)| {
                 let edge = Self::feed_edge(*unread);
-                let title = context.clamped_row_with_edge(&feed.title, 1, true, edge);
+                let title = context.clamped_row_with_edge(&legible(&feed.title), 1, true, edge);
                 let summary = context.clamped_row_with_edge(
                     &self
                         .statuses
                         .summary(&feed.url, now)
-                        .unwrap_or_else(|| pretty_host(&feed.site, &feed.url)),
+                        .unwrap_or_else(|| legible(&pretty_host(&feed.site, &feed.url))),
                     2,
                     true,
                     edge,
@@ -1571,8 +1569,8 @@ impl Feeds {
             .iter()
             .map(|found| {
                 (
-                    context.one_line_row(&found.title, true),
-                    context.one_line_row(&found.summary, true),
+                    context.one_line_row(&legible(&found.title), true),
+                    context.one_line_row(&legible(&found.summary), true),
                 )
             })
             .collect();
@@ -1625,7 +1623,11 @@ impl Feeds {
         let rows: Vec<_> = self
             .import_files
             .iter()
-            .map(|name| (name.as_str(), "OPML subscription list"))
+            .map(|name| (legible(name), "OPML subscription list"))
+            .collect();
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(name, detail)| (name.as_str(), *detail))
             .collect();
         let pages = context.paginate_rows_below_notice(&rows, false, self.problem.as_deref());
         let page = self.list_page.min(pages.len().saturating_sub(1));
@@ -1693,11 +1695,11 @@ impl Feeds {
             .iter()
             .map(|(_, feed)| {
                 (
-                    feed.title.clone(),
+                    legible(&feed.title),
                     // The site, the way somebody would say it. The whole
                     // address wrapped onto a second line for most feeds and
                     // said nothing the host did not.
-                    pretty_host(&feed.site, &feed.url),
+                    legible(&pretty_host(&feed.site, &feed.url)),
                 )
             })
             .collect();
@@ -1863,8 +1865,8 @@ impl Feeds {
                     .map_or("Feed", |feed| feed.title.as_str());
                 (
                     format!("hit-{}-{}", hit.feed, hit.item),
-                    context.clamped_row(&hit.title, 2, true),
-                    context.one_line_row(title, true),
+                    context.clamped_row(&legible(&hit.title), 2, true),
+                    context.one_line_row(&legible(title), true),
                 )
             })
             .collect();
@@ -2141,7 +2143,7 @@ impl Feeds {
             format!("Results for {}", self.article_query)
         };
         let mut screen = ScreenBuilder::new("rss-items")
-            .top_bar(context.one_line_row(&heading, false))
+            .top_bar(context.one_line_row(&legible(&heading), false))
             .top_bar_glyph("remove", "Unfollow", Glyph::Trash)
             // Fetching again is the one thing done here often enough to earn a
             // glyph rather than a word: the feed is read on demand, so a reader
@@ -2240,7 +2242,7 @@ impl Feeds {
             .iter()
             .map(|&index| {
                 let item = &self.items[index];
-                let mut summary = byline(item, now);
+                let mut summary = legible(&byline(item, now));
                 if mixed && read[index] == Some(false) {
                     if summary.is_empty() {
                         summary.push_str("Unread");
@@ -2249,7 +2251,7 @@ impl Feeds {
                     }
                 }
                 (
-                    context.clamped_row(&item.title, 2, true),
+                    context.clamped_row(&legible(&item.title), 2, true),
                     context.one_line_row(&summary, true),
                 )
             })
@@ -2290,7 +2292,7 @@ impl Feeds {
         let title = self
             .article
             .and_then(|index| self.items.get(index))
-            .map_or_else(String::new, |item| item.title.clone());
+            .map_or_else(String::new, |item| legible(&item.title));
         if let Some(screen) = self.reader.screen(&title) {
             return screen;
         }
@@ -2427,6 +2429,13 @@ fn article_text_with(item: &feed::Item, byline: &str) -> String {
         text.push_str(item.link.trim());
     }
     text
+}
+
+/// Words somebody else wrote, as a screen can draw them: a headline may hold an
+/// emoji that no face here has. Used where they are measured and drawn, so what
+/// is kept and searched stays as it came.
+fn legible(text: &str) -> String {
+    kobo_sdk::drawable(text).into_owned()
 }
 
 /// The host, for a line under a feed's name.
@@ -4184,6 +4193,53 @@ mod tests {
         let application = runner.app_mut();
         assert_eq!(application.subscriptions.len(), 1);
         assert_eq!(application.open, Some(0));
+    }
+
+    /// A build with its checks on stops at a screen it could not draw whole.
+    #[test]
+    fn words_with_a_character_no_face_has_are_still_drawn() {
+        kobo_text::install(CLARA_BW_METRICS).expect("the bundled faces load");
+        let mut runner = AppRunner::new(Feeds {
+            loaded: true,
+            view: View::Items,
+            open: Some(0),
+            subscriptions: following(),
+            task: Some((TaskId(1), Awaiting::Feed)),
+            ..Feeds::default()
+        });
+        let feed = ATOM
+            .replace("A Journal", "Tide \u{1f30a}")
+            .replace("First post", "Prompting \u{1f7f0} thinking")
+            .replace("A Writer", "Ada \u{1f7f0}");
+        runner.task_outcome(TaskId(1), TaskOutcome::Completed(feed.into_bytes()));
+        let mut context = runner.context();
+        let app = runner.app_mut();
+        assert_eq!(app.items[0].title, "Prompting \u{1f7f0} thinking");
+        app.found = vec![search::Found {
+            url: "https://tide.example/feed".to_owned(),
+            title: "Tide \u{1f30a}".to_owned(),
+            site: String::new(),
+            summary: "Waves \u{1f30a}".to_owned(),
+        }];
+        app.saved_hits = vec![super::SavedHit {
+            feed: 0,
+            item: 0,
+            title: app.items[0].title.clone(),
+        }];
+        for (view, words) in [
+            (View::Items, "Prompting \u{25a1} thinking"),
+            (View::Items, "Ada \u{25a1}"),
+            (View::Items, "Tide \u{25a1}"),
+            (View::Shelf, "Tide \u{25a1}"),
+            (View::Found, "Waves \u{25a1}"),
+            (View::SavedResults, "Prompting \u{25a1} thinking"),
+        ] {
+            app.view = view;
+            // Setting a screen with an undrawable character on it panics here.
+            app.show(&mut context);
+            let drawn = format!("{:?}", context.take_commands());
+            assert!(drawn.contains(words), "{words}: {drawn}");
+        }
     }
 
     #[test]

@@ -18,6 +18,7 @@ members = [
     "crates/kobo-doctor",
     "crates/kobo-dict",
     "crates/kobo-dial",
+    "crates/kobo-feed",
     "crates/kobo-flashcards-format",
     "crates/kobo-frame-host",
     "crates/kobo-frame-plan",

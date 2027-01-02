@@ -103,29 +103,32 @@ def main():
                     status="passed"))
 
                 # Skip, unskip, complete.
-                drive("tap Skip read", "wait-for Skipped")
+                drive("tap-id menu-0", "tap Skip today", "wait-for Skipped")
                 capture("habits-skipped")
                 drive("tap read", "wait-for daily")
                 drive("tap read", "wait-for Done")
                 capture("habits-done")
                 result["checks"].append(dict(
                     name="skip, unskip, complete",
-                    detail="Skip marked the row Skipped; tapping a skipped row undid the "
+                    detail="Skip today, in the row's menu, marked it Skipped; tapping a skipped row undid the "
                            "skip (plain schedule label again) and the next tap completed it",
                     status="passed"))
 
                 # A habit forgotten yesterday is marked for yesterday and the
                 # streak counts it; a second tap takes it back.
-                drive("tap Yesterday", "wait-for Tap a habit you did yesterday.",
+                drive("tap-id day-1", "wait-for Tap a habit you did that day.",
                       "tap read", "wait-for Done")
                 capture("habits-yesterday")
                 drive("tap Streaks", "wait-for 2 current, 2 best")
-                drive("tap Today", "tap Yesterday", "tap read", "wait-for daily",
-                      "tap-id show-today", "wait-for Tap a habit when it is done.")
+                drive("tap read", "wait-for Black is done, grey is skipped.")
+                capture("habits-month")
+                drive("tap back", "wait-for 2 current, 2 best")
+                drive("tap Track", "tap-id day-1", "tap read", "wait-for daily",
+                      "tap-id day-0", "wait-for Tap a habit when it is done.")
                 result["checks"].append(dict(
                     name="mark yesterday",
-                    detail="at a +10 hour offset, Yesterday marked the habit done for the "
-                           "day before, Streaks counted 2, and a second tap took it back",
+                    detail="at a +10 hour offset, the day before in the strip marked the habit done for "
+                           "that day, Streaks counted 2, and a second tap took it back",
                     status="passed"))
 
                 # Edit: rename, schedule, archive and put back.
@@ -154,10 +157,11 @@ def main():
                 done = ",".join(str(today - n) for n in (1, 2, 3))
                 with (store / "habits-v1").open("a") as seeded:
                     seeded.write(f"0\td\tstretch\t{done}\t{today - 4}\n")
-                window = range(today - 6, today + 1)
-                read_due = [d for d in window if d % 2 == 0]
-                due = len(read_due) + 7
-                week_done = (1 if today in read_due else 0) + 3
+                # A habit counts from the first day it was marked: today for
+                # the one added here, four days ago for the seeded one.
+                read_due = 1 if today % 2 == 0 else 0
+                due = read_due + 5
+                week_done = read_due + 3
                 week = f"This week: {week_done} of {due} due days completed, 1 skipped."
                 start()
                 drive("wait-for stretch", "tap Stats", "wait-for " + week,

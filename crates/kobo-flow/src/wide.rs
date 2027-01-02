@@ -21,7 +21,8 @@ impl Flow {
         }
         // Those that share out room among tracks take more of the stack.
         let look = &self.node(id).look;
-        let by = match look.display.is_grid() || look.display.is_flex() || look.columns.is_some() {
+        let display = self.layout_display(id);
+        let by = match display.is_grid() || display.is_flex() || look.columns.is_some() {
             true => 3,
             false => 1,
         };
@@ -97,7 +98,8 @@ impl Flow {
             return [if shrinks { inner.min(w) } else { w }, w];
         }
         // The tracks of a grid have a size without anything in them.
-        let is_bare = look.display.is_grid() && look.instead[axis] == 0.0;
+        let display = self.layout_display(id);
+        let is_bare = display.is_grid() && look.instead[axis] == 0.0;
         if (look.ignores_contents[axis] || look.skips_contents) && !is_bare {
             // Columns have a width without anything in them.
             if let (Some((count, width)), true) = (look.columns, look.instead[axis] == 0.0) {
@@ -124,13 +126,13 @@ impl Flow {
         if look.display.is_table() && axis == look.mode.line() {
             return self.table_wide(id);
         }
-        if look.display.is_grid() && look.mode.line() == axis {
+        if display.is_grid() && look.mode.line() == axis {
             return self.grid_wide(id);
         }
-        if look.display.is_flex() && look.mode.line() == axis {
+        if display.is_flex() && look.mode.line() == axis {
             return self.flex_wide(id);
         }
-        if look.display.is_flex() || look.display.is_grid() {
+        if display.is_flex() || display.is_grid() {
             let most = self.size_of(id, ask(Room::Most)).size[axis];
             let least = self.size_of(id, ask(Room::Least)).size[axis];
             return [least.min(most), most.max(least)];

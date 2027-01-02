@@ -1542,11 +1542,11 @@ impl Settings {
             // The staged release only takes over at the next start.
             UpdateFlow::Installed { version } => {
                 let instructions = format!(
-                    "Close Cobalt, then reopen it from the menu to switch from {VERSION} to {version}."
+                    "Restart Cobalt, then reopen it from the menu to switch from {VERSION} to {version}."
                 );
                 return screen
                     .splash(Some(Glyph::Check), "Update ready", instructions)
-                    .primary_button(CLOSE, "Close Cobalt")
+                    .primary_button(CLOSE, "Restart Cobalt")
                     .build();
             }
             UpdateFlow::Offline => {
@@ -6403,7 +6403,7 @@ mod tests {
         )));
         let words = drawn_words(&screen);
         assert!(
-            words.contains("Update ready") && words.contains("Close Cobalt, then reopen it"),
+            words.contains("Update ready") && words.contains("Restart Cobalt, then reopen it"),
             "{words}"
         );
         assert!(screen.nodes.iter().any(|node| matches!(
@@ -6413,13 +6413,15 @@ mod tests {
                 label,
                 emphasis: Emphasis::Primary,
                 ..
-            } if *action == action_id(super::CLOSE) && label == "Close Cobalt"
+            } if *action == action_id(super::CLOSE) && label == "Restart Cobalt"
         )));
     }
 
-    /// The button says Close Cobalt, and the staged release only takes over
-    /// once Cobalt is gone, so it asks the runtime to end the session. Closing
-    /// only Settings, as it once did, left the owner on the Apps tab.
+    /// The button says Restart Cobalt, the word its owner has for it, and the
+    /// line above says that Cobalt is opened again from the menu. The staged
+    /// release only takes over once Cobalt is gone, so the button asks the
+    /// runtime to end the session. Closing only Settings, as it once did,
+    /// left the owner on the Apps tab.
     #[test]
     fn closing_under_a_staged_update_asks_to_return_to_the_reader_and_closes_settings_if_refused() {
         use kobo_sdk::{AppRunner, Command, DenyReason, DeviceRequest, DeviceResult};

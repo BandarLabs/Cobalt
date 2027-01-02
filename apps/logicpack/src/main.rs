@@ -860,7 +860,12 @@ impl Game {
         } else {
             screen.secondary(line_notice)
         };
-        board(screen).game_actions(true, [second]).build()
+        // Centred in what is left of the page, so a small board does not hang
+        // from the title with half a panel of white beneath it.
+        board(screen.fill())
+            .fill()
+            .game_actions(true, [second])
+            .build()
     }
 
     /// Hidden squares are drawn filled, as untouched tiles, and open ones
