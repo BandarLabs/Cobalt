@@ -1,0 +1,1985 @@
+# Capturing problems from the old games in games/. Made by tools/tactics.mjs and
+# tools/gather.mjs; do not edit. Laid out as problems.txt is, with one line more:
+# the stones the problem is about, the game and the move it comes after.
+
+c1 catch
+10 12 8 7
+black nompmqoq
+white koponpqpkq
+about np iwasa-tsutsuki-1906 29
++op -..op
+
+c2 catch
+0 7 8 7
+black bhcidieibjbkcl
+white chdhckekbl
+about ck jowa-chitoku-1820 46
++dk -..dk
+
+c3 catch
+11 10 8 9
+black omnnnoponqpq
+white pmonqnqolqrq
+about on shusaku-shuwa-1846 79
++pn -..pn
+
+c4 catch
+0 0 8 7
+black gdbedefedfcggg
+white dcfcddhdcegehe
+about ce iwasa-tsutsuki-1906 172
++cd -..cd
+
+c5 catch
+11 7 8 7
+black rirjokqkqlompmrmrn
+white qhrhqinkolplqmqn
+about olpl dosaku-peichin-1682 128
++nl -..nl
+
+c6 catch
+11 6 8 7
+black nioipjoknlplom
+white ogpgqgnjojpkqkqlpmqm
+about njoj showa-shusaku-1851 51
++mj -..mj
+
+c7 catch
+0 12 8 7
+black dndofpcqdqfqergr
+white cmcncodphpeqhqdrhres
+about dp dosaku-shunchi-1684 59
+-epcp +cp -..cp
+
+c8 catch
+5 2 8 7
+black ffhfkfhgjglghhihkhfiji
+white kchdjffgggigki
+about jf shusaku-shuwa-1846 83
+-ifje +je -..je
+
+c9 catch
+0 12 8 7
+black cmemgncpgpeqfqhqcrdrgr
+white bmdmdndohpcqbr
+about cq shuwa-gennan-1842 219
++bq -..bq
+
+c10 catch
+11 2 8 7
+black pdofpfmgngnhohoipiqisi
+white oenfogpgmhrhlini
+about ogpg iwasa-tsutsuki-1906 108
++qg -..qg
+
+c11 catch
+0 9 8 7
+black ekcldlelfmbndncodp
+white ejckdkfkflemcndoeoep
+about em shusaku-saichiro-1844 99
+-cmen +en -..en
+
+c12 catch
+11 9 8 7
+black nkolplnmqmqnporoqp
+white rjokqkqlompmrmrnlpoppp
+about ompm dosaku-peichin-1682 129
+-nnnl -oonl +on -..on
+
+c13 catch
+8 1 8 7
+black icpcndoepekfoflgmgng
+white mcocmdodnelfnfpfogph
+about lf shusaku-gennan-1846 67
++le -..le
+
+c14 catch
+6 4 8 7
+black nehfggjhnhiimigjhjijnjjk
+white hgihgihijililjmj
+about ji shusaku-saburosuke-1847 121
++ki -..ki
+
+c15 catch
+8 11 8 8
+black plmmlnonjomojpmpppjqlq
+white kmknloiplpnpmqoqpq
+about lolp shusaku-sanchi-1847 68
++ko -..ko
+
+c16 catch
+5 3 8 7
+black ldffhfjfkgkhiijifjgjhjij
+white fekehgfhhhjhlhkilijj
+about jh rittetsu-jowa-1815 163
++ih -..ih
+
+c17 catch
+11 12 8 7
+black mmlnonmoqomppplqqqrqsrrs
+white lolpnpmqoqpqlrmrqrrr
+about qrrr shusaku-sanchi-1847 142
++pr -..pr
+
+c18 catch
+6 0 8 7
+black gckcldjelejfgghgkgmg
+white nbiclcnchdkdgfhfifnfigjglg
+about kd blood-vomiting-1835 207
++jd -..jd
+
+c19 catch
+0 3 8 7
+black ddedfdfehebfcfegchcidiei
+white becedeeedffffgdhghfjhj
+about dh chitoku-genjo-1812 58
++dg -..dg
+
+c20 catch
+11 0 8 7
+black nalbmbmcocldmdndodpdqdqere
+white nboblcncpcqcrcrdofqf
+about nbobnc dosaku-peichin-1682 56
++pb -..pb
+
+c21 catch
+0 6 8 7
+black cghgbhchdhfhhhdibjdjgkhk
+white cicjfjgjhjdkekflhlcmgm
+about cicj rittetsu-jowa-1815 220
++ck -..ck
+
+c22 catch
+11 9 8 7
+black nkolplnmqmqnnoooporoqp
+white rjokqkqlompmrmnnonrnlpoppp
+about ompmonnn dosaku-peichin-1682 135
++mn -..mn
+
+c23 catch
+1 10 8 7
+black ekdmemfmcndngncogofpfqhq
+white gkdlgmhmenfndobpcpepeqgq
+about enfn uchigaki-shuho 90
++eo -..eo
+
+c24 catch
+0 3 8 7
+black becedeeedfefffgffgdhghfjhj
+white ddedfdfehebfcfegchcidiei
+about eg chitoku-genjo-1812 69
++eh -..eh
+
+c25 catch
+0 8 8 8
+black cidieifibkckgkdlelamemanboeo
+white fjgjhjhkalclbmcmdmcocp
+about al chitoku-genjo-1812 135
+-cnbn -dnbn +bl -..bl
+
+c26 catch
+7 6 8 7
+black khlhmhjinioiljnjnkokjlmlnlmm
+white ogkilimimjhkjkkklllmnm
+about kilimimj dochi-senkaku-1706 105
++kj -..kj
+
+c27 catch
+6 10 8 7
+black klnlnminkniojpiqjqnq
+white hkjkhljlkmlmhnhojoloipkpgqhqlq
+about jo nagano-hirose-1907 121
+-hpko +ko -..ko
+
+c28 catch
+6 12 8 7
+black gmlmhnlnmngohoiojomompgqhqjqkqlq
+white hmimkminjnknlogpkplp
+about lolpkp ito-karigane-1907 246
++ko -..ko
+
+c29 catch
+0 1 9 7
+black dbfbfcgcgdfehffgggigdhehgh
+white ebccdcecicedfdcfffgfdgegchih
+about ffgf ear-reddening-1846 193
++ef -..ef
+
+c30 catch
+0 11 8 8
+black blcldldmfmbndnfnfphperfrgrhr
+white flhlcmhmcnhndohodpcqgqhqdr
+about cmcn nagano-hirose-1907 159
++co -..co
+
+c31 catch
+0 0 8 7
+black fbccdcecgchdeefegebfcfgfhfbggg
+white ebbcfccdedfdcedfffcgeghg
+about fcfded shusaku-saburosuke-1847 157
++dd -..dd
+
+c32 catch
+10 12 9 7
+black nmnnonkooolpopkqmqkrlrmrnrps
+white lmpmknmnpnlompnpnqoqpqorns
+about ns shuwa-gennan-1842 236
++os -..os
+
+c33 catch
+3 0 8 7
+black fbgbhbkbecicedfdhdfeffgfhf
+white dbebdcfcgcddgdeegehekekfdgeggg
+about fcgcgdgehe dochi-senkaku-1706 165
++ie -..ie
+
+c34 catch
+2 12 8 7
+black emgnhocpdpephpfqgqhqgr
+white cmdmfmgmhmimdnengogpcqdqjqerfrdsfs
+about gogp jowa-chitoku-1820 145
++fo -..fo
+
+c35 catch
+0 10 9 7
+black ckfkgkhkikhmdngnincoeofohobpeq
+white dkdlflglhlcmfngocpepfpgpdq
+about fn shusaku-sanchi-1843 158
++fm -..fm
+
+c36 catch
+6 6 8 7
+black lgkhnhhijikiliminiijljikjlml
+white igmgngihjhmhgiiijjkjmjnjlkmkkl
+about jjkj ito-karigane-1907 138
++kk -..kk
+
+c37 catch
+1 0 8 7
+black eadbfbbcdcecddgdideegeefgfgghg
+white gbibfcbdedfdhdcedehehfifdgig
+about fcfded retsugen-senkaku-1792 117
++gc -..gc
+
+c38 catch
+3 11 8 8
+black glhlgmdnengneofoiodpgpipkpdqeqfqhqdrgr
+white dlelilhmhndogohohpiqjr
+about hmhnhogohp blood-vomiting-1835 112
++im -..im
+
+c39 catch
+11 5 8 7
+black mfofqfrfsflgpgqhrhlioiqiljnjnkllnlolpl
+white lfqgrgpirirjokpkqkqlsl
+about pi dosaku-peichin-1682 209
+-sgpj +pj -..pj
+
+c40 catch
+3 3 8 7
+black edfdhdfeffgfhfifdhghhhkhfiji
+white ddgdidkdeegeheiekekfdgegggfhgikikj
+about gg dochi-senkaku-1706 171
++fg -..fg
+
+c41 catch
+11 12 8 7
+black lmnmqmlnnnrnlomonoqolpqprplqqqorprrr
+white mmpmmnpnqnpompppoqpqnrqrqs
+about qrqs dochi-senkaku-1706 205
+-osrs -psos +rs -..ps
+
+c42 catch
+11 0 8 7
+black lbmbrbmcncqcrcndrdpeofpfqfrflgrg
+white nbqblcocpcmdodqdneoeqenfngpgqg
+about qdqe shusaku-sanchi-1843 118
++pd -..pd
+
+c43 catch
+0 6 8 7
+black dgegchcidicjfjgjbkckdkelflglhlem
+white fgggdhehghfigidjejekblcmdmfmgmhm
+about djejek ear-reddening-1846 230
++ei -..ei
+
+c44 catch
+3 11 8 8
+black gliljlgmkmgnhnfohofpgpdqgqiq
+white dlflhldmhmimdnfnindoiodpephpjpeqdrer
+about hp beginner-1907 110
++ip -..ip
+
+c45 catch
+6 9 8 7
+black ijjjkjgkikhlklhmiminiomojpnp
+white gjhjljhklkgliljlgmkmgnhnlnhologpiplp
+about iljl beginner-1907 136
++jm -..jm
+
+c46 catch
+6 2 8 7
+black hcmcgdhdidjdkdldheleifhgjgkgghhhhi
+white gcjcndgeiejekehflfggigihjhkhlh
+about iejeke jowa-chitoku-1820 194
+-gfkf -lgjf -mfjf +kf -..kf
+
+c47 catch
+0 2 8 7
+black ecedfdfeffgfhfcgfgchdhghhheifi
+white dcfcgchcddgdeegehebfcfdgegggehfhgihi
+about dgegehfh dochi-senkaku-1706 199
+-hgdf +df -..df
+
+c48 catch
+11 12 8 7
+black nmomrmsmlnmnpnqnsnloposompopppqplqnqoq
+white mmnnrnqoronprpspmqpqqqmrnror
+about rnroqorpsp uchigaki-shuho 186
+-norq +rq -..rq
+
+c49 catch
+0 11 8 8
+black clelflglbmcmdmhmancngnboeoapcpepbqcqeq
+white bldlhlemfmgmdnfnhncodofohodpfr
+about dndocodp ito-karigane-1907 195
++en -..en
+
+c50 catch
+0 0 8 8
+black gahaebgbfcfdcefeafcfffhfbgcgfgggchgh
+white cbdbhbdchccdedbeeehebfefdgegdhfh
+about bebf yuzo-shusaku-1853 197
++bd -..bd
+
+c51 catch
+11 12 8 7
+black mmompmrmnnonrnlomolpopppmqnqqqnrorqrrs
+white nmqmqnnoooporompnpqpsplqpqrqmrrr
+about pq dosaku-peichin-1682 149
++oq -..oq
+
+c52 catch
+0 2 8 7
+black bcccgchcbdddgdcedeeefegeafbfefegdhhhhi
+white dcecedfdhdhecfdfhfbgfgchdieifigi
+about cfdf ito-karigane-1907 236
++cg -..cg
+
+c53 catch
+6 10 8 7
+black ikkkklgmhmlmhnjnlngolonogphplphqmqnq
+white jklkhliljlimkmmmgninmniomompnpiqkqlq
+about km ear-reddening-1846 197
++jm -..jm
+
+c54 catch
+5 12 8 7
+black fmgmlmfnhnlnmnfogohoiojomohpmpgqhqjqkqlqfrgr
+white hmimkminjnknkolofpgpipkplpfq
+about ip ito-karigane-1907 294
++jp -..jp
+
+c55 catch
+0 9 8 10
+black cjejhjekalbmdmemfmcndngncogofpfqhq
+white gjgkdlamgmhmanenfndoeobpcpepgpeqgqgrhr
+about aman uchigaki-shuho 144
++ao -..ao
+
+c56 catch
+11 11 8 8
+black nlqlnmomrmlnmnpnqnsnloposompopppqplqnqoq
+white llmlolmmnnrnqoronprpmqpqqqmrnror
+about rnroqorp uchigaki-shuho 184
+-norq +rq -..rq
+
+c57 catch
+11 0 8 7
+black lanbqbncocpcrcodqdrdoerelfmfnfqfrflgmg
+white maoalbmbobpblcmdndpdlenepeqeofpfngqg
+about oaobpb beginner-1907 239
++na -..na
+
+c58 catch
+8 3 8 7
+black jdkdodoeifkfmfnfpfigjglgogkhjikijjnjojpj
+white ldpdjelepejflfmgpgiiminioipiijkjlj
+about mg blood-vomiting-1835 228
++mh -..mh
+
+c59 catch
+2 7 8 7
+black dhehihcidifigihijiejjjekelhlfmgmhmcndnenhn
+white chjhiicjdjgjhjijdkjkclgliljmfnin
+about gl shusaku-saburosuke-1847 132
++gk -..gk
+
+c60 catch
+11 6 8 7
+black lgngqgsglhmhohphrhnioiqiljnjpjqjsjnkokmlnlplmmpm
+white ogpgrglimimjrjpkqkllqllmnmqm
+about rj dochi-senkaku-1706 243
++rk -..rk
+
+c61 catch
+9 4 8 7
+black jekeoepeqejfqfmgogqglhkiliniljmjojlknk
+white lemenekflfofjglgkhmhnhqhmipiqipjqjmkpk
+about mhnhmi dosaku-shunchi-1684 248
+-phng -oing +oh -..oh
+
+c62 catch
+7 12 8 7
+black immmhninknmniojokojpmpjqmqnqoqirjrlrnris
+white hmjmkmlmnmjnlnnnlomonokplpnplqkrorjsks
+about krksjs dochi-senkaku-1706 277
++kq -..kq
+
+c63 catch
+10 4 8 7
+black kekflfmfnfofpfkgmgpgphrhqiriqjokpk
+white lemeoepeqeqflgngogqgrgkhlhmhqhpikjnjojpjkknk
+about ngog uchigaki-shuho 224
++nh -..nh
+
+c64 catch
+8 7 8 7
+black jhohjimipijjkjljojikkkpkklpllmpmjnlnpn
+white ihphiilinioiijmjnjjklkokiljlolimkmmmominmnon
+about lk ear-reddening-1846 197
++mk -..mk
+
+c65 catch
+7 12 8 7
+black immmhninknmniojokojpmpjqmqnqoqirjrlrmrnris
+white hmjmkmlmnmjnlnnnlomonokplpnplqkrorjsksls
+about krksjsls dochi-senkaku-1706 279
++kq -..kq
+
+c66 catch
+11 2 8 7
+black lcmcocpcscndpdrdoepeqeseqfrfmgogqglhrhshlinisi
+white ncqcrcmdqdlemenelfoflgmhnhqhmipiqiri
+about of dosaku-shunchi-1684 248
++nf -..nf
+
+c67 catch
+0 2 8 7
+black bcccecgchcedgdcfcgggahbhfhghhhcidieihi
+white acdcfcadbdcdddfddeeefehedfffhfagfghgdhehfigi
+about ag nagano-hirose-1907 243
+-aebe -beae +af -..af
+
+c68 catch
+8 12 8 7
+black jmkmnmjniokoipkpnpopppiqpqirkrlrmrprjsosps
+white imlmompmknmnonlomooopojqkqlqmqnqoqjrorns
+about ns rittetsu-jowa-1815 206
++nr -..nr
+
+c69 catch
+8 0 8 7
+black kaoapajbkblbpbjclcmcpcjdodkeneoepejfnfigjgkgogpg
+white lamambobkcnckdldmdndielelfofpflgmgng
+about lamamb iwasa-tsutsuki-1906 245
++nb -..nb
+
+c70 catch
+0 1 8 7
+black abcbebfbbcccecgchcedgdcfbgcgggahbhfhghhh
+white dbacdcfcadbdcdddfddeeefehebfdfffhfagfghgdheh
+about bf nagano-hirose-1907 245
+-afbe +be -..be
+
+c71 catch
+11 12 8 7
+black mmomqmrmmnonrnmoooqompnpppqplqqqrqsqmrrrls
+white lmpmlnpnqnlonoporolpopmqnqoqpqnrorqrsrnspsrs
+about ro ear-reddening-1846 259
+-rpsp +so -..so
+
+c72 catch
+9 1 8 7
+black jbqbjckcncpckdldmdndqdkelepeqelfpfjgkglgmgqgjhlhoh
+white kbmbnbobpblcmcocjdjfkfmfngogpgmhphqh
+about mf ear-reddening-1846 311
++nf -..nf
+
+c73 catch
+5 8 8 7
+black figiiijjkjmjkklkmkflglilklhmimkmgninjnkn
+white hijikilimifjgjijljikhljlmlfmgmlmfnhnmnfohoiojo
+about jl ito-karigane-1907 197
+-hkjk +jk -..jk
+
+c74 catch
+3 7 8 7
+black dhghhhihjhkheifijidjejdkfkikdlflgliljlgmimdnhninkn
+white ehfhgihiiikifjgjjjkjekgkhkjkkkhlhmjmkmjn
+about gihigjiifjgkhkhlhm dochi-senkaku-1706 247
+-elij +ij -..ij
+
+c75 catch
+3 5 8 7
+black hffggghgigjgkgdhehghjheifigijidjejjjkjekfkgkikkkkl
+white efffgfjfkfdgeghhihdiiifjgjhjijdkjkelflglhliljl
+about hhihiiijhjgjfj ear-reddening-1846 307
++hk -..hk
+
+c76 catch
+0 3 8 10
+black ddgdeegehebfcfefagdgegggehfhgihicjfjgjekgkhkblhlbmhm
+white edfdfeffgfhfbgcgfgchdhghhhbieifiejckfkdlflglcmgm
+about eifiej dochi-senkaku-1706 216
++di -..di
+
+c77 catch
+5 10 8 9
+black kklkmkglhljlllgmkmgnknfoiojokogpipkplpmpfqhqmqgrirlrisjs
+white ikjkilmlhmimjmlmmmhninjngoholomohpiqjqkqlqjrmrks
+about iqjqkqjrlq blood-vomiting-1835 150
+-krls -lshr -mshr +jp -..kr
+
+c78 catch
+8 0 8 9
+black iakajbicncocmdoeifjfkflfofigjgngogpgjhkhohkiliminioi
+white lakblbjclcpcidkdldndpdiejekenepemfnfpfkglgmgihlhmhnhphpi
+about ndnenfmfmglgmhkglhnh nagano-hirose-1907 233
++od -..od
+
+c79 catch
+9 4 8 7
+black ngogphmjnj
+white kepeohmiqiqjpk
+about oh ear-reddening-1846 80
++oinh1 -..oi
++mh -..mh
+
+c80 catch
+0 0 8 7
+black cbecbdeddecfdf
+white bbccddcebfbg
+about ce shusaku-shuwa-1846 42
++becd1 -..be
++bc -..bc
+
+c81 catch
+6 3 8 7
+black hfhglghhihkhji
+white hdjfggigkgjh
+about kg shusaku-shuwa-1846 77
+-jgkf +kfjg1 -..kf
++je -..je
+
+c82 catch
+10 0 9 7
+black oapbpcndodqdkepelf
+white obmcockdldlerekgqg
+about oboc jowa-chitoku-1820 171
+-lcnb -mdnb +ncnb1 -..nc
++mb -..mb
+
+c83 catch
+0 12 8 7
+black cmdmhmcngneocpbqcqeq
+white emfmgmhncofohobpdp
+about dp ito-karigane-1907 173
++doep1 -..do
+-bofp +fp -..fp
+
+c84 catch
+6 0 8 7
+black kbjcndheiejekenemf
+white jbgchckcncmdifkfggigng
+about kc nagano-hirose-1907 70
++lckd1 -..lc
++ld -..ld
+
+c85 catch
+0 12 8 7
+black bmembngnbpcpdpepbqfqhqar
+white cmdmfmgmhmdnencqdqbrerfr
+about br jowa-chitoku-1820 97
++crbs1 -..cr
+-asaq -dsdr +cs -..cs
+
+c86 catch
+11 4 8 7
+black lfqfogpgqgmhpinjojpjqjpkqk
+white peqenfofpflgnioimjnkok
+about nioi showa-shusaku-1851 140
++minh1 -..mi
++ng -..ng
+
+c87 catch
+7 0 8 8
+black lbmbjcmcncndjemekfoflgkh
+white nblcocmdodneoelfnfnglhnh
+about lf shusaku-sanchi-1843 124
+-ldmf +mfle1 -..mf
+-mgld +ld -..mg
+
+c88 catch
+0 6 8 7
+black bgcgggchghgicjfjckdlelflgmhm
+white dgdhfhdifiekbmcmemfm
+about ek yuzo-shusaku-1853 155
++ejdk1 -..ej
++dj -..dj
+
+c89 catch
+2 3 8 7
+black heifigchihcidigihicjejhj
+white cdeddfhfcgeghgdhehhheidjgj
+about hfhghh dosaku-shunchi-1684 158
++gfgg1 -..gf
++fg -..fg
+
+c90 catch
+11 12 8 7
+black omlnnnnooompopmqoqlrorosps
+white nmpmqmrmonpnponpqppqprqs
+about qs iwasa-tsutsuki-1906 179
+-nqqr +qrrs1 -..qr
+-nqrr +rr -..rr
+
+c91 catch
+7 10 8 7
+black hkjkhljlkmlmhnhojoloipkphqlq
+white klnlolnminknonjpiqjqnq
+about kn nagano-hirose-1907 120
++jnln1 -..jn
++mn -..mn
+
+c92 catch
+9 8 8 7
+black njpjmkqkolplqlomlnnnnooo
+white piojqjjkmlkmnmpmqmknonpnkopo
+about nm iwasa-tsutsuki-1906 77
+-lllm -lmll +mmnl1 -..mm
++ll -..ll
+
+c93 catch
+6 0 8 8
+black lbickcjdkdhemegfifjfhgkgnh
+white ibjbkbmbgcjcmchdidienekfmfgh
+about kf shusaku-shuwa-1851 146
++lfke1 -..lf
++je -..je
+
+c94 catch
+11 0 8 7
+black qbpcqdoepeqereofqflgmgngpgrg
+white lbpbmcncocmdodlenelfnfrfogqg
+about pb shusaku-gennan-1846 173
++obpa1 -..ob
+-naqc -nbqc +oa +qa -..oa
+
+c95 catch
+0 0 8 8
+black bccdedfdcedfffcgeghgdheh
+white ccdcecgchdeegebfcfgfhfbgggahbhch
+about ee shusaku-saburosuke-1847 153
++fede1 -..fe
++dd -..dd
+
+c96 catch
+7 12 8 7
+black kmmmhnlnmnhomoipkpiqkqnqoqkrlr
+white hmimjmlmomoniojonojplpnplqhr
+about lplq yuzo-shusaku-1853 168
++mplo1 -..mp
++ko -..ko
+
+c97 catch
+0 10 8 9
+black fkhkflhlcmhmcnhnbodohodpcqgqhqdr
+white ekblcldldmfmbndnfnfphperfrgrhr
+about bn nagano-hirose-1907 160
++bman1 -..bm
+-alco +am +ao -..am
+
+c98 catch
+2 0 8 7
+black gajafbjbfcgcjcgdfehehffgggigjg
+white dafahacbebccdcecicedfdgecfefffgfjfdgeg
+about ha ear-reddening-1846 244
+-eahb +hbgb1 -..hb
++ia -..ga
+
+c99 catch
+9 10 8 7
+black okpkmlnllmknmnonqnlomooopojqkqlqmqnqoq
+white lknkjlolplqljmnmjnkoqokpnpopppqppq
+about nm rittetsu-jowa-1815 111
++omnn1 -..om
++no -..no
+
+c100 catch
+0 4 8 7
+black eeefhfbgdgeghgchehcieifigihicjdkekfk
+white cedefecfffcgfgbhdhfhdidjejfjgjhjbkck
+about bh shuwa-gennan-1842 104
+-agbi -ahbi -aibi +biah1 -..ah
+-afai -bfai +ag +ai -..ag
+
+c101 catch
+0 0 8 7
+black ccdcechcbdcdedfdgdhdfehebfefbgcghg
+white gacbdbebfbhbbcfcgcbecegecfdfgfhfdgegfggg
+about bc jowa-chitoku-1820 230
++bbac1 -..bb
+-aaad -baad +ab +ad -..ab
+
+c102 catch
+11 0 8 7
+black mbobqbncrcldmdndpdsdlerelfofpfqfrfsflgmgngrg
+white palbpbrblcmcpcqdrdneoepeqenfogpgqg
+about rb iwasa-tsutsuki-1906 149
+-qasb +rasb1 -..ra
+-qaqc +sc -..qa
+
+c103 catch
+0 12 9 7
+black gmhmimdnencodoiobpcpgpcqdqhqcrerhrdsfsgs
+white bmcmdmemfmcnfngnhnboeohodpepipeqfqgqiqfr
+about eoepdpeqfqgqfr yuzo-shusaku-1853 175
++fogo1 -..fo
+-fphp +gr -..fp
+
+c104 catch
+5 12 8 7
+black gmkmgnknfoiokogpipkplpmpfqhqmqgrirlr
+white hmjmmmhnjngoholomohpiqkqlqjrmr
+about kqlq blood-vomiting-1835 122
+-jpkr -jqkr -iskr -jskr +krjq1 -..jq
+-isks +jpjs2 +js -..js
+-hrks -hsks -ksls +is -..is
+
+c105 catch
+0 12 9 7
+black cmgmimcngnhncobpcpfphpbqfqgr
+white dndoiodpipcqeqiqbrcrfrir
+about fr rittetsu-jowa-1815 185
++erfs1 -..er
++dres2 +dsgs3 +es +gs -..es
+-csdq +ds +gs -..ds
++hs -..hs
+
+c106 catch
+8 0 8 7
+black kblcpckdndpdiejekenemfpf
+white jbickcncocjdmdifkfigngpg
+about md nagano-hirose-1907 74
+-jcmc +mcld1 -..mc
+-lamb -mamb -nbmb +lble2 +mble3 +jcle4 +le +me -..lb
+-jclf +lf -..lf
+-jclf +lf -..lf
+-idlf +lf -..lf
+
+c107 catch
+7 10 8 7
+black onkolpmpmqoq
+white lokpkqlq
+about lo dosaku-shunchi-1684 35
++lnmo1 -..ln
+-oomn -npmn +nomn2 -..no
++mm -..mm
+
+c108 catch
+2 8 8 7
+black djdlhmdnfngndofohoio
+white cicjclcmgmcnhninjncogojo
+about gm dosaku-shunchi-1684 95
++glfm1 -..gl
+-dmfl -enfl +emfl2 -..em
++fk -..fk
+
+c109 catch
+0 12 8 7
+black bmdmfmanbndnfnaogofphperfrgrhr
+white cmhmcnhnbocodohoapdpcqgqhqdr
+about ap nagano-hirose-1907 187
++bpaq1 -..bp
++bqar2 -..bq
++br -..br
+
+c110 catch
+0 3 10 7
+black fdfejeafffjfbggghgchdigidjejfjgjhjij
+white cdedhdbfcfgfiffgjgehghbieifihijijj
+about hi blood-vomiting-1835 189
++iihh1 -..ii
+-igfh -jhfh +ihfh2 -..ih
+-efig -dgig +eg -..eg
+
+c111 catch
+7 9 8 7
+black ojllnmjnnnlomonolp
+white nkoknlmmmniojomp
+about mmmn dochi-senkaku-1706 38
++mllm1 -..ml
++klkm2 +jmkm4 +km -..km
++jmkn3 -..jm
++ko -..ko
++klkn5 -..kl
++ko -..ko
+
+c112 catch
+0 9 8 7
+black akbkckgkbldlelamemgmangnboeo
+white fjgjhjhkclbmcmdmbnfncogobpcp
+about fn chitoku-genjo-1812 152
++fofm1 -..fo
++eken2 +fken4 +fl +glen5 +hlen6 +enfl8 -..fl
+-fkdn -fldn -gldn +dnfl3 -..fl
+-cnfk +fk -..fk
++dn -..dn
++dn -..dn
+-fkdn -fldn -gldn +dnfl7 -..fl
+-cnfk +fk -..fk
++fk -..fk
+
+c113 catch
+5 11 8 8
+black holofphplphqiqkqlqmr
+white lmgnhngoiogpipkpgq
+about kp shusaku-shuwa-1851 97
+-jqko +jpko1 -..jp
++knjo2 -..kn
++injq3 -..in
+-imir -jmir +jn -..jn
+
+c114 catch
+5 11 8 8
+black flglhlllmlhnlngolomofpgplqmq
+white klmmgnknmnfoho
+about ho shusaku-sanchi-1843 155
++iohp1 -..io
+-gqip -hrip +hqip2 -..hq
++jpiq3 -..jp
+-hrjq -isjq +irjq4 -..ir
+-kpjr -krhm +kq +jr -..kq
+
+c115 catch
+7 6 9 8
+black igihhihjmjhkhlllkmlmmmhninjn
+white hghhpipjpkmlplhmnmknlnmnon
+about ml dosaku-shunchi-1684 184
++nlmk1 -..nl
+-ljnk -kknk -lknk +nklk2 -..lk
+-jklj -kllj +kklj3 -..kk
++likj4 -..li
+-jkki -ijki +jj -..jj
+
+e1 save
+11 12 8 7
+black qonppp
+white pooppq
+about pp ear-reddening-1846 13
++qp -..qp
+
+e2 save
+8 12 8 7
+black lpmqoq
+white lopokplq
+about lp dosaku-shunchi-1684 30
++mp -..mp
+
+e3 save
+5 12 8 7
+black koiqlqhr
+white iphqir
+about iq shusaku-shuwa-1846 35
++jq -..jq
+
+e4 save
+11 4 8 7
+black oeqfogqh
+white qgrhqi
+about qh yuzo-shusaku-1853 34
++ph -..ph
+
+e5 save
+7 0 8 7
+black ibhclckd
+white hblbmcld
+about lc dosaku-peichin-1682 38
++kc -..kc
+
+e6 save
+0 7 8 7
+black ekcldldn
+white ejckdkfk
+about ek shusaku-saichiro-1844 79
++el -..el
+
+e7 save
+0 12 8 7
+black coepdqdr
+white eofpeqfq
+about ep shusaku-sanchi-1847 63
++dp -..dp
+
+e8 save
+11 8 8 7
+black pjplomonpo
+white pkqlpmqm
+about pl showa-shusaku-1851 42
++ol -..ol
+
+e9 save
+3 12 8 7
+black jngoephqir
+white gqiqkqhrkr
+about hq ear-reddening-1846 86
++hp -..hp
+
+e10 save
+11 8 8 7
+black qjqkplomqn
+white ojpknlolpm
+about pl nagano-hirose-1907 87
++ql -..ql
+
+e11 save
+3 0 8 7
+black ibhckcgdkd
+white gafbhbfcgcicdd
+about hc dosaku-peichin-1682 64
++hd -..hd
+
+e12 save
+11 6 8 7
+black riqjpkplqm
+white qgqirjqkqllmrm
+about qj dosaku-shunchi-1684 128
++pj -..pj
+
+e13 save
+7 12 8 7
+black omonoompnplqkr
+white lpopmqnqoqlr
+about lq ear-reddening-1846 31
++kq -..kq
+
+e14 save
+11 12 8 7
+black rnqolqnqqqrr
+white rmpnqnopqppqqr
+about qq blood-vomiting-1835 86
++rq -..rq
+
+e15 save
+0 0 8 7
+black ebccecddbece
+white cbdbdcbdcddecf
+about dd shintetsu-inseki-1835 150
++ed -..ed
+
+e16 save
+11 2 8 7
+black qerepfohoiqi
+white ocqdpeqfpgmini
+about pf shusaku-sanchi-1847 33
++of -..of
+
+e17 save
+5 3 8 7
+black ffhfhgjghhkhfi
+white hdjffgggkgjh
+about jg shusaku-shuwa-1846 72
++ig -..ig
+
+e18 save
+4 0 8 7
+black lbickcediehfeghg
+white eclchejeifig
+about ie dosaku-shunchi-1684 160
++id -..id
+
+e19 save
+11 4 8 7
+black pelhqhpipjpkrk
+white qgrhqiojqjrjqk
+about qh jowa-chitoku-1820 144
++ph -..ph
+
+e20 save
+5 9 8 7
+black hjijikillljm
+white jjljmjjkjlkmjnmo
+about jm shusaku-gennan-1846 117
++im -..im
+
+e21 save
+0 11 8 7
+black cndoepeqer
+white cldleldncodpdqbrdr
+about do shusaku-saichiro-1844 84
++eo -..eo
+
+e22 save
+2 12 8 7
+black cmhngocpepfpdq
+white dngncoeofohoeq
+about go shusaku-sanchi-1843 154
++gp -..gp
+
+e23 save
+5 12 8 7
+black iokohpiqjqlqhr
+white ipjpgqhqgrirjr
+about iqjq shusaku-shuwa-1846 51
++kq -..kq
+
+e24 save
+9 12 8 7
+black lokqlqnqoqmr
+white lmnnpokpnpoppqnror
+about nqoq shusaku-shuwa-1851 92
++mq -..mq
+
+e25 save
+1 0 8 7
+black ebccdcecicfdcfdgeg
+white dbfbfcgdfefgig
+about fd ear-reddening-1846 169
++ed -..ed
+
+e26 save
+3 10 8 7
+black ikjlgmhniojodpjq
+white kkklhmgninjnkneq
+about hn ito-karigane-1907 157
++ho -..ho
+
+e27 save
+6 0 8 7
+black jcjdkelfigjgkglgmg
+white idjelegfifjfkfhg
+about ke beginner-1907 156
++kd -..kd
+
+e28 save
+11 7 8 7
+black ojpkllqlnmqmlnnn
+white pjnkoknlplmmpmmnpn
+about pk dochi-senkaku-1706 41
++qk -..qk
+
+e29 save
+0 3 8 7
+black edfdcecgdhehcidiej
+white cfbgahbhchbicjdj
+about cg shusaku-saburosuke-1847 81
++dg -..dg
+
+e30 save
+4 5 8 7
+black hfiigjhjjkgl
+white egehihgihijiliejljekel
+about ii shusaku-saburosuke-1847 114
++ij -..ij
+
+e31 save
+0 6 8 7
+black cgeidjgjgkdlelhm
+white cidicjejhkclflglcmgm
+about dj dosaku-shunchi-1684 104
++dk -..dk
+
+e32 save
+10 0 8 7
+black naobmcncodqdpeqere
+white rapbocpcqcrcpdrdoe
+about od ito-karigane-1907 34
++nd -..nd
+
+e33 save
+10 10 8 7
+black mlplpmnnpnlolqmqoqpq
+white nmqmmnnooopoqonp
+about nn shusaku-sanchi-1843 46
++on -..on
+
+e34 save
+7 12 8 7
+black mmlnonjomojpmpjqlq
+white kmknloiplpnpmqoqlr
+about lq shusaku-sanchi-1847 69
++kq -..kq
+
+e35 save
+0 12 8 7
+black bmhmcocpbqgqbrcsds
+white cmgmdnhndpepcqcrdres
+about csds dochi-senkaku-1706 187
++bs -..bs
+
+e36 save
+5 5 8 7
+black hikijjkklkmkglhlll
+white mgmifjijkjljikjkilklml
+about jj blood-vomiting-1835 165
++ji -..ji
+
+e37 save
+11 6 8 7
+black qhpiripjqjsjpkplqmsm
+white qgrhsirjqkrkqlsllmrm
+about sj dosaku-shunchi-1684 169
++sh -..sk
+
+e38 save
+11 2 8 7
+black pcrcpdpeofrfqhrhoiqi
+white ocqcoenfogqgrgshrisi
+about of retsugen-senkaku-1792 63
++pf -..pf
+
+e39 save
+4 9 8 7
+black ilgmhmjmineofokofpjp
+white jlkmfnhnjnkngoiojogp
+about in shintetsu-inseki-1835 77
++im -..im
+
+e40 save
+6 12 8 7
+black kmlmjnmonohpipjphqkq
+white imjmmmnnnpiqjqlqhrkr
+about kq shusaku-gennan-1846 192
++kp -..kp
+
+e41 save
+2 9 8 7
+black gjijckikjlgmhncohoiojodp
+white jjglcmhmcngninjncp
+about gm ito-karigane-1907 159
++fm -..fm
+
+e42 save
+0 9 8 7
+black hjakbkcldlbmdmdnaodofp
+white blamcmancnbococpdpep
+about bm shusaku-gennan-1846 152
++al -..bn
+
+e43 save
+6 1 8 7
+black hdielemenehfkfhgjh
+white gchcgdjdkdmdndifjflfmfkg
+about kf shuwa-gennan-1842 92
++ke -..ke
+
+e44 save
+7 5 8 7
+black hgihjhkhhiiiliijjjikhl
+white igjgkghhlhmihjljhkiljl
+about li beginner-1907 131
++ki -..ki
+
+e45 save
+7 2 8 7
+black iclcmdndlfkhlhmhjioi
+white ncocodkeleoekfmfnfkilimi
+about lf dochi-senkaku-1706 100
++lg -..lg
+
+e46 save
+5 9 8 7
+black ilgmhmjmmminmnfokomofpjp
+white jlkmfnhnjnkngoiojogp
+about jm shintetsu-inseki-1835 77
++im -..im
+
+e47 save
+11 6 8 7
+black ogpgqgmhpinjojqjpkqkqlpmqm
+white lgnioimjnkoknlplom
+about njoj showa-shusaku-1851 129
++pj -olpj -..pj
+
+e48 save
+6 5 8 7
+black hfkfhgjgjhgihikiljglil
+white ifjflfmfkgkhligjhjijkj
+about ki shuwa-gennan-1842 130
++ji -..ji
+
+e49 save
+0 2 8 7
+black bdddbecedebfdfegchdhdi
+white ccdcfcedcfbgcgdgfgbhehci
+about eg beginner-1907 55
++ef -..ef
+
+e50 save
+7 10 8 7
+black hkikiljloljmlniokoipkpopiq
+white hlimlmhnmnlomohpkqmq
+about ln rittetsu-jowa-1815 81
++kn -..kn
+
+e51 save
+0 0 8 7
+black dbbccccdddgdbeeefebfdgfg
+white bbcbebacdcecedcedegfgg
+about bccccddd shusaku-saichiro-1844 95
++bd -..bd
+
+e52 save
+7 8 8 7
+black kikjkkklhmimlmomoniojono
+white liniljmlolkmmmhnlnmnho
+about lm yuzo-shusaku-1853 152
++ll -..ll
+
+e53 save
+4 9 8 7
+black jjkjkklkflglklhmgninjnkn
+white gjijljikhljlfmgmhnhoiojo
+about hm ito-karigane-1907 162
++im -..im
+
+e54 save
+4 2 8 7
+black echceefekeifhgfhhhjhlhkili
+white kcldieefffhfjfkgkhiiji
+about if rittetsu-jowa-1815 165
++ig -..ig
+
+e55 save
+1 12 8 7
+black dmdndofodpfpeqdrerfr
+white cmcnfncogocpepgpcqdqfqgqiqcr
+about fofp shintetsu-inseki-1835 49
++eo -..eo
+
+e56 save
+9 0 8 7
+black kcockdmdodkeoejfngogpgqg
+white mcjdldqdmepekfnfofpfjglg
+about md shusaku-shuwa-1846 101
++nd -..nd
+
+e57 save
+7 11 8 7
+black hljnhokohplpmpnpophq
+white klllolhmimknmnonjokpjqlqmqnqoq
+about ko jowa-chitoku-1820 154
++lo -..lo
+
+e58 save
+3 1 8 7
+black kcddiejedfefffhfjfkgkh
+white dcechceefekegfifhgigdhfhhhjh
+about hf rittetsu-jowa-1815 168
++he -..he
+
+e59 save
+8 12 8 7
+black jminjolonoookpnpppmqpr
+white pmpniopoipjpopjqlqnqoqpqmror
+about mq shusaku-saburosuke-1847 138
++mp -..mp
+
+e60 save
+0 11 8 7
+black hmdngnbocoeofohobpeq
+white bldlflglhlcmbnenfngocpepfpgpdq
+about eofo shusaku-sanchi-1843 163
++do -..do
+
+e61 save
+1 0 8 7
+black fciccecg
+white dcgcedfddf
+about fc shusaku-gennan-1846 72
+-ebfbeceadbcb +fb -ecfbebeadbcb -..fb
+
+e62 save
+3 12 8 7
+black dmdnfndogodpepeqdrer
+white gmgnfofpdqgqiq
+about go beginner-1907 83
++ho -gphohpip -hphogpip -..ho
+
+e63 save
+4 1 8 7
+black iclcedfdieffeghglgehih
+white ecgchdidgegfhfifggjgjh
+about ie shusaku-saburosuke-1847 145
++je -..je
+
+e64 save
+3 2 8 7
+black dddedfefeghgdhdieifihiii
+white dcfcedffdgfgigehfhghhhgi
+about hg beginner-1907 89
++hf -..hf
+
+e65 save
+1 10 8 7
+black gkdlgmhmenfndobpcpepeqgq
+white ekdmemfmcndngncogofpfqhq
+about enfn uchigaki-shuho 90
++eo -..eo
+
+e66 save
+6 12 8 7
+black hmimkminjnknlogpkplp
+white gmlmhnlnmngohoiojomompgqhqjqkqlq
+about lolpkp ito-karigane-1907 246
++ko -ipkojphp -jpkoiphp -..ko
+
+e67 save
+3 0 8 7
+black dbebdcfcgcddgdeegehekekfdgeggg
+white fbgbhbkbecicedfdhdfeffgfhf
+about fcgcgdgehe dochi-senkaku-1706 165
++ie -..ie
+
+e68 save
+6 6 8 7
+black igmgngihjhmhgiiijjkjmjnjlkmkkl
+white lgkhnhhijikiliminiijljikjlml
+about jjkj ito-karigane-1907 138
++kk -..kk
+
+e69 save
+11 0 8 7
+black nbqblcocpcmdodqdneoeqenfngpgqg
+white lbmbrbmcncqcrcndrdpeofpfqfrflgrg
+about qdqe shusaku-sanchi-1843 118
++pd -repdsesd -sepdresd -..pd
+
+e70 save
+7 2 8 7
+black kcochdkdmdodkeoelfngogki
+white icmcjdldjemehfifkfnfofhgjglgmghhihkhji
+about lf shusaku-shuwa-1846 107
++le -..le
+
+e71 save
+0 6 8 7
+black fgggdhehghfigidjejekblcmdmfmgmhm
+white dgegchcidicjfjgjbkckdkelflglhlem
+about djejek ear-reddening-1846 230
++ei -..ei
+
+e72 save
+7 12 8 7
+black hmjmkmlmnmjnlnnnlomonokplpnplqkrorjsksls
+white immmhninknmniojokojpmpjqmqnqoqirjrlrmrnris
+about krksjsls dochi-senkaku-1706 279
++kq -..kq
+
+e73 save
+8 12 8 7
+black imlmompmknmnonlomooopojqkqlqmqnqoqjrorns
+white jmkmnmjniokoipkpnpopppiqpqirkrlrmrprjsosps
+about ns rittetsu-jowa-1815 206
++nr -..nr
+
+e74 save
+8 0 8 7
+black lamambobkcnckdldmdndielelfofpflgmgng
+white kaoapajbkblbpbjclcmcpcjdodkeneoepejfnfigjgkgogpg
+about lamamb iwasa-tsutsuki-1906 245
++nb -..nb
+
+e75 save
+5 8 8 7
+black hijikilimifjgjijljikhljlmlfmgmlmfnhnmnfohoiojo
+white figiiijjkjmjkklkmkflglilklhmimkmgninjnkn
+about jl ito-karigane-1907 197
++jk -gojk -..jk
+
+e76 save
+3 7 8 7
+black ehfhgihiiikifjgjjjkjekgkhkjkkkhlhmjmkmjn
+white dhghhhihjhkheifijidjejdkfkikdlflgliljlgmimdnhninkn
+about gihigjiifjgkhkhlhm dochi-senkaku-1706 247
++ij -..ij
+
+e77 save
+3 5 8 7
+black efffgfjfkfdgeghhihdiiifjgjhjijdkjkelflglhliljl
+white hffggghgigjgkgdhehghjheifigijidjejjjkjekfkgkikkkkl
+about hhihiiijhjgjfj ear-reddening-1846 307
++hk -..hk
+
+e78 save
+0 12 8 7
+black bp
+white cmcpbqeq
+about bp ito-karigane-1907 141
+-aoboapan +bo -apboaoan -aqboapar -arboapaq -..boapao
+
+e79 save
+0 12 8 7
+black cmemgngpeqfqhqcrgr
+white bmdmdndohpcqbr
+about cr shuwa-gennan-1842 194
++dr -bsdrcsds -csdrbsds -dsdrcses -esdrcsds -..drcsbs
+
+e80 save
+6 12 8 7
+black hmnmjonogphpmpiqjr
+white kpnpgqkqmqnqhrirkr
+about jr sanchi-shuwa-1844 128
++jq -isjqjsks -jsjqisks -ksjqjsls -lsjqjsks -..jqjsis
+
+e81 save
+8 0 8 7
+black lbickcocjdkdifjfog
+white ibjbkbmbjcmcidiekfpg
+about lb shusaku-shuwa-1851 141
+-kalclama -lalckama -malclana -nalclama +lc -..lclaka
+
+e82 save
+3 10 8 7
+black dkjkjmfnindoeogodq
+white fmhmdnenhnepfpgphpjpeq
+about fn shusaku-saburosuke-1847 96
+-gmfogngl -gnfogmgl +fo -hofognio -iofognho -..fogngm
+
+e83 save
+8 0 8 7
+black pakbobiclcpcmdndlfpflg
+white nbmcncocodpdkeleoepekfmfnfogpg
+about mdnd dochi-senkaku-1706 122
++ld -..ld
+
+e84 save
+0 0 8 7
+black dbdcfcbdcdfddeeehedfffhfagfghg
+white cbebfbbcccecgchcedcfcggg
+about dbdc nagano-hirose-1907 199
+-cadddaba -daddcaba +dd -..dddaca
+
+e85 save
+11 7 8 7
+black phqhqipjqjokpkrkmlnllmmnonqnrn
+white rhpirinjojrjlknkolplqlrlnm
+about rk rittetsu-jowa-1815 124
+-oiqksksj -sjqksksl +qk -skqksjsl -slqksksm -smqksksl -..qksksj
+
+e86 save
+4 0 8 7
+black ebibjbecgckcfdldfejeleffjflfgghg
+white iclcedhdjdkdefgfhfifkffgigjglg
+about jejf blood-vomiting-1835 222
+-idke -gekeiehe -hekeiege -iekehege +ke -..keieid
+
+e87 save
+0 6 8 7
+black bgfgchdieifigibjclelflglbmcmdmhm
+white egdhhhhicjejfjgjbkckdkhkbldlhlemfmgm
+about bj ito-karigane-1907 242
+-aibiajah +bi -ajbiaiah -..biajai
+
+e88 save
+2 10 8 7
+black hkjkhlcmdmemcnfnjncoiojocphpjpdqjq
+white dkgkikelilfmgmimdnineogohodpfpipeqfq
+about fn shusaku-sanchi-1847 129
+-hmengnhn +en -gnenhnhm -hnengnhm -foen -iqengnfo -..engnfo
+
+e89 save
+6 0 8 7
+black halahbnbgchcicjcnchdjdkdgekelfmfnfigjgkglgmg
+white gbibjbkbmblcgdidmdhejelenegfifjfkfhgng
+about la beginner-1907 205
+-iamakaja -jamakaia -kamajaia +ma -lbka -..makalb
+
+e90 save
+5 8 8 8
+black fijiljfkflgliljlmlgmmmhninknmniojomp
+white gihiiikilimifjgjjjkjmjgkhkjkkkhlllhmjmlmjnlnlomolp
+about iljl dochi-senkaku-1706 240
+-ijimikkl -ikimijkl +im -..imikij
+
+e91 save
+1 10 8 9
+black bkckdkflglhlilemimcnfngnincoioiqerhrfsgsis
+white ekikblcmdmfmgmhmdnhndogohocpepgphpfqhqcrdrfrgr
+about em ear-reddening-1846 221
++el -enelfoeo -eoel -..eleneo
+
+e92 save
+9 8 8 7
+black jipiqijjkjljojqjkkpkqkklmlpljmlmpmjnknlnpnqnlonopo
+white linioimjnjjklkokjlllolqlmmomqmmnonjomoooqo
+about ml ear-reddening-1846 271
++mk -nkmk -nlmknmnk -..mknlnk
+
+e93 save
+4 0 8 8
+black gbibgdidhejeleefgfifjfkfeghgihjhkh
+white hbfcgcicjcedhdjdkdfegekefflffgigjgkglgehfhghhhlh
+about jejfifkf beginner-1907 167
++hc -iehf -gghf -..ie
+
+e94 save
+5 12 8 7
+black hoipjpgqhqgrirjr
+white iojokohpiqjqkqlqhr
+about ipjp shusaku-shuwa-1846 54
++gpkp1 -kplp -hskp -..kp
++hp -hshp -..hp
+
+e95 save
+0 12 8 7
+black cmbnboapbqcqdq
+white dmdndobpcpdpeqbrcrdrer
+about bqcqdq beginner-1907 32
++aqar1 -..aq
++ao -..ao
+
+e96 save
+10 6 8 7
+black ogpgqgpinjojpkqkqlpmqm
+white nioimjpjoknlplom
+about njoj showa-shusaku-1851 53
++qjnk1 -nkmk -olnk -..nk
++pj -olpj -..pj
+
+e97 save
+11 0 8 7
+black ncldpdlerelfofpfqfrfmgng
+white pcqdneoepeqenfogpg
+about pd iwasa-tsutsuki-1906 129
++odoc1 -..od
++nd -..nd
+
+e98 save
+2 12 8 7
+black gmfngodpepfpeqdrfrhrgshs
+white fmcnengpdqfqgqhqgriris
+about hrhsgs dosaku-peichin-1682 105
++fses1 -..fs
++er -cqer -..er
+
+e99 save
+11 3 8 7
+black ldmdndqdpepfqgrgohshmiqiriqj
+white qfrfngogpgphqhrhmjnjrj
+about qgrg ear-reddening-1846 102
++sgsf1 -..sg
++si -..si
+
+e100 save
+6 2 8 7
+black idjegfifkfhgihjhkhhiiikili
+white jcjdkelfigjgkgmgghhhlhgimi
+about kf beginner-1907 153
++jfie1 -..jf
++he +hf +lg -..hf
+
+e101 save
+3 3 8 7
+black edidgeiedfhfeghgdhehhheidjgj
+white hejegfifggigihdigihiejhj
+about hfhghh dosaku-shunchi-1684 164
++hdgh1 -ghfh -..gh
++he -..he
+
+e102 save
+0 10 8 7
+black dkgkblelbmfmgmdneogohodpfpeqfq
+white hkhlcmdmemcnenfncocphpdq
+about dn shusaku-sanchi-1847 130
++dofo1 -..do
++ep -..ep
+
+e103 save
+6 1 8 7
+black hbjblbmbgcicmcidldmdndjehfkflfgghg
+white nbhckclcncgdhdjdkdiegfjfigkglggh
+about je dosaku-peichin-1682 173
++kemf1 -..ke
++le -..le
+
+e104 save
+0 2 8 7
+black acbcdccdedfdhdbegeafcfdfhfcgegdheheifi
+white ecadaefebfffgfbgggahchghbicidigihi
+about af dosaku-shunchi-1684 259
++bdae1 -..ag
++ad -..ag
+
+e105 save
+0 10 8 7
+black dkhkclflglhlcmdmgmcnenhncogocpdpgphpeqhq
+white ekfkgkdlelemhmdnfngndofohoepfpcqdqfq
+about en dosaku-shunchi-1684 178
++eodn1 -..eo
++do -..do
+
+e106 save
+11 6 8 7
+black lgpgnhohphqhliminiljqkmlrllmqmrm
+white mgngqgrgsgmhrhoipiqimjnjojrjlkmknkpkrkolqlompm
+about qk ito-karigane-1907 253
+-qjpj +plqj1 -..qj
++ql -..ql
+
+e107 save
+0 12 8 7
+black bmcmdmhmancnboeoapcpepfpgpbqcqeqfqbrdrer
+white emfmgmdnenfnhncodofogohodphpdqgqhqcrfrgres
+about eoepfpeqgpfqerdr ito-karigane-1907 298
++csds1 -dscs -..ds
++cr +fs -..cr
+
+e108 save
+6 3 8 7
+black gdidkdgeiekegfjfnfgghgjgkglgghlhkiminikj
+white hdldndhejelenehfifkfmfigmghhihjhkhmhgililj
+about jfjgkglglh retsugen-senkaku-1792 180
++jdlf1 -lfkf -..lf
++je -..je
+
+e109 save
+9 0 8 7
+black jamajbqbjckcncpckdldmdndqdkelepeqelfpfjgkgqg
+white kalapaqakbmbnbobpblcmcocjdjfkfmflgngogpg
+about ma ear-reddening-1846 289
+-naoa +lbla1 -..na
++ka -naoa -..na
+
+e110 save
+4 12 8 7
+black emfmhmfngnknlnfohoiokoepfpiplpfqgqiqgrlrhs
+white gmkmlmenhninjneogojologphpjpkpeqhqkqlqerfrhrirkresgs
+about hs dosaku-shunchi-1684 231
++fsis1 -isjs -..is
++gs -..gs
+
+e111 save
+0 4 8 7
+black becehebfffcgfgcheigihi
+white cfdfbgdgggbhehdihjakbk
+about cgch shusaku-gennan-1846 154
++cibi1 -..ci
++cj -..cj
+
+e112 save
+0 0 8 7
+black bbcbebdcecedcedegfgg
+white dbbccccdddgdbeeefebfdgfg
+about cede shusaku-saichiro-1844 94
+-acbdcfcg +bdcf1 -cfcg -dfef -efdf -..cf
++ac -dfef -..df
+
+e113 save
+11 0 8 7
+black mcocpcndpdrdsdmeqerelflgogrg
+white qcldodqdoepeseofqfrfsfngpg
+about rdsdreqe shintetsu-inseki-1835 123
+-sbrcscrb +rcrb1 -scsb -..rc
++qb -scsb -..sc
+
+e114 save
+1 3 8 7
+black bdcddecfdfgfhfcghgchehfhihciiicjdjejij
+white ddedbecefebfffbgggbhdhghbidieifigi
+about ehfh shintetsu-inseki-1835 181
++egef1 -..eg
++dg -..dg
+
+e115 save
+7 12 8 7
+black kmnmkniojokoipkplpmpophqmqirlrjs
+white hmjmlmmmhninjnholomonohpnpiqjqkqlqnqjrmrorksns
+about lr blood-vomiting-1835 147
++jpkr1 -krls -lsms -msls -..kr
++ls -..ls
+
+e116 save
+11 2 8 7
+black lcmcpcqdrdneoepeqenfogpgqglhmhrhlimini
+white ncrcldmdndpdsdlerelfofpfqfrfsflgmgngrgnhohoipiqisi
+about ogpgqg iwasa-tsutsuki-1906 148
+-odqh -qhphshri +sgph1 -..qh
+-odqh -qhsh +se -..qh
+
+e117 save
+7 0 8 7
+black kakbmbobiclcmcocngog
+white jajblbjckcldmdndke
+about kakb ear-reddening-1846 117
++lama1 -..la
++na +lbnb2 -..lb
+-nanc +nc -..nc
+
+e118 save
+10 8 8 7
+black qiqjokpkklnlqlnmpnqnlopo
+white kjnjojpjnkmlolmmnnqoro
+about nlnm uchigaki-shuho 113
++ompm1 -..om
++plon2 +on -..on
++ol +qm -..ol
+
+e119 save
+6 12 8 7
+black lmgnhnjnnngoiokogpipkpnpgqmqnr
+white knholohpjplphqiqkqlqgrhrmr
+about kokp shusaku-shuwa-1851 117
++jojm1 -..jo
++in +jqin2 -..in
++im -jpjr -..jp
+
+e120 save
+4 12 8 7
+black gmkmengnkneofoiojokogpipkplpeqfqhqgrirlrisjs
+white hmimjmlmhninjngoholohpiqjqkqlqhrjrks
+about irisjs blood-vomiting-1835 155
++hsgs1 -..hs
++hrfr2 +fs -..hr
++gq +fs -..gq
+
+e121 save
+5 12 8 7
+black ipjpgqhqgrirjr
+white iokohpiqjqkqlqhr
+about ipjp shusaku-shuwa-1846 52
++hojo1 -jojn -gphojojn -kplp -lpkp -hsjo -..jo
++gpkp2 -kplp -hskp -..kp
++hp -hshp -..hp
+
+e122 save
+5 0 8 7
+black gafbhblbmbfcgcicmcidldmdfelf
+white ibhckclcgdhdkdie
+about icid dosaku-peichin-1682 77
+-iajbjdje +jbjc1 -jcjb -jdje -jejd -..jc
++iajd2 -jdje -..jd
++ib -..ib
+
+e123 save
+0 9 8 7
+black cjdkekfkclelglcmemgn
+white djejfjgjhjbkckdlflbmdmdndo
+about clcm shuwa-gennan-1842 118
+-alcnblak -blcnalak -fmcn +cnbn1 -..cn
+-alcoblak -blcoalak -fmco +cobo2 -..co
+-alcpblak -blcpalak -fmcp +cp -..cp
+
+e124 save
+0 10 8 7
+black dkekclbmdmdncqdqeqfqgq
+white dlelcmembncncodpepfpgphpbq
+about dmdn sanchi-shuwa-1844 81
++enfn1 -..en
+-flfmeodo +fmdo2 -doeo -..do
++fl -eofo -..eo
+
+e125 save
+2 0 8 9
+black dciccdedidiedfhfcgeghgdhehhhei
+white echejegfifigchihcidigihi
+about hfhghh dosaku-shunchi-1684 162
+-hdgeggfg +gegg1 -ggfg -fhgh -ghfh -..gg
++hdgh2 -ghfh -..gh
++he -..he
+
+e126 save
+11 12 8 7
+black lmnmqmlnnnrnlomonoqolpqprplqqqorprrr
+white mmpmmnpnqnpompppoqpqnrqrqs
+about orpr dochi-senkaku-1706 205
+-osns +rsos1 -..os
++psqr2 -..ps
++ns +qs -..qs
+
+e127 save
+0 12 8 7
+black bmfmgmhmbndneogohodpfpgpeqfqhqerhrbsds
+white cmdmemcnenfngnhnbocofocpdqbrcrdr
+about bs shusaku-sanchi-1847 178
++cses1 -..cs
+-asar +fsas2 -..as
++ar +es -..es
+
+e128 save
+0 5 8 7
+black efhfbgdgeghgchehcieifigihicjdkekfkelgl
+white cfffcgfgbhdhfhdidjejfjgjhjbkckdlfl
+about chcicj shuwa-gennan-1842 104
++biai1 -ajbj -bjaj -..bi
++ahbj2 -bjaj -..bj
+-bhbfajafaiag +aj -..bh
+
+e129 save
+4 9 8 7
+black fjijjjekfkgkflhlhmimfngoep
+white gjhjhkgliljlgmkmgnhnfofp
+about hlhmim beginner-1907 95
+-jmjn +injn1 -jninjmjoknlnkokp -..in
++fmio2 +hoio3 +io -..io
++ho -..jm
++fm -..jm
+
+e130 save
+0 8 8 7
+black ckekbldl
+white cidieibjbkclcm
+about bl jowa-chitoku-1820 48
+-akbmalam -albmakam -ambmalan +bmbn1 -dmbmalak -bnbmalak -cnbmalak -..albmbn
+-akam -alak -aman -dmcnalak +cnal2 -..al
+-aman +dm -..am
+
+e131 save
+11 3 8 7
+black ldmdndqdpepfqgohmiqiriqj
+white qfngogpgphqhmjnjrj
+about qg ear-reddening-1846 98
++rgrf1 -..rg
+-sfrhsgse +sgrh2 +rh +shrh4 -sirhsgsh -..rhsgsf
+-sfse +shsf3 -sish -..sf
++si -..si
++sgsf5 -..sg
++si -..si
+
+e132 save
+0 1 8 7
+black hbcebfdg
+white dccdedbecf
+about ce shusaku-sanchi-1847 90
++deee1 -..de
++bddf2 +aedf4 +df +efdd6 +cgdd7 -..df
++aedd3 -..dd
++be -..be
++bddd5 -..dd
++be -..be
++df -..df
++df -..df
+
+e133 save
+2 12 8 7
+black cmcnhnjndohojodpcqgqhqdr
+white dmfmdnfniniofphpjpiqjqerfrgrhr
+about gqhq nagano-hirose-1907 123
++gpgo1 -eqfq -fqeq -..gp
++ipfq2 -fqeq -..fq
++hphm3 -imhp -..hp
+-gngm +im -..gn
+
+e134 save
+4 0 8 7
+black eaebhbechckclcedkegfkfggkg
+white fagbgcicgdhdeefejffg
+about hbhc shusaku-saichiro-1844 122
+-gaib -haibiaja -iaibhaja +ibjb1 -jbibhaga -jcibhaga -idibhaga -..haibjb
+-haga -iaja +jcha2 -idjchaga -..ha
+-iaja +idia3 -..ia
++ic -..ic
+
+e135 save
+2 0 8 7
+black gajafbgbjbfcgcjcgdfehehffgggigjg
+white dafahacbebccdcecicedfdhdgecfefffgfjfdgeg
+about gagbfbgcfcgd ear-reddening-1846 256
+-eahb +hbib1 -hchb -..hbeahc
++eahc2 +iahc4 -..hc
++iafa3 -..fa
++ha +id -..ha
++ea +ha +id -..ha
+
+e136 save
+2 0 8 7
+black cbdbgbdcedfdfehe
+white ebhbccgcjcceeedffffg
+about gb chitoku-genjo-1812 37
+-eafbgafa -fafbgaha -gafbfaha -hafbgaia +fbfc1 -ecfbgafa -fcfbgafa -..gafbfc
++eaga2 -faea -gaha -hafa +ecga4 -..ga
+-fada +ecfa3 -..fa
++ha +eb -..eb
++eafa5 -faea -..fa
++ha +eb -..eb
+
+e137 save
+11 0 8 7
+black nblcncpcqcrcrdofqf
+white lbmbmcocldmdndodpdqdqere
+about nbnc dosaku-peichin-1682 54
+-maobnaoa -naobmaoa -oaobnapa -paobnaoa +obpb1 -pbobnama -qbobnama -..naobpb
+-maoa -nama -oapa +pana2 +qbna4 -..na
+-oaqa +qboa3 -..oa
++ma +pb -..pb
+-oapa +paoa5 -..oa
++ma +pb -..pb
+
+e138 save
+8 4 8 7
+black kepepfigjhohjimipijjojikkkpk
+white ngogpgihphiilinioiijmjnjjkok
+about mi ear-reddening-1846 176
++mhmg1 -..mh
++lhlg2 -..lh
++kgnh3 +kh +kinh4 +ljkh6 -..kh
++kh -..kh
++kh +ljkh5 -..kh
++kg +li -..li
++kinh7 -..nh
++kg +li -..li
+
+e139 save
+11 7 8 7
+black lhohphshnirisiqjqk
+white mhqhrhoipiqipjrjpkrklnnnqnrn
+about qjqk retsugen-senkaku-1792 156
++qlpl1 -..ql
++rlqm2 -pmqmrlsl -qmpmrlsl -rmqmrlsl -smrlqmpmrmsl -..rlqmpm
++sjsl3 +sksl4 +slrm6 -smrmslsn -..sl
++sk -rmsm -..rm
++sj -rmsm +smrm5 -..rm
++sj +sl -..sl
++sjsm7 +sksm8 -smsn -..sm
++sk -..sk
++sj -..sj
+
+e140 save
+11 7 8 7
+black ohphliminiplqmqn
+white oipiqimjnjolqlpm
+about pl ito-karigane-1907 81
++pkok1 -..pk
+-ojqk +pjqk2 -qjqkpjrj -rjqkpjqj +qk +ompj5 +pnqk10 -..qkpjoj
+-ojqj -qjrj -rjqj +omoj3 -pnomqjrj -..oj
+-qjrj +pnqj4 -..qj
++pm -..pm
++qkrk6 +pnqk9 -..qk
+-qjrj +rlqj7 +pnqj8 -..qj
++ql +pn -..ql
++rl +pm -..pm
++pm -..pm
+-pjomqjrj +ompj11 -..pj
++pm -..pm
+
+e141 save
+9 0 8 7
+black lbmbjcncqcndjeofpfqflg
+white nbqblcocpcmdodqdneoenfngpgqg
+about ncnd shusaku-sanchi-1843 115
++mckb1 -..mc
+-laka -mana +nala2 +obma5 +kcma8 +ldma10 +mema13 -..ma
+-maoa +obma3 -..ma
++ka +nbpb4 -..nb
++ka -oapa -..oa
+-laka +nala6 -..la
++ka +nbpb7 -..nb
++ka -oapa -..oa
+-laka +ldla9 -..la
++lc +me -..lc
+-laka +kcla11 +mela12 -..la
++lc +me -..lc
++kc +md -..md
+-laka +ldla14 -..la
++kc +md -..md

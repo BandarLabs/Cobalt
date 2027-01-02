@@ -1,0 +1,22 @@
+# sweep: --seed-root apps/instalments/fixtures/sent
+# An EPUB was sent with kobo send FILE --to instalments. The app finds it when
+# it is opened, cuts it into parts and shows its page.
+wait-for-id start
+wait-for-id remove
+clean
+shot instalments-sent
+# Starting it opens the first part, and Back leads to the page of the day.
+tap-id start
+wait-for Part 1 of 2
+wait-idle
+clean
+shot instalments-sent-page
+tap Back
+wait-for-id read
+clean
+shot instalments-sent-today
+# Its parts are by its own chapters.
+tap-id parts
+wait-for Next
+clean
+shot instalments-sent-parts

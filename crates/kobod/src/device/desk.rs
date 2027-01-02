@@ -68,7 +68,9 @@ pub(super) fn snapshot(choice: SleepScene, at: SleepMoment) -> (SleepScene, Desk
             data.weather = cached.weather;
         }
     }
-    if current == SleepScene::Weather {
+    // The paper prints the sun's times beside the news. Only its headlines
+    // come from the feed.
+    if matches!(current, SleepScene::Weather | SleepScene::Newspaper) {
         data.place = desk::place(root);
     }
     (current, data)

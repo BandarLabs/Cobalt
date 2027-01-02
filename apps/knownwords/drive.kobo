@@ -1,0 +1,61 @@
+# A first page: the marks explained, a word tapped, and the rest marked known.
+wait-for La Parure
+expect Hänsel und Grethel
+clean
+shot knownwords-texts
+tap-id text-0
+wait-for New words have dots
+clean
+shot knownwords-marks
+tap Read
+wait-for new words known
+clean
+shot knownwords-page
+tap-id word-0-4
+wait-idle
+clean
+shot knownwords-word
+tap-id card-0
+wait-for dictionary
+clean
+shot knownwords-meaning
+tap Back
+wait-idle
+tap-id rest
+wait-for Next page
+expect Undo
+clean
+shot knownwords-page-known
+tap Next page
+wait-for new words known
+clean
+shot knownwords-next-page
+# The words and the page are the same after the app is closed.
+restart
+wait-for new words known
+wait-for La Parure
+tap-id menu
+wait-for Text size
+expect This page
+clean
+shot knownwords-options
+tap-id words
+wait-for Save a copy
+clean
+shot knownwords-learning
+tap-id known
+wait-idle
+clean
+shot knownwords-known
+tap-id listed-0
+wait-for Take off the list
+clean
+shot knownwords-one-word
+tap Back
+wait-idle
+tap Save a copy
+wait-for Keep a copy
+tap Save copy
+wait-for Ready for your computer
+clean
+shot knownwords-copy

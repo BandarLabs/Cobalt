@@ -1,0 +1,25 @@
+{
+  "id": "readinglog",
+  "display_name": "Reading Log",
+  "short_label": "Reading Log",
+  "summary": "Keep the paper books you have read, are reading and want to read.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "checklist",
+  "capabilities": [
+    "network"
+  ],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "csv"
+        ],
+        "one": "exported book list",
+        "many": "exported book lists",
+        "max_kb": 4096,
+        "keep": "many"
+      }
+    ]
+  }
+}

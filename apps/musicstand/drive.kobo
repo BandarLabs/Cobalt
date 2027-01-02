@@ -1,25 +1,23 @@
-# An empty stand points at the companion push command.
-wait-for Music Stand
-wait-for Your stand is empty
+# A stand with nothing sent to it says how to send, and has one song to try.
+wait-for One to try
+expect A Home on the Range
 clean
 shot musicstand-empty
-# The empty stand names only the push: setup and pairing are the setup steps.
-expect kobo musicstand push score.pdf
+# It names only the send: setup and pairing are the setup steps.
+expect kobo send FILE --to musicstand
 expect-missing kobo musicstand init
 expect-missing kobo pair
-expect Check for scores
-tap Check for scores
-wait-for Your stand is empty
-expect-missing Library
+tap Check for music
+wait-for Nothing new has arrived from your computer.
+expect One to try
 # A score sent while the stand is open shows up when the owner comes back to
-# Music Stand, as the about page promises, with no Check needed.
+# Music Stand, with no Check needed.
 companion musicstand push scripts/fixtures/musicstand/Minuet --sim
 lifecycle background
 lifecycle foreground
-wait-for Library
-expect Minuet
+wait-for Minuet
 expect 2 pages
-expect-missing Your stand is empty
+expect-missing One to try
 clean
 shot musicstand-arrived
 # A push that fails on one file still adds the rest, and the library says

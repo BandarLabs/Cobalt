@@ -1,0 +1,52 @@
+{
+  "id": "reference",
+  "display_name": "Reference",
+  "short_label": "Reference",
+  "summary": "Read offline Wikipedia, Wikivoyage and other libraries, and the manuals of the tools you use. Needs your computer.",
+  "page_description": "Look an article up in a library made from a Kiwix ZIM file, or open a manual by its contents, made from a folder of HTML pages such as mdBook and Sphinx build. Your computer prepares either one and sends it. An open page of a manual keeps the reader awake, which uses more battery and can be turned off. Fifty-one articles about knots and the manual for writing apps for this reader come with it.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "search",
+  "capabilities": ["keep-awake"],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "pack"
+        ],
+        "one": "library",
+        "many": "libraries",
+        "max_kb": 204800,
+        "keep": "many"
+      },
+      {
+        "types": [
+          "manual"
+        ],
+        "one": "manual",
+        "many": "manuals",
+        "max_kb": 204800,
+        "keep": "many"
+      }
+    ]
+  },
+  "setup": {
+    "steps": [
+      {
+        "text": "Open Reference and try the library and the manual that come with it."
+      },
+      {
+        "text": "For a library, download a ZIM file of up to about 150 MB from library.kiwix.org on your computer. The Simple English Wiktionary is about 31 MB, and Wikivoyage for Europe without pictures about 85 MB.",
+        "link": { "label": "library.kiwix.org", "url": "https://library.kiwix.org/" }
+      },
+      {
+        "text": "Send the file. Your computer prepares it first, which takes a few minutes for a large one.",
+        "command": "kobo send ~/Downloads/library.zim --to reference"
+      },
+      {
+        "text": "For a manual, build the documentation of a project as HTML. mdBook puts it in a folder called book, and Sphinx in _build/html. Send that folder.",
+        "command": "kobo send ~/project/book --to reference"
+      }
+    ]
+  }
+}

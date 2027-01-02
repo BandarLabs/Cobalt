@@ -3632,12 +3632,23 @@ struct AwakeQuestion {
 const AWAKE_OK: ActionId = ActionId(9101);
 const AWAKE_CANCEL: ActionId = ActionId(9102);
 
+/// The page a question of the runtime's own is drawn over.
+///
+/// A page may choose its own size of type, and a dialog is set in the size of
+/// the page under it. A clock that fills the panel with one sentence made the
+/// question about it fill the panel too, so the page gives its size up while
+/// the question is there and the owner reads it in the size they chose.
+fn page_behind_a_question(behind: Option<&Screen>) -> Screen {
+    behind
+        .cloned()
+        .unwrap_or_else(|| Screen::new(0, Vec::new()))
+        .with_text_scale(None)
+}
+
 /// The keep-awake question over `behind`, the application's own screen, so
 /// the owner sees what is asking.
 fn awake_question_screen(app_title: &str, behind: Option<&Screen>) -> Screen {
-    let mut screen = behind
-        .cloned()
-        .unwrap_or_else(|| Screen::new(0, Vec::new()));
+    let mut screen = page_behind_a_question(behind);
     screen.overlay = Some(Box::new(kobo_ui::Overlay {
         id: kobo_ui::NodeId(u32::MAX - 8),
         kind: kobo_ui::OverlayKind::Dialog {
@@ -3879,9 +3890,7 @@ const SENDER_REFUSE: ActionId = ActionId(9104);
 /// The question about a device on the network over `behind`, whatever was
 /// in front when the device asked.
 fn sender_question_screen(question: &kobod::callers::Question, behind: Option<&Screen>) -> Screen {
-    let mut screen = behind
-        .cloned()
-        .unwrap_or_else(|| Screen::new(0, Vec::new()));
+    let mut screen = page_behind_a_question(behind);
     screen.overlay = Some(Box::new(kobo_ui::Overlay {
         id: kobo_ui::NodeId(u32::MAX - 16),
         kind: kobo_ui::OverlayKind::Dialog {

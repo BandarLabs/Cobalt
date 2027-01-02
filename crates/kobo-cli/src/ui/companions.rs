@@ -626,7 +626,7 @@ pub fn file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         .query("app")
         .filter(|a| matches!(a.as_str(), "frame" | "musicstand" | "wallpaper"))
     else {
-        return bad("Choose a photo, score or wallpaper.");
+        return bad("Choose a photo, a score, a song or a wallpaper.");
     };
     let reader = match reader_named(
         &shared.machine,
@@ -682,8 +682,8 @@ pub fn file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 ///
 /// - Frame: the photos in a drop folder, with `fit` (crop or pad), `album`
 ///   and `replace`.
-/// - Music Stand: the PDFs or page pictures in a drop folder, with
-///   `replace`.
+/// - Music Stand: the PDFs, page pictures, chord sheets and setlists in a
+///   drop folder, with `replace`.
 /// - Vault: a notes folder of the owner's, with `exclude` and `replace`,
 ///   or only its plan with `plan`.
 /// - Sleep pictures: the pictures in a drop folder, added to the ones the
@@ -812,7 +812,8 @@ fn push_line(
         }
         // Each PDF is a score of its own; the page pictures together are
         // one score, named after the folder they are in, which is why the
-        // window puts them in a folder of the score's name.
+        // window puts them in a folder of the score's name. Chord sheets and
+        // setlists go as they are, beside the scores.
         "musicstand" => {
             let mut line = vec!["musicstand".to_owned(), verb.to_owned()];
             let cleanup = if let Some(path) = text(body, "generated") {
@@ -822,15 +823,15 @@ fn push_line(
                 None
             } else {
                 let Some((folder, entries)) = dropped(scratch, text(body, "drop")) else {
-                    return Err(bad("Choose the scores again."));
+                    return Err(bad("Choose the music again."));
                 };
                 line.extend(entries);
                 Some(folder)
             };
             let title = if flag("plan") {
-                "Comparing scores with your Kobo"
+                "Comparing music with your Kobo"
             } else {
-                "Sending scores to Music Stand"
+                "Sending music to Music Stand"
             };
             (title, line, cleanup)
         }

@@ -1,0 +1,24 @@
+{
+  "id": "parallel",
+  "display_name": "Two Languages",
+  "short_label": "Two Languages",
+  "summary": "Read a book in two languages, paragraph beside paragraph.",
+  "page_description": "Four novels come with it, in French, German, Italian and Spanish, each with its English translation. Set the two languages side by side, stacked, or one at a time and hold a sentence to see it in the other. Your own pair of EPUB books can be lined up on a computer and sent.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "book",
+  "capabilities": [],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "tsv"
+        ],
+        "one": "book in two languages",
+        "many": "books in two languages",
+        "max_kb": 4096,
+        "keep": "many"
+      }
+    ]
+  }
+}

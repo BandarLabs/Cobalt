@@ -1,0 +1,31 @@
+# sweep: --bare
+# The two tables, and from one kanji to another by its parts.
+wait-for Japanese stories
+tap-id tab-kanji
+wait-for All kanji
+clean
+shot japanesereader-all-kanji
+tap-id kanji-7
+wait-for Made of
+clean
+shot japanesereader-meeting
+tap Back
+wait-idle
+tap-id tab-parts
+wait-idle
+clean
+shot japanesereader-parts
+# The first part of the table is the mouth.
+tap-id part-21475
+wait-for Mouth
+page next
+wait-idle
+clean
+shot japanesereader-mouth-2
+tap Back
+wait-idle
+# The tab is the same one after the app is closed.
+restart
+wait-for Parts
+tap-id tab-stories
+wait-for Japanese stories

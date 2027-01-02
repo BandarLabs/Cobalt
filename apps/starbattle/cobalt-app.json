@@ -1,0 +1,11 @@
+{
+  "id": "starbattle",
+  "display_name": "Star Battle",
+  "short_label": "Star Battle",
+  "summary": "160 Star Battle puzzles: stars in every row, column and region, and no two touching.",
+  "page_description": "Place the stars on 160 offline puzzles, from 6×6 with one star to a row up to 10×10 with two. Each region has its own light grey, and every puzzle can be reasoned out without a guess. Auto dots marks the squares the stars rule out as you go. Stars that break a rule turn white on black. Show a step points out the next thing you can work out and says why. Every unfinished puzzle keeps its place.",
+  "version": "0.1.0",
+  "release_notes": "First release, with 160 puzzles in five sizes.",
+  "glyph": "cell-grid",
+  "capabilities": []
+}

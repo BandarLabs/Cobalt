@@ -635,7 +635,7 @@ fn a_request_says_the_same_as_it_would_have_over_the_older_protocol() {
     let asked = seen.asked();
     let of = |at: usize, name| asked[at].header(name);
     assert_eq!(of(0, "accept-encoding"), Some("br, gzip"));
-    assert_eq!(of(0, "user-agent"), Some("kobo-runtime"));
+    assert_eq!(of(0, "user-agent"), Some(kobo_net::USER_AGENT));
     assert_eq!(of(0, "priority"), Some("u=5, i"));
     for absent in ["host", "connection", "range", "cookie"] {
         assert_eq!(of(0, absent), None, "{absent}");

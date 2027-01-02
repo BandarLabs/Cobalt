@@ -1,0 +1,18 @@
+# sweep: --bare
+# The whole diary copied to a computer.
+wait-for Today
+tap Write
+wait-for-id kb.enter
+keys Snow at last.
+key enter
+wait-for Snow at last.
+tap-id more
+tap Copy to computer
+wait-for Save copy
+clean
+shot diary-copy
+tap-id export-confirm
+wait-for Ready for your computer.
+clean
+shot diary-copy-ready
+companion export --app diary --sim --out target/diary-route-export

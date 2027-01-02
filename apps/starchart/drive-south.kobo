@@ -1,0 +1,21 @@
+# A place given as numbers, in the half of the world that looks north.
+wait-for Where are you?
+tap-id find-place
+type 95, 10
+tap Find
+wait-for Latitude runs from -90 to 90
+shot starchart-off-the-globe
+tap-id find-place
+type -33.87, 151.21
+tap Find
+wait-for-id hour-on
+clean
+shot starchart-south
+tap-id options
+wait-for At the foot of the chart
+tap Country
+tap Constellation names
+wait-idle
+tap Back
+wait-for-id tonight
+shot starchart-country

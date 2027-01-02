@@ -1,0 +1,89 @@
+# From the first question to every page.
+wait-for Where are you?
+clean
+shot starchart-first
+tap-id find-place
+type xyzzyville
+tap Find
+wait-for No town here is called that.
+shot starchart-no-town
+tap-id find-place
+type bengaluru
+tap Find
+wait-for India
+shot starchart-found
+# The field says the town as well, so the row is tapped by its place.
+tap-id place-0
+wait-for-id hour-on
+clean
+shot starchart-sky
+# An hour on and a day on both redraw the sky.
+tap-id hour-on
+wait-idle
+tap-id day-on
+wait-idle
+shot starchart-later
+# East at the foot, then back to south.
+tap-id face-e
+wait-idle
+shot starchart-east
+tap-id options
+wait-for At the foot of the chart
+tap South
+wait-idle
+shot starchart-options
+tap Sources
+wait-for HYG Database
+shot starchart-sources
+tap-id source-on
+wait-for Neither the name
+shot starchart-licence
+tap Back
+wait-for At the foot of the chart
+# Black on white, for a table.
+tap White on black
+wait-idle
+tap Back
+wait-for-id tonight
+shot starchart-paper
+tap-id options
+wait-for White on black
+tap White on black
+tap Back
+wait-for-id tonight
+# The middle of the sky opens the constellation there.
+tap-at 536,600
+wait-for-id whole-sky
+clean
+shot starchart-close
+tap-id hour-on
+wait-idle
+tap-id whole-sky
+wait-for-id tonight
+tap-id tonight
+wait-for-id day-on
+shot starchart-tonight
+tap-id whole-sky
+wait-for-id set-time
+tap-id set-time
+wait-for Follow the clock
+shot starchart-moment
+tap-id month-on
+tap Show the sky
+wait-for-id place
+tap-id place
+wait-for Clock there
+shot starchart-place
+tap-id clock-on
+wait-idle
+tap-id clock-back
+wait-idle
+tap Back
+wait-for-id now
+tap-id now
+wait-idle
+# Closing and opening again keeps the place.
+restart
+wait-for-id hour-on
+expect-missing Where are you?
+shot starchart-again

@@ -1,0 +1,19 @@
+[package]
+name = "kobo-gloss"
+description = "Texts with a dictionary entry behind each word"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fontdue = { version = "=0.9.3", features = ["std"] }
+kobo-sdk = { path = "../kobo-sdk" }
+kobo-ui = { path = "../kobo-ui" }
+
+[dev-dependencies]
+kobo-text = { path = "../kobo-text" }
+
+[lints]
+workspace = true

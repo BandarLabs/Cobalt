@@ -1,0 +1,21 @@
+# sweep: --bare
+# A story in columns down the page, with a word looked up in it.
+wait-for Japanese stories
+tap-id story-1
+wait-idle
+wait-for Wild Pear
+tap-id menu
+wait-for Text size
+tap-id down
+wait-idle
+clean
+shot japanesereader-down-options
+tap-at 536,1200
+wait-idle
+clean
+shot japanesereader-down
+# The second letter of the first column, which is at the right.
+tap-at 980,300
+wait-idle
+clean
+shot japanesereader-down-word

@@ -1,0 +1,56 @@
+# sweep: --bare
+# Songs, a setlist and a score sent from the computer in one line, and a
+# setlist that holds both. This route needs `kobo send` from this repository.
+wait-for One to try
+companion send apps/musicstand/fixtures/skip-to-my-lou.txt apps/musicstand/fixtures/two-rounds.cho apps/musicstand/fixtures/friday.setlist scripts/fixtures/musicstand/Minuet --to musicstand --sim
+lifecycle background
+lifecycle foreground
+wait-for Row, Row, Row Your Boat
+expect Skip to My Lou
+expect Minuet
+expect 2 pages
+expect-missing One to try
+clean
+shot library-both
+# The row of a song has a menu; a score is taken off from the computer.
+tap Setlists
+wait-for friday
+expect 1 not here yet
+tap friday
+wait-for Not here yet
+tap Add from library
+wait-for Tap a piece to add it
+tap Minuet
+wait-for On this setlist as number 4
+clean
+shot picker-both
+tap Done
+wait-for 4. Minuet
+clean
+shot setlist-both
+tap-id entry-3-menu
+wait-for Move up
+tap Move up
+wait-for 3. Minuet
+tap-id entry-2-menu
+wait-for Move up
+tap Move up
+wait-for 2. Minuet
+# A song turns into the score after it, and back.
+tap 1. Skip to My Lou
+wait-for Key D
+clean
+shot plain-sheet
+tap-id next
+wait-idle
+tap-at 536,724
+wait-for 1 of 2 · top half
+expect Corner mark
+clean
+shot score-after-song
+tap-id 4294967295
+wait-idle
+tap-id previous
+wait-for Key D
+tap-id 4294967295
+wait-for 2. Minuet

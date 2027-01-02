@@ -1,0 +1,32 @@
+# sweep: --bare needs https://www.gutenberg.org
+# A play that is not on the reader yet: it is fetched, read, kept, and opened
+# again without asking for it a second time.
+wait-for-id authors
+tap-id authors
+wait-for Authors
+tap-id author-0
+wait-for-id bill-agamemnon-murray
+tap-id bill-agamemnon-murray
+wait-for Title page
+wait-idle
+clean
+shot plays-fetch-title-page
+tap-id read
+wait-for Back
+clean
+shot plays-fetch-script
+tap Back
+wait-for Title page
+tap Back
+wait-for Aeschylus
+tap Back
+wait-for Authors
+tap Back
+wait-for-id mine
+restart
+wait-for-id mine
+tap-id mine
+wait-for On the reader
+wait-idle
+clean
+shot plays-fetch-on-the-reader

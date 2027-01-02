@@ -1,0 +1,53 @@
+# sweep: --bare
+# Plays by company, scenes for two, long speeches, and learning one of each.
+wait-for-id company
+wait-for-id company
+tap-id company
+wait-for By company
+clean
+shot plays-company
+tap-id fewer-men
+tap-id length-1
+wait-idle
+clean
+shot plays-company-short
+tap Back
+wait-for-id duets
+tap-id duets
+wait-for Scenes for two
+clean
+shot plays-scenes-for-two
+tap-id two-1
+wait-idle
+clean
+shot plays-two-women
+tap Back
+wait-for-id speeches
+tap-id speeches
+wait-for Speeches
+clean
+shot plays-speeches
+tap Back
+wait-for-id authors
+tap-id authors
+wait-for Authors
+clean
+shot plays-authors
+tap Back
+wait-for-id bill-earnest
+tap-id bill-earnest
+wait-for Title page
+tap-id duets
+wait-for Scenes for two
+tap-id found-0
+wait-for Scene for two
+clean
+shot plays-scene
+tap-id learn-0
+wait-for Learn lines
+clean
+shot plays-scene-learn
+tap Back
+wait-for Scene for two
+tap-id read-piece
+wait-for Act I

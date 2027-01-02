@@ -1,0 +1,203 @@
+title: Middlemarch
+author: George Eliot
+part: = 86
+part: Finale = 1
+
+19 Dorothea Brooke
+1 = Dorothea
+1 = Miss Brooke
+1 = Dodo
+1 : An orphan of nearly twenty who lives with her uncle at Tipton Grange. Clever, earnest and full of plans.
+
+1 Celia
+1 : Dorothea's younger sister, with more common sense.
+
+1 Mr. Brooke
+1 : Dorothea and Celia's uncle and guardian, a bachelor of rambling opinions.
+
+1 Sir James Chettam
+1 = Sir James
+1 : A baronet and neighbour, who often comes to dine.
+
+1 Edward Casaubon
+2 = Mr. Casaubon
+1 = Casaubon
+1 : A clergyman of great learning, long at work on a book.
+
+1 Mrs. Cadwallader
+1 : The Rector's wife, sharp-tongued and careful of money.
+
+4 Tantripp
+4 : The Miss Brookes' maid.
+
+6 Lady Chettam
+6 : Sir James's mother.
+
+8 Mr. Cadwallader
+8 : The Rector, an easy-going man who loves fishing.
+
+9 Will Ladislaw
+9 = Ladislaw
+9 : Mr. Casaubon's young second cousin, who has not settled to any profession.
+
+9 Mr. Tucker
+9 : The curate at Lowick.
+
+16 Tertius Lydgate
+10 = Lydgate
+10 = Mr. Lydgate
+11 = Tertius
+10 : A young surgeon, new to Middlemarch, of good family and with ideas of reform.
+
+10 Mr. Standish
+10 : An old lawyer to the landed families.
+
+10 Mr. Vincy
+10 : The mayor of Middlemarch, a manufacturer.
+
+10 Mr. Bulstrode
+41 = Nicholas Bulstrode
+10 = Bulstrode
+10 : A banker, strictly religious.
+
+10 Mr. Chichely
+10 : A middle-aged bachelor, fond of coursing.
+
+11 Mrs. Vincy
+26 = Lucy
+11 : The mayor's wife, cheerful and indulgent to her children.
+
+11 Rosamond Vincy
+11 = Rosamond
+11 : The Vincys' daughter, the beauty of Middlemarch.
+
+12 Fred Vincy
+11 = Fred
+11 : The Vincys' eldest son, back from college with no degree and no plans.
+
+11 Mr. Featherstone
+12 = Peter Featherstone
+11 : A rich old widower at Stone Court. His second wife was Mrs. Vincy's sister.
+
+11 Mary Garth
+11 : A plain, sensible young woman who keeps house for old Mr. Featherstone.
+
+11 Mr. Wrench
+11 : The Vincys' doctor.
+
+12 Mrs. Bulstrode
+13 = Harriet
+12 : The banker's wife and Mr. Vincy's sister.
+
+12 Mrs. Waule
+12 : Mr. Featherstone's sister.
+
+52 Solomon Featherstone
+12 = Solomon
+12 : Mr. Featherstone's brother.
+
+17 Camden Farebrother
+13 = Mr. Farebrother
+17 : The Vicar of a town parish, pleasant and poor.
+
+13 Mr. Tyke
+13 : A clergyman Mr. Bulstrode wants for hospital chaplain.
+
+15 Dr. Sprague
+15 : One of the two physicians in Middlemarch.
+
+15 Dr. Minchin
+15 : One of the two physicians in Middlemarch.
+
+15 Laure
+15 = Madame Laure
+15 : A French actress in Lydgate's past.
+
+16 Mrs. Plymdale
+16 : A Middlemarch lady with a son to settle.
+
+17 Mrs. Farebrother
+17 : The Vicar's mother.
+
+17 Miss Noble
+17 : Mrs. Farebrother's sister, a tiny old lady.
+
+17 Miss Winifred Farebrother
+17 = Miss Winifred
+17 : The Vicar's elder sister.
+
+18 Mr. Hawley
+18 : A lawyer, known for his bad language.
+
+18 Mr. Toller
+18 : A long-established medical man.
+
+18 Mr. Hackbutt
+18 : A rich tanner, given to speeches.
+
+18 Mr. Powderell
+18 : A retired ironmonger.
+
+19 Naumann
+19 = Adolf Naumann
+19 : A German painter in Rome, Will Ladislaw's friend.
+
+23 Caleb Garth
+23 : Mary's father, who manages land and buildings, honest and careless of money.
+
+23 Mrs. Garth
+24 = Susan
+23 : Mary's mother, once a teacher.
+
+23 Mr. Bambridge
+23 = Bambridge
+23 : A horse-dealer.
+
+23 Mr. Horrock
+23 : A horse doctor who gives little away.
+
+24 Ben
+24 : The Garths' younger boy.
+
+24 Letty
+24 : The Garths' younger girl.
+
+27 Ned Plymdale
+27 = Mr. Ned Plymdale
+27 : Mrs. Plymdale's son, thought one of the good matches in the town.
+
+32 Borthrop Trumbull
+32 = Mr. Trumbull
+32 : An auctioneer, related to Mr. Featherstone.
+
+32 Jonah Featherstone
+32 = Brother Jonah
+32 = Jonah
+32 : A poor brother of Mr. Featherstone's.
+
+35 Joshua Rigg
+35 : A stranger who comes to a funeral at Lowick.
+
+36 Sir Godwin Lydgate
+36 = Sir Godwin
+36 : Lydgate's uncle, a baronet.
+
+39 Mr. Dagley
+38 = Dagley
+39 : A tenant of Mr. Brooke's.
+
+40 Christy
+40 : The Garths' eldest son, studying in Scotland.
+
+41 John Raffles
+41 = Raffles
+41 : A florid, noisy man who comes to see Joshua Rigg.
+
+45 Mr. Mawmsey
+45 : A grocer.
+
+45 Mrs. Dollop
+45 : Landlady of the Tankard in Slaughter Lane.
+
+58 Captain Lydgate
+58 : Sir Godwin's third son, Lydgate's cousin.

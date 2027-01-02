@@ -1,0 +1,253 @@
+Amelia Sedley; Amelia; Emmy; Mrs. Osborne {But you need not say that to Mrs. Osborne}
+A stockbroker's daughter, gentle and well loved, leaving school.
+> presenting Miss Amelia Sedley to her parents
++ A stockbroker's daughter, gentle and well loved, attached to George Osborne.
+> George Osborne
+> Mr. Sedley
+
+Becky Sharp; Rebecca Sharp; Rebecca; Becky; Miss Sharp; Mrs. Rawdon Crawley
+An orphan who has taught French at the school, clever and poor.
+> For Becky Sharp," answered Jemima
+> orphan
+
+Miss Pinkerton; Barbara Pinkerton
+The grand headmistress of a school on Chiswick Mall.
+> Miss Pinkerton's academy for young ladies, on Chiswick Mall
+
+Miss Jemima; Jemima; Jemima Pinkerton
+Miss Pinkerton's kind sister.
+> good-natured Miss Jemima Pinkerton herself
+
+Miss Swartz
+A rich girl from St. Kitt's, Amelia's schoolfellow.
+> Miss Swartz, the rich
+
+John Sedley; Mr. Sedley
+Amelia's father, a merchant in Russell Square.
+> Be kind enough to address it to John Sedley, Esquire
+> Russell Square
+
+Mrs. Sedley
+Amelia's mother.
+> It is Mrs. Sedley's coach, sister
+
+Sambo
+The Sedleys' servant.
+> Sambo, the black servant, has just rung the bell
+
+Joseph Sedley; Joseph; Jos
+Amelia's brother, stout, vain and shy, home from India.
+> her brother Joseph just brought her two from India
+> stout
+
+Mrs. Blenkinsop
+The Sedleys' housekeeper.
+> raspberry-jam preserving, which operation was then going on
+
+George Osborne
+A young man the Sedleys have known since he was a child.
+> not to beat little George
++ A young officer, the son of a rich merchant, attached to Amelia.
+> Lieutenant Osborne
+> Your father's only a merchant, Osborne
+
+Mr. Osborne {old Mr. Osborne himself}; Old Osborne; John Osborne
+George's father, a rich merchant.
+> old Mr. Osborne himself
+
+William Dobbin; Dobbin; Captain Dobbin; Major Dobbin; Figs
+An officer in George Osborne's regiment and his friend since school, awkward and loyal.
+> Mr. William Dobbin retreated to a remote outhouse in the playground
+> Captain Dobbin
+
+Cuff
+The cock of Dr. Swishtail's school, who fights Dobbin.
+> Cuff's fight with Dobbin
+
+Sir Pitt Crawley; Sir Pitt
+A rich baronet, rough and mean, of Queen's Crawley in Hampshire.
+> Sir Pitt Crawley's family was in want of a governess
+> Queen's Crawley
+
+Mrs. Tinker; Tinker
+The charwoman in Sir Pitt's London house.
+> Mrs. Charwoman. Ho, ho!
+
+Lady Crawley {dy Crawley, and mother of the young ladies}; Rose Dawson
+Sir Pitt's second wife, an ironmonger's daughter, whom nobody notices.
+> ironmonger's daughter
+
+Pitt Crawley {Mr. Pitt's apartments}; Mr. Crawley; Mr. Pitt
+Sir Pitt's eldest son, proper and pious.
+> Mr. Crawley, he is called--the eldest son
+
+Rawdon Crawley; Rawdon; Captain Crawley; Colonel Crawley {Colonel Crawley has dragged the name}
+Sir Pitt's second son, an officer who plays high.
+> Mr. Rawdon Crawley's rooms--he is an officer
+
+Rose Crawley; Rose {Rose and Violet introduced me}
+One of Sir Pitt's young daughters.
+> Rose and Violet introduced me
+
+Violet {Rose and Violet introduced me}
+One of Sir Pitt's young daughters.
+> Rose and Violet introduced me
+
+Horrocks; Mr. Horrocks
+Sir Pitt's butler.
+> Mr. Horrocks the butler went off laughing
+
+Hodson; Mr. Hodson
+Sir Pitt's man on the estate.
+> he had a Mr. Hodson, his hind from Mudbury
+
+Bute Crawley; Reverend Bute Crawley
+Sir Pitt's brother, a country rector.
+> the Reverend Bute Crawley
+
+Mrs. Bute Crawley; Mrs. Bute
+The Rector's wife, who manages him.
+> Mrs. Bute Crawley, the Rector's wife
+
+Miss Crawley {Sir Pitt had an unmarried half-sister}; Matilda
+Sir Pitt's rich unmarried half-sister, courted by the whole family.
+> unmarried half-sister who inherited her mother's large fortune
+
+Lady Jane Sheepshanks; Lady Jane
+Lord Southdown's third daughter, courted by Mr. Pitt Crawley.
+> He was said to be paying his addresses to Lady Jane Sheepshanks
+
+Firkin; Mrs. Firkin
+Miss Crawley's maid.
+> Mrs. Firkin (who was dressing the very small remnant of hair
+
+Miss Briggs {I leave my toady, Miss Briggs}; Briggs {I leave my toady, Miss Briggs}
+Miss Crawley's companion, who puts up with a great deal.
+> I leave my toady, Miss Briggs
+
+Miss Osborne; Jane Osborne
+George's elder sister.
+> Miss Osborne and Miss Maria Osborne
+
+Maria Osborne; Maria
+George's younger sister.
+> Miss Osborne and Miss Maria Osborne
+
+Miss Wirt
+The Osborne sisters' governess.
+> Miss Wirt their governess
+
+Frederick Bullock; Fred Bullock
+A young man from a bank, attentive to Maria.
+> It's a pity Frederick Bullock hadn't some of his modesty, Maria
+
+Mr. Chopper; Chopper
+Mr. Osborne's clerk.
+> Call on Mr. Chopper as you go through the City
+
+Peggy O'Dowd; Mrs. O'Dowd; Mrs. Major O'Dowd
+Wife of the major of George's regiment.
+> Mrs. Major O'Dowd
+
+Major O'Dowd {Major O'Dowd, }
+The major of George's regiment.
+> Mrs. Major O'Dowd
+
+Glorvina
+Mrs. O'Dowd's sister.
+> her sister Glorvina at O'Dowdstown
+
+Ensign Stubble; Stubble
+A young officer in George's regiment.
+> said Ensign Spooney to Ensign Stubble
+
+Mr. Clapp
+Mr. Sedley's clerk.
+> Mr. Clapp, the clerk of Mr. Sedley
+
+Mrs. Clapp
+The clerk's wife.
+> Mrs. Clapp from the lodgings
+
+General Tufto; Tufto
+The general Rawdon Crawley serves as aide-de-camp.
+> You go as General Tufto's aide-de-camp
+
+Isidor
+Jos Sedley's servant abroad.
+> Isidor, his servant
+
+Lady Bareacres
+A countess who travels in style.
+> squeezed for Lady Bareacres' carriage
+
+Pauline
+The cook in the house at Brussels.
+> Pauline, the cook
+> Brussels
+
+Regulus; Van Cutsum
+A young Belgian soldier, Pauline's admirer.
+> young Van Cutsum, Pauline's admirer
+> Whilst in garrison at Brussels young Regulus
+
+Little Georgy {little Georgy, who was scarcely six months old}; Georgy {little Georgy, who was scarcely six months old}
+Amelia's baby son.
+> little Georgy, who was scarcely six months old
+
+Little Rawdon
+Becky's young son.
+> herself and little Rawdon
+
+Lady Southdown
+Lady Jane's mother, who doctors bodies and souls.
+> according as my Lady Southdown saw meet
+
+James Crawley
+Bute Crawley's son, just from college.
+> James Crawley's Pipe Is Put Out
+> college
+
+Raggles; Mr. Raggles
+Miss Crawley's old butler, who lets a house in Mayfair.
+> that lady had had for a butler a Mr. Raggles
+
+Lord Steyne; Marquis of Steyne
+A rich nobleman of bad reputation.
+> Lord Steyne's
+
+Lady Steyne
+Lord Steyne's wife.
+> as soon as Lady Steyne arrived in London
+
+Mary Clapp {little Mary Clapp, the landlord's daughter}
+The Clapps' daughter.
+> little Mary Clapp, the landlord's daughter
+
+Mr. Binny
+A mild curate.
+> Mr. Binny, the mild and genteel curate
+
+Wenham; Mr. Wenham
+A lawyer and wit, Lord Steyne's right-hand man.
+> Wenham, the wit and lawyer, Lord Steyne's right-hand man
+
+Mr. Wagg; Wagg
+A diner-out at great houses.
+> Mr. Wagg, &c
+
+Captain Macmurdo; Macmurdo
+An old comrade of Rawdon Crawley's.
+> his old friend and comrade Captain Macmurdo
+
+Mr. Veal; Lawrence Veal
+A clergyman who keeps a school in Bloomsbury.
+> the Reverend Lawrence Veal of Hart Street, Bloomsbury
+
+Tapeworm; Lord Tapeworm
+A British diplomat at a small German court.
+> Tapeworm, the Charge d'Affaires
+
+Major Loder; Loder
+A gambler met abroad.
+> lost eight hundred pounds to Major Loder

@@ -1,0 +1,43 @@
+rfc-list-1	24 December 2026
+1	Host Software	S. Crocker	April 1969	UNKNOWN					t
+20	ASCII format for network interchange	V.G. Cerf	October 1969	INTERNET STANDARD					t
+768	User Datagram Protocol	J. Postel	August 1980	INTERNET STANDARD				9868	t
+791	Internet Protocol	J. Postel	September 1981	INTERNET STANDARD	760			1349,2474,6864	t
+793	Transmission Control Protocol	J. Postel	September 1981	INTERNET STANDARD	761	9293		1122,3168,6093,6528	t
+826	An Ethernet Address Resolution Protocol: Or Converting Network Protocol Addresses to 48.bit Ethernet Address for Transmission on Ethernet Hardware	D. Plummer	November 1982	INTERNET STANDARD				5227,5494	t
+1034	Domain names - concepts and facilities	P. Mockapetris	November 1987	INTERNET STANDARD	882,883,973			1101,1183,1348,1876,1982,2065,2181,2308,2535,4033,4034,4035,4343,4592,5936,8020,8482,8767,9471	t
+1035	Domain names - implementation and specification	P. Mockapetris	November 1987	INTERNET STANDARD	882,883,973			1101,1183,1348,1876,1982,1995,1996,2065,2136,2137,2181,2308,2535,2673,2845,3425,3658,4033,4034,4035,4343,5936,5966,6604,7766,8482,8490,8767,9619	t
+1149	Standard for the transmission of IP datagrams on avian carriers	D. Waitzman	1 April 1990	EXPERIMENTAL				2549,6214	t
+1925	The Twelve Networking Truths	R. Callon	1 April 1996	INFORMATIONAL					t
+1958	Architectural Principles of the Internet	B. Carpenter, Ed.	June 1996	INFORMATIONAL				3439	t
+2045	Multipurpose Internet Mail Extensions (MIME) Part One: Format of Internet Message Bodies	N. Freed, N. Borenstein	November 1996	DRAFT STANDARD	1521,1522,1590			2184,2231,5335,6532	t
+2119	Key words for use in RFCs to Indicate Requirement Levels	S. Bradner	March 1997	BEST CURRENT PRACTICE				8174	t
+2131	Dynamic Host Configuration Protocol	R. Droms	March 1997	DRAFT STANDARD	1541			3396,4361,5494,6842	t
+2324	Hyper Text Coffee Pot Control Protocol (HTCPCP/1.0)	L. Masinter	1 April 1998	INFORMATIONAL				7168	t
+2549	IP over Avian Carriers with Quality of Service	D. Waitzman	1 April 1999	INFORMATIONAL			1149		t
+3339	Date and Time on the Internet: Timestamps	G. Klyne, C. Newman	July 2002	PROPOSED STANDARD				9557	t
+3514	The Security Flag in the IPv4 Header	S. Bellovin	1 April 2003	INFORMATIONAL					t
+3629	UTF-8, a transformation format of ISO 10646	F. Yergeau	November 2003	INTERNET STANDARD	2279				t
+3986	Uniform Resource Identifier (URI): Generic Syntax	T. Berners-Lee, R. Fielding, L. Masinter	January 2005	INTERNET STANDARD	1808,2396,2732		1738	7320,8820	t
+4180	Common Format and MIME Type for Comma-Separated Values (CSV) Files	Y. Shafranovich	October 2005	INFORMATIONAL				7111	t
+4251	The Secure Shell (SSH) Protocol Architecture	T. Ylonen, C. Lonvick, Ed.	January 2006	PROPOSED STANDARD				8308,9141	t
+4271	A Border Gateway Protocol 4 (BGP-4)	Y. Rekhter, Ed., T. Li, Ed., S. Hares, Ed.	January 2006	DRAFT STANDARD	1771			4724,6286,6608,6793,7606,7607,7705,8212,8654,9072,9687,9774	t
+4291	IP Version 6 Addressing Architecture	R. Hinden, S. Deering	February 2006	DRAFT STANDARD	3513			5952,6052,7136,7346,7371,8064	t
+5280	Internet X.509 Public Key Infrastructure Certificate and Certificate Revocation List (CRL) Profile	D. Cooper, S. Santesson, S. Farrell, S. Boeyen, R. Housley, W. Polk	May 2008	PROPOSED STANDARD	3280,4325,4630			6818,8398,8399,9549,9598,9608,9618,9925,10007	t
+5321	Simple Mail Transfer Protocol	J. Klensin	October 2008	DRAFT STANDARD	2821		1123	7504	t
+5322	Internet Message Format	P. Resnick, Ed.	October 2008	DRAFT STANDARD	2822		4021	6854	t
+6376	DomainKeys Identified Mail (DKIM) Signatures	D. Crocker, Ed., T. Hansen, Ed., M. Kucherawy, Ed.	September 2011	INTERNET STANDARD	4871,5672			8301,8463,8553,8616	t
+6455	The WebSocket Protocol	I. Fette, A. Melnikov	December 2011	PROPOSED STANDARD				7936,8307,8441	t
+8200	Internet Protocol, Version 6 (IPv6) Specification	S. Deering, R. Hinden	July 2017	INTERNET STANDARD	2460			9673	t
+8259	The JavaScript Object Notation (JSON) Data Interchange Format	T. Bray, Ed.	December 2017	INTERNET STANDARD	7159				t
+8484	DNS Queries over HTTPS (DoH)	P. Hoffman, P. McManus	October 2018	PROPOSED STANDARD					t
+8555	Automatic Certificate Management Environment (ACME)	R. Barnes, J. Hoffman-Andrews, D. McCarney, J. Kasten	March 2019	PROPOSED STANDARD					t
+9000	QUIC: A UDP-Based Multiplexed and Secure Transport	J. Iyengar, Ed., M. Thomson, Ed.	May 2021	PROPOSED STANDARD					t
+9110	HTTP Semantics	R. Fielding, Ed., M. Nottingham, Ed., J. Reschke, Ed.	June 2022	INTERNET STANDARD	2818,7230,7231,7232,7233,7235,7538,7615,7694		3864		t
+9111	HTTP Caching	R. Fielding, Ed., M. Nottingham, Ed., J. Reschke, Ed.	June 2022	INTERNET STANDARD	7234				t
+9112	HTTP/1.1	R. Fielding, Ed., M. Nottingham, Ed., J. Reschke, Ed.	June 2022	INTERNET STANDARD	7230			9931	t
+9113	HTTP/2	M. Thomson, Ed., C. Benfield, Ed.	June 2022	PROPOSED STANDARD	7540,8740				t
+9114	HTTP/3	M. Bishop, Ed.	June 2022	PROPOSED STANDARD					t
+9293	Transmission Control Protocol (TCP)	W. Eddy, Ed.	August 2022	INTERNET STANDARD	793,879,2873,6093,6429,6528,6691		1011,1122,5961		t
+9562	Universally Unique IDentifiers (UUIDs)	K. Davis, B. Peabody, P. Leach	May 2024	PROPOSED STANDARD	4122				t
+9846	The Transport Layer Security (TLS) Protocol Version 1.3	E. Rescorla	July 2026	PROPOSED STANDARD	5077,5246,6961,7627,8422,8446		5705,6066		t

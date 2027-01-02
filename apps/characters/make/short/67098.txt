@@ -1,0 +1,9 @@
+with: rules
+heading: ^ *CHAPTER [IVX]+$
+part: = 10
+
+Winnie-the-Pooh; Pooh; Edward Bear; Pooh Bear
+Christopher Robin's bear, who is fond of honey.
+> Here is Edward Bear, coming downstairs now
+> And the only reason for making honey is so as I can eat it
+" Here is Edward Bear, coming downstairs now, bump, bump, bump, on the back of his head, behind Christopher Robin.

@@ -1675,3 +1675,36 @@ fn short_actions_keep_a_finger_target_without_spanning_the_panel() {
         assert_eq!(screen.hit_test(rect.x + rect.width + 1, rect.y + 1), None);
     }
 }
+
+/// Each of these is a real button whose plain hash is a place on a picture,
+/// so tapping it did nothing or did the wrong thing.
+#[test]
+fn a_button_is_never_taken_for_a_touch_on_a_picture() {
+    let real = [
+        "issue-148",
+        "page-204",
+        "place-131",
+        "known",
+        "part-151",
+        "choose-9",
+        "edited",
+        "download-file-158",
+        "problem-73",
+    ];
+    let many = (0..60_000).map(|at| format!("row-{at}"));
+    for name in real.into_iter().map(str::to_owned).chain(many) {
+        let action = ActionId::from_name(&name);
+        assert_eq!(action.picture_point(), None, "{name}");
+        assert_eq!(action.picture_pinch(), None, "{name}");
+        assert_eq!(action.browser_scroll(), None, "{name}");
+        assert_eq!(PageTurns::scroll_fraction(action), None, "{name}");
+        assert!(!action.is_reserved(), "{name}");
+    }
+    // The names the reader and an app of another version both know keep the
+    // numbers they have always had.
+    assert_eq!(
+        ActionId::from_name(PageTurns::READER_CONTROLS).0,
+        0x10d2_74fb
+    );
+    assert_eq!(ActionId::from_name(PageTurns::SCROLL_DOWN).0, 0x53b6_dc56);
+}

@@ -1,0 +1,11 @@
+{
+  "id": "slidingblocks",
+  "display_name": "Sliding Blocks",
+  "short_label": "Sliding Blocks",
+  "summary": "300 puzzles in a wooden box: slide the blocks apart until the black one can leave.",
+  "page_description": "Clear the way for the black block in 300 offline puzzles, from 5 moves to 45. Each block slides along its own length. Tap a block, then the dot where it should go, or tap an empty square and the block that can reach it comes. Show a move finds the next slide of a shortest way out from wherever you are and says what it is for. Undo goes back to the start, and unfinished puzzles keep their place.",
+  "version": "0.1.0",
+  "release_notes": "First release, with 300 puzzles graded by the fewest moves.",
+  "glyph": "cell-grid",
+  "capabilities": []
+}

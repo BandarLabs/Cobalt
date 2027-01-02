@@ -1,0 +1,35 @@
+# sweep: offline
+# Every choice the book leaves open, and that it is still made after a restart.
+wait-for Evening Prayer
+tap Settings
+wait-for Readings in a day
+expect Two in the morning and one in the evening.
+clean
+shot dailyoffice-settings-readings
+tap Four
+wait-for Two at each office.
+tap All at one
+wait-for All three at each office
+tap Optional psalms and verses
+wait-for Included
+clean
+shot dailyoffice-settings-all
+tap Prayers
+wait-for Confession of Sin
+clean
+shot dailyoffice-settings-prayers
+tap Suffrages B
+wait-for Said in place of Suffrages A
+tap Sources
+wait-for World English Bible
+clean
+shot dailyoffice-sources
+restart
+wait-for Readings in a day
+expect All three at each office
+expect Included
+tap-id 4294967295
+wait-for Morning Prayer
+wait-idle
+clean
+shot dailyoffice-every-reading

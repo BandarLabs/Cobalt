@@ -1,0 +1,25 @@
+{
+  "id": "morningpaper",
+  "display_name": "Morning Paper",
+  "short_label": "Morning Paper",
+  "summary": "Turn the feeds you choose into one issue a day, with a last page.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "news",
+  "capabilities": [
+    "network", "frontlight-control"
+  ],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "opml"
+        ],
+        "one": "feed list",
+        "many": "feed lists",
+        "max_kb": 256,
+        "keep": "many"
+      }
+    ]
+  }
+}

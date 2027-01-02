@@ -11,7 +11,7 @@ use super::scene::{day_number, day_of, SleepMoment};
 use crate::TimeFormat;
 use std::f64::consts::TAU;
 
-fn sun(at: SleepMoment, place: &Place) -> (i32, i32) {
+pub(super) fn sun(at: SleepMoment, place: &Place) -> (i32, i32) {
     let year = day_of(at.day_number()).year;
     let first = day_number(year, 1, 1);
     let a = TAU * (at.day_number() - first) as f64 / (day_number(year + 1, 1, 1) - first) as f64;
@@ -34,7 +34,7 @@ fn sun(at: SleepMoment, place: &Place) -> (i32, i32) {
     ((noon - arc).round() as i32, (noon + arc).round() as i32)
 }
 
-fn clock(minutes: i32, format: TimeFormat) -> String {
+pub(super) fn clock(minutes: i32, format: TimeFormat) -> String {
     let t = minutes.rem_euclid(1440);
     format.time(
         u8::try_from(t / 60).unwrap_or(0),

@@ -1,0 +1,69 @@
+# The list, a story, a word and its entry, a kanji of the word, and back to
+# the same word on the same page. The words of a story are drawn, so they are
+# tapped by name and the pictures say whether the right one opened.
+wait-for Japanese stories
+expect Learn
+expect Parts
+clean
+shot japanesereader-list
+page next
+wait-idle
+clean
+shot japanesereader-list-2
+page back
+wait-idle
+tap-id story-0
+wait-idle
+clean
+shot japanesereader-story
+tap-id word-0-5
+wait-idle
+clean
+shot japanesereader-word
+# The fox is not among the kanji taught, and its entry says so.
+tap-id card-0
+wait-for Dictionary
+expect fox
+clean
+shot japanesereader-entry
+tap Back
+wait-idle
+tap-id word-0-7
+wait-idle
+tap-id card-0
+wait-for Dictionary
+clean
+shot japanesereader-entry-kanji
+tap-id kanji-448
+wait-for Made of
+clean
+shot japanesereader-kanji
+page next
+wait-idle
+clean
+shot japanesereader-kanji-2
+tap Back
+wait-for Dictionary
+tap Back
+wait-for Buying Mittens
+clean
+shot japanesereader-back-at-the-word
+page next
+wait-idle
+# The page is the same one after the app is closed.
+restart
+wait-idle
+clean
+shot japanesereader-reopened
+wait-for Buying Mittens
+tap-id menu
+wait-for Text size
+expect Readings
+clean
+shot japanesereader-options
+tap Where this story is from
+wait-for Aozora Bunko
+clean
+shot japanesereader-origin
+tap Back
+wait-idle

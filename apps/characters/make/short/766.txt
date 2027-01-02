@@ -1,0 +1,17 @@
+with: rules
+heading: ^CHAPTER \d+\.
+part: = 64
+
+Peggotty; Clara Peggotty
+David's nurse, and his mother's servant.
+- Mr. Peggotty
+- Ham Peggotty
+> I mean your servant-girl
+> 'Peggotty,' said my mother
+" 'Do you mean to say, child, that any human being has gone into a Christian church, and got herself named Peggotty?'
+
+Mr. Peggotty; Dan'l
+Peggotty's brother, a fisherman of Yarmouth who lives in an old boat.
+> presently introduced to me as Mr. Peggotty, the master of the house
+> her brother dealt in lobsters, crabs, and crawfish
+" 'Glad to see you, sir,' said Mr. Peggotty.

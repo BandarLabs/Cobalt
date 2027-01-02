@@ -2,27 +2,61 @@
   "id": "musicstand",
   "display_name": "Music Stand",
   "short_label": "Music",
-  "summary": "Read music scores with setlists and half-page turns. Needs your computer.",
-  "page_description": "A Kobo score reader with stable stand mode, setlists, and two-stage half-page turns.",
-  "version": "0.1.18",
-  "release_notes": "Check for scores directly from setup.",
+  "summary": "Read music scores and chord sheets with setlists and half-page turns. Your music comes from your computer.",
+  "page_description": "Scores and chord sheets in one library, with setlists that hold both. Scores turn half a page at a time, so the line being played stays in view. Songs are set with every chord over its own syllable, in any key, with a capo and at any text size. The same tap, page button or pedal turns both.",
+  "version": "0.1.19",
+  "release_notes": "Send ChordPro files and plain chord sheets as well as scores, and move their key, capo and text size. Setlists hold scores and songs together and get a name of their own. Pedals turn the page.",
   "glyph": "music",
   "capabilities": [
     "keep-awake"
   ],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "cho",
+          "crd",
+          "chopro",
+          "chordpro",
+          "pro",
+          "txt"
+        ],
+        "one": "chord sheet",
+        "many": "chord sheets",
+        "max_kb": 2048,
+        "keep": "many"
+      },
+      {
+        "types": [
+          "setlist"
+        ],
+        "one": "setlist",
+        "many": "setlists",
+        "max_kb": 64,
+        "keep": "many"
+      }
+    ]
+  },
   "setup": {
     "steps": [
-      {
-        "text": "To send PDF scores, install Poppler on your Mac or Linux computer first: brew install poppler on a Mac, or sudo apt install poppler-utils on Debian or Ubuntu.",
-        "command": "brew install poppler"
-      },
       {
         "text": "Set up the reader once over USB, if you have not already.",
         "command": "kobo setup"
       },
       {
+        "text": "Send a chord sheet: a ChordPro file, or plain text with the chords above the words. A text file of titles with a name ending in .setlist becomes a setlist.",
+        "command": "kobo send ~/Music/song.cho --to musicstand"
+      },
+      {
+        "text": "To send PDF scores, install Poppler on your Mac or Linux computer first: brew install poppler on a Mac, or sudo apt install poppler-utils on Debian or Ubuntu.",
+        "command": "brew install poppler"
+      },
+      {
         "text": "Send PDF scores, page images, or a folder of them. Each push adds to your library.",
         "command": "kobo musicstand push ~/Scores"
+      },
+      {
+        "text": "Open Music Stand. Tap the right of a page to go on, the left to go back, and the middle for the controls."
       }
     ]
   }

@@ -5,11 +5,14 @@
 mod notation;
 #[path = "musicstand_score.rs"]
 mod score;
+#[path = "musicstand_songs.rs"]
+mod songs;
 
 use kobo_music_host::{
     decode_page, digest, plan, ImportFailure, IncomingScore, Manifest, Panel, Push, MANIFEST,
     MAX_SCORES,
 };
+pub(crate) use songs::is_song;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,10 +23,10 @@ const ROOT: &str = "/mnt/onboard/.adds/cobalt/data/musicstand";
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
 const USAGE: &str = concat!(
-    "usage: kobo musicstand push SCORE... ",
+    "usage: kobo musicstand push FILE... ",
     crate::targets::target_choice!(),
     " [--replace]\n\
-                     \x20      kobo musicstand plan SCORE... ",
+                     \x20      kobo musicstand plan FILE... ",
     crate::targets::target_choice!(),
     " [--replace]\n\
                      \x20      kobo musicstand ls ",
@@ -42,11 +45,16 @@ const USAGE: &str = concat!(
                      the score's pages into a folder to push; models installs what it needs.\n\
                      kobo musicstand score --help and kobo musicstand models --help say more.\n\
                      \n\
-                     A SCORE is a PDF, a PNG or JPEG page, or a folder. Each PDF in a\n\
+                     A score is a PDF, a PNG or JPEG page, or a folder. Each PDF in a\n\
                      folder becomes its own score; the page images directly in a\n\
                      folder become one score named after it. A push adds to the\n\
-                     library. --replace replaces the whole library only when every\n\
-                     score imports successfully.\n\
+                     library. --replace replaces every score only when every\n\
+                     score imports successfully, and leaves songs as they are.\n\
+                     A song is a ChordPro file (.cho .crd .chopro .chordpro .pro) or a\n\
+                     .txt file with the chords above the words. A .setlist file is a\n\
+                     text file with one title on each line. From a folder, .txt and\n\
+                     .pro files are left out; name them to send them. Songs need\n\
+                     Music Stand 0.1.19 or later on the reader.\n\
                      PDFs need Poppler's pdftoppm: brew install poppler on a Mac,\n\
                      sudo apt install poppler-utils on Debian or Ubuntu.\n",
     crate::targets::saved_reader_note!(),
@@ -228,20 +236,33 @@ enum Source {
     Pages(PathBuf),
 }
 
-/// Turns what was named on the command line into scores.
+/// What was named on the command line, told apart: the scores this computer
+/// prepares, and the chord sheets and setlists that go as they are.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct Inputs {
+    scores: Vec<Source>,
+    songs: Vec<PathBuf>,
+}
+
+/// Turns what was named on the command line into scores and songs.
 ///
 /// A folder of page images has always been one score, and stays one. A
 /// folder of PDFs is a folder of scores, which is how most people keep a
 /// repertoire, so each PDF in it becomes its own; asking for them one push at
 /// a time was the reason a library took an evening to fill.
-fn sources(inputs: &[String]) -> Result<Vec<Source>, String> {
-    let mut found = Vec::new();
-    for input in inputs {
+fn inputs(named: &[String]) -> Result<Inputs, String> {
+    let mut found = Inputs::default();
+    for input in named {
         let path = PathBuf::from(input);
         if path.is_dir() {
             let entries = folder_entries(&path)?;
-            let before = found.len();
-            found.extend(
+            let songs = songs::in_folder(&path)?;
+            if entries.is_empty() && songs.is_empty() {
+                return Err(format!(
+                    "{input} contains no PDFs, page images or chord sheets"
+                ));
+            }
+            found.scores.extend(
                 entries
                     .iter()
                     .filter(|entry| is_pdf(entry))
@@ -249,23 +270,30 @@ fn sources(inputs: &[String]) -> Result<Vec<Source>, String> {
                     .map(Source::File),
             );
             if entries.iter().any(|entry| is_image(entry)) {
-                found.push(Source::Pages(path));
+                found.scores.push(Source::Pages(path));
             }
-            if found.len() == before {
-                return Err(format!("{input} contains no PDFs or page images"));
-            }
-        } else if path.exists() {
-            found.push(Source::File(path));
-        } else {
+            found.songs.extend(songs);
+        } else if !path.exists() {
             return Err(format!("{input} does not exist"));
+        } else if is_song(&path) {
+            found.songs.push(path);
+        } else {
+            found.scores.push(Source::File(path));
         }
     }
-    if found.is_empty() {
+    if found == Inputs::default() {
         return Err(
-            "nothing to send: name a PDF, a page image, or a folder holding them".to_owned(),
+            "nothing to send: name a PDF, a page image, a chord sheet, or a folder holding them"
+                .to_owned(),
         );
     }
     Ok(found)
+}
+
+/// Whether every name is there and every chord sheet among them is one the
+/// app takes, answered without a reader.
+pub(crate) fn can_go(named: &[String]) -> Result<(), String> {
+    songs::read(&inputs(named)?.songs).map(|_| ())
 }
 
 /// Checks for Poppler before a PDF is read or the reader is asked for
@@ -523,16 +551,42 @@ fn on_the_reader(manifest: &Manifest) -> String {
 
 fn push(arguments: &[String], plan_only: bool) -> Result<(), String> {
     let options = parse_push(arguments)?;
-    let sources = sources(&options.inputs)?;
-    require_poppler(&sources)?;
-    let target = options.target;
-    let (existing, panel) = match &target {
+    let found = inputs(&options.inputs)?;
+    if options.replace && found.scores.is_empty() {
+        return Err(crate::console::usage(
+            "--replace puts the scores you name in place of every score on the reader, and \
+             there is no score here. Leave it out: a song sent again takes the place of its \
+             old copy by itself.",
+        ));
+    }
+    let songs = songs::read(&found.songs)?;
+    if !found.scores.is_empty() {
+        push_scores(&found.scores, &options, plan_only)?;
+    }
+    if songs.is_empty() {
+        return Ok(());
+    }
+    if plan_only {
+        for song in &songs {
+            println!("add {}", crate::app_inbox::shown(&song.sent));
+        }
+        println!("Plan only. No chord sheets or setlists were sent.");
+        return Ok(());
+    }
+    songs::send(&options.target, &songs)
+}
+
+/// Prepares the scores on this computer and publishes them with their list.
+fn push_scores(sources: &[Source], options: &PushOptions, plan_only: bool) -> Result<(), String> {
+    require_poppler(sources)?;
+    let target = &options.target;
+    let (existing, panel) = match target {
         Target::Device(host) => (read_manifest(host)?, reader_panel(host)?),
         Target::Sim => (read_local_manifest()?, sim_panel()),
     };
     let mut incoming = Vec::new();
     let mut failures = Vec::new();
-    for source in &sources {
+    for source in sources {
         let (path, title) = match source {
             Source::File(path) => (path.as_path(), None),
             Source::Pages(folder) => (folder.as_path(), Some(folder)),
@@ -557,7 +611,7 @@ fn push(arguments: &[String], plan_only: bool) -> Result<(), String> {
         println!("Plan only. No pages were transferred or removed.");
         return Ok(());
     }
-    match &target {
+    match target {
         Target::Device(host) => {
             transfer(host, &push)?;
             let actual = read_manifest(host)?;
@@ -763,23 +817,43 @@ mod tests {
             "page-1.png",
             "page-2.jpg",
             "notes.txt",
+            "Early Train.cho",
         ] {
             fs::write(root.join(name), b"x").expect("file");
         }
         let empty = root.join("empty");
         fs::create_dir(&empty).expect("empty folder");
-        assert!(sources(&[root.display().to_string(), empty.display().to_string()]).is_err());
-        let found = sources(&[root.display().to_string()]).expect("sources");
+        assert!(inputs(&[root.display().to_string(), empty.display().to_string()]).is_err());
+        let found = inputs(&[root.display().to_string()]).expect("inputs");
+        assert_eq!(found.songs, [root.join("Early Train.cho")]);
         assert_eq!(
-            found,
+            found.scores,
             [
                 Source::File(root.join("Gigue.PDF")),
                 Source::File(root.join("Prelude.pdf")),
                 Source::Pages(root.clone()),
             ]
         );
-        assert!(sources(&[root.join("missing.pdf").display().to_string()]).is_err());
+        assert!(inputs(&[root.join("missing.pdf").display().to_string()]).is_err());
+        // Named on its own, a text file is a chord sheet and any other file
+        // is still tried as a score, which says why it is not one.
+        let script = root.join("generate.py");
+        fs::write(&script, b"x").expect("file");
+        let named = [script.clone(), root.join("notes.txt")];
+        let found = inputs(&named.map(|path| path.display().to_string())).expect("inputs");
+        assert_eq!(found.scores, [Source::File(script)]);
+        assert_eq!(found.songs, [root.join("notes.txt")]);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replacing_every_score_needs_a_score_to_put_in_their_place() {
+        let song = std::env::temp_dir().join(format!("musicstand-{}.cho", std::process::id()));
+        fs::write(&song, b"[G]Words").expect("a song");
+        let named = song.display().to_string();
+        let error = push(&arguments(&[&named, "--replace", "--sim"]), false).unwrap_err();
+        let _ = fs::remove_file(&song);
+        assert!(error.contains("no score here"), "{error}");
     }
 
     #[test]

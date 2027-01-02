@@ -1,0 +1,84 @@
+# The recipes that come with the app, from the list to the last step.
+wait-for Split Pea Soup
+expect Indian Pudding
+expect Soft Molasses Gingerbread
+clean
+shot recipebox-list
+tap Split Pea Soup
+wait-for 1 cup dried split peas
+expect Start cooking
+clean
+shot recipebox-recipe
+tap-id servings
+wait-for 3×
+clean
+shot recipebox-amounts
+tap 2×
+wait-for 2 cups dried split peas
+expect cube fat salt pork (as written)
+clean
+shot recipebox-recipe-twice
+tap Start cooking
+wait-for Step 1 of 5
+clean
+shot recipebox-step
+page next
+wait-for Step 2 of 5
+expect Start 3 h timer
+tap Start 3 h timer
+wait-for Stop timer
+clean
+shot recipebox-step-timer
+tap Stop timer
+wait-for Start 3 h timer
+tap Ingredients
+wait-for 2 cups dried split peas
+tap 2 cups dried split peas
+wait-idle
+clean
+shot recipebox-ingredients
+# Opened again, it is where it was left.
+restart
+wait-for 2 cups dried split peas
+tap Steps
+wait-for Step 2 of 5
+page next
+wait-for Step 3 of 5
+page next
+wait-for Step 4 of 5
+page next
+wait-for Finish
+clean
+shot recipebox-last-step
+tap-id 4294967295
+wait-for Go on cooking
+tap-id 4294967295
+wait-for Step 5 of 5
+clean
+shot recipebox-list-cooking
+tap-id resume
+wait-for Finish
+tap Finish
+wait-for Indian Pudding
+expect-missing Step 5 of 5
+tap Categories
+wait-for Puddings
+clean
+shot recipebox-categories
+tap Puddings
+wait-for Indian Pudding
+expect-missing Split Pea Soup
+tap-id 4294967295
+wait-for Split Pea Soup
+tap Search
+wait-for A recipe or an ingredient
+clean
+shot recipebox-search
+tap-id 4294967295
+wait-for Split Pea Soup
+tap Add
+wait-for kobo send FILE --to recipebox
+clean
+shot recipebox-add
+tap-id 4294967295
+wait-for Split Pea Soup

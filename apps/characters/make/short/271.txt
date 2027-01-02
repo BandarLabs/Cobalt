@@ -1,0 +1,12 @@
+with: rules
+heading: ^\d\d +[A-Z]
+part: = 49
+
+Black Beauty; Beauty
+" “Black Beauty--why, yes, I think that is a very good name.
+
+Duchess; Pet
+" Her name was Duchess, but he often called her Pet.
+
+Captain
+" His other horse was a tall, white, rather large-boned animal called “Captain”.

@@ -9,6 +9,7 @@
 use super::{
     connect, content_length, header, parse, resolve_redirect, transfer_is_chunked,
     write_request_head, Address, Held, Reach, WriteFailure, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS,
+    USER_AGENT,
 };
 use kobo_protocol::TaskError;
 use std::io::{self, ErrorKind, Read};
@@ -113,7 +114,7 @@ fn ask(address: &Address, from: u64, cancel: &Arc<AtomicBool>) -> Result<Body, T
     // server says whether it can start in the middle later.
     let request = format!(
         "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: */*\r\n\
-         Accept-Encoding: identity\r\nUser-Agent: kobo-runtime\r\nRange: bytes={from}-\r\n\r\n",
+         Accept-Encoding: identity\r\nUser-Agent: {USER_AGENT}\r\nRange: bytes={from}-\r\n\r\n",
         address.path, address.authority
     );
     let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);

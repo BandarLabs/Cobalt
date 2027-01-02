@@ -1,0 +1,57 @@
+known: Robinson Crusoe
+heading: ^CHAPTER [IVX]+--
+part: = 16
+
+Crusoe's nephew [My nephew]
+A ship's captain, who offers to take Crusoe back to his island.
+> my nephew, whom, as I have observed before, I had brought up to the sea
+
+Crusoe's wife [My wife]
+She sees that his mind is bent on going, and offers to go with him.
+> so that my wife, who saw my mind wholly bent upon it
+@ 1-1
+
+Friday; My man Friday
+Crusoe's servant and companion, who goes with him on his travels.
+> Friday
+
+Friday's father
+An old man who stayed on the island.
+> Friday's father
+
+The Spaniard {the Spaniard}
+The governor of the island while Crusoe was away.
+> the Spaniard
+@ 1-7
+
+The young priest; The clergyman
+A priest taken off a burning ship, who tries to do good to everybody on the island.
+> After this the young priest applied himself to his countrymen
+
+Will Atkins; Atkins
+The worst of the Englishmen left on the island.
+> it was he they called Will Atkins
+
+The youth {There was a youth and his mother}
+A boy found starving on a ship with his mother and her maid.
+> There was a youth and his mother and a maid-servant on board
+@ 2-9
+
+Susan
+The maid from the starving ship.
+> his maid Susan
+
+The boatswain {the boatswain and his party}
+An officer of the nephew's ship, who leads the men ashore in Madagascar.
+> the boatswain and his party
+> Madagascar
+@ 9-11
+
+Tom Jeffry
+One of the ship's men.
+> Tom Jeffry
+
+The Portuguese pilot; The old pilot
+An old man who guides Crusoe's ship on the coast of China.
+> an old Portuguese pilot on board
+> China

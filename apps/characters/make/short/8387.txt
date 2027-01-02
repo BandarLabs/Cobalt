@@ -1,0 +1,38 @@
+edition: the translation by George Egerton
+from: ^Part I$
+tenths: yes
+
+My landlady {attract my landlady's attention}
+She lets the attic room, and waits for the rent.
+> in order not to attract my landlady's attention
+> rent
+@ 1-3
+
+The old cripple {the old cripple}
+A man with a bundle, who limps ahead of the narrator up the street.
+> the old cripple was still making the same sprawling movements ahead of me
+@ 1-1
+
+Hans Pauli
+A student, whose blanket the narrator has borrowed.
+> Up in Graendsen I met Hans Pauli
+
+Ylajali
+A name the narrator makes up for a lady he follows in the street.
+> a name with a gliding, nervous sound--Ylajali
+
+The little old man [The old man]
+A stranger on a park bench who believes every lie he is told.
+> A little, old man came and took the other end of the seat
+
+Missy
+A clergyman's nickname.
+> "Missy" bids me good morning!
+
+Christy
+A grocer who wants a clerk to do his books.
+> I wrote an application to Christy the grocer
+
+The editor {The editor has not come yet}
+The head of a newspaper, who is kind to the narrator.
+> The editor has not come yet

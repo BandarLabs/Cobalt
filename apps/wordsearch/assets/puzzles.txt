@@ -1,0 +1,1692 @@
+# Made by make/generate.py from make/lists.txt. Do not edit by hand.
+# = id, title, section; > the sentence the unused letters spell;
+# @ where it was checked; + the grid, row after row; - word, column, row, way.
+=rivers-scotland|Rivers of Scotland|Land and water
+>The Tay carries more water than any other river in Britain.
+@River Tay
++EISSOLNTHETAYCDARNAHTYRITEVIOTNELENIVRIANRNUSMNEOLRROEAWATRMIESHFECRTOAHSADOBNLNNLEVENRANDYYNOTHITERRIDVERIFHNBRSPEYITAIN
+-Almond|6|3|3
+-Annan|10|4|5
+-Beauly|10|6|6
+-Clyde|0|6|1
+-Deveron|3|1|2
+-Earn|5|7|5
+-Findhorn|8|9|6
+-Forth|9|5|2
+-Irvine|5|3|4
+-Leven|4|7|0
+-Lossie|5|0|4
+-Nairn|3|7|7
+-Ness|4|8|7
+-Spey|2|10|0
+-Teviot|2|2|0
+-Ythan|10|1|4
+=rivers-europe|Rivers of Europe|Land and water
+>The Danube flows through four capital cities.
+@Danube
++THRDNIEPEREEADETANNUBBTELIDAFEEMRLHBUGONOEVOWEALTISUTEARHOMHSSRONULVGREEIHFOEOOURCSAVPHNIITAEBLELRIRCIENNORAGEETAGUSTIESS
+-Dnieper|3|0|0
+-Ebro|10|0|2
+-Elbe|7|8|4
+-Garonne|9|9|4
+-Loire|0|6|2
+-Meuse|9|2|3
+-Neva|7|1|1
+-Oder|5|3|5
+-Rhine|3|6|7
+-Rhone|9|8|6
+-Seine|10|10|6
+-Tagus|1|10|0
+-Thames|0|2|1
+-Tiber|4|1|3
+-Vistula|7|7|5
+-Volga|1|6|7
+=lakes|Lakes|Land and water
+>Baikal holds more water than all five Great Lakes.
+@Lake Baikal
++IWALAMBGAOIKAASUPERIORLMKHOPLRNTADIISIMAEIOCRCYNLTGTCESEHNWNAIAATAEIAORCDTRHBWGGAANAOALALANCFIVEGGHRNAEATLAUATKETSTURKANA
+-Athabasca|10|10|6
+-Erie|6|1|1
+-Ladoga|4|4|1
+-Malawi|5|0|4
+-Michigan|1|2|2
+-Nicaragua|8|2|2
+-Onega|9|1|3
+-Ontario|3|6|7
+-Superior|3|1|0
+-Tanganyika|2|10|6
+-Titicaca|9|2|3
+-Turkana|4|10|0
+-Winnipeg|0|7|7
+=seas|Seas|Land and water
+>The Sargasso is the only sea with no coast.
+@Sargasso Sea
++LLEDDEWTHVLESARGNASEASNIONIANTROBBAIRSMPOTLAREEHEACEAODNORGLDNCLKRAYMIENKSARIMEAINAWRIOASTHNTGAOCSTAOACITLECSITSTBARENTSC
+-Adriatic|10|3|2
+-Aegean|5|7|5
+-Andaman|5|7|6
+-Barents|3|10|0
+-Bering|0|3|1
+-Black|10|2|3
+-Celtic|8|9|4
+-Coral|6|4|7
+-Ionian|1|2|0
+-Kara|9|5|3
+-Laptev|4|5|7
+-Red|3|3|1
+-Ross|9|6|2
+-Tasman|0|10|6
+-Timor|4|8|5
+-Weddell|6|0|4
+=hebrides|The Hebrides|Land and water
+>Orwell finished Nineteen Eighty-Four on Jura.
+@Jura, Scotland
++ACORAASAYRWRASABRACSKCRNEKASALLCOANYHYFTVIULBAGANEHALMOIISGPAHEFUNGEGDRLWNIFSNIERTIAEENAEEIISGHCTYYFSYALSIOSURONJURTIREEA
+-Barra|0|4|6
+-Canna|1|0|2
+-Colonsay|10|1|2
+-Eigg|0|8|7
+-Gigha|0|6|7
+-Harris|6|4|3
+-Islay|6|9|4
+-Lewis|8|4|3
+-Muck|9|4|6
+-Raasay|3|0|0
+-Scalpay|8|9|5
+-Scarba|8|1|4
+-Skye|2|1|1
+-Staffa|5|2|1
+-Tiree|5|10|0
+-Ulva|9|5|5
+=volcanoes|Volcanoes|Land and water
+>Paricutin began in a farmer's field in nineteen forty-three.
+@Parícutin
++AOTAKARKSCPOARICNUUOTILBSNMTBTBESAGUTEEOANIANNATRPFARMNUEREAOSFIETALDXPNMINNOMIINIEIBTERENFORTYPOTIHVESUVIUSLNRRAINIEREEI
+-Cotopaxi|9|0|3
+-Erebus|3|5|7
+-Etna|5|3|6
+-Krakatoa|7|0|4
+-Mauna Loa|0|7|6
+-Merapi|4|2|2
+-Pinatubo|7|8|5
+-Rainier|1|10|0
+-Santorini|10|2|2
+-Stromboli|2|2|1
+-Vesuvius|1|9|0
+=mountains|Mountains|Land and water
+>Annapurna was climbed three years before Everest.
+@Annapurna
++CANNMAPLURNNAIWAUHASCSALLITOLMBUELEADTETAPHRBINSEELMKETTGEYREYBAARNEDSHLBERFMORACONCAGUAMORERERVERSORAJNAMILIKSIVENNEBEST
+-Aconcagua|2|7|0
+-Ararat|5|9|7
+-Ben Nevis|7|10|4
+-Denali|2|6|6
+-Eiger|1|3|2
+-Elbrus|5|3|1
+-Kilimanjaro|10|9|4
+-Lhotse|7|0|3
+-Makalu|10|6|5
+-Matterhorn|4|0|2
+-Mont Blanc|0|8|6
+-Olympus|4|7|7
+=deserts|Deserts|Land and water
+>Most of the Sahara is bare rock, not dunes of sand.
+@Hamada
++MNAUHAUHIHCOPATAGONIANMSTKONKFKMOTOHEAAASYASAHJMRMLNZCBARIAAIASYAIBBKAVRHLLTGIUREOEARKAOMBCNKNROUATDNOSPMISMUTNSEGSOFSAND
+-Atacama|9|7|6
+-Chihuahuan|10|0|4
+-Gibson|10|6|6
+-Gobi|3|10|5
+-Kalahari|6|2|2
+-Karakum|6|2|3
+-Kyzylkum|8|2|2
+-Mojave|0|2|1
+-Namib|5|2|3
+-Patagonian|1|1|0
+-Simpson|7|9|4
+-Sonoran|1|10|7
+-Taklamakan|10|9|5
+=stars|Stars|Sky and weather
+>Sirius is two stars and the second is a white dwarf.
+@Sirius
++SNOYCORPTIABETELGEUSENRAIPUSAISNTTWLOOHSTAAARPOLLUXSCRRANDAETHAEAESEMRLPSCGBSOOXIRTALLEBFNDSOIACSDVAWHRITEIDLWARSURUTCRAF
+-Aldebaran|9|10|6
+-Altair|3|5|1
+-Antares|10|0|2
+-Arcturus|9|10|4
+-Bellatrix|10|7|4
+-Betelgeuse|0|1|0
+-Capella|7|8|5
+-Castor|8|4|3
+-Fomalhaut|0|8|7
+-Polaris|3|2|2
+-Pollux|1|4|0
+-Procyon|7|0|4
+-Vega|10|8|5
+=constellations|Constellations|Sky and weather
+>The sky is divided into eighty-eight constellations.
+@IAU designated constellations
++CCTHESKSYISODAGIRUASSIRCVSCEPHEUSVOAISEDELNDULJRGIINUGTSEEADOOECYIGPSHMTYPRCEIUGHTACOENSSSTELLSAHITIOADEMORDNANCENTAURUSS
+-Andromeda|10|9|4
+-Auriga|7|1|4
+-Cassiopeia|1|0|1
+-Centaurus|1|10|0
+-Cepheus|4|2|0
+-Corvus|0|0|2
+-Cygnus|9|6|6
+-Draco|4|5|5
+-Hercules|8|8|6
+-Lepus|1|4|2
+-Pegasus|6|2|3
+-Perseus|1|6|7
+-Ursa Major|8|10|5
+=moons|Moons|Sky and weather
+>The moons of Uranus are named from Shakespeare and Pope.
+@Moons of Uranus
++EBEOHPDTHEMOONDSIOMESFMHYPERIONOUIRPRAMANCBURSERAPYAEOCANASORENLHNNAMRETDFAPRDOUMISERDGHAEAKEEOUUSPEAREANLNSDPOPEOTSILLAC
+-Ariel|2|5|1
+-Callisto|10|10|4
+-Charon|10|4|3
+-Enceladus|8|1|2
+-Europa|1|8|7
+-Ganymede|9|7|5
+-Hyperion|1|2|0
+-Mimas|7|1|3
+-Miranda|0|2|2
+-Nereid|1|5|7
+-Phobos|9|6|6
+-Phoebe|5|0|4
+-Proteus|2|3|1
+=clouds|Clouds|Sky and weather
+>Luke Howard gave the clouds their Latin names.
+@Luke Howard (meteorologist)
++SUTARTSOTLASUBLUSURRICUUEKHELSHAOTWALRUUDLGASVETICMVHUEEUCLNPUIONUGDCISSCRLCTNHERIROGLIAOTINANTAANSCASTELLANUSMEFIBRATUSS
+-Altocumulus|6|10|6
+-Altostratus|10|0|4
+-Arcus|4|8|5
+-Calvus|10|1|3
+-Castellanus|0|9|0
+-Cirrus|10|1|4
+-Congestus|0|9|6
+-Fibratus|2|10|0
+-Humilis|4|2|1
+-Incus|3|6|7
+-Pileus|5|5|5
+-Tuba|0|3|7
+-Uncinus|9|4|2
+-Virga|7|4|2
+=winds|Winds|Sky and weather
+>The Helm Wind is the only named wind in Britain.
+@Helm Wind
++NLEVANTERTHIHNAISETEEHSEALMHOSTROMWTRAAIENDOAKNBMMLISCPHZONDATHCEAKOMOGLTOONMBLAENYRTNAPLARTSIMMAEEDGTWSIHNDNRINBRITACINO
+-Chinook|7|10|5
+-Etesian|8|1|4
+-Gregale|1|9|7
+-Haboob|5|2|3
+-Harmattan|1|1|1
+-Khamsin|0|6|6
+-Levanter|1|0|0
+-Mistral|6|8|4
+-Ostro|6|2|0
+-Pampero|10|4|2
+-Shamal|5|1|2
+-Sirocco|4|9|7
+-Tramontane|2|9|6
+-Zonda|1|5|0
+=shipping-forecast|Shipping forecast|Sky and weather
+>Finisterre became FitzRoy in two thousand and two.
+@Shipping Forecast
++CWFINRFISTERIRREAEOBECOGAMSNTHREFMHITYTRTSTZATNTRYAUOIHREGGODFOYIFTHGIBNAMREGYNTWOULYETHOUSANLGLVDATHAMESAPONDTWOHEBRIDES
+-Cromarty|0|0|2
+-Dogger|5|5|4
+-Dover|8|10|6
+-Fastnet|6|0|3
+-Fisher|10|5|5
+-Forth|6|0|1
+-German Bight|10|6|4
+-Hebrides|3|10|0
+-Lundy|5|8|6
+-Plymouth|7|9|6
+-Thames|0|9|0
+-Trafalgar|6|2|2
+-Tyne|3|4|7
+-Wight|1|0|2
+=capitals-europe|Capitals of Europe|Towns and buildings
+>Reykjavik is the most northerly capital of a sovereign state.
+@Reykjavík
++SNNIKNISLEHROINTEYKJAVINFLIPKISTHEIMIRLOSTNORLTAAELHEVRLBGTNYBACIOBUCHARESTLAEDPEMORISNTVIENNAGOAILOFASSOAVEUREIGNSTZATSE
+-Athens|3|4|2
+-Berlin|6|5|5
+-Bucharest|0|6|0
+-Dublin|1|7|6
+-Helsinki|10|0|4
+-Oslo|7|8|7
+-Prague|5|2|3
+-Rome|6|7|4
+-Sofia|0|0|1
+-Tallinn|8|6|5
+-Tirana|4|1|2
+-Vienna|0|8|0
+-Vilnius|9|4|2
+-Zagreb|6|10|6
+=underground|Underground stations|Towns and buildings
+>Most of the Underground runs above the ground.
+@London Underground
++MOSTEUSTONOFTLLEWKCOTSHEUNDERTNLWUXBRIDGEALAGROUNNMBCATNDRUIUNAIHESEADNKNLBXRBODOVGNHRULEAMRETHAAAOPEGLOROMBVOUNDNOMHCIRD
+-Angel|7|5|3
+-Balham|7|4|2
+-Bank|8|9|5
+-Barbican|8|9|6
+-Euston|4|0|0
+-Monument|2|8|7
+-Morden|5|10|5
+-Paddington|0|9|7
+-Richmond|9|10|4
+-Stockwell|10|1|4
+-Uxbridge|0|3|0
+-Vauxhall|9|9|6
+-Waterloo|10|2|2
+=castles|Castles|Towns and buildings
+>Windsor is the longest occupied palace in Europe.
+@Windsor Castle
++WTNEMELTTABSDITNDBSOBBRIRIUASTHAGELLAIRONRSATGELWSRBSTTETEEUBIEOIEPYCCTCRUTOHAPMOATTIINOREDNTPORDAUALAUCEIMOGSPNBEUROPEPE
+-Bailey|6|1|3
+-Barbican|10|1|3
+-Bastion|9|1|2
+-Battlement|10|0|4
+-Buttress|2|10|7
+-Drawbridge|1|1|1
+-Gatehouse|10|2|2
+-Moat|2|7|0
+-Motte|7|9|5
+-Parapet|0|10|6
+-Portcullis|9|10|5
+-Turret|3|1|1
+=churches|Churches|Towns and buildings
+>A gargoyle carries rainwater clear of the wall.
+@Gargoyle
++ALGTPYRCARGOEYLRECAPDRRCCFCIEURTVXTLLHSLORSEREAIOPCINOSBRHWIIFATDTENRTROSCLERECLERESTORYARSINAVEEEOFIUTHENWARLMMLYTSIRCAS
+-Belfry|0|5|7
+-Choir|4|2|2
+-Clerestory|1|7|0
+-Cloister|2|2|1
+-Crypt|7|0|4
+-Lectern|1|0|2
+-Misericord|0|10|7
+-Narthex|6|9|5
+-Nave|4|8|0
+-Pulpit|8|1|3
+-Reredos|9|9|6
+-Sacristy|10|10|4
+-Triforium|9|2|3
+-Vestry|10|2|2
+=columns|Columns and temples|Towns and buildings
+>Entasis is the slight swelling of a column.
+@Entasis
++ECORINTHIANNTOAOCITROPSISRISUCABATACANTHUSSTNDHSEISLLIGEGOTTOCAHNTMTSRWNTEIUEILAAIILTSINDVGGPCUCOFAENTABLATUREPCCLFNOLUMN
+-Abacus|10|2|4
+-Acanthus|1|3|0
+-Architrave|9|0|3
+-Astragal|3|3|2
+-Capital|2|10|7
+-Corinthian|1|0|0
+-Cornice|1|0|1
+-Doric|1|4|1
+-Entablature|0|9|0
+-Fluting|4|10|7
+-Ionic|5|4|2
+-Pediment|0|10|6
+-Portico|10|1|4
+-Tuscan|10|5|3
+=owls|Owls|Birds
+>An owl cannot turn its eyes, so it turns its head.
+@Owl
++ANGREATGREYONWLLLSCOPSSRGGYATCAHPNANNORTTOTEEBWIYUURILCRANWIWTTFLTTSEOHEOYESASDERAEGNOLCOITRWTTUSRLNSEUKITSHEEADDBOOBOOKD
+-Barn|1|4|6
+-Boobook|3|10|0
+-Burrowing|3|10|6
+-Eagle|0|4|7
+-Elf|10|3|3
+-Great grey|2|0|0
+-Hawk|4|6|2
+-Little|9|5|5
+-Long-eared|9|7|4
+-Saw-whet|0|2|1
+-Scops|6|1|0
+-Short-eared|10|1|3
+-Snowy|8|8|5
+-Spectacled|10|1|2
+-Tawny|0|6|7
+-Ural|5|4|6
+=waders|Wading birds|Birds
+>A godwit flew from Alaska to Tasmania without landing.
+@Bar-tailed godwit
++ARGODWITFLEWSEWOODCOCKLAPDFRKOCSMENOTSNRUTTNRDRAOHRLAISBEATKLAALLTMRLOETANSTMILAWACUNKIAHIHWIDOTHOUWNPTLANVDINGGREENSHANK
+-Avocet|8|10|5
+-Curlew|8|2|3
+-Dunlin|5|8|7
+-Greenshank|1|10|0
+-Knot|6|2|3
+-Phalarope|2|9|6
+-Redshank|1|0|1
+-Sanderling|1|1|2
+-Stilt|9|2|2
+-Turnstone|8|3|4
+-Whimbrel|0|9|6
+-Woodcock|3|1|0
+=garden-birds|Garden birds|Birds
+>The goldcrest is the smallest bird in Europe.
+@Goldcrest
++THCNIFLLUBHEJGOOLDCBRHHAESAETLISCSCTSILAHUENSKNPTCTRMSIADGIKAHILIFLAEBFTRSTSNMWITGFBLIKEWRENRDAIIIEDNOEUROHPNRESNUTHATCHG
+-Blackbird|8|1|3
+-Bullfinch|9|0|4
+-Chaffinch|8|10|5
+-Coal tit|2|0|1
+-Greenfinch|10|10|6
+-Jackdaw|1|1|2
+-Magpie|0|7|7
+-Nuthatch|2|10|0
+-Siskin|9|4|2
+-Song thrush|1|10|7
+-Starling|3|3|1
+-Wren|0|8|0
+=birds-of-prey|Birds of prey|Birds
+>A stooping peregrine is the fastest animal alive.
+@Peregrine falcon
++ANILREMSCVTORBOPLIANURGUUPFGRERLEEEZGLARINTDYLZECELISUKBEAATNRCHRIBTREFEATOETOADPSDTDSNEHBESSLNTAENSPARROWHAWKIMALCGALIVE
+-Bateleur|1|8|6
+-Buzzard|2|1|2
+-Caracara|8|0|3
+-Condor|4|10|7
+-Falcon|4|2|1
+-Golden eagle|5|10|6
+-Hobby|0|8|6
+-Kestrel|10|9|5
+-Merlin|6|0|4
+-Osprey|5|9|5
+-Red kite|10|1|2
+-Sparrowhawk|0|9|0
+-Vulture|9|0|2
+=seabirds|Seabirds|Birds
+>The Arctic tern sees more daylight than any other animal.
+@Arctic tern
++TSSORTABLAFGAHSHEAYPRRCTTEICDEITKERONADTGSIECORMORANTEFGANNETWTSMUOURLELIAEDLAKYBLWLITGMHSITATHIAEANRAKNYOTUHRDEERANIMAGL
+-Albatross|9|0|4
+-Cormorant|0|4|0
+-Frigatebird|10|0|3
+-Fulmar|10|4|2
+-Gannet|0|5|0
+-Guillemot|9|10|5
+-Kittiwake|10|2|3
+-Noddy|3|5|7
+-Petrel|8|1|3
+-Shag|3|1|4
+-Shearwater|1|0|1
+-Skua|1|8|6
+=whales|Whales and dolphins|Animals
+>A bowhead whale can live for two hundred years.
+@Bowhead whale
++MABOWTHHAEADIAWUHUAGEVSLNCECMAUNAEPUKRLPLLIQSXEVEOBEEPUINARWHALBIIONFOMRCTSLTPWIOHUKENOARDRFERIGHTDOESONELTTOBPYEAIJIABRS
+-Baiji|8|10|4
+-Beluga|8|5|6
+-Blue|6|4|7
+-Bottlenose|10|9|4
+-Fin|3|8|5
+-Humpback|6|0|2
+-Minke|0|0|1
+-Narwhal|1|5|0
+-Orca|5|4|5
+-Pilot|9|4|2
+-Porpoise|0|10|6
+-Right|5|8|0
+-Sei|8|6|3
+-Sperm|0|2|1
+-Tucuxi|5|0|3
+-Vaquita|10|1|2
+=dogs|Dogs|Animals
+>Basenjis do not bark, but they do yodel.
+@Basenji
++BADACHSHUNDSEEAFGHANNNKJYISDUAOIUNOOOTBIPOGOARMKBTOZPRHUBAOAIRTOOXTRSMNOKHOCOEILTBDYUDDFOAEILLOCLYODREXOBDREAELDNUOHYERGS
+-Afghan|3|1|0
+-Borzoi|4|7|7
+-Boxer|5|9|4
+-Briard|1|5|2
+-Collie|7|8|4
+-Corgi|9|6|6
+-Dachshund|2|0|0
+-Dalmatian|0|9|7
+-Foxhound|10|7|6
+-Greyhound|9|10|4
+-Komondor|0|2|1
+-Pointer|7|3|3
+-Poodle|8|4|2
+-Pug|7|3|5
+-Saluki|10|10|5
+-Samoyed|2|6|6
+=sheep|Sheep|Animals
+>The sheep of North Ronaldsay live on seaweed.
+@North Ronaldsay sheep
++DTHDLOWSTOCENSNHSEYAOSTEAAKWPONOUOFNLOARIUTFIHRETLRTONFVRAYLEHADSOETORMDHAKYLHELMOAISVUKCXEWNLOCNILWENSLEYDALEOLNSEAYWEED
+-Cheviot|0|8|6
+-Cotswold|10|0|4
+-Karakul|4|2|1
+-Lincoln|10|8|4
+-Merino|4|6|7
+-Romney|1|5|1
+-Ryeland|3|6|6
+-Shetland|7|7|5
+-Soay|10|1|4
+-Southdown|10|1|3
+-Suffolk|10|1|2
+-Swaledale|5|1|2
+-Texel|1|6|2
+-Wensleydale|0|9|0
+=horses|Horses and ponies|Animals
+>Most Lipizzaners are born dark and turn white with age.
+@Lipizzan
++MASOOLAPPAOSTRLMIPIZZANCOEEURSPARFROEGBSEOORRNMNDNRTOARIKXANCIMANDETESHETLANDSUREERMNFWGIHRIALTAEAWAOIDTHAARGHNAISULADNAE
+-Andalusian|9|10|4
+-Appaloosa|9|0|4
+-Connemara|1|2|1
+-Dales|7|10|5
+-Dartmoor|3|9|7
+-Exmoor|2|6|6
+-Friesian|0|3|2
+-Haflinger|10|9|5
+-Mustang|4|1|1
+-Percheron|8|2|3
+-Shetland|3|6|0
+=sharks|Sharks|Animals
+>Greenland sharks live longer than any other vertebrate.
+@Greenland shark
++GHREHSERHTREETMNLAWANDSHAUAZROMKSFKGLOIEBMVEORNLOMNBEGEETIHWTAERGRTHKLALLGHANANSYLAOOETHERAUHEVNAMERTBWEBDGDRATEPORBEAGLE
+-Basking|2|9|6
+-Bull|2|9|7
+-Frilled|0|3|1
+-Great white|9|5|4
+-Hammerhead|8|0|2
+-Mako|3|1|3
+-Megamouth|9|8|5
+-Porbeagle|2|10|0
+-Thresher|9|0|4
+-Whale|3|9|7
+-Wobbegong|7|1|2
+-Zebra|5|2|1
+=fish|Fish|Animals
+>Every eel in Europe begins life in the Sargasso.
+@European eel
++EVEREYBEPELINMACKERELNEOTUITARIOPEMRBACUEGLINLOSLLHRNILRAUFPEEOBISOSTURGEONONATHREGSCLATCRIGDBREAMAHNTUBILAHDSGSGKCODDAHO
+-Bream|5|8|0
+-Brill|6|0|1
+-Carp|5|3|7
+-Dace|9|9|5
+-Gudgeon|2|10|7
+-Haddock|9|10|4
+-Halibut|8|9|4
+-Herring|6|4|3
+-Mackerel|2|1|0
+-Plaice|4|5|6
+-Roach|0|5|2
+-Salmon|1|6|6
+-Sole|10|5|3
+-Sturgeon|1|6|0
+-Trout|2|2|2
+-Turbot|5|2|1
+=marsupials|Marsupials|Animals
+>Wombats leave droppings in the shape of cubes.
+@Wombat
++WOTOOCIDNABMBALLOUQTWTBETTONGHSAALIEANOYQVLMEDLARLRUALUONRBAEPOPASITUCYMKKTRSNGIMSEIKNOOTNHEBDSAHOPEKANGAROOAOPEOFCPTUBES
+-Bandicoot|10|0|4
+-Bettong|0|2|0
+-Bilby|0|2|1
+-Dunnart|7|0|3
+-Kangaroo|1|9|0
+-Koala|6|6|7
+-Numbat|1|5|1
+-Opossum|10|9|6
+-Pademelon|5|10|6
+-Potoroo|10|8|5
+-Quokka|7|3|2
+-Quoll|7|1|4
+-Thylacine|8|1|3
+-Wallaroo|9|1|2
+=antelopes|Antelopes|Animals
+>The gerenuk feeds standing up on its hind legs.
+@Gerenuk
++THEKGNILGAIERENOUKFELWSTSEEBETRAHPEALAYNDTPSRUKOBSMEGMSIDTANARIEIDNUUIGBNGPTUGKPIUONIUOSBLACKBUCKTTOSKREEDBUCKKSHINDRLEGS
+-Blackbuck|0|8|0
+-Duiker|1|5|1
+-Gemsbok|8|4|4
+-Hartebeest|10|2|4
+-Impala|9|5|6
+-Kudu|1|7|6
+-Nilgai|5|0|0
+-Nyala|6|3|4
+-Puku|8|6|2
+-Reedbuck|3|9|0
+-Saiga|1|9|7
+-Springbok|0|2|2
+-Steenbok|10|7|5
+-Topi|10|8|5
+-Waterbuck|10|1|3
+=dinosaurs|Dinosaurs|Animals
+>Velociraptor was about as big as a turkey.
+@Velociraptor
++TRNODOORTMSBROOVELOUCUAIITDRASPMRRTOCPOSRWIUYASAEANBNNAOOUTURRAAMSNSBRIGAIUIOYAUSAHTTVGNXSURKKEYOOIARUASAIAMPPCARNOTAURUS
+-Baryonyx|0|1|2
+-Carnotaurus|0|10|0
+-Iguanodon|10|8|5
+-Khaan|4|8|7
+-Maiasaura|8|9|4
+-Minmi|9|2|2
+-Mussaurus|9|0|3
+-Oviraptor|9|8|5
+-Spinosaurus|10|10|6
+-Triceratops|0|0|1
+-Troodon|8|0|4
+=butterflies|Butterflies|Animals
+>Painted ladies fly from Africa to the Arctic Circle.
+@Painted lady
++PASINTEDLBADGWAIEPSTRPFLAYMEFREIIOMLTAMAFLMTRILCECOAGSETOOTHKECNTGACWRCTEIIONKCTCIRCERNASMALLCOPPERGNILYARGLEOEULBLLAMSER
+-Brimstone|9|0|2
+-Comma|7|5|5
+-Gatekeeper|1|1|1
+-Grayling|7|9|4
+-Orange tip|10|9|6
+-Peacock|6|1|3
+-Ringlet|8|7|6
+-Small blue|8|10|4
+-Small copper|0|8|0
+-Swallowtail|2|0|2
+=trees|Native British trees|Plants
+>The Fortingall yew may be the oldest tree in Britain.
+@Fortingall Yew
++THEMFRORFRTINMAEBETIHWASPENPGDEOALLYBIRCHLEWMAYNPBALDALETURSWIHMEERJOOTWLDAEZOSTHOTREPEAWAOICNYLLOHARKBSRITEAINNCRABAPPLE
+-Alder|9|4|5
+-Aspen|0|2|0
+-Birch|3|3|0
+-Crab apple|2|10|0
+-Field maple|8|0|2
+-Hawthorn|7|3|3
+-Hazel|10|8|6
+-Holly|10|8|4
+-Hornbeam|3|7|6
+-Juniper|1|6|7
+-Oak|0|7|1
+-Rowan|0|6|2
+-Scots pine|4|9|6
+-Whitebeam|10|1|4
+-Willow|5|6|7
+=wild-flowers|Wild flowers|Plants
+>Foxglove gave medicine the heart drug digitalis.
+@Digitalis
++XFLORAGWORTATCLOVERYXPLLEBEULBSRGFPLALWTOIVEDOAGSEDMAAVAPNELEREDMEOPDODOLIECITYINSETHYPEHVNEEARTEDSLLEBERAHXRUGDIGITALOIS
+-Bluebell|7|2|4
+-Celandine|2|1|2
+-Clover|2|1|0
+-Harebell|7|9|4
+-Oxeye daisy|8|10|6
+-Poppy|1|3|2
+-Primrose|10|1|3
+-Ragwort|4|0|0
+-Speedwell|10|8|5
+-Teasel|1|1|1
+-Toadflax|0|7|6
+-Violet|1|8|7
+=fungi|Fungi|Plants
+>The largest living thing in Oregon is a honey fungus.
+@Armillaria ostoyae
++THELARGSCETSTPLIVITINEPGPACKNIRTKELLERETNAHCNKHINATKGNANGAOIRSHANRYOKTUREOYGBBIOFINIRLSAUHFONIENFYFNLDEATHCAPUENGUSOYSTER
+-Bracket|10|6|6
+-Chanterelle|10|3|4
+-Death cap|2|9|0
+-Enoki|5|3|3
+-Fly agaric|8|8|6
+-Ink cap|7|2|4
+-Oyster|5|10|0
+-Parasol|2|1|1
+-Penny bun|0|2|2
+-Shiitake|7|10|5
+-Stinkhorn|7|0|2
+-Truffle|6|4|3
+=apples|Apples|Plants
+>Every Granny Smith began with one tree in Australia.
+@Granny Smith
++NEVEJDFRYGRAANNAIYUSMBTDNIMSTDJLRRNAHECLBEIAAAHHSOTNICMPLTEGVHDGALSTAAREANWIETRNGIRHONEYTOOMEYREEINJCJDVAUSTRALBRAEBURNIA
+-Blenheim|10|1|3
+-Braeburn|1|10|0
+-Bramley|10|1|2
+-Cortland|1|9|6
+-Discovery|5|0|2
+-Fuji|6|0|1
+-Gala|3|7|5
+-Idared|8|4|3
+-James Grieve|4|0|2
+-Jonagold|0|9|7
+-Jonathan|2|9|6
+-McIntosh|10|4|4
+-Spartan|0|6|6
+=vegetables|Vegetables|Plants
+>Cabbage, kale and broccoli are all one species.
+@Brassica oleracea
++RCPOTATOCABBEAGEKALAECAAWNDBRNIABSEKOHCITRAEPOFCLKCREOEALIEPFOALRTREEMNTIAELRAKULONNLCEOGPSPECEIUEOUECUTTELSATSCOURGETTEC
+-Artichoke|9|3|4
+-Asparagus|0|2|2
+-Beetroot|10|2|2
+-Carrot|10|1|3
+-Cauliflower|10|10|5
+-Celeriac|8|7|6
+-Courgette|1|10|0
+-Fennel|2|4|1
+-Leek|4|4|3
+-Lettuce|7|9|4
+-Potato|2|0|0
+-Pumpkin|1|8|7
+=tropical-fruit|Tropical fruit|Plants
+>Many hotels will not let you in with a durian.
+@Durian
++NMJACKFRUITAEALONGANRIYPENYCPHOAUAOPTTOELSMRPMWLSCIBLBFAELRAOANOUDPLUTVNGLETATOYOAUTNUAESINNUTWAANRITAHGADUIMBEEHCYLRIANN
+-Banana|7|4|3
+-Breadfruit|10|9|6
+-Coconut|5|2|2
+-Guava|4|9|6
+-Jackfruit|2|0|0
+-Longan|3|1|0
+-Lychee|5|10|4
+-Mangosteen|9|9|5
+-Papaya|0|6|6
+-Plantain|2|3|1
+-Pomelo|1|2|2
+-Rambutan|9|1|2
+-Soursop|0|8|7
+=herbs|Herbs|Plants
+>Coriander leaves taste of soap to some people.
+@Coriander
++CSAVORYOYORILLOVAGERMACHERVILEPATNDURESGFORARELYRAMESOREABANOVNSJRTEPOSTSNYRAAHSTRELEHAGOFYEGASLSMOOAPMTOGSIONMEPEEOPELDE
+-Borage|2|5|1
+-Chervil|0|2|0
+-Dill|9|10|5
+-Fennel|7|3|2
+-Hyssop|8|7|6
+-Lovage|2|1|0
+-Marjoram|9|8|6
+-Oregano|9|0|3
+-Parsley|2|6|7
+-Rosemary|10|4|4
+-Rue|3|2|3
+-Sage|6|8|4
+-Savory|1|0|0
+-Sorrel|6|6|5
+-Tarragon|10|2|2
+-Thyme|0|6|1
+=spices|Spices|Plants
+>Nutmeg and mace come from the same fruit.
+@Nutmeg
++CGJANNATTONUIUCKSUMACTANNMUIOEIGKLGINAMRNSDELEPMAAIPSSESREDCMENAERPCROMPOFCPGIAEFPRFNOMUCIREMRUTTHNEERSOAMEFREUVANILLAITF
+-Allspice|0|2|2
+-Annatto|3|0|0
+-Cardamom|0|8|7
+-Cassia|8|6|6
+-Cinnamon|0|0|1
+-Cumin|3|1|1
+-Fenugreek|10|10|6
+-Ginger|1|0|2
+-Juniper|2|0|2
+-Paprika|9|6|5
+-Pepper|7|4|3
+-Saffron|9|4|3
+-Sumac|5|1|0
+-Turmeric|7|8|4
+-Vanilla|1|10|0
+=cheeses|Cheeses|Food and drink
+>Stilton cannot legally be made in the village of Stilton.
+@Stilton cheese
++MSRADDEHCTTIUILTFETARGMONNCANPEONUOTSLEEBRQGOALLTCMGPUYLBEMOEOAHEDLEIRMNRNIFTAHIAZEVRLOIHNCOLLBALRGOELOFSTIYTLTALEGGIOTON
+-Brie|6|8|7
+-Caerphilly|8|0|2
+-Camembert|2|8|7
+-Cheddar|8|0|4
+-Feta|5|1|0
+-Gorgonzola|10|1|3
+-Halloumi|0|8|6
+-Munster|0|0|1
+-Pecorino|7|2|3
+-Roquefort|9|1|2
+-Taleggio|0|10|0
+=pasta|Pasta|Food and drink
+>Farfalle means butterflies and linguine little tongues.
+@List of pasta
++OINOLLENNACTRAVIOLIFAIOREFALLLENMREICEAENIZSTBNUCTTTITEERINFHATLIELILLECIMREVLSAAUPLENDLIITBNGGUTINNEILITATLTEITDONGTUESE
+-Bucatini|3|8|7
+-Cannelloni|10|0|4
+-Ditalini|2|10|6
+-Orecchiette|0|0|1
+-Penne|5|7|5
+-Ravioli|1|1|0
+-Tagliatelle|6|10|6
+-Tortellini|0|1|2
+-Vermicelli|10|6|4
+-Ziti|9|3|3
+=teas|Teas|Food and drink
+>White, green, black and oolong tea all come from one plant.
+@Camellia sinensis
++BWHIORUKOYGATEGREENBLNNRHAMASSAGICECOKAKNDEJHDARJEELINGAWOREIAOLMNOONMLPCGTAOEPUASGAHNILLNLACORNACMEUNFROUEMHONGEPLYANYAT
+-Assam|8|2|4
+-Bancha|0|0|2
+-Darjeeling|1|4|0
+-Earl Grey|1|3|1
+-Genmaicha|9|2|2
+-Gunpowder|1|10|6
+-Gyokuro|10|0|4
+-Hojicha|2|2|1
+-Keemun|6|3|3
+-Lapsang|7|4|3
+-Longjing|10|7|6
+-Yunnan|5|10|7
+=breads|Breads|Food and drink
+>Ciabatta was invented in nineteen eighty-two.
+@Ciabatta
++CISEABATTACCWAOYSINVEOHGUODRUOSKRAAICCACOFCNPNTERHBDCOBAINEARNRINRTNJLIEUTENEINLOEMENEAAIACIPGHTYBDHHTETTEUGABEWTORTILLAO
+-Baguette|10|9|4
+-Bannock|9|8|6
+-Brioche|6|4|3
+-Challah|6|3|3
+-Chapati|0|1|2
+-Cornbread|10|0|2
+-Crumpet|8|4|3
+-Focaccia|8|3|4
+-Injera|0|8|7
+-Rye|5|2|5
+-Soda bread|2|0|1
+-Sourdough|8|2|4
+-Tortilla|2|10|0
+=cocktails|Cocktails|Food and drink
+>The Bellini was named after a Venetian painter.
+@Bellini (cocktail)
++ESIDARAPTHSMERBESLSLPIANAAOIAWRAERSTMCZNIAILTMIEEETENDBIMRRAZDOFTMNCAIPIRINHAICGCEGRASVRENRAEETIANBPMANHATTANAIAMOLAPNTER
+-Americano|3|2|2
+-Bramble|10|8|6
+-Caipirinha|1|6|0
+-Manhattan|1|9|0
+-Margarita|2|10|6
+-Martini|0|1|2
+-Mimosa|1|5|7
+-Negroni|3|9|7
+-Paloma|6|10|4
+-Paradise|7|0|4
+-Sazerac|7|1|3
+-Sidecar|8|7|5
+-Spritz|10|0|3
+=knots|Knots|Making
+>The Ashley Book of Knots has over three thousand entries.
+@The Ashley Book of Knots
++KHCTIHEVOLCSNOTHEASHLHLHAVEYBOOAKICOHEFKNLOYPTPTSRSFHNAKISROPHVNERNHTHUIEAREEOWTHTSRENOUTOSCAGINHDDECHNTRIKESSCONSTRICTOR
+-Clove hitch|10|0|4
+-Constrictor|0|10|0
+-Cow hitch|1|9|6
+-Granny|5|8|7
+-Half hitch|10|1|3
+-Overhand|2|1|1
+-Prusik|2|4|1
+-Sheepshank|9|9|5
+-Slip knot|0|1|2
+=knitting|Knitting|Making
+>A steek is a row of stitches made to be cut.
+@Steek
++GAARGYLESSEAETEEALKKALRYISCDAERIBTEOEEAIWESBELVEONSLFRORENOSTSTIABETTENIKCOTSTCHERRMSMNDADEITOAOBIEECABLECYSUETFGNIBBIRSS
+-Argyle|2|0|0
+-Bobble|10|5|6
+-Cable|1|9|0
+-Cast on|4|2|1
+-Eyelet|1|1|2
+-Fair Isle|1|10|7
+-Garter|0|0|2
+-Intarsia|9|8|6
+-Lace|6|0|3
+-Moss|6|7|1
+-Needle|2|5|7
+-Ribbing|8|10|4
+-Seed|10|10|6
+-Skein|9|0|3
+-Stockinette|10|6|4
+-Yarn over|7|9|5
+=embroidery|Embroidery stitches|Making
+>The Bayeux Tapestry is embroidered, not woven.
+@Bayeux Tapestry
++TCOUCHINGHEBRFGACINCYEUOTENTORXTYASPEAIESTRSBSYSLTNISEILMBLASHNROAAIUNDKPEUEDNBREDCNLRRYKCIRBANRIOZETWOVBENETATONKHCNERFL
+-Backstitch|5|9|6
+-Blanket|0|4|2
+-Brick|4|8|4
+-Bullion|1|7|7
+-Couching|1|0|0
+-Cretan|8|1|3
+-Cross|1|0|2
+-Feather|2|1|1
+-Fern|9|10|5
+-French knot|9|10|4
+-Lazy daisy|10|10|6
+-Running|9|7|5
+-Satin|3|4|7
+-Split|5|5|1
+-Tent|2|2|0
+=fabrics|Fabrics|Making
+>Denim takes its name from the French town of Nimes.
+@Denim
++LLIWTDEKNICRMTAMGSKEOSEITSCAMBRICKSNAMBHDMCECAFAOAUGRAOUVDMPRTHNLNSNEFODGREINRACYPIHALCGECTTLNOSNOWENOIIEUFNZISMESNMFELTA
+-Calico|9|3|2
+-Cambric|4|2|0
+-Canvas|1|8|6
+-Corduroy|10|0|3
+-Damask|2|5|7
+-Felt|6|10|0
+-Gabardine|5|1|2
+-Gingham|10|7|5
+-Muslin|5|10|7
+-Organza|4|4|1
+-Poplin|4|5|2
+-Satin|0|6|1
+-Seersucker|0|10|6
+-Twill|4|0|4
+=hand-tools|Woodworking tools|Making
+>Early spokeshaves shaped the spokes of wooden wheels.
+@Spokeshave
++AEARTELLAMLYDSPSCRAPEROKZTESHAFAVESHEACHISELTSAHHUNAQPPEPMCEKGPULELDMTWGTEAFHMEEASPUNROKIERHLSEOEOFGDWOOCEDGENWHEEEHTALLS
+-Adze|0|0|1
+-Auger|4|3|1
+-Chisel|5|3|0
+-Clamp|5|9|5
+-Drawknife|1|9|7
+-Froe|9|6|3
+-Gimlet|0|9|6
+-Gouge|8|9|5
+-Hammer|2|3|2
+-Hatchet|3|8|6
+-Lathe|8|10|4
+-Mallet|9|0|4
+-Plane|10|4|3
+-Rasp|6|1|1
+-Scraper|4|1|0
+-Square|8|3|2
+=joints|Woodworking joints|Making
+>Dovetails are found in the tombs of ancient Egypt.
+@Dovetail joint
++FDEVOORGMOVEISCARFEOTBUANIILSARRIGEFGMLOUTBRNNDIEIPEINDOTTWHRBSSESTROTOBCBEMMEDBSAUOFUAONNBRIDLEPTUOCITENTEAGTNYPTGNIVLAH
+-Birdsmouth|10|1|2
+-Biscuit|9|3|3
+-Bridle|2|8|0
+-Butt|7|6|1
+-Dowel|1|7|7
+-Finger|0|0|1
+-Groove|7|0|4
+-Halving|10|10|4
+-Lap|8|10|6
+-Mitre|4|3|3
+-Mortise|8|0|2
+-Rabbet|3|8|7
+-Scarf|2|1|0
+-Splice|7|5|5
+-Tenon|0|6|2
+-Tongue|0|6|6
+=pottery|Pottery|Making
+>Charles Darwin was Josiah Wedgwood's grandson.
+@Josiah Wedgwood
++NCHMAIOLICAIGNIWORHTARASLIPWARELSLESDAHRWRGIERAWNEHTRAECCNWUENAAASRJNQOLFGCSIOASERFLHOWEPIDGIAWOTBOBDSTZAKGTREANOEDSFUAON
+-Bisque|0|9|7
+-Earthenware|10|4|4
+-Engobe|5|4|1
+-Faience|6|10|5
+-Glaze|7|6|3
+-Maiolica|3|0|0
+-Porcelain|0|8|6
+-Raku|4|7|1
+-Sgraffito|10|2|3
+-Slipware|1|2|0
+-Terracotta|8|1|2
+-Throwing|8|1|4
+-Wheel|5|2|2
+=pigments|Pigments|Making
+>Mauve was found by accident by a student of eighteen.
+@William Henry Perkin
++OMNAUVENWEARSSOFOUANNDPBIYSACICICIDRENMMDTBEMYGEARIIESRENIRAMARTLUNTDCULHICDLTERNTCGVOFEEIEGOBMAGGAHTVMADDERENVERMILIONEN
+-Carmine|3|6|7
+-Cerulean|10|2|2
+-Crimson|8|6|5
+-Gamboge|8|8|4
+-Madder|3|9|0
+-Ochre|4|8|7
+-Orpiment|0|0|2
+-Realgar|2|3|1
+-Ultramarine|10|5|4
+-Verdigris|2|9|6
+-Vermilion|0|10|0
+-Viridian|7|7|6
+=typefaces|Typefaces|Print and words
+>Cobden-Sanderson threw the Doves type into the Thames.
+@Doves Type
++CHOBDENSAPNDEEYDUOGRASOGILLSANSLNELLIVREKSABTNHRAEEWUTOTIHMFETTDIDOTOOVUEIENOSNTBYPTPCONDAEMRINUTAIOLCENTAURTHEPPBTHAMEAS
+-Baskerville|10|3|4
+-Bembo|3|10|6
+-Bodoni|10|3|2
+-Centaur|2|9|0
+-Futura|4|5|1
+-Garamond|7|1|3
+-Gill Sans|1|2|0
+-Goudy|7|1|4
+-Helvetica|1|0|1
+-Palatino|9|0|2
+-Perpetua|2|10|7
+-Plantin|1|10|6
+=printing|Printing|Print and words
+>Small letters were kept in the lower case.
+@Letter case
++SGNINREKGMEANOLBLLAERTTIHHAELRUEESDPRSLSTWCMEAOIEAAERTREELYLGWKROOELOPICGSTIFINCLNTRALHFELOVERSODWERETTUGFRWCASAMPERSANDE
+-Ampersand|1|10|0
+-Baseline|4|1|2
+-Colophon|2|7|6
+-Dagger|8|8|5
+-Folio|6|9|7
+-Forme|10|6|6
+-Galley|8|0|3
+-Gutter|5|9|4
+-Kerning|7|0|4
+-Leading|1|6|6
+-Ligature|3|7|7
+-Pilcrow|2|3|1
+-Recto|9|1|2
+-Serif|6|3|1
+-Swash|7|6|5
+-Verso|3|8|0
+=paper-sizes|Old paper sizes|Print and words
+>Foolscap was named after its watermark, a jester's cap.
+@Foolscap folio
++FROOLSCAAPPWELEPHANTOASINAAMWTESDABFTYOEILTRIMTSROMQRAWAUTCVPRUOESELGAEDNARGRMOTRAUQREARKCIPOTTIPAJOAESTERAMSCLMUIDEMNEAP
+-Antiquarian|7|0|2
+-Atlas|6|1|1
+-Columbier|1|8|6
+-Crown|3|5|7
+-Elephant|1|1|0
+-Emperor|8|10|6
+-Grand Eagle|9|6|4
+-Imperial|7|3|3
+-Medium|6|10|4
+-Octavo|0|9|7
+-Post|9|0|2
+-Pott|3|8|0
+-Quarto|6|7|4
+-Royal|6|5|5
+=punctuation|Punctuation and signs|Print and words
+>The ampersand is a drawing of the Latin word et.
+@Ampersand
++GNABORRETNITELLIPSISHEAHMDAGGERBPEPRSANMDKRISOIADIRSAANWRILCNIGOCEHTSOCRFTHKHESLTERACLEPAOATTIONWTYNPSDORDWESHTAHFULLSTOP
+-Apostrophe|1|10|6
+-Asterisk|1|10|7
+-Brackets|9|2|2
+-Caret|7|7|4
+-Dagger|3|2|0
+-Dash|3|9|5
+-Ellipsis|1|1|0
+-Full stop|3|10|0
+-Hyphen|10|9|6
+-Interrobang|10|0|4
+-Pilcrow|1|3|1
+-Semicolon|8|1|3
+-Slash|2|6|2
+=poems|Kinds of poem|Print and words
+>The sestina repeats six words through six stanzas.
+@Sestina
++CITSORCATHELIMERICKTSCEPIGRAMEAIIRSTINZARNEPIPPUTYAQKEEHATAGEURASSELLENALLIVIWXLDITWOOMRDEYNSTOHIRAOUDOGHSUIRXSTIRANZAMST
+-Acrostic|7|0|4
+-Cinquain|10|1|3
+-Clerihew|0|0|2
+-Elegy|1|8|7
+-Epic|10|4|6
+-Epigram|0|2|0
+-Idyll|2|10|6
+-Limerick|0|1|0
+-Pantoum|2|4|1
+-Rondeau|3|10|6
+-Tanka|8|1|2
+-Terza rima|2|0|1
+-Triolet|10|10|5
+-Villanelle|9|6|4
+=figures-of-speech|Figures of speech|Print and words
+>Oxymoron is itself made from words for sharp and dull.
+@Oxymoron
++OXYMOROANISIEASSONANCETSUMSAIHCHPSELPPIFMCUIADEHHFSONRSIOOMWEDEORTDRSFTCMOMRRASOOEHAIRTOPATNNDDUSLPLIYMYNOTEMHLSHYPERBOLE
+-Anaphora|7|0|3
+-Assonance|2|1|0
+-Chiasmus|8|2|4
+-Epistrophe|10|1|2
+-Euphemism|1|1|1
+-Hyperbole|2|10|0
+-Irony|0|5|1
+-Litotes|0|10|7
+-Metonymy|9|9|4
+-Pun|10|2|3
+-Synecdoche|1|10|7
+-Tmesis|9|7|5
+=words-arabic|Words from Arabic|Print and words
+>Zero and cipher both come from the Arabic sifr.
+@0
++ZERALKALIOAANCPURYSDMCLLARIMDAHNIGSPIIHETROEESNCBMIOTTLBEHOCRSOSTLRRMTOEFOROEATOGMSFTNCZHTLELANESRAAARTICHOKEGRMABICSIMFR
+-Admiral|7|2|4
+-Algebra|0|1|2
+-Algorithm|1|9|7
+-Alkali|3|0|0
+-Apricot|3|0|2
+-Arsenal|10|8|4
+-Artichoke|1|9|0
+-Cotton|9|7|6
+-Crimson|2|1|1
+-Gazelle|10|9|6
+-Mattress|1|10|6
+-Monsoon|8|10|5
+-Sofa|8|5|3
+-Syrup|7|1|4
+=words-hindi|Words from Hindi, Urdu|Print and words
+>Shampoo first meant to massage or press.
+@Shampoo
++SHAMYENTUHCJBEHTHOPOOUOULFAOGITRMANGSLTDNTMMNGNGEAEDINEAAUTETOEYDRDLJMARGUHTBNOVERANDACUAWPYJAMASRNBSSAGEORUPDRIKAHKEGSTS
+-Bandana|0|9|6
+-Bungalow|1|1|2
+-Cheetah|9|7|5
+-Chutney|10|0|4
+-Cot|10|0|3
+-Cummerbund|10|0|2
+-Dinghy|9|5|5
+-Guru|7|10|7
+-Juggernaut|0|1|1
+-Jungle|2|6|6
+-Khaki|5|10|4
+-Loot|4|3|7
+-Pyjamas|2|8|0
+-Thug|9|6|4
+-Toddy|4|1|1
+-Veranda|2|7|0
+=old-trades|Old trades|Print and words
+>A cordwainer makes shoes and a cobbler mends them.
+@Cordwainer
++RELLUFACOWTRELTSORDEHREEWAINEAGEEHRIMAKVILELCURRIERDELDTHGIRWNIAWDASSHTANNERAHOERHSFANISTDACACOBBGLSCRIVENERHERMENDSTHETM
+-Cartwright|1|9|7
+-Chandler|3|8|7
+-Currier|0|4|0
+-Farrier|6|7|5
+-Fuller|5|0|4
+-Ostler|5|1|4
+-Saddler|10|7|6
+-Scrivener|0|9|0
+-Tanner|4|6|0
+-Thatcher|0|8|6
+-Wainwright|9|5|4
+-Weaver|9|0|3
+-Wheelwright|9|0|2
+=shakespeare|Shakespeare characters|Stories
+>Hamlet is the longest play that Shakespeare wrote.
+@Hamlet
++HFFATSLAFAMLEONISROTISTHMICEOLONGESETLAHEPLDAYRVIOLAMNMPUCKRTVIIOIHAUATSHLBARTITANIAEAAAKIIESSPHEMNOAOROEWPRODTEOREPSORPA
+-Caliban|4|2|1
+-Falstaff|8|0|4
+-Horatio|6|3|3
+-Malvolio|9|8|5
+-Mercutio|2|2|2
+-Miranda|10|4|2
+-Ophelia|7|10|6
+-Orsino|7|1|4
+-Prospero|9|10|4
+-Puck|0|5|0
+-Romeo|10|6|5
+-Rosalind|3|10|7
+-Titania|0|7|0
+-Viola|3|4|0
+=dickens|Dickens characters|Stories
+>Dickens left The Mystery of Edwin Drood unfinished.
+@The Mystery of Edwin Drood
++WPSREGGAJDIMEIRSCKENSBIDMCESLEFATCNTMKEHERMMAIYSIWUKTWEWRRYSCIQOEFBGEDLSKCSLWEDINLDROKLORAURIAHHEEPDRUNBFINIRSHGEESTELLAD
+-Barkis|10|1|3
+-Bill Sikes|4|9|6
+-Estella|3|10|0
+-Gradgrind|1|10|6
+-Jaggers|8|0|4
+-Micawber|0|1|2
+-Pickwick|1|0|1
+-Sam Weller|9|1|2
+-Squeers|8|6|5
+-Uriah Heep|2|8|0
+-Wemmick|0|0|1
+=austen|Austen characters|Stories
+>Austen's name was not on her books while she lived.
+@Jane Austen
++AWILLOUGHBYUESTMARTREBENNSMNAALMEWTASNANTLHOMWTTODHTIANOOHEOGIKHRERRONILERCRBLTONNOKSRIWAHKEHILEUEWNSYBHELIHTVDROFWARCCED
+-Bennet|3|9|6
+-Bertram|10|1|4
+-Brandon|9|0|3
+-Churchill|8|10|6
+-Crawford|7|10|4
+-Elinor|6|6|4
+-Harriet|9|3|2
+-Knightley|2|8|7
+-Morland|0|4|2
+-Tilney|7|4|3
+-Wentworth|1|0|2
+-Wickham|10|8|5
+-Willoughby|1|0|0
+=greek-gods|Greek gods|Stories
+>Hades was a brother of Zeus but did not live on Olympus.
+@Twelve Olympians
++HADAESPWASABHRRIAESOSTHEEENTRREOOHCTKFHSLZREUAESIEEEBEAUTMTDNPLHIDNEEOEAHTILINODIESOPVOEONODIONYSUSLYMARTEMISPAPHRODITEUS
+-Aphrodite|0|10|0
+-Ares|10|4|5
+-Artemis|3|9|0
+-Athena|5|1|2
+-Demeter|2|7|6
+-Dionysus|3|8|0
+-Eros|9|4|6
+-Hecate|1|1|2
+-Helios|5|3|1
+-Hera|0|3|7
+-Hestia|8|5|5
+-Nike|5|5|5
+-Pan|6|0|3
+-Persephone|6|0|2
+-Poseidon|7|7|4
+-Selene|9|1|3
+=norse-myth|Norse myths|Stories
+>Odin gave one eye for a drink from Mimir's well.
+@Mímisbrunnr
++ODRINPIELSINFENRIRGLGAVVKORANGAREABALDRFYDROLNSEEYERMBBHYGGDRASILEADAFFGYFEGOLRRRDAREHDGLODIROYIRNKAJMFSRTOMFMINMTIRSWELL
+-Asgard|2|3|2
+-Baldr|1|3|0
+-Bifrost|9|4|3
+-Bragi|10|4|5
+-Fenrir|1|1|0
+-Freya|4|6|7
+-Freyr|9|9|5
+-Frigg|6|3|1
+-Heimdall|8|7|6
+-Midgard|2|9|7
+-Njord|1|10|6
+-Ragnarok|9|2|4
+-Sleipnir|9|0|4
+-Tyr|6|9|6
+-Valhalla|0|2|2
+-Yggdrasil|1|5|0
+=orchestra|The orchestra|Music
+>The orchestra tunes to an A played by the oboe.
+@Orchestra
++TTETULFHESORIALOIVHSCCHVMTESTAOYRATIPSTBRUMNECSOAEAPTBOAENALNLPLAAYLEBGIIEDLBYLULTRNHCSEOOABBASSOONDIOEOLOCCIPSFRENCHHORN
+-Bassoon|4|8|0
+-Celesta|8|7|5
+-Cello|1|4|2
+-Clarinet|5|10|6
+-Cor anglais|9|1|3
+-Cymbals|9|1|2
+-Double bass|0|9|7
+-Flute|6|0|4
+-French horn|1|10|0
+-Harp|7|1|2
+-Piccolo|10|9|4
+-Timpani|0|0|1
+-Viola|6|1|4
+-Violin|1|2|1
+=folk-instruments|Folk instruments|Music
+>Ukulele is Hawaiian for jumping flea.
+@Ukulele
++UKNOIDROCCAUELDDIFLOAELOEISDHNCKASWCNAGCHIISEIAAAEANFAHPORJRRKUMLAIPITAIHONAMPGINFDNDRLIGNGLEOUAOASAOIKUOZUOBEBDULCIMERAN
+-Accordion|10|0|4
+-Bagpipes|0|10|6
+-Balalaika|9|9|6
+-Bodhran|9|9|5
+-Bouzouki|9|9|4
+-Charango|8|2|3
+-Concertina|9|0|3
+-Didgeridoo|5|0|2
+-Dulcimer|1|10|0
+-Fiddle|6|1|4
+-Kora|6|5|1
+-Ocarina|1|2|1
+-Oud|5|9|7
+-Shamisen|10|3|2
+=dances|Dances|Music
+>The tarantella was thought to cure a spider's bite.
+@Tarantella
++HTHETARBANMOESIANOLOPIRTEAPULDLANNOWORARASTUPCHRGAVOTTEINEOINBAUGTPEHLZTAANTOEMLCTUBDNEREAALLEMANDEGLASAPUIDAEEFRSWBRITEF
+-Allemande|2|8|0
+-Bourree|7|0|3
+-Fandango|10|10|5
+-Flamenco|1|10|6
+-Galliard|0|9|7
+-Gavotte|4|4|0
+-Hornpipe|0|0|2
+-Minuet|10|0|2
+-Pavane|4|2|1
+-Polonaise|9|1|4
+-Rumba|6|10|6
+-Sarabande|2|1|1
+-Waltz|4|10|6
+=composers|Composers|Music
+>Haydn wrote more than one hundred symphonies.
+@List of symphonies by Joseph Haydn
++HAYYSSUBEDDNLISZTWREOTEBVIVALDIMOTREBUHCSTRETELEVARHATZLLZLTADNSOOEHNIEHVLIEVDAHUBCOLUNENMDSRHRVEDRASYMPEAUEHDHONIBEKSPNI
+-Beethoven|1|2|1
+-Berlioz|4|10|7
+-Bizet|4|7|5
+-Debussy|9|0|4
+-Dvorak|6|5|2
+-Handel|0|10|6
+-Holst|5|8|7
+-Liszt|1|1|0
+-Mahler|1|8|6
+-Purcell|8|10|5
+-Ravel|6|4|4
+-Satie|8|5|6
+-Schubert|7|3|4
+-Sibelius|3|1|2
+-Verdi|10|6|2
+-Vivaldi|2|2|0
+=tempo|Tempo markings|Music
+>Maelzel patented the metronome in eighteen fifteen.
+@Metronome
++AMMAELZAEROLLOGRALPIMDLATDTLETINNETSEEDASTHAGEEGMRSETRRRORODIANOMEEOPATEITNELTINSGNHTOEETDEENFEIFTCORUBATOLEECPNONITNADNA
+-Accelerando|10|10|6
+-Allegretto|0|0|2
+-Allegro|7|0|3
+-Andantino|10|10|4
+-Largo|6|1|4
+-Lento|7|9|5
+-Moderato|1|0|1
+-Prestissimo|0|10|7
+-Presto|2|6|6
+-Ritardando|9|0|3
+-Rubato|1|9|0
+=operas|Operas|Music
+>Fidelio is the only opera Beethoven wrote.
+@Fidelio
++FIDFFATSLAFTESALOMELLILUODISMMARNLARITAHITIHEABANONRRGTLYFONOPGAOEERNIHDNRVLBABEESEOEIECTHOVHRMTATAENWOROAETTMOLLETOTPAOE
+-Aida|3|4|6
+-Falstaff|10|0|4
+-La boheme|0|2|1
+-La traviata|8|1|2
+-Lohengrin|2|10|7
+-Macbeth|10|9|6
+-Manon|6|2|3
+-Otello|5|10|4
+-Parsifal|7|10|5
+-Peter Grimes|7|10|6
+-Rigoletto|9|2|2
+-Salome|2|1|0
+-Turandot|0|1|1
+=metals|Metals|Science
+>Gallium will melt in the palm of your hand.
+@Gallium
++LEKCINGUALRNMERCURYLEIMOUUMAWIVPLUARINLTLLMEILGISTIAINCNTUNGSTENTOIMHEEIAPDAPMLMONSNTLFPUHTUMSIBOYELOMURHUUGPRASODIUMAMND
+-Aluminium|0|10|6
+-Bismuth|7|8|4
+-Copper|10|4|2
+-Gold|8|9|6
+-Iron|3|4|5
+-Magnesium|0|2|1
+-Mercury|1|1|0
+-Nickel|5|0|4
+-Platinum|9|2|3
+-Potassium|9|9|5
+-Silver|5|5|7
+-Sodium|1|10|0
+-Titanium|6|3|2
+-Tungsten|1|5|0
+-Uranium|7|0|3
+=element-places|Named after places|Science
+>Four elements are named after one Swedish village.
+@Ytterby
++MUIDNACSMFGMDBOUREUUNELUEEMEINITRSBIARCRHNEMNNANIKOMREADIARONEFOTNEUERILOLFNIEMSUWEODIIUASMHVILPLUMMUIMLOHLAAMEUROPIUMCGE
+-Americium|0|8|7
+-Berkelium|2|1|1
+-Californium|8|10|6
+-Dubnium|1|1|2
+-Europium|0|10|0
+-Germanium|10|0|2
+-Holmium|6|9|4
+-Nihonium|9|1|3
+-Polonium|7|8|5
+-Scandium|7|0|4
+=gemstones|Gemstones|Science
+>Rubies and sapphires are the same mineral.
+@Corundum
++EBMOONSTONERNEUBIESANDESIRANOCRIZSPPRYZHIDGRILUZALSIPALOESPAMARERLUTOURMALINEQTTHOESUAENRMENMINEQTIURDLAREMEAPTPERIDOTALS
+-Aquamarine|9|9|5
+-Beryl|1|0|1
+-Diamond|8|3|3
+-Emerald|8|9|4
+-Garnet|9|3|2
+-Lapis lazuli|10|4|4
+-Moonstone|2|0|0
+-Peridot|1|10|0
+-Spinel|10|10|6
+-Topaz|1|7|7
+-Tourmaline|1|6|0
+-Turquoise|0|10|6
+-Zircon|10|2|4
+=rocks|Rocks|Science
+>Marble is limestone changed by heat and pressure.
+@Marble
++MTSIHCSRFMAURRLBLHFOEIDASLAYUBIMESVENOTSDNASTETLSIETOINORILDECHACNNTNIAGEDBCYEIAHESHALEATNRANGABBRODEGPRESBSBUREQUARTZITE
+-Basalt|7|9|5
+-Breccia|9|9|6
+-Gabbro|5|8|0
+-Granite|2|9|6
+-Mudstone|0|0|2
+-Obsidian|8|1|3
+-Quartzite|2|10|0
+-Rhyolite|7|0|3
+-Sandstone|10|3|4
+-Schist|6|0|4
+-Shale|5|7|0
+-Slate|2|0|1
+-Travertine|1|0|2
+-Tuff|5|3|7
+=bones|Bones|Science
+>The stapes in the ear is the smallest bone we have.
+@Stapes
++SCAPULATHESUATSUREMUHAELCIVALCPESLLPINDBTHETLIAFMIIEAIRAXTIRUDIBSTMAEBFSNIHESMMLUUEAROALLELLSTMBEYONEAAWEHUATHVTSACRUMRES
+-Clavicle|7|2|4
+-Femur|4|6|1
+-Fibula|3|4|2
+-Humerus|9|1|4
+-Hyoid|10|9|5
+-Malleus|0|6|6
+-Mandible|6|8|6
+-Maxilla|1|7|6
+-Patella|2|3|2
+-Radius|5|1|2
+-Rib|4|5|7
+-Sacrum|2|10|0
+-Scapula|0|0|0
+-Sternum|10|10|5
+-Talus|1|10|7
+-Tibia|10|3|3
+=people-units|Units named after people|Science
+>Every one of these units was once somebody's name.
+@List of scientists whose names are used as units
++EVGAUSSERYOMORTSGNAHNWEOSNIVLEKEFOTNIHSREBCPSHEEETEEUOANIMTZVRTNUSSBECQUERELCWAILSOPRWOANCSEUSMOTMLMEBODOAYOBSHENRYNJANME
+-Ampere|6|9|6
+-Angstrom|7|1|4
+-Becquerel|1|6|0
+-Coulomb|9|3|2
+-Gauss|2|0|0
+-Henry|0|10|0
+-Hertz|8|1|3
+-Joule|6|10|5
+-Kelvin|8|2|4
+-Newton|8|5|2
+-Ohm|0|3|1
+-Pascal|10|3|2
+-Siemens|2|8|6
+-Sievert|2|2|1
+-Tesla|3|5|7
+-Weber|10|1|3
+=old-measures|Old measures|Science
+>An acre is one furlong long and one chain wide.
+@Acre
++HAGNDACREOMODIASRMOUHAGNNELOANGCRSSFUHLCYRRDHUTTOEOGAERELAOUPINIPOAFNGNLGLNONDBARLEYCORNLEHSUBGANDOLCUBITNECHAINWIDTRAUQE
+-Barleycorn|1|7|0
+-Bushel|5|8|4
+-Cubit|1|9|0
+-Dram|10|3|6
+-Fathom|1|6|7
+-Gallon|2|0|1
+-Gill|7|4|3
+-Grain|8|2|2
+-Hogshead|0|0|2
+-League|0|9|7
+-Ounce|9|0|3
+-Perch|9|5|6
+-Pound|5|5|5
+-Quart|9|10|4
+-Stone|1|3|1
+-Yard|7|3|5
+=shapes|Shapes and solids|Science
+>A football has twelve pentagons and twenty hexagons.
+@Truncated icosahedron
++ERAUQSPHEREAFTCMCOOTBSALLRUHASTUWELVBIBEPLEDRDENZAOUTAEHGIREDNILYCOONMPNSGDAAMOCTAGONLNGBDTWRRECNEOUTYHTEYXAGNSNOGYLOPONS
+-Annulus|4|7|7
+-Cone|7|8|5
+-Cube|5|1|3
+-Cuboid|3|1|1
+-Cylinder|10|5|4
+-Decagon|10|3|2
+-Octagon|1|7|0
+-Polygon|7|10|4
+-Pyramid|7|10|5
+-Rhombus|0|4|2
+-Sphere|5|0|0
+-Square|5|0|4
+-Trapezium|4|9|6
+-Triangle|2|1|1
+=roman-emperors|Roman emperors|History
+>Four men ruled as emperor in the year sixty-nine.
+@Year of the Four Emperors
++FOURMENRULEDAAALUGILACNDCLAUDIUSSASOELMPREUVITRMOAERIIASRNTILCCHELAAYEITEAOAEPJRASDIIRXNSANTYNIAEASENITNATSNOCVNETIBERIUS
+-Aurelian|9|1|3
+-Caligula|10|1|4
+-Caracalla|10|9|5
+-Claudius|2|2|0
+-Constantine|10|9|4
+-Decius|5|7|7
+-Domitian|1|2|1
+-Nero|8|9|6
+-Tiberius|3|10|0
+-Trajan|1|4|2
+-Valens|10|3|2
+-Vespasian|0|10|6
+=prime-ministers|Prime ministers|History
+>Spencer Perceval is the only one to be assassinated.
+@Spencer Perceval
++ENRUOBLEMICSEOPHENCLYHERLTPEEERRUENOTSDALGURCEBGTRVTABCLIANSAESHSHTHLIEDOMNIILYDNEONELLLTOWNBEASSALASIASINATSPEDNCWALPOLE
+-Attlee|5|5|5
+-Baldwin|2|4|2
+-Canning|3|10|6
+-Churchill|10|0|2
+-Disraeli|2|7|7
+-Eden|6|5|3
+-Gladstone|8|3|4
+-Heath|4|1|1
+-Melbourne|8|0|4
+-Palmerston|10|9|5
+-Salisbury|9|9|6
+-Walpole|4|10|0
+=coins|Coins|History
+>The word dollar comes from the silver thaler.
+@Dollar
++TYHEWSTATERDENARIUSCORGGSNDDONLLARNGIEREVOSGCIIOXPMESSUFLRHEPFOOMITLCETHELBONEIRSARINAIELHOVCDAECHATSWRUTHFAELERNSDRACHMA
+-Crown|2|6|2
+-Denarius|0|1|0
+-Drachma|4|10|0
+-Ducat|4|10|6
+-Farthing|7|9|5
+-Guinea|10|3|2
+-Halfpenny|9|8|5
+-Noble|10|6|4
+-Shilling|1|9|6
+-Sixpence|2|2|1
+-Solidus|9|4|3
+-Sovereign|9|3|4
+-Stater|5|0|0
+-Threepence|0|9|7
+=armour|Armour|History
+>A mail shirt was made of thousands of linked rings.
+@Chain mail
++VAMBRACEAMASILSCOUTERHSNNIPRCRTTWAAOSHOMEADEROSRIALRFTHIOEFDTUEUSGUABNNLDBYRSCOMUFLURENIETALPTSAERBNGGKEDVCPRKITEMLEHENGS
+-Breastplate|10|8|4
+-Coif|6|2|3
+-Couter|4|1|0
+-Cuirass|0|7|6
+-Gambeson|2|9|6
+-Gauntlet|1|9|7
+-Greave|10|5|3
+-Hauberk|4|3|1
+-Helmet|6|10|4
+-Pauldron|8|9|5
+-Poleyn|4|2|1
+-Rerebrace|7|2|2
+-Vambrace|0|0|0
+=heraldry|Heraldry|History
+>In heraldry gold is called or, and silver argent.
+@Tincture (heraldry)
++INHERUDROBTGNILTNAMSNNUERAEMLDSOALRSBPYGSERSEOLAEDOHFVSSINSLRCCAEALTINCTUREHPLEDRUOIPRCAANECDSIRRLLVSSERMINEUETEERARGENTP
+-Bend|3|3|7
+-Bordure|9|0|4
+-Chevron|9|7|6
+-Crest|4|6|3
+-Cross|4|6|7
+-Ermine|3|9|0
+-Escutcheon|1|10|7
+-Fess|8|4|6
+-Gules|0|1|2
+-Mantling|7|1|4
+-Pale|10|6|2
+-Passant|10|6|6
+-Purpure|10|10|5
+-Rampant|7|0|3
+-Saltire|2|3|1
+-Tincture|1|6|0
+=ships|Famous ships|History
+>The Vasa sank on her first voyage within a mile of port.
+@Vasa (ship)
++DTHEVABSASSNANKOONHTATIRERUFIRENSHSENTVOMRTANTTWYAAGRAFEYESORYRAMLDEWRFLITNAELHINRAFMORBOVICTORYVIIGLEOFPROAARECNARUDNEMT
+-Belfast|10|7|6
+-Bounty|6|0|3
+-Endurance|8|10|4
+-Fram|4|6|7
+-Golden Hind|0|9|6
+-Mary Rose|9|5|4
+-Mayflower|9|10|5
+-Santa Maria|9|0|2
+-Terra Nova|8|1|2
+-Terror|1|4|1
+-Victory|1|8|0
+=hats|Hats|History
+>Panama hats come from Ecuador and not from Panama.
+@Panama hat
++TPILLBOXSRTOPGRUBMOHEEPANSAMMAMKRHHBATBFLSLEAYCOREEMEABTFREDHOCMTECUROHUALDSOMORTARBOARDRAIBANDCNEOTPFRAOMHPEANAMEINAEBDA
+-Beanie|8|10|4
+-Beret|10|4|6
+-Busby|5|0|3
+-Cloche|7|5|2
+-Deerstalker|9|10|6
+-Fedora|6|3|3
+-Homburg|8|1|4
+-Mortarboard|0|7|0
+-Pillbox|1|0|0
+-Pith helmet|1|9|7
+-Sombrero|8|0|3
+-Top hat|0|0|2
+-Turban|0|5|1
+=railways|Railways|History
+>No steam engine has beaten Mallard's record.
+@LNER Class A4 4468 Mallard
++NOCOUPLINGSTETAMEGNMGFLIUNENHRROASARFIREBOXBEENTSFATFTGEGTGFLPNTTNMUAUILEAAEICABLASLELNDAGLTRDSRPDIECEROHPAMESORSTNIOPDRR
+-Buffer|2|7|7
+-Coupling|2|0|0
+-Cutting|0|7|7
+-Firebox|3|3|0
+-Footplate|10|1|3
+-Gauge|1|8|6
+-Platform|8|8|6
+-Points|7|10|4
+-Semaphore|10|9|4
+-Siding|10|9|6
+-Signal|5|7|5
+-Sleeper|4|4|1
+-Tender|9|5|2
+-Turntable|2|1|2
+=boats|Boats|Ships and games
+>Cutty Sark was named after a witch's short shirt.
+@Cutty Sark
++NARAMATACCRCORACLEUAFETTEYSLFARRPKWTLAEGIRBPSNTALVGLAMIEDUULAAUCFLTCCWTRGGKECRCAEAAWGITCAYHNHCTEKSSSCHOONERHORTSHIXEBECRT
+-Brig|9|3|4
+-Canoe|1|6|1
+-Caravel|5|8|6
+-Carrack|8|0|2
+-Catamaran|8|0|4
+-Clipper|10|6|6
+-Coracle|0|1|0
+-Cutter|2|6|6
+-Felucca|6|2|3
+-Frigate|9|1|3
+-Galleon|6|6|5
+-Ketch|8|8|4
+-Lugger|7|4|2
+-Schooner|0|9|0
+-Xebec|4|10|0
+-Yawl|1|8|7
+=sails|Sails|Ships and games
+>On a full-rigged ship the skysail flies above the royal.
+@Skysail
++REKANNIPSONLIASTIRPSAFIUMOONRAKERALSLPRIGGMGSENTGDSHNALPIEPATHEFIEOSZKLYEFANYTSZALTSSISLFLIIAEYABASABMLNROVIIETHERTOYALLJ
+-Gaff|10|3|3
+-Jib|10|10|5
+-Lateen|3|9|7
+-Mainsail|9|3|2
+-Mizzen|2|9|6
+-Moonraker|2|2|0
+-Spinnaker|8|0|4
+-Spritsail|8|1|4
+-Staysail|2|3|1
+-Topgallant|4|1|2
+-Topsail|0|7|6
+-Trysail|4|10|7
+=chess|Chess|Ships and games
+>The quickest possible checkmate takes two moves.
+@Fool's mate
++THPEKFQENUICKEASIMTPIOZUGZWANGSEPSINBGNLGTRECHIDECCAOKMARNTEHMMTAKNEEUQEOESTWOWPMLTHGINKOEOAITIBMAGVKTOPOHSIBESSNCASTLING
+-Bishop|9|9|4
+-Castling|3|10|0
+-Endgame|1|6|7
+-Fianchetto|5|0|2
+-Gambit|10|8|4
+-King|4|0|1
+-Knight|10|7|4
+-Opening|2|8|6
+-Pawn|2|0|1
+-Pin|10|2|5
+-Promotion|10|2|3
+-Queen|4|6|4
+-Skewer|1|10|6
+-Stalemate|1|10|7
+-Zugzwang|0|2|0
+=cricket|Cricket fielders|Ships and games
+>A Test at Durban ran for nine days and was drawn.
+@Timeless Test
++PATESCOVERSPOTSGNOLGTWMGIAPTDUEGEIIENYIRBLEEDADLTNLRELPOALWTMNSREENUTHIRDMANRGFODRCONUIINEODAYKHQFSAFNDWASESDRFNOGNOLATWN
+-Cover|5|0|0
+-Fine leg|9|8|6
+-Gully|0|7|7
+-Long on|6|10|4
+-Long stop|7|1|4
+-Mid off|5|5|3
+-Mid on|0|2|2
+-Midwicket|0|2|1
+-Point|0|0|1
+-Short leg|8|9|5
+-Slip|7|5|5
+-Square leg|8|9|6
+-Sweeper|10|0|2
+-Third man|2|6|0
+=card-games|Card games|Ships and games
+>Sir John Suckling is said to have invented cribbage.
+@Cribbage
++SBIRRJOHNSHUCAEBRIDGEKLIKCAJKCALBNOGNCISRSAEPICEDATTTOZSHAIESREAFIVNNTTRUAAEQINAASQHRTVUENSPINOCHLETETPHYMMURDCRAIWBBAGEE
+-Baccarat|1|0|1
+-Bezique|10|2|2
+-Blackjack|10|2|4
+-Bridge|4|1|0
+-Canasta|2|4|2
+-Euchre|9|10|5
+-Faro|9|5|3
+-Hearts|10|0|3
+-Patience|3|8|6
+-Pinochle|3|8|0
+-Piquet|3|9|7
+-Poker|0|4|7
+-Rummy|9|9|4
+-Snap|0|5|1
+-Whist|4|10|6

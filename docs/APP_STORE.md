@@ -90,7 +90,8 @@ that Cobalt-owned policy is updated.
 `minimum_cobalt_version` must cover both the SDK wire protocol and the runtime
 services used by the app. The first Cobalt release for each protocol is listed
 in `tools/protocol-minimums.json`, and the publishing check rejects a lower
-value. Newer runtimes keep accepting older protocols, so installed apps, their
+value. It also rejects a release in that list that shipped with an earlier
+protocol: if a release goes out without your change, name the next one. Newer runtimes keep accepting older protocols, so installed apps, their
 state and their secrets keep working after a Cobalt update.
 
 Apps bundled with Cobalt are registered too. They appear as installed in App

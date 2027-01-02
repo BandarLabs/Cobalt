@@ -1,0 +1,73 @@
+# A clock of one's own: thirty seconds each, so that a flag falls.
+wait-for Set the clock
+tap-id group-own
+tap-id plate-4
+expect 10 minutes
+shot edit-time
+tap-id odds
+tap-id stage
+expect After move 40
+shot edit-odds
+tap-id stage
+tap-id odds
+tap-id edit-1
+shot edit-increment
+tap-id method-4
+expect 3 periods
+shot edit-byoyomi
+tap-id method-5
+expect 15 stones
+tap-id method-2
+shot edit-bronstein
+tap-id method-0
+tap-id each-less
+tap-id each-less
+tap-id each-less
+tap-id each-less
+tap-id each-less
+expect Nothing added
+tap-id edit-0
+tap-id both-less
+tap-id both-less
+tap-id both-less
+tap-id both-less
+tap-id both-less
+tap-id both-less
+tap-id both-less
+tap-id both-less
+tap-id both-less
+tap-id both-less
+expect 1 minute each.
+tap-id both-less
+expect 30 seconds each.
+tap-id edit-2
+tap-id name-clock
+type Flag
+tap Keep
+shot edit-name
+tap-id keep-clock
+expect 30 seconds each.
+shot own
+tap-id set
+tap-id side-second
+wait 3000
+tap-id side-first
+wait 24500
+shot last-seconds
+tap-id button
+shot tenths
+tap-id button
+wait 10000
+expect Black is out of time
+shot flag
+tap-id button
+expect White won on time
+shot result-flag
+tap-id again
+expect Flag 0:30+0
+tap Back
+tap-id change
+tap-id delete-clock
+expect The clock is removed.
+tap-id put-back
+expect 30 seconds each.

@@ -1,0 +1,75 @@
+# Every main screen, from the first puzzle to the list, the rules, a restart and
+# a move shown.
+wait-for-id game-more
+expect Sliding Blocks
+expect Easy 1
+expect Moves 0 · Fewest 5
+expect Slide the blocks apart to let the black one out.
+shot board
+# Pick up a block, let it go, pick it up again and slide it.
+tap-id cell-12
+expect Tap a dot to slide the block there, or the block to let go.
+shot dots
+tap-id cell-12
+expect Slide the blocks apart to let the black one out.
+tap-id cell-12
+tap-id cell-14
+expect Moves 1 · Fewest 5
+expect-missing Slide the blocks apart to let the black one out.
+shot moved
+tap-id game-undo
+tap-id cell-4
+expect That block has no room to move.
+tap-id cell-12
+tap-id cell-14
+restart
+wait-for-id game-more
+expect Moves 1 · Fewest 5
+tap-id game-undo
+expect Moves 0 · Fewest 5
+tap-id game-undo
+expect Nothing to undo yet.
+tap-id game-more
+shot menu
+tap-id show-move
+expect 5 moves to go. The lit block
+shot shown
+tap-id game-undo
+tap-id cell-12
+tap-id cell-14
+# A restart asks nothing, because Undo brings the game back.
+tap-id game-more
+tap-id restart
+expect Moves 0 · Fewest 5
+expect Every block is back. Undo returns to where you were.
+tap-id game-undo
+expect Moves 1 · Fewest 5
+tap-id game-more
+tap-id restart
+tap-id game-rules
+wait-for Rules
+shot rules
+tap Back
+tap-id puzzles
+expect Fewest moves first
+expect 0 of 75 solved
+shot puzzles
+tap-id page-next
+shot puzzles-next
+tap-id grade-expert
+shot puzzles-expert
+tap-id puzzle-225
+expect Expert 1
+expect Moves 0 · Fewest 25
+shot expert
+# An empty square that two blocks can reach asks which, and takes the answer.
+tap-id puzzles
+tap-id grade-easy
+tap-id puzzle-3
+tap-id cell-5
+expect More than one block can reach that square. Tap the one to send.
+shot rivals
+tap-id cell-11
+expect Moves 1
+tap-id puzzles
+shot puzzles-begun

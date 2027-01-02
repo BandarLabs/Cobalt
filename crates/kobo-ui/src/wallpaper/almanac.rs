@@ -365,6 +365,30 @@ fn draw_moon(
     }
 }
 
+/// One moon as a picture of its own: the disc as `lit` says, on the dark of
+/// the sky, filling the frame `size` large with its corner at `corner`.
+pub(super) fn moon_picture(
+    surface: &mut Surface,
+    (left, top): (i32, i32),
+    (width, height): (i32, i32),
+    lit: Lit,
+) {
+    let moons = Moons {
+        lit: [255; 3],
+        shadow: [34; 3],
+        rim: None,
+    };
+    for y in top..top + height {
+        for x in left..left + width {
+            put(surface, x, y, [17; 3], 255);
+        }
+    }
+    let half = |length: i32| f32::from(i16::try_from(length).unwrap_or(0)) / 2.0;
+    let radius = half(width.min(height)) * 0.86;
+    let centre = (half(2 * left) + half(width), half(2 * top) + half(height));
+    draw_moon(surface, centre, radius, lit, &moons, &Seas::new(radius));
+}
+
 /// The moon's face: how much of the light each part of it gives back.
 ///
 /// The same face is turned to the Earth all month, so it is one small

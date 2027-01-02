@@ -1,7 +1,7 @@
 # Music Stand
 
-A score reader for a Kobo on a music stand, with setlists and half-page
-turns.
+Scores and chord sheets on a Kobo on a music stand, in one library, with
+setlists that hold both.
 
 <table>
 <tr>
@@ -9,42 +9,88 @@ turns.
 <td width="50%" valign="top"><img width="300" src="screenshots/half-turn.png" alt="A half-page turn keeps the current line in view"><br>A half-page turn keeps the current line in view</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/zoom-staff.png" alt="Staff-width zoom for dense passages"><br>Staff-width zoom for dense passages</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/setlist.png" alt="A setlist resuming at its saved page"><br>A setlist resuming at its saved page</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/song.png" alt="A song with its chords"><br>A song with its chords</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/song-panel.png" alt="Changing a song's key, capo and text size"><br>Changing a song's key, capo and text size</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/library.png" alt="Scores and songs in one library"><br>Scores and songs in one library</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/setlist.png" alt="A setlist in playing order"><br>A setlist in playing order</td>
 </tr>
 </table>
 
-## Features
+## Playing
 
-- Keeps the screen on while you play.
-- The score has the whole panel. Touch the top edge for the title, or the
+- Scores and songs are listed together by title. A score says how many pages it
+  has, a song who it is by.
+- Turn with the page buttons, by tapping the right or the left of the page, or
+  with a Bluetooth pedal that is paired with the reader and sends the arrow,
+  Page Up, Page Down, Enter or Space keys.
+- The music has the whole panel. Touch the top edge for the title, or the
   middle of the page for the menu.
-- Turn pages with the page buttons or by tapping the screen.
-- Half-page turns: each page is split into two overlapping halves, so the line
-  you are reading stays in view after a turn.
-- **Staff width** in the menu crops the margins so the staves are larger,
-  for dense passages.
-- **Corner mark** flags a score in your library.
-- Each score remembers its page, zoom and corner mark.
-- Setlists keep rehearsal order and continue from one piece's last page to the
-  next piece. Add scores from your library, move them up or down, or take them
-  off from the menu beside each one. Deleting a setlist keeps its scores.
-- Scores you send appear the next time you come back to Music Stand.
+- The screen stays on for up to an hour after the last turn of a page.
+- **Corner mark** in the menu flags a piece in the library.
+- Music Stand opens again on the page it was closed on. Each piece keeps its
+  own settings.
 
-## Setup
+A score turns half a page at a time: each page is split into two overlapping
+halves, so the line you are reading stays in view after a turn. **Staff width**
+crops the margins so the staves are larger, for dense passages.
 
-1. To send PDF scores, install Poppler on your computer: `brew install
-   poppler` on a Mac, or `sudo apt install poppler-utils` on Debian or Ubuntu.
-   Music Stand uses its `pdftoppm` to turn each page into a picture. Folders
-   of page images do not need it.
-2. Set up the reader once over USB, if you have not already: `kobo setup`.
-3. Send scores:
+A song has its key, its capo and the size of its words in the menu, and "Fit on
+one page". Raising the key changes how the song sounds. Moving the capo changes
+the shapes and keeps the sound.
+
+A setlist keeps scores and songs in playing order, and the end of one piece
+turns to the start of the next. Add pieces from the library, and move them or
+take them off from the menu beside each one. Deleting a setlist keeps its
+music.
+
+## Sending music
+
+Set up the reader once over USB, if you have not already: `kobo setup`. Then:
+
+```sh
+kobo send song.cho --to musicstand
+kobo send Prelude.pdf song.cho gig.setlist --to musicstand
+```
+
+Music you send appears the next time you come back to Music Stand. Only send
+music you have the right to use.
+
+### Songs and setlists
+
+They go to the reader as they are, and need Music Stand 0.1.19 or later there.
+The kind is told from what is in the file and not from its name.
+
+- **ChordPro** (`.cho`, `.crd`, `.chopro`, `.chordpro`, `.pro`): titles, artist,
+  key, capo, time, tempo, sections with labels, comments, annotations, chord
+  grids, tab, page breaks, several songs in one file. `{chorus}` prints the last
+  chorus again in full, so that nobody has to turn back for it.
+- **Plain text** (`.txt`): a line of chords above a line of words. The column a
+  chord starts in says which letter it belongs to. `Title:`, `Artist:`, `Key:`
+  and `Capo` lines at the top are read. A file without a title takes its name.
+- **Setlists** (`.setlist`): one title on each line, or `Title - Artist`. A
+  title can be a score or a song. One that is not here yet waits on the list
+  until it is sent.
+
+A song sent again with the same title and artist takes the place of the old copy
+and keeps its key, its capo and its setlists. A song is removed from the menu
+beside it in the library.
+
+`.txt` and `.pro` files are other things as often as they are songs, so they go
+to Music Stand only with `--to musicstand`, and a folder leaves them out.
+
+### Scores
+
+To send PDF scores, install Poppler on your computer: `brew install poppler` on
+a Mac, or `sudo apt install poppler-utils` on Debian or Ubuntu. Its `pdftoppm`
+turns each page into a picture. Folders of page images do not need it.
 
 ```sh
 kobo musicstand push Prelude.pdf Sarabande.pdf
-kobo musicstand push ~/Scores            # every PDF in the folder
+kobo musicstand push ~/Scores            # every PDF and ChordPro file in it
 kobo musicstand plan ~/Scores            # what a push would send
-kobo musicstand ls
+kobo musicstand ls                       # the scores on the reader
 kobo musicstand rm ID
 ```
 
@@ -52,15 +98,27 @@ Commands use the reader `kobo setup` saved. Add `--device IP` for another
 reader, or `--sim` to try a command on the simulator.
 
 - A push adds to your library. Sending a score again under the same name
-  replaces the old copy. `--replace` makes the library exactly what you sent
-  and removes every other score.
+  replaces the old copy. `--replace` makes the scores exactly what you sent and
+  removes every other score. It leaves songs as they are.
 - Each PDF in a folder becomes its own score. Page images directly in a folder
   become one score named after the folder. If a page cannot be read, the
   whole score is skipped. Other scores still import on a normal push.
   With `--replace`, any import failure leaves the library unchanged.
 - A push ends by listing every score now on the reader.
 
-Only send scores you have the right to use.
+## How a song is set
+
+Chords are placed by measuring the words in the typeface they are drawn in, at
+the size they are drawn in. No characters are counted. When two chords would
+touch, the second syllable is moved right and joined with a hyphen. A line too
+long for the page goes on below and takes its chords along.
+
+A section stays whole where that leaves less than a quarter of the page before it
+empty. Otherwise the page turns between two of its lines, with at least two lines
+on each side, so that a song takes as few page turns as it can.
+
+A chord name that cannot be read is printed as it is, left where it is by a
+change of key, and named in the menu.
 
 ## Scores from a recording
 
@@ -101,7 +159,7 @@ for your own practice, not for scores you sell.
 
 ## Permissions
 
-- `keep-awake`: keeps the screen on while a score is open.
+- `keep-awake`: keeps the screen on while a piece is open.
 
 ## Development
 
@@ -111,9 +169,30 @@ python3 scripts/check-apps-sim.py musicstand
 ```
 
 The simulator check builds the app, opens it in a fresh simulator and plays
-`drive.kobo`. `scripts/quality/check-musicstand-shelf-sim.py` covers sending a score.
+`drive.kobo`. The other routes are `drive-states.kobo` for scores,
+`drive-songs.kobo` for songs, `drive-setlists.kobo`, and `drive-sent.kobo` for
+songs and a score sent together. `fixtures/` holds three traditional songs and a
+setlist for that route. They are not part of the application.
+`scripts/quality/check-musicstand-shelf-sim.py` covers sending a score.
+
+## Limits
+
+- A reader holds 2,000 songs and 200 setlists. A song file may be 2 MB.
+- Pictures, ABC, LilyPond and MusicXML inside a ChordPro file are left out, and
+  the end of the song says so. Chord diagrams (`{define}`) are not drawn.
+- German chord names, where H is B natural, are printed and not moved.
+- Tab and chord grids are set in a typeface of one width at the reader's own text
+  size. The text size of the song does not change them.
+- A page cannot scroll by itself.
 
 ## Credits
 
 The screenshots show Bach's Cello Suite No. 1 (BWV 1007), a public-domain
 engraving from the Mutopia Project.
+
+One song is bundled, 1.4 kB: four of the seven verses and the chorus of "A Home
+on the Range", from John A. Lomax, *Cowboy Songs and Other Frontier Ballads*
+(1910), in the text of Project Gutenberg eBook 21300. The words are in the public
+domain in the United States. `tools/check_sample.py` compares every line with the
+book. The chords are not from the book. They are a plain setting in three chords,
+made for this application and given under the licence of this repository.

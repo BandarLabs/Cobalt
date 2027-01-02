@@ -1,0 +1,24 @@
+{
+  "id": "diary",
+  "display_name": "Five-Year Diary",
+  "short_label": "Five-Year Diary",
+  "summary": "Write a few lines a day, beside the same day in other years.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "note",
+  "capabilities": [],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "md",
+          "txt"
+        ],
+        "one": "diary with a date above each entry",
+        "many": "diaries with a date above each entry",
+        "max_kb": 2048,
+        "keep": "many"
+      }
+    ]
+  }
+}

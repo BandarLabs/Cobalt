@@ -1,0 +1,39 @@
+# sweep: --seed-root apps/shortstories/fixtures/reading
+# The record here is one the first version wrote. Two stories are on the
+# reader, and Eveline was left on its last page, which is where the app opens.
+wait-for The end of Eveline.
+wait-idle
+clean
+shot shortstories-last-page
+# Going on from the last page ends the sitting.
+tap-id reader-forward
+wait-for-id here
+tap-id here
+wait-for-id story-araby
+clean
+shot shortstories-here
+# Another story kept on the reader opens at its title.
+tap-id story-araby
+wait-for 10 minutes
+wait-idle
+clean
+shot shortstories-first-page
+tap-id reader-forward
+wait-idle
+clean
+shot shortstories-page
+tap-id reader-controls
+wait-idle
+clean
+shot shortstories-controls
+tap-id reader-controls
+wait-idle
+tap Back
+wait-for-id story-araby
+clean
+shot shortstories-part-way
+# It is still there after the reader has been switched off.
+restart
+wait-for-id here
+tap-id here
+wait-for-id story-araby

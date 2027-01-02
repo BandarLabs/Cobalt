@@ -1210,7 +1210,7 @@ function openPanel() {
             // available even when asking for the current shelf takes time.
             const pickFiles = what === "vault" ? vaultForm() :
               what === "frame" ? chooseFile(what, "Choose photos…", "image/jpeg,image/png,image/gif,image/webp") :
-                chooseFile(what, "Choose sheet music…", "application/pdf,image/jpeg,image/png");
+                chooseFile(what, "Choose scores or songs…", "application/pdf,image/jpeg,image/png,.cho,.crd,.chopro,.chordpro,.pro,.txt,.setlist");
             live.before(pickFiles);
             const refreshShelf = async () => {
               live.replaceChildren(h("p", { class: "quiet" }, `Checking ${reader}…`));

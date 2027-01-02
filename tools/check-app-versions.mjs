@@ -2,7 +2,11 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compatibilityPolicy, deriveMinimumCobalt } from "./app-registry.mjs";
+import {
+  compatibilityPolicy,
+  currentProtocolVersion,
+  deriveMinimumCobalt
+} from "./app-registry.mjs";
 import {
   isFilmingScript,
   isDocumentation,
@@ -251,6 +255,26 @@ export function checkProtocolMinimums(
   if (failures.length > 0) throw new Error(failures.join("\n"));
 }
 
+// A protocol must name a release that speaks it. A branch writes down the next
+// release's number while that release is still to come, and a release cut
+// without the branch takes the number first. The Store would then offer the
+// branch's apps, and its updates to apps in use, to a Cobalt that refuses to
+// open them. A number nothing has been released under cannot be wrong yet, so
+// `releasedProtocol` answers null for it.
+export function checkProtocolReleases(releasedProtocol, baselines = PROTOCOL_MINIMUMS) {
+  const failures = [];
+  for (const [protocol, version] of baselines) {
+    const released = releasedProtocol(version);
+    if (released !== null && released < protocol) {
+      failures.push(
+        `protocol ${protocol} names Cobalt ${version}, which was released with protocol ${released}; ` +
+          "name the release that will carry it in tools/protocol-minimums.json"
+      );
+    }
+  }
+  if (failures.length > 0) throw new Error(failures.join("\n"));
+}
+
 export function checkBuildPackages(
   registry,
   published,
@@ -274,16 +298,6 @@ export function checkBuildPackages(
   checkEntries(registry, published, selected, false);
 }
 
-function currentProtocolVersion() {
-  const source = readFileSync(
-    resolve(dirname(fileURLToPath(import.meta.url)), "../crates/kobo-protocol/src/lib.rs"),
-    "utf8"
-  );
-  const match = /pub const VERSION: u8 = (\d+);/.exec(source);
-  if (!match) throw new Error("read the current protocol version");
-  return Number(match[1]);
-}
-
 function command(name, arguments_) {
   try {
     return execFileSync(name, arguments_, {
@@ -297,11 +311,27 @@ function command(name, arguments_) {
 
 function optionalCommand(name, arguments_) {
   try {
-    return execFileSync(name, arguments_, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
-      .trim();
+    return execFileSync(name, arguments_, {
+      encoding: "utf8",
+      maxBuffer: COMMAND_MAX_BUFFER,
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trim();
   } catch {
     return null;
   }
+}
+
+// The protocol a released Cobalt speaks, read from the commit its tag names,
+// or null when this checkout has no such tag.
+function taggedProtocol(version) {
+  for (const tag of [`beta-v${version}`, `v${version}`]) {
+    const source = optionalCommand("git", [
+      "show",
+      `refs/tags/${tag}:crates/kobo-protocol/src/lib.rs`
+    ]);
+    if (source !== null) return currentProtocolVersion(source);
+  }
+  return null;
 }
 
 function isInside(path, directory) {
@@ -519,6 +549,7 @@ function requestedPackages(raw) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const { values, mode } = argumentsFrom(process.argv.slice(2));
+    checkProtocolReleases(taggedProtocol);
     const registry = readJson(resolve(values.get("--registry")), "app registry");
     const published = readJson(resolve(values.get("--published-catalog")), "published catalog");
     if (mode === "--validate-packages") {

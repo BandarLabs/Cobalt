@@ -1,0 +1,32 @@
+from: ^I$
+tenths: yes
+
+The chief mate
+The first officer, a man with frightful whiskers who puzzles over everything.
+> on the part of his round eyes and frightful whiskers
+" Meantime the chief mate, with an almost visible effect of collaboration on the part of his round eyes and frightful whiskers, was trying to evolve a theory of the anchored ship.
+
+The second mate; My second mate
+A silent young man, the youngest on board, inclined to sneer at his captain.
+> The youngest man on board (barring the second mate)
+" My second mate was a round-cheeked, silent young man, grave beyond his years, I thought
+
+The steward
+He looks after the captain's cabin.
+> the steward flitted along the main-deck
+
+Leggatt; My double; My second self
+A naked man who swims to the ship at night. He was mate of the Sephora.
+> "My name's Leggatt."
+> mate of her
+> Sephora
+" In a moment he had concealed his damp body in a sleeping suit of the same gray-stripe pattern as the one I was wearing and followed me like my double on the poop.
+
+The skipper of the Sephora; Archbold
+A captain with a thin red whisker, who comes looking for his missing mate.
+> The skipper of the Sephora had a thin red whisker all round his face
+> it was something like Archbold
+
+The helmsman
+He is at the wheel of the captain's ship.
+> the helmsman noticed it

@@ -1,0 +1,22 @@
+# sweep: skip
+# The live half of the main route: today's page from the Library of Congress,
+# and a sharp part of it. The Library makes a page's picture when somebody asks
+# for it, and has left the shared CI runners without one for minutes at a time,
+# so this runs by hand and the sweep checks everything around it.
+wait-idle 60000
+wait-for-id pages
+clean
+shot oldnews-live-page
+tap-at 536,900
+wait-for-id whole
+wait-idle 60000
+clean
+shot oldnews-live-part
+tap-at 536,1250
+wait-idle 60000
+clean
+shot oldnews-live-next-part
+restart
+wait-idle 60000
+clean
+shot oldnews-live-returned

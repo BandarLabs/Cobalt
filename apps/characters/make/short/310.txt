@@ -1,0 +1,63 @@
+heading: ^CHAPTER [IVX]+$
+part: = 18
+
+Lop-Ear
+The narrator's playmate in his dreams of the first men.
+> of Lop-Ear and the pranks we played
++ A boy of the Folk, once driven from his own cave, who plays and wanders with the narrator.
+> Folk
+> playmate
+" I told him of the terrors of that early time, of Lop-Ear and the pranks we played, of the gibbering councils, and of the Fire People and their squatting places.
+
+The Swift One
+A gentle girl of the Folk, quick through the trees.
+> the love of the Swift One
+> Folk
+
+Red-Eye
+The strongest and worst of the Folk, whom everybody fears.
+> locked in combat with the hideous Red-Eye
+> Folk
+
+The Fire People; Fire People
+A people who know fire and bows, and hunt the Folk.
+> of the Fire People and their squatting places
+> Folk
+
+The Chatterer; Chatterer
+The narrator's stepfather in his dreams, who drives him from the tree.
+> that precious stepfather of mine
+
+Saber-Tooth; Old Saber-Tooth
+The tiger.
+> the stomach of old Saber-Tooth, the tiger
+
+Broken-Tooth
+A young one of the Folk who lives by himself.
+> Broken-Tooth was another youngster who lived by himself
+
+Old Marrow-Bone; Marrow-Bone
+The oldest of the horde, the first to keep water in a gourd.
+> Old Marrow-Bone was the oldest member of the horde
+> gourd
+
+The Hairless One
+Marrow-Bone's son.
+> which cave belonged to his son, the Hairless One
+
+Long-Lip
+The Hairless One's son, who carries water for his grandfather.
+> Long-Lip, his son
+> Long-Lip continued carrying water for him
+
+The Singing One
+A young woman of the Folk who sings at the mouth of her cave.
+> greatly given to singing at the mouth of her cave
+
+Crooked-Leg
+The Singing One's mate.
+> she had but recently mated with Crooked-Leg
+
+Big-Face; Big Face
+One of the men of the horde.
+> Then Big-Face, with brow-bristling and chest-pounding, began to chatter

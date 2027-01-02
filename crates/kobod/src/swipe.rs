@@ -216,6 +216,10 @@ pub fn meaning(
             };
         }
     }
+    // The one way to call the bar on a page that keeps the taps at its edge.
+    if kobo_ui::top_bar_drawn_down(screen, metrics, chrome, top_bar, from.1, to.1) {
+        return Meaning::Bar(TopBarState::Shown);
+    }
     let asked = |at| kobo_ui::top_bar_touch_at(screen, metrics, chrome, top_bar, at);
     let bar = match top_bar {
         // A finger drawn up the page may well end where the bar hides. Only
@@ -226,6 +230,11 @@ pub fn meaning(
     };
     if let Some(state) = bar {
         return Meaning::Bar(state);
+    }
+    // Such a page is pressed all over and in a hurry, a chess clock above all.
+    // A fingertip that smears is a press there too, or a turn would be lost.
+    if screen.taps_to_the_edge && screen.page_turns.is_none() {
+        return Meaning::Touch;
     }
     if layout.pans_picture() {
         return layout
@@ -421,6 +430,27 @@ mod tests {
             read((500, 40), (500, 900)),
             Meaning::Turn { forward: false }
         );
+    }
+
+    #[test]
+    fn a_page_that_keeps_its_edge_is_pressed_by_a_smear_and_gives_its_bar_to_a_finger_drawn_down() {
+        let plain = Screen::new(1, Vec::new()).with_auto_hidden_top_bar(true);
+        let clock = plain.clone().with_taps_to_the_edge(true);
+        let (hidden, shown) = (TopBarState::Hidden, TopBarState::Shown);
+        let called = Meaning::Bar(shown);
+        assert_eq!(read(&clock, hidden, (500, 20), (500, 300)), called);
+        // A short smear at the edge, one further down and one going up.
+        for (from, to) in [
+            ((500, 20), (500, 90)),
+            ((500, 700), (500, 900)),
+            ((500, 300), (500, 20)),
+        ] {
+            assert_eq!(read(&clock, hidden, from, to), Meaning::Touch);
+        }
+        // Once called, the bar is put away as any other.
+        let away = Meaning::Bar(hidden);
+        assert_eq!(read(&clock, shown, (500, 700), (500, 900)), away);
+        assert_ne!(read(&plain, hidden, (500, 20), (500, 300)), called);
     }
 
     #[test]

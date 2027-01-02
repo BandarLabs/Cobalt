@@ -1,0 +1,140 @@
+title: The Idiot
+author: Fyodor Dostoevsky
+edition: the translation by Eva Martin
+part: Part 1 = 16
+part: Part 2 = 12
+part: Part 3 = 10
+part: Part 4 = 12
+
+1 Prince Lef Nicolaievitch Muishkin
+1 = Prince Muishkin
+1 = Muishkin
+1 = Lef Nicolaievitch
+1 : A young man of about twenty-six, coming home to Russia after years of treatment in Switzerland.
+
+1 Parfen Rogojin
+1 = Rogojin
+1 = Parfen
+1 : A merchant's son who has just come into a fortune. He is in love with Nastasia Philipovna.
+
+1 Lebedeff
+1 : A clerk with a red nose who knows everybody's business.
+
+1 Nastasia Philipovna
+1 = Barashkoff
+1 : A beautiful woman of good family, connected with Totski.
+
+1 Totski
+1 = Afanasy Ivanovitch
+1 : A man of property, a friend of General Epanchin's.
+
+1 Zaleshoff
+1 : A friend of Rogojin's.
+
+1 Mr. Pavlicheff
+1 = Pavlicheff
+1 : The benefactor who paid for the prince's treatment and has since died.
+
+3 General Ivan Fedorovitch Epanchin
+1 = General Epanchin
+3 = Ivan Fedorovitch
+2 : A rich general, well placed in Petersburg.
+
+6 Lizabetha Prokofievna
+1 = Mrs. Epanchin
+2 = Madame Epanchin
+2 : The general's wife, the last of the Muishkins but for the prince.
+
+2 Alexandra
+6 = Alexandra Ivanovna
+2 : The eldest of the Epanchins' three daughters.
+
+2 Adelaida
+6 = Adelaida Ivanovna
+3 : The second of the Epanchins' daughters, who paints.
+
+2 Aglaya
+7 = Aglaya Ivanovna
+2 : The Epanchins' youngest daughter, twenty, and thought a great beauty.
+
+4 Gavrila Ardalionovitch Ivolgin
+2 = Gania
+2 = Gavrila Ardalionovitch
+2 : A young man who works for General Epanchin.
+
+3 Professor Schneider
+2 = Schneider
+3 : The doctor who treated the prince in Switzerland.
+
+3 Nina Alexandrovna
+8 : Gania's mother, who lets rooms.
+
+8 General Ivolgin
+3 = Ardalion Alexandrovitch
+8 : Gania's father, a retired general, now head of the house only in name.
+
+3 Ferdishenko
+8 : A lodger with Gania's family, a clerk who plays the wit.
+
+8 Ivan Petrovitch Ptitsin
+4 = Ptitsin
+8 = Ivan Petrovitch
+4 : A quiet money-lender, a friend of Gania's.
+
+5 Princess Bielokonski
+5 : An old friend of Mrs. Epanchin's.
+
+6 Marie
+6 : A poor girl in the Swiss village, in the prince's story.
+
+8 Varvara Ardalionovna
+8 = Varia
+8 : Gania's sister.
+
+8 Colia
+8 : Gania's brother, a schoolboy of thirteen.
+
+23 Hippolyte Terentieff
+12 = Hippolyte
+12 : A young man ill with consumption, Colia's friend.
+
+12 Madame Terentieff
+12 = Marfa Borisovna
+12 : A captain's widow, General Ivolgin's friend and Hippolyte's mother.
+
+14 Daria Alexeyevna
+14 : A friend of Nastasia Philipovna's, an actress.
+
+15 Mr. Salaskin
+15 = Salaskin
+18 : A lawyer in Moscow.
+
+23 Evgenie Pavlovitch Radomski
+17 = Evgenie Pavlovitch
+23 = Radomski
+17 : A young officer who visits the Epanchins, rich and much admired.
+
+26 Vera Lebedeff
+18 = Vera
+18 : Lebedeff's eldest daughter.
+
+19 Keller
+19 : A retired lieutenant, a boxer.
+
+23 Vladimir Doktorenko
+23 = Doktorenko
+21 = Lebedeff's nephew
+21 : Lebedeff's nephew, who quarrels with his uncle.
+
+22 Prince S.
+22 : A landowner from Moscow, a friend of the Epanchins.
+
+23 Antip Burdovsky
+23 = Burdovsky
+23 : A poor young man of about twenty-two, spoken of as Pavlicheff's son.
+
+24 Tchebaroff
+24 : Burdovsky's agent.
+
+44 Prince N.
+44 : A society gentleman of forty-five, famous for his conquests.

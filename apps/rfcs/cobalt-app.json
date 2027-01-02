@@ -1,0 +1,13 @@
+{
+  "id": "rfcs",
+  "display_name": "RFCs",
+  "short_label": "RFCs",
+  "summary": "Read internet standards as books, with diagrams and tables kept in shape and references that open the RFC they name.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "globe",
+  "capabilities": [
+    "network", "frontlight-control"
+  ],
+  "page_description": "Pick from 42 well-known RFCs by subject, or find any of them by number, title or author. The text is reflowed into pages at your type size. Diagrams, tables and program text keep the shape they were typed in, and a tap shows a wide one by itself on its side. A mention of another RFC opens it. RFCs you open stay on the reader for reading without a network. The text comes from rfc-editor.org. This app is unofficial and is not affiliated with the RFC Editor or the IETF."
+}

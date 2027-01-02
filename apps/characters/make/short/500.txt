@@ -1,0 +1,27 @@
+with: rules
+heading: ^CHAPTER \d+
+part: = 36
+
+The Talking Cricket
+" “I am the Talking Cricket and I have been living in this room for more than one hundred years.”
+
+The Fox
+" The lame Fox leaned on the Cat, and the blind Cat let the Fox lead him along.
+
+The Cat
+" The Cat was laughing also, but tried to hide it by stroking his long whiskers.
+
+The Fairy; The Lovely Maiden with Azure Hair; The Lovely Maiden
+" Luckily for him, the Lovely Maiden with Azure Hair once again looked out of her window.
+
+Alidoro
+" Then, remembering how his father had often told him that a kind deed is never lost, he swam to Alidoro
+
+The Tunny
+" “Neither do I,” said the Tunny, “but I am wise enough to think that if one is born a fish, it is more dignified to die under the water than in the frying pan.”
+
+The Snail
+" “My boy,” answered the Snail in a calm, peaceful voice, “my dear boy, I am a snail and snails are never in a hurry.”
+
+The Little Man
+" “What about you, my love?” asked the Little Man, turning politely to Pinocchio.

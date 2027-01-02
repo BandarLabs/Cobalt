@@ -1,0 +1,31 @@
+# sweep: --bare
+# A script sent from the computer, and taking it off again.
+wait-for-id company
+wait-for-id add
+tap-id add
+wait-for kobo send FILE --to plays
+clean
+shot plays-add
+tap Back
+wait-for-id add
+companion send apps/plays/fixtures/two-visitors.txt --to plays --sim
+lifecycle background
+lifecycle foreground
+wait-for Added two-visitors.
+clean
+shot plays-added
+tap-id mine
+wait-for On the reader
+tap-id own-0
+wait-for Title page
+clean
+shot plays-own-title-page
+tap-id part-0
+wait-for Act
+tap-id menu
+tap-id remove
+wait-for Remove two-visitors?
+clean
+shot plays-remove
+tap-id remove-now
+wait-for-id company

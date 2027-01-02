@@ -1,0 +1,18 @@
+# The novels, one to a line, with a tab between fields:
+#   Gutenberg number, title, author, translator, where it first came out in
+#   parts, language, first words, last words, words, thousands of bytes to
+#   fetch, parts at 10, 20 and 30 minutes.
+# make/check.py finds the first and last words in the real files and fills in
+# the figures after them.
+2852	The Hound of the Baskervilles	Arthur Conan Doyle		The Strand Magazine, 1901 to 1902	en-GB	Mr. Sherlock Holmes, who was usually very late	a little dinner on the way?	59247	388	25 14 8
+36	The War of the Worlds	H. G. Wells		Pearson’s Magazine, 1897	en-GB	No one would have believed in the last years	counted me, among the dead.	60123	367	24 13 9
+103	Around the World in Eighty Days	Jules Verne	George M. Towle	Le Temps, 1872	en-GB	Mr. Phileas Fogg lived, in 1872	make the tour around the world?	62869	404	29 14 9
+120	Treasure Island	Robert Louis Stevenson		Young Folks, 1881 to 1882	en-GB	Squire Trelawney, Dr. Livesey	Pieces of eight! Pieces of eight!	68266	400	33 15 10
+394	Cranford	Elizabeth Gaskell		Household Words, 1851 to 1853	en-GB	In the first place, Cranford is in possession	when she is near us.	70956	422	30 16 10
+541	The Age of Innocence	Edith Wharton		Pictorial Review, 1920	en-US	On a January evening of the early seventies	walked back alone to his hotel.	101880	610	43 23 14
+107	Far from the Madding Crowd	Thomas Hardy		The Cornhill Magazine, 1874	en-GB	When Farmer Oak smiled	feel my thanks accordingly.	137159	830	57 29 19
+1400	Great Expectations	Charles Dickens		All the Year Round, 1860 to 1861	en-GB	My father’s family name being Pirrip	no shadow of another parting from her.	185339	1049	72 36 26
+155	The Moonstone	Wilkie Collins		All the Year Round, 1868	en-GB	Extracted from a Family Paper	Who can tell?	196456	1136	77 42 29
+2554	Crime and Punishment	Fyodor Dostoevsky	Constance Garnett	The Russian Messenger, 1866	en-GB	On an exceptionally hot evening early in July	our present story is ended.	203339	1203	79 41 29
+145	Middlemarch	George Eliot		Eight parts sold separately, 1871 to 1872	en-US	Who that cares much to know the history of man	rest in unvisited tombs.	318252	1866	130 69 47
+1184	The Count of Monte Cristo	Alexandre Dumas		Le Journal des débats, 1844 to 1846	en-US	On the 24th of February, 1815	in two words: Wait and hope (Fac et spera)!	461565	2785	180 97 67

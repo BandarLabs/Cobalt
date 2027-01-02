@@ -750,7 +750,7 @@ extension Companion {
     static func pushTitle(_ name: String) -> String {
         switch name {
         case "frame": return "Sending photos to Frame"
-        case "musicstand": return "Sending scores to Music Stand"
+        case "musicstand": return "Sending music to Music Stand"
         case "wallpaper": return "Sending sleep pictures"
         default: return "Sending to your Kobo"
         }

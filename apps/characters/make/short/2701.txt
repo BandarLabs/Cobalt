@@ -1,0 +1,22 @@
+with: rules
+heading: ^(CHAPTER \d+\.|Epilogue)
+part: = 135
+part: Epilogue = 1
+
+Ishmael
+" Call me Ishmael.
+
+Moby Dick; The White Whale; The white whale
+" “Captain Ahab,” said Tashtego, “that white whale must be the same that some call Moby Dick.”
+
+Peter Coffin; The landlord
+" “Landlord, for God’s sake, Peter Coffin!” shouted I.
+
+Bulkington
+" Some chapters back, one Bulkington was spoken of, a tall, newlanded mariner, encountered in New Bedford at the inn.
+
+Fedallah; The Parsee
+" Ahab cried out to the white-turbaned old man at their head, “All ready there, Fedallah?”
+
+The carpenter
+" This was an easy thing, for the carpenter had been thrusting his shavings into the furnace throughout the passage.

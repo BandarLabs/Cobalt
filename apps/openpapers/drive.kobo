@@ -1,0 +1,19 @@
+# The first screen, the empty library and the search field, on a reader where
+# nothing has been fetched yet. No network is needed.
+wait-for Open Papers
+expect Brain and nerves
+expect not medical advice
+clean
+shot first-home
+tap-id library
+wait-for On this reader
+clean
+shot first-library
+tap Back
+wait-for Brain and nerves
+tap Search
+wait-idle
+clean
+shot first-search
+tap Back
+wait-for Brain and nerves

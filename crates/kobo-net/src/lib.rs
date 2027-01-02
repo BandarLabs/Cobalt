@@ -1889,6 +1889,14 @@ fn retained_post_head(address: &Address, method: &Method<'_>) -> String {
     request_head(address, method, 1, true)
 }
 
+/// How a request says what sent it, unless the app that asked says for
+/// itself.
+///
+/// It names the software and where to reach the people who make it, and
+/// nothing about the reader or its owner. Some sites ask this of everything
+/// that is not a browser, and answer what does not say so far less often.
+pub const USER_AGENT: &str = "Cobalt (https://github.com/BandarLabs/Cobalt)";
+
 fn request_head(
     address: &Address,
     method: &Method<'_>,
@@ -1937,10 +1945,16 @@ fn request_head(
     let mut head = format!(
         "{verb} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: {connection}\r\nAccept-Encoding: {encoding}\r\n"
     );
-    // A browser says itself what it is, and saying it twice says nothing.
-    let named = matches!(method, Method::Framed(exchange) if exchange.asking.names_the_client());
+    // A browser says itself what it is, and saying it twice says nothing. An
+    // application that sets the header in its own words is heard too.
+    let named = match &method {
+        Method::Framed(exchange) => exchange.asking.names_the_client(),
+        Method::Get { headers, .. } | Method::Body { headers, .. } => headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("user-agent")),
+    };
     if !named {
-        head.push_str("User-Agent: kobo-runtime\r\n");
+        write!(head, "User-Agent: {USER_AGENT}\r\n").expect("writing to a String cannot fail");
     }
     match method {
         Method::Get {
@@ -4664,6 +4678,28 @@ pub(crate) mod tests {
             1024,
         );
         assert!(request.contains("Host: example.com:8443\r\n"), "{request}");
+    }
+
+    #[test]
+    fn a_request_carries_one_name_and_an_app_s_own_comes_first() {
+        let address = parse("https://example.com/feed").expect("a URL");
+        let names = |headers: &[(&str, &str)]| {
+            let method = Method::Get {
+                offset: None,
+                streaming: false,
+                credential: None,
+                headers,
+            };
+            head(&address, &method, 1024)
+                .lines()
+                .filter_map(|line| line.split_once(": "))
+                .filter(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+                .map(|(_, value)| value.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&[]), [super::USER_AGENT]);
+        let own = ("user-agent", "Cobalt Verses/0.1");
+        assert_eq!(names(&[own]), ["Cobalt Verses/0.1"]);
     }
 
     #[test]

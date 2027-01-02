@@ -1,0 +1,433 @@
+# The novels the library begins with, by their Project Gutenberg numbers, the
+# best known first. Several numbers together are one novel in volumes. The
+# titles are only here to be read: the catalogue gives the ones used.
+1342 Pride and Prejudice, Austen
+1260 Jane Eyre: An Autobiography, Brontë
+768 Wuthering Heights, Brontë
+98 A Tale of Two Cities, Dickens
+1400 Great Expectations, Dickens
+84 Frankenstein; or, The modern Prometheus, Shelley
+345 Dracula, Stoker
+174 The Picture of Dorian Gray, Wilde
+43 The strange case of Dr. Jekyll and Mr. Hyde, Stevenson
+2701 Moby Dick; Or, The Whale, Melville
+76 Adventures of Huckleberry Finn, Twain
+74 The Adventures of Tom Sawyer, Complete, Twain
+158 Emma, Austen
+161 Sense and Sensibility, Austen
+1257 The three musketeers, Dumas
+996 Don Quixote, Cervantes Saavedra
+64317 The Great Gatsby, Fitzgerald
+33 The Scarlet Letter, Hawthorne
+120 Treasure Island, Stevenson
+45 Anne of Green Gables, Montgomery
+514 Little Women, Alcott
+113 The Secret Garden, Burnett
+2852 The Hound of the Baskervilles, Doyle
+5230 The Invisible Man: A Grotesque Romance, Wells
+36 The war of the worlds, Wells
+35 The Time Machine, Wells
+219 Heart of Darkness, Conrad
+4300 Ulysses, Joyce
+7849 The Trial, Kafka
+5200 Metamorphosis, Kafka
+110 Tess of the d'Urbervilles: A Pure Woman, Hardy
+27 Far from the Madding Crowd, Hardy
+153 Jude the Obscure, Hardy
+122 The Return of the Native, Hardy
+143 The Mayor of Casterbridge, Hardy
+583 The Woman in White, Collins
+155 The Moonstone, Collins
+766 David Copperfield, Dickens
+730 Oliver Twist, Dickens
+2413 Madame Bovary, Flaubert
+2610 Notre-Dame de Paris, Hugo
+164 Twenty Thousand Leagues under the Sea, Verne
+103 Around the World in Eighty Days, Verne
+11 Alice's Adventures in Wonderland, Carroll
+16 Peter Pan, Barrie
+55 The Wonderful Wizard of Oz, Baum
+829 Gulliver's Travels into Several Remote Nations of the World, Swift
+521 The Life and Adventures of Robinson Crusoe, Defoe
+370 The Fortunes and Misfortunes of the Famous Moll Flanders, Defoe
+6593 History of Tom Jones, a Foundling, Fielding
+82 Ivanhoe: A Romance, Scott
+940 The Last of the Mohicans; A narrative of 1757, Cooper
+203 Uncle Tom's Cabin, Stowe
+2145 Ben-Hur: A tale of the Christ, Wallace
+8117 The possessed, Dostoyevsky
+600 Notes from the Underground, Dostoyevsky
+2197 The Gambler, Dostoyevsky
+30723 Fathers and Children, Turgenev
+54700 Oblomov, Goncharov
+1081 Dead Souls, Gogol
+56528 Germinal, Zola
+44747 The Red and the Black: A Chronicle of 1830, Stendhal
+57638 The Chartreuse of Parma Translated from the French of Stendh, Stendhal
+1237 Father Goriot, Balzac
+35155 The Betrothed From the Italian of Alessandro Manzoni, Manzoni
+2853 Quo Vadis: A Narrative of the Time of Nero, Sienkiewicz
+2500 Siddhartha, Hesse
+105 Persuasion, Austen
+141 Mansfield Park, Austen
+121 Northanger Abbey, Austen
+9182 Villette, Brontë
+767 Agnes Grey, Brontë
+969 The Tenant of Wildfell Hall, Brontë
+46 A Christmas Carol in Prose; Being a Ghost Story of Christmas, Dickens
+580 The Pickwick Papers, Dickens
+967 Nicholas Nickleby, Dickens
+700 The Old Curiosity Shop, Dickens
+821 Dombey and Son, Dickens
+786 Hard Times, Dickens
+883 Our Mutual Friend, Dickens
+963 Little Dorrit, Dickens
+968 Martin Chuzzlewit, Dickens
+917 Barnaby Rudge: A Tale of the Riots of 'Eighty, Dickens
+564 The Mystery of Edwin Drood, Dickens
+7469 Daniel Deronda, Eliot
+507 Adam Bede, Eliot
+6688 The Mill on the Floss, Eliot
+550 Silas Marner, Eliot
+24020 Romola, Eliot
+40882 Felix Holt, the Radical, Eliot
+482 The Woodlanders, Hardy
+394 Cranford, Gaskell
+4276 North and South, Gaskell
+2153 Mary Barton, Gaskell
+4274 Wives and Daughters, Gaskell
+4517 Ethan Frome, Wharton
+284 The House of Mirth, Wharton
+541 The Age of Innocence, Wharton
+209 The Turn of the Screw, James
+208 Daisy Miller: A Study, James
+2833+2834 The Portrait of a Lady — Volume 1, James
+432 The Ambassadors, James
+7118 What Maisie Knew, James
+176 Roderick Hudson, James
+2641 A Room with a View, Forster
+2891 Howards End, Forster
+2948 Where Angels Fear to Tread, Forster
+61221 A passage to India, Forster
+4217 A Portrait of the Artist as a Young Man, Joyce
+217 Sons and Lovers, Lawrence
+28948 The Rainbow, Lawrence
+4240 Women in Love, Lawrence
+73144 Lady Chatterley's lover, Lawrence
+71865 Mrs. Dalloway, Woolf
+5670 Jacob's Room, Woolf
+144 The Voyage Out, Woolf
+1245 Night and Day, Woolf
+619 The Warden, Trollope
+3166 Doctor Thorne, Trollope
+2860 Framley Parsonage, Trollope
+5231 The Way We Live Now, Trollope
+154 The Rise of Silas Lapham, Howells
+73 The Red Badge of Courage: An Episode of the American Civil W, Crane
+160 The Awakening, and Selected Short Stories, Chopin
+140 The Jungle, Sinclair
+543 Main Street, Lewis
+1156 Babbitt, Lewis
+70875 Arrowsmith, Lewis
+72609 Elmer Gantry, Lewis
+233 Sister Carrie: A Novel, Dreiser
+24 O Pioneers!, Cather
+242 My Ántonia, Cather
+44 The Song of the Lark, Cather
+65465 The Professor's House, Cather
+78 Tarzan of the Apes, Burroughs
+62 A princess of Mars, Burroughs
+2166 King Solomon's Mines, Haggard
+3155 She, Haggard
+711 Allan Quatermain, Haggard
+558 The Thirty-Nine Steps, Buchan
+60 The Scarlet Pimpernel, Orczy
+1947 Scaramouche: A Romance of the French Revolution, Sabatini
+175 The Phantom of the Opera, Leroux
+1695 The Man Who Was Thursday: A Nightmare, Chesterton
+308 Three men in a boat (to say nothing of the dog), Jerome
+289 The Wind in the Willows, Grahame
+778 Five Children and It, Nesbit
+836 The Phoenix and the Carpet, Nesbit
+1874 The Railway Children, Nesbit
+146 A Little Princess Being the whole story of Sara Crewe now to, Burnett
+479 Little Lord Fauntleroy, Burnett
+47 Anne of Avonlea, Montgomery
+51 Anne of the Island, Montgomery
+67979 The Blue Castle: a novel, Montgomery
+54 The Marvelous Land of Oz, Baum
+12 Through the Looking-Glass, Carroll
+67098 Winnie-the-Pooh, Milne
+271 Black Beauty, Sewell
+1448 Heidi, Spyri
+500 The Adventures of Pinocchio, Collodi
+34808 The Swiss Family Robinson; or, Adventures on a Desert Island, Wyss
+25344 The Scarlet Letter, Hawthorne
+2084 The Way of All Flesh, Butler
+1906 Erewhon; Or, Over the Range, Butler
+1026 The Diary of a Nobody, Grossmith
+6053 Evelina, Or, the History of a Young Lady's Entrance into the, Burney
+2667 The Vicar of Wakefield, Goldsmith
+1079 The life and opinions of Tristram Shandy, gentleman, Sterne
+6124 Pamela, or Virtue Rewarded, Richardson
+3268 The Mysteries of Udolpho, Radcliffe
+601 The Monk: A Romance, Lewis
+696 The Castle of Otranto, Walpole
+11323 Caleb Williams; Or, Things as They Are, Godwin
+42401 Vathek; An Arabian Tale, Beckford
+2276 The Private Memoirs and Confessions of a Justified Sinner, Hogg
+53685+53686+53687+53688 Melmoth the Wanderer, Vol. 1, Maturin
+5998 Waverley; or, 'Tis sixty years since, Scott
+7025 Rob Roy — Complete, Scott
+6490 The Betrothed, Scott
+27681 The Last of the Mohicans: A Narrative of 1757, Cooper
+1860 Westward Ho! Or, The Voyages and Adventures of Sir Amyas Lei, Kingsley
+840 Lorna Doone: A Romance of Exmoor, Blackmore
+1709 New Grub Street, Gissing
+3322 East Lynne, Wood
+8954 Lady Audley's Secret, Braddon
+1366 The Cloister and the Hearth, Reade
+1684 The Egoist: A Comedy in Narrative, Meredith
+1845 Zuleika Dobson; Or, An Oxford Love Story, Beerbohm
+2360 The Riddle of the Sands, Childers
+2775 The Good Soldier, Ford
+5247 The Old Wives' Tale, Bennett
+624 Looking Backward, 2000 to 1887, Bellamy
+3261 News from Nowhere; Or, An Epoch of Rest Being Some Chapters , Morris
+942 Green Mansions: A Romance of the Tropical Forest, Hudson
+1441 The Story of an African Farm, Schreiner
+1480 Tom Brown's School Days, Hughes
+3431 The Gadfly, Voynich
+14851 Uncle Silas: A Tale of Bartram-Haugh, Le Fanu
+10007 Carmilla, Le Fanu
+1329 A Voyage to Arcturus, Lindsay
+95 The prisoner of Zenda, Hope
+1145 Rupert of Hentzau: From The Memoirs of Fritz Von Tarlenheim , Hope
+39162 Kipps: The Story of a Simple Soul, Wells
+718 Tono-Bungay, Wells
+1013 The First Men in the Moon, Wells
+780 The War in the Air, Wells
+159 The island of Doctor Moreau, Wells
+12163 The Sleeper Awakes A Revised Edition of When the Sleeper Wak, Wells
+1259 Twenty years after, Dumas
+2759 The Man in the Iron Mask, Dumas
+1268 The Mysterious Island, Verne
+18857 A Journey to the Centre of the Earth, Verne
+83 From the Earth to the moon; and, round the moon, Verne
+86 A Connecticut Yankee in King Arthur's Court, Twain
+1837 The Prince and the Pauper, Twain
+139 The Lost World, Doyle
+244 A Study in Scarlet, Doyle
+2097 The Sign of the Four, Doyle
+3289 The Valley of Fear, Doyle
+421 Kidnapped, Stevenson
+589 Catriona, Stevenson
+215 The call of the wild, London
+910 White Fang, London
+1074 The Sea-Wolf, London
+5658 Lord Jim, Conrad
+2021 Nostromo: A Tale of the Seaboard, Conrad
+974 The Secret Agent: A Simple Tale, Conrad
+2480 Under Western Eyes, Conrad
+2226 Kim, Kipling
+805 This Side of Paradise, Fitzgerald
+9830 The Beautiful and Damned, Fitzgerald
+77 The House of the Seven Gables, Hawthorne
+2081 The Blithedale Romance, Hawthorne
+165 McTeague: A Story of San Francisco, Norris
+268 The Octopus : A Story of California, Norris
+8867 The Magnificent Ambersons, Tarkington
+980 Alice Adams, Tarkington
+1098 The Turmoil: A Novel, Tarkington
+351 Of Human Bondage, Maugham
+222 The Moon and Sixpence, Maugham
+67138 The Sun Also Rises, Hemingway
+69768 The bridge of San Luis Rey, Wilder
+75011 All quiet on the Western Front, Remarque
+71853 Manhattan Transfer, Dos Passos
+6362 Three Soldiers, Dos Passos
+863 The Mysterious Affair at Styles, Christie
+1155 The Secret Adversary, Christie
+58866 The Murder on the Links, Christie
+70114 The Big Four, Christie
+72824 The mystery of the Blue Train, Christie
+58820 Whose Body? A Lord Peter Wimsey Novel, Sayers
+74222 Demian, Hesse
+75756 Steppenwolf, Hesse
+72961+72962 Buddenbrooks, volume 1 of 2, Mann
+66073 Death in Venice, Mann
+7178 Swann's Way, Proust
+63532 Within a Budding Grove, Proust
+12341 Against the Grain, Huysmans
+14323 Là-bas, Huysmans
+913 A Hero of Our Time, Lermontov
+4344 Marie; a story of Russian love, Pushkin
+468 Manon Lescaut, Prévost
+467 The Princess of Cleves, La Fayette
+1235 Captain Fracasse, Gautier
+45512 Dangerous Connections, v. 1, 2, 3, 4 A Series of Letters, se, Laclos
+19942 Candide, Voltaire
+2465 Carmen, Mérimée
+2708 Colomba, Mérimée
+2127 Paul and Virginia, Saint-Pierre
+2825 Undine, La Motte-Fouqué
+2527 The Sorrows of Young Werther, Goethe
+52077 Corinne; or, Italy, Staël
+1900 Typee: A Romance of the South Seas, Melville
+4045 Omoo: Adventures in the South Seas, Melville
+76513 Billy Budd, Melville
+171 Charlotte Temple, Rowson
+12431 The Coquette, or, The History of Eliza Wharton A Novel: Foun, Foster
+792 Wieland; Or, The Transformation: An American Tale, Brown
+8223 Edgar Huntly; or, Memoirs of a Sleep-Walker, Brown
+18508 Arthur Mervyn; Or, Memoirs of the Year 1793, Brown
+472 The House Behind the Cedars, Chesnutt
+11228 The Marrow of Tradition, Chesnutt
+11012 The Autobiography of an Ex-Colored Man, Johnson
+17854 The Sport of the Gods, Dunbar
+15265 The Quest of the Silver Fleece: A Novel, Du Bois
+32 Herland, Gilman
+51060 The Narrative of Arthur Gordon Pym of Nantucket Comprising t, Poe
+1298 The Virginian: A Horseman of the Plains, Wister
+2802 Ramona, Jackson
+3424 For the Term of His Natural Life, Clarke
+11620 My Brilliant Career, Franklin
+1198 Robbery under Arms A Story of Life and Adventure in the Bush, Boldrewood
+6737 The Social Cancer: A Complete English Version of Noli Me Tan, Rizal
+9296+9798+9881+10462+10799+11364+11889+12180+12398 Clarissa Harlowe; or the history of a young lady — Volume 1, Richardson
+21817+7180 Handy Andy: A Tale of Irish Life. Volume 1, Lover
+4057+4058 Marius the Epicurean — Volume 1, Pater
+8387 Hunger, Hamsun
+10984 Growth of the Soil, Hamsun
+15837 Jerusalem, Lagerlöf
+56158 The Story of Gösta Berling, Lagerlöf
+30135 Walter Pieterse: A Story of Holland, Multatuli
+55389 Niels Lyhne, Jacobsen
+54845 Marie Grubbe, a Lady of the Seventeenth Century, Jacobsen
+60741 Jenny: A Novel, Undset
+7166 The Home and the World, Tagore
+9051 Sanine, Artsybashev
+3783 Mother, Gorky
+4706 Yama [The Pit], a Novel in Three Parts, Kuprin
+10378 Autobiography, Mill
+2005 Piccadilly Jim, Wodehouse
+6753 Psmith in the City, Wodehouse
+10554 Right Ho, Jeeves, Wodehouse
+7795 Pelle the Conqueror — Complete, Andersen Nexø
+34725 The Hidden Force: A Story of Modern Java, Couperus
+2462 Doña Perfecta, Pérez Galdós
+16389 The Enchanted April, Von Arnim
+11052 The Custom of the Country, Wharton
+131 The Pilgrim's Progress, Bunyan
+75201 A Farewell to Arms, Hemingway
+7381 The Eustace Diamonds, Trollope
+5140 He Knew He Was Right, Trollope
+6944 The Heart of Mid-Lothian, Scott
+39858 Trilby, Du Maurier
+9817 Peter Ibbetson, Du Maurier
+1300 Riders of the Purple Sage, Grey
+7308 The History of Mr. Polly, Wells
+1164 The Iron Heel, London
+1142 Typhoon, Conrad
+6378 Victory, Conrad
+1712 The Rescue, Conrad
+8994 What Katy Did, Coolidge
+8995 What Katy Did Next, Coolidge
+5141 What Katy Did at School, Coolidge
+10935 The Wonderful Adventures of Nils, Lagerlöf
+393 The Blue Lagoon, Stacpoole
+13511 The Captain's Daughter, Pushkin
+6626 Theresa Raquin, Zola
+5135 The Fortune of the Rougons, Zola
+5744 The Fat and the Thin, Zola
+54687 The Ladies' Paradise, Zola
+4047 The Leavenworth Case, Green
+646 The Coral Island, Ballantyne
+964 The Merry Adventures of Robin Hood, Pyle
+2770 Five Little Peppers and How They Grew, Sidney
+5202 The Golden Lion of Granpere, Trollope
+1093 The Beast in the Jungle, James
+1032 The Pupil, James
+643 The Death of the Lion, James
+4470 Diana of the Crossways, Meredith
+2466 Virgin Soil, Turgenev
+6900 Rudin, Turgenev
+9911 The Torrents of Spring, Turgenev
+6902 On the Eve, Turgenev
+61235 Peter and Alexis, Merezhkovsky
+47902 The Romance of Leonardo da Vinci, Merezhkovsky
+7307 The Precipice, Goncharov
+70128 Max Havelaar, Multatuli
+7214 Pan, Hamsun
+7762 Wanderers, Hamsun
+2123 The Crime of Sylvestre Bonnard, France
+1930 Penguin Island, France
+6571 The Queen Pedauque, France
+2078 Thais, France
+3055 The Wood Beyond the World, Morris
+1611 Seventeen, Tarkington
+1204 Cabin Fever, Bower
+959 The Lost Princess of Oz, Baum
+961 Glinda of Oz, Baum
+960 The Tin Woodman of Oz, Baum
+90 The Son of Tarzan, Burroughs
+92 Tarzan and the Jewels of Opar, Burroughs
+1401 Tarzan the Untamed, Burroughs
+2020 Tarzan the Terrible, Burroughs
+11640 Love and Mr. Lewisham, Wells
+14060 Mr. Britling Sees It Through, Wells
+30340 The Passionate Friends, Wells
+133 The Damnation of Theron Ware, Frederic
+2014 The Lodger, Lowndes
+21640 A Bid for Fortune, Boothby
+5164 The Beetle, Marsh
+3019 Pointed Roofs, Richardson
+16125 The Judge, West
+69137 The Unlit Lamp, Hall
+34366 Vera, Von Arnim
+5642 Harry Heathcote of Gangoil, Trollope
+5897 Castle Richmond, Trollope
+3430 The Suitors of Yvonne, Sabatini
+3408 The Shame of Motley, Sabatini
+2702 The Lion's Skin, Sabatini
+6684 Uneasy Money, Wodehouse
+6837 The Little Warrior, Wodehouse
+6683 The Little Nugget, Wodehouse
+1625 The Frozen Deep, Collins
+6407 The Abbot, Scott
+6406 The Monastery, Scott
+7735 Paul Clifford, Bulwer-Lytton
+21577 Peter Simple, Marryat
+14222 Poor Jack, Marryat
+452 Lavengro, Borrow
+422 The Romany Rye, Borrow
+9150 Dick Sands, the Boy Captain, Verne
+3808 Robur the Conqueror, Verne
+389 The Great God Pan, Machen
+13969 The Hill of Dreams, Machen
+3817 To Let, Galsworthy
+2774 The Patrician, Galsworthy
+2773 Fraternity, Galsworthy
+12673 The Pretty Lady, Bennett
+12912 The Price of Love, Bennett
+1217 Penelope's Experiences in Scotland, Wiggin
+1629 "I Say No", Collins
+1627 The Evil Genius, Collins
+5142 Graustark, McCutcheon
+4709 Brewster's Millions, McCutcheon
+11082 Old Saint Paul's, Ainsworth
+16215 Jack Sheppard, Ainsworth
+19191 The Fruit of the Tree, Wharton
+652 Rasselas, Johnson
+28725 Harding's Luck, Nesbit
+5466 The Sisters, Ebers
+47470 Mrs. Craddock, Maugham
+1690 Marie, Haggard
+1711 Child of Storm, Haggard
+44117 The Duel, Kuprin
+12555 The Tragedy of the Korosko, Doyle
+11413 The Refugees, Doyle
+13152 The Firm of Girdlestone, Doyle
+4606 It Is Never Too Late to Mend, Reade
+37027 With Fire and Sword, Sienkiewicz
+15569 The Cuckoo Clock, Molesworth

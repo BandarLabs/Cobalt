@@ -1,0 +1,11 @@
+{
+  "id": "cryptograms",
+  "display_name": "Cryptograms",
+  "short_label": "Cryptograms",
+  "summary": "Work out a quotation written in a letter for letter code. 309 of them, from easier to harder, offline.",
+  "page_description": "309 quotations from the books themselves, each in a letter for letter code. Count the code letters, put in what you take them for, and see the author and the work when it is solved. Mistakes are shown only when you ask, and every cryptogram keeps its own letters.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "puzzle",
+  "capabilities": []
+}

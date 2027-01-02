@@ -1,0 +1,934 @@
+# One person the rules listed twice, found by reading the lists through. The
+# first name is the one to show them by, and every other is a name one of the
+# entries has. pack.py puts the entries together.
+# Nobody is put together here whom the novel itself keeps apart for a while.
+1342 Jane Bennet = Jane = Miss Bennet
+1342 Charlotte Lucas = Miss Lucas
+1342 Mrs. Philips = Aunt Philips
+1342 Lydia Bennet = Miss Lydia Bennet = Lydia
+1260 Mr. Rochester = Edward Fairfax Rochester
+1260 Mrs. Reed = Aunt Reed
+1260 Jane Eyre = Miss Jane
+1260 Mr. Mason = Richard Mason
+768 Heathcliff = Mr. Heathcliff
+768 Cathy = Miss Cathy
+98 Jerry Cruncher = Mr. Cruncher = Jerry
+98 Lucie Manette = Miss Manette = Miss Lucie = Lucie
+98 Doctor Manette = Monsieur Manette
+98 Solomon Pross = Brother Solomon
+1400 Mr. Jaggers = Jaggers
+1400 Mrs. Joe Gargery = Mrs. Joe = Mrs. J. Gargery
+1400 Camilla = Mrs. Camilla
+1400 Mr. Matthew Pocket = Mr. Pocket
+345 Jonathan Harker = Harker
+345 Quincey Morris = Morris
+345 John Seward = Jack
+345 Mina Murray = Madam Mina = Mrs. Harker
+345 Arthur Holmwood = Lord Godalming = Mr. Holmwood
+174 Lord Henry Wotton = Harry
+174 Lady Agatha = Aunt Agatha
+43 Edward Hyde = Hyde
+2701 Captain Ahab = Ahab
+2701 Bildad = Captain Bildad
+74 Huckleberry Finn = Huck Finn = Hucky
+158 Mr. Knightley = Knightley
+161 Elinor Dashwood = Elinor = Miss Dashwood
+1257 Porthos = Monsieur Porthos
+1257 Comte de Wardes = M. de Wardes
+996 Sancho Panza = Brother Sancho = Señor Sancho
+64317 Myrtle Wilson = Mrs. Wilson
+64317 Nick Carraway = Nick = Mr. Carraway
+33 Arthur Dimmesdale = Master Dimmesdale
+33 John Wilson = Father Wilson
+33 Hester Prynne = Madame Hester
+120 Long John Silver = John Silver = Silver
+120 Jim Hawkins = Mr. Hawkins
+45 Miss Josephine Barry = Miss Barry
+514 Laurie = Theodore Laurence = Teddy = Mr. Laurie
+514 Mrs. March = Marmee
+514 Aunt Carrol = Mrs. Carrol
+113 Susan Sowerby = Mrs. Sowerby
+4300 Mr Dixon = Dixon
+4300 Simon Dedalus = Mr Dedalus
+4300 Buck Mulligan = Malachi Mulligan
+110 Joan Durbeyfield = Mrs Durbeyfield
+110 Tess Durbeyfield = Tessy
+27 Bathsheba Everdene = Miss Everdene
+153 Arabella = Mrs. Cartlett
+143 Donald Farfrae = Mr. Farfrae
+143 Lucetta = Miss Templeman = Mrs. Farfrae
+143 Elizabeth-Jane = Elizabeth = Miss Newson
+143 Mother Cuxsom = Mrs. Cuxsom
+583 Laura Fairlie = Miss Fairlie = Lady Glyde
+155 Lady Verinder = Aunt Verinder = Julia Verinder
+155 Mrs. Ablewhite = Aunt Ablewhite
+155 John Herncastle = Herncastle
+766 David Copperfield = Copperfield
+730 Charley Bates = Master Bates = Master Charles Bates
+730 Tom Chitling = Mr. Chitling = Tommy Chitling
+2413 Madame Lefrancois = Mere Lefrancois
+2413 Emma Bovary = Emma
+2413 Charles Bovary = Charles
+2610 Jacques Coppenole = Coppenole
+164 Captain Farragut = Commander Farragut
+16 Mr. Darling = George Darling
+16 Tinker Bell = Tink
+6593 Tom Jones = Jones = Mr Jones
+6593 Mr Blifil = Blifil
+82 Reginald Front-de-Bœuf = Front-de-Bœuf
+82 Maurice de Bracy = De Bracy
+82 Wilfred of Ivanhoe = Ivanhoe = Wilfred
+2145 Judah Ben-Hur = Ben-Hur = Judah
+8117 Nikolay Stavrogin = Nikolay Vsyevolodovitch = Stavrogin = Mr. Stavrogin
+8117 Pyotr Verhovensky = Pyotr Stepanovitch
+8117 Gaganov = Mr. Gaganov
+2197 Mlle. Blanche = Mlle. Blanche de Cominges = Widow de Cominges
+54700 Oblomov = Ilya Ilyitch
+54700 Schtoltz = Andrei
+1081 Chichikov = Paul Ivanovitch
+44747 Mathilde de la Mole = Mathilde = Mademoiselle de la Mole
+44747 Comte Altamira = Count Altamira
+57638 Rassi = Chief-Justice Rassi
+1237 Eugene de Rastignac = M. de Rastignac
+1237 Father Goriot = M. Goriot
+1237 Delphine de Nucingen = Delphine = Mme. de Nucingen = Mme. Delphine
+1237 Anastasie de Restaud = Anastasie = Mme. de Restaud = Nasie = Mme. Anastasie de Restaud
+2853 Marcus Vinicius = Vinicius
+105 Anne Elliot = Miss Anne
+105 Frederick Wentworth = Mr Wentworth
+141 Mrs. Norris = Aunt Norris
+141 Lady Bertram = Aunt Bertram
+141 Fanny Price = Miss Price
+141 Maria Bertram = Maria = Miss Bertram
+9182 M. Paul Emanuel = M. Paul = M. Emanuel = Paul Emanuel
+9182 Ginevra Fanshawe = Miss Fanshawe
+9182 Paulina = Polly
+9182 Dr. John = John Graham
+767 Agnes Grey = Agnes = Miss Grey
+767 Matilda Murray = Matilda = Miss Matilda
+46 Scrooge = Mr. Scrooge
+580 Mr. Stiggins = Stiggins
+967 Ralph Nickleby = Mr. Nickleby
+967 Newman Noggs = Mr. Noggs
+967 Mr. Lillyvick = Lillyvick
+967 Madeline Bray = Miss Bray
+967 Peg Sliderskew = Mrs. Sliderskew
+967 Brother Ned = Ned
+700 Kit Nubbles = Kit = Christopher Nubbles = Christopher
+700 Thomas Codlin = Codlin
+700 George = Mrs George
+821 Mrs Wickam = Wickam
+821 Jack Bunsby = Bunsby = Mr Bunsby
+786 Tom Gradgrind = Mr. Tom
+786 Loo Bounderby = Sister Loo
+883 Lady Tippins = Tippins
+883 Bella Wilfer = Miss Bella
+883 Lavvy = Miss Lavvy
+963 Little Dorrit = Dorrit = Miss Amy Dorrit
+963 Arthur Clennam = Mr Clennam
+963 Affery Flintwinch = Mrs Flintwinch = Mrs Affery
+963 Jeremiah Flintwinch = Mr Flintwinch
+963 Daniel Doyce = Doyce
+963 John Baptist Cavalletto = John Baptist = Cavalletto
+968 Elijah Pogram = Mr Pogram
+968 Poll Sweedlepipe = Mr Sweedlepipe
+968 Tigg Montague = Mr Tigg
+917 Dolly Varden = Miss Dolly
+564 John Jasper = Jack
+507 Arthur Donnithorne = Mr. Arthur
+507 Hetty Sorrel = Cousin Hetty
+6688 Maggie Tulliver = Miss Tulliver
+6688 Tom Tulliver = Mr Tom
+6688 Lucy Deane = Lucy
+6688 Mrs Pullet = Aunt Pullet
+6688 Mrs Glegg = Aunt Glegg
+6688 Mrs Deane = Aunt Deane
+6688 Mr Glegg = Uncle Glegg
+6688 Mr Deane = Uncle Deane
+6688 Mr Pullet = Uncle Pullet
+6688 Mrs Moss = Aunt Moss
+6688 Mrs Tulliver = Bessy
+550 Dunstan Cass = Dunsey
+24020 Monna Brigida = Brigida
+40882 Harold Transome = Mr. Harold
+40882 Mr. Lingon = Jack Lingon
+482 Felice Charmond = Mrs. Charmond
+482 Grace Melbury = Miss Grace Melbury = Miss Grace = Mrs. Fitzpiers
+394 Miss Matty Jenkyns = Miss Matty = Miss Matilda Jenkyns
+394 Miss Betty Barker = Miss Barker
+4276 Mrs. Shaw = Aunt Shaw
+4276 Dixon = Miss Dixon
+4274 Molly Gibson = Miss Molly
+4274 Mr. Sheepshanks = Sheepshanks
+4274 Mrs. Kirkpatrick = Clare
+4274 Mr. Coxe = Coxe
+4517 Mattie Silver = Matt
+284 Judy Trenor = Mrs. Trenor
+284 Carry Fisher = Mrs. Fisher
+541 Newland Archer = Archer = Mr. Archer
+541 Louisa van der Luyden = Cousin Louisa van der Luyden = Louisa
+541 May Welland = May = Miss Welland
+2833+2834 Isabel Archer = Miss Archer
+2833+2834 Pansy Osmond = Miss Osmond
+2833+2834 Madame Catherine = Mother Catherine
+176 Rowland Mallet = Mr. Mallet
+176 Roderick Hudson = Mr. Roderick
+2641 Lucy Honeychurch = Lucy = Miss Honeychurch
+2891 Ruth Wilcox = Mrs. Wilcox
+2891 Evie Wilcox = Evie = Miss Wilcox
+2891 Margaret Schlegel = Margaret = Meg
+2891 Mrs. Munt = Aunt Juley
+61221 Ronny Heaslop = Ronny = Heaslop
+217 Clara Dawes = Mrs. Dawes
+28948 Anna Brangwen = Anna
+28948 Tom Brangwen = Uncle Tom
+4240 Winifred Crich = Winifred = Winnie Crich
+73144 Connie Chatterley = Connie = Lady Chatterley = Constance
+71865 Clarissa Dalloway = Mrs. Dalloway
+71865 Lady Bruton = Millicent Bruton
+5670 Betty Flanders = Mrs. Flanders
+5670 Timmy Durrant = Timothy Durrant
+144 Helen Ambrose = Mrs. Ambrose
+144 St. John Hirst = Mr. Hirst
+144 Ridley Ambrose = Ridley = Mr. Ambrose
+1245 Katharine Hilbery = Miss Hilbery
+1245 Mary Datchet = Miss Datchet
+1245 Sally Seal = Mrs. Seal
+619 John Bold = Bold = Mr Bold
+3166 Mary Thorne = Miss Mary
+2860 Tom Tozer = Tozer
+5231 Hetta Carbury = Henrietta Carbury = Miss Carbury
+5231 Mrs. Pipkin = Aunt Pipkin
+5231 Didon = Madame Didon
+154 Silas Lapham = Mr. Lapham = Si
+154 Penelope Lapham = Pen
+154 Jim Millon = Uncle Jim
+160 Edna Pontellier = Mrs. Pontellier
+160 Léonce Pontellier = Mr. Pontellier
+160 Adèle Ratignolle = Madame Ratignolle
+543 Carol Milford = Carol = Mrs. Kennicott
+543 Dave Dyer = Dave
+543 Terry Gould = Dr. Gould
+1156 Conrad Lyte = Lyte
+1156 George F. Babbitt = Georgie Babbitt
+70875 Martin Arrowsmith = Dr. Martin = Mart
+70875 Max Gottlieb = Gottlieb = Dr. Gottlieb
+70875 Gustaf Sondelius = Sondelius
+72609 Elmer Gantry = Mr. Gantry = Dr. Gantry
+72609 Eddie Fislinger = Brother Fislinger
+72609 Frank Shallard = Shallard
+72609 Harry Zenz = Zenz
+72609 Sharon Falconer = Sister Falconer
+72609 Andrew Pengilly = Father Pengilly
+72609 Nathaniel Benham = Mr. Benham
+72609 T. J. Rigg = Rigg
+233 Carrie Meeber = Carrie = Carrie Madenda
+24 Marie Shabata = Marie
+242 Ántonia Shimerda = Ántonia = Tony
+44 Theodore Thomas = Thomas
+44 Mr. Kronborg = Peter Kronborg
+65465 Rodney Blake = Roddy
+65465 Rosamond = Rosie
+65465 Lillian = Mrs. St. Peter
+78 Tarzan = Monsieur Tarzan
+78 D'Arnot = Lieutenant D'Arnot
+2166 Allan Quatermain = Macumazahn
+2166 Sir Henry Curtis = Incubu
+3155 Horace Holly = Holly = Mr. Holly
+711 Allan Quatermain = Macumazahn
+711 Sir Henry Curtis = Incubu
+60 Marguerite Blakeney = Marguerite = Lady Blakeney
+60 Armand St. Just = Armand St
+1947 André-Louis Moreau = Andre-Louis Moreau = Andre Louis
+1947 M. de Kercadiou = Quintin de Kercadiou
+1947 M. de Chabrillane = Chabrillane
+175 Count Philippe = Philippe = Comte de Chagny = M. le Comte de Chagny
+175 Mme. Giry = Giry
+175 Raoul de Chagny = M. le Vicomte de Chagny
+1874 Roberta = Bobbie
+1874 Phyllis = Phil
+479 Cedric Errol = Fauntleroy = Ceddie Errol
+47 Jane Andrews = Jane
+51 Jane Andrews = Jane
+67979 Mrs. Frederick Stirling = Mrs. Frederick
+67979 Valancy Stirling = Doss
+67979 Abel Gay = Roaring Abel
+54 Jinjur = General Jinjur
+6053 Evelina = Miss Anville
+2667 Sophia = Sophy
+2667 Livy = Sister Livy = Miss Livy
+1079 Uncle Toby Shandy = Brother Toby = Captain Shandy
+1079 Corporal Trim = Trim
+1079 Yorick = Mr. Yorick
+1079 Mrs. Wadman = Widow Wadman
+1079 Bridget = Mrs. Bridget
+1079 Walter Shandy = Mr. Shandy = Brother Shandy
+3268 Blanche = Lady Blanche
+601 Elvira = Donna Elvira
+601 Jacintha = Dame Jacintha
+696 Hippolita = Princess Hippolita
+5998 Flora Mac-Ivor = Lady Flora
+5998 Rachel Waverley = Miss Rachel Waverley = Aunt Rachel
+7025 Francis Osbaldistone = Mr. Frank
+7025 Mr. Robert Campbell = Campbell
+7025 Diana Vernon = Die Vernon
+1860 Raleigh = Captain Raleigh
+1860 Frank Leigh = Frank = Master Frank = Brother Frank
+840 Master Pooke = Mr. Pooke
+840 Tom Faggus = Cousin Tom
+840 Ruth Huckaback = Cousin Ruth
+3322 Archibald Carlyle = Mr. Archibald
+3322 William Carlyle = William = Master William
+3322 Barbara Hare = Miss Barbara
+3322 Cornelia Carlyle = Cornelia = Miss Cornelia
+8954 Robert Audley = Cousin Robert
+1366 Gerard = Brother Gerard = Master Gerard
+1684 Laetitia Dale = Laetitia = Miss Dale
+2775 Edward Ashburnham = Captain Ashburnham
+624 Edith Leete = Edith
+1480 Tom Brown = Brown = Master Tom
+3431 The Gadfly = Gadfly = Rivarez
+3431 Arthur Burton = Arthur = Mr. Burton
+14851 Maud Ruthyn = Miss Ruthyn
+14851 Lady Knollys = Monica Knollys
+14851 Doctor Bryerly = Mr. Bryerly
+95 Antoinette de Mauban = Madame de Mauban
+39162 Kipps = Mr. Kipps = Artie
+718 Edward Ponderevo = Ponderevo
+159 Doctor Moreau = Moreau
+1259 D'Artagnan = Chevalier d'Artagnan
+1259 Councillor Broussel = Broussel
+1259 Aramis = Chevalier d'Herblay = Abbé d'Herblay
+1259 Athos = Comte de la Fère = Monsieur le Comte de la Fère
+1259 Henrietta Maria = Madame Henrietta
+1259 Oliver Cromwell = Cromwell
+2759 Percerin = M. Percerin
+18857 Professor Hardwigg = Uncle Hardwigg
+86 King Arthur = Arthur
+86 Sir Launcelot = Launcelot
+1837 Miles Hendon = Hendon
+1837 Princess Elizabeth = Lady Elizabeth
+139 Edward Malone = Malone = Mr. Malone
+244 John Ferrier = Ferrier
+244 Enoch Drebber = Drebber
+244 Joseph Stangerson = Stangerson
+3289 MacDonald = Mr. Mac
+3289 Ettie Shafter = Miss Ettie Shafter = Ettie
+421 David Balfour = Davie
+589 David Balfour = Mr. Balfour = Davie
+1074 Humphrey Van Weyden = Hump
+5658 Lord Jim = Jim = Tuan Jim
+2021 Captain Mitchell = Senor Mitchell
+974 Winnie Verloc = Mrs Verloc
+2480 Natalia Haldin = Miss Haldin = Nathalie Haldin = Natalia Victorovna
+2226 Kim = Kimball O'Hara
+165 McTeague = Mac = Doctor McTeague
+268 Presley = Mr. Presley
+8867 George Amberson = Brother George
+1098 Sibyl Sheridan = Sibyl = Mrs. Roscoe Sheridan
+1098 Gurney = Dr. Gurney
+351 Philip = Master Philip = Uncle Philip
+351 William Carey = Uncle William
+67138 Jake Barnes = Jake = Barnes
+67138 Mike Campbell = Michael
+75011 Katczinsky = Kat
+71853 Ellen = Ellie = Elaine
+6362 John Andrews = Andy
+6362 Chrisfield = Chris
+863 Mary Cavendish = Mrs. Cavendish
+863 Japp = Inspector Japp
+70114 Hercule Poirot = M. Poirot
+72824 Zia = Mademoiselle Zia
+72961+72962 Tony Buddenbrook = Tony = Frau Permaneder = Madame Grünlich = Antonie Buddenbrook = Fräulein Antonie = Antonie
+7178 Swann = M. Swann
+63532 Albertine Simonet = Mlle. Simonet
+467 Duke de Nemours = Monsieur de Nemours
+467 Queen Elizabeth = Madam Elizabeth
+19942 Pangloss = Doctor Pangloss
+2708 Miss Lydia Nevil = Miss Lydia = Miss Nevil
+2708 Orso della Rebbia = Signor della Rebbia
+2708 Colomba = Signorina Colomba
+52077 Oswald, Lord Nevil = Oswald = Nevil
+472 Molly Walden = Cousin Molly
+11228 Adam Miller = Dr. Miller
+11228 Polly Ochiltree = Aunt Polly
+11228 Olivia = Sister Olivia
+17854 Kitty Hamilton = Kitty = Kit
+15265 Bles Alwyn = Alwyn
+15265 Zora = Miss Zora
+2802 Ramona = Senorita Ramona = Majella
+2802 Felipe Moreno = Senor Felipe
+3424 John Rex = Rex
+3424 Rufus Dawes = Dawes
+11620 Harold Beecham = Mr Beecham = Harry Beecham
+11620 Sybylla = Syb
+1198 Starlight = Captain Starlight
+1198 Billy = Master Billy
+9296+9798+9881+10462+10799+11364+11889+12180+12398 Clarissa Harlowe = Miss Harlowe = Clary Harlowe
+9296+9798+9881+10462+10799+11364+11889+12180+12398 Jack Belford = Mr. Belford
+9296+9798+9881+10462+10799+11364+11889+12180+12398 Mr. Mowbray = Mowbray
+9296+9798+9881+10462+10799+11364+11889+12180+12398 Aunt Hervey = Mrs. Hervey
+21817+7180 Murtough Murphy = Murphy
+21817+7180 Tom Durfy = Mr. Durfy
+21817+7180 Edward O'Connor = Mr. O'Connor
+21817+7180 Mrs. Rooney = Widow Rooney
+21817+7180 Furlong = Misther Furlong
+21817+7180 Handy Andy = Andy
+56158 Patron Julius = Julius
+60741 Francesca = Cesca
+60741 Gunnar Heggen = Mr. Heggen
+3783 Pavel = Pasha
+3783 Pelagueya Nilovna = Nilovna
+4706 Jennka = Jennie
+2005 Ann Chester = Miss Ann
+10554 Gussie Fink-Nottle = Mr. Fink-Nottle
+10554 Tuppy Glossop = Mr. Glossop
+7795 Lasse = Lasse Frederik = Father Lasse
+7795 Kalle = Uncle Kalle = Brother Kalle
+7795 Hanne = Widow Hanne
+7795 Kornelius Brun = Brun
+2462 Rosario = Rosarito
+2462 Pepe Rey = Don Pepe
+7381 Frank Greystock = Cousin Frank
+6944 Ratcliffe = Mr. Ratcliffe
+6944 Effie Deans = Euphemia Deans
+1712 Tom Lingard = King Tom
+8995 Katy Carr = Miss Carr
+5744 Lisa = Aunt Lisa = Madame Lisa
+5744 Mother Mehudin = Madame Mehudin
+5744 Mother Chantemesse = Madame Chantemesse
+54687 Mouret = Monsieur Mouret
+2770 Davie = David = Dave
+2770 Joe = Joey Pepper
+2770 Jasper King = Jappy
+2466 Paklin = Sila Paklin
+2466 Sipiagin = Boris Andraevitch
+2466 Kollomietzev = Simion Petrovitch
+9911 Sanin = Herr von Sanin = Dimitri Pavlovitch = Monsieur Dimitri = Herr Dimitri
+9911 Pantaleone = Pantaleone Cippatola
+6902 Insarov = Dmitri Nikanorovitch
+47902 Leonardo da Vinci = Messer Leonardo
+1930 Greatauk = General Greatauk
+6571 Catherine = Mam'selle Catherine
+6571 Jacques Tournebroche = M. Jacques = Tournebroche
+6571 Mosaïde = M. Mosaïde
+2020 Jane Clayton = Lady Jane
+14060 Hugh = Master Hugh
+30340 Stephen = Mr. Stratton
+30340 Lady Mary Justin = Lady Mary
+133 Brother Pierce = Mr. Pierce
+2014 Mrs. Bunting = Ellen Bunting
+16125 Marion = Miss Marion
+6837 Freddie Rooke = Mr Rooke
+6837 Uncle Chris = Christopher Selby = Uncle Christopher
+6407 Henry Warden = Warden
+6407 Lilias Bradbourne = Mrs. Lilias
+6407 George Douglas = Master George
+6406 Father Philip = Brother Philip
+7735 Clifford = Captain Clifford
+21577 Terence O'Brien = O'Brien = Mr O'Brien = Captain O'Brien = General O'Brien
+9150 Dick Sands = Mr. Dick
+3817 Soames = Mr. Soames Forsyde = Uncle Soames
+3817 Fleur Forsyte = Miss Fleur
+3817 Timothy = Timothy Forsyte
+2774 Miltoun = Uncle Eustace
+2774 Barbara = Lady Barbara = Babs = Lady Babs = Auntie Babs
+2774 Claud Harbinger = Harbinger
+12912 Rachel Fleckring = Miss Rachel = Miss Fleckring
+12912 Thomas Batchgrew = Mr. Batchgrew
+1217 Ronald Macdonald = Reverend Ronald
+1629 Miss Emily Brown = Miss Emily
+4709 Montgomery Brewster = Monty Brewster = Brewster
+11082 Stephen Bloundel = Master Stephen
+16215 Kneebone = Captain Kneebone
+28725 Richard Arden = Master Richard
+5466 Cleopatra = Queen Cleopatra
+1711 Umbelazi = Prince Umbelazi
+11413 Mr. Tomlinson = Tomlinson
+13152 Von Baumser = Mr. Von Baumser
+37027 Pan Skshetuski = Lieutenant Skshetuski
+15569 Miss Grizzel = Aunt Grizzel
+678 Mrs. Peerybingle = Dot
+678 Tilly Slowboy = Miss Slowboy
+1028 William Crimsworth = Crimsworth
+224 Elfride Swancourt = Elfie
+224 Henry Knight = Knight
+224 Stephen Smith = Smith
+12587 Josiana = Lady Josiana
+2609 Raoul = M. de Bragelonne = Vicomte de Bragelonne = M. le Vicomte de Bragelonne
+2609 Louis = King Louis = Brother Louis
+2609 Mazarin = M. le Cardinal Mazarin = Cardinal Mazarin
+2609 Mademoiselle Mary de Mancini = Mary
+2609 Prince de Conde = M. de Conde
+2609 D'Artagnan = Monsieur le Chevalier d'Artagnan = Chevalier d'Artagnan
+2609 Princess Henrietta Stuart = Lady Henrietta = Princess Henrietta
+322 Rowley = Mr. Rowley
+11696 Redwood = Professor Redwood
+1188 Edgar Caswall = Mr. Caswall
+4558 Prince Victor = Duke Victor
+4558 Lord Bullingdon = Viscount Bullingdon
+2432 Lady De Courcy = Countess De Courcy
+170 Henry Westwick = Mr. Westwick
+1476 Captain Anthony = Roderick Anthony
+30486 Caroline Helstone = Miss Caroline
+166 Lucius Harney = Harney
+2604 Stephen Wonham = Mr. Wonham
+2662 Elias Spinks = Spinks
+1938 Dmitri Ivanovitch Nekhludoff = Dmitri Ivanovitch = Nekhludoff
+1938 Katerina Maslova = Maslova
+2726 Rose = Miss Rose
+2726 Aunt Clara = Mrs. Clara
+2726 Aunt Jane = Mrs. Jane
+2726 Aunt Jessie = Mrs. Jessie
+32338 Sieur Clubin = Captain Clubin = Monsieur Clubin
+316 Great-aunt Eliza = Aunt Eliza
+2681 Aure de Montalais = Mademoiselle Aure de Montalais = Montalais
+2681 Louise de la Vallière = Mademoiselle de la Vallière
+372 Gondremark = Herr von Gondremark = Baron Gondremark
+372 Seraphina = Princess Seraphina
+372 Madame von Rosen = Rosen
+372 Colonel Gordon = Herr Gordon
+524 Ann Veronica = Veronica = Miss Stanley
+1880 Jasper Western = Jasper = Eau-douce = Jasper Eau-douce
+1880 David Muir = Muir = Mr. Muir = Lieutenant Muir
+3091 Minha = Miss Minha
+3091 Benito = Mr. Benito = Benito Garral
+2590 Vanbeest Brown = Captain Brown
+2590 Gilbert Glossin = Mr. Glossin
+2590 Dandie Dinmont = Mr. Dinmont
+2590 Frank Kennedy = Kennedy
+2520 Harold = Mr. Harold
+2520 Lady de Lannoy = Countess de Lannoy
+2520 Stephen Norman = Miss Norman
+6098 Betty = Miss Betty
+897 Giglio = Prince Giglio = King Giglio
+897 Bulbo = Prince Bulbo
+897 Padella = Duke Padella
+897 Rosalba = Princess Rosalba
+6761 Ferdinand Fathom = Fathom
+2158 Emily Wharton = Emily
+2522 Mr. Wilkins = Edward
+2522 Ellinor = Miss Wilkins
+40619 Edgar Mandlebert = Mr. Edgar = Squire Mandlebert
+267 Margaret Aubyn = Mrs. Aubyn
+267 Julia Armiger = Mrs. Armiger
+1424 Jason = Mr. Jason
+2864 Festus Derriman = Derriman
+2864 Bob Loveday = Captain Bob = Robert Loveday
+2788 Mr. Laurie = Uncle Laurie
+2788 Mr. Bhaer = Father Bhaer
+2788 Mrs. Jo = Mrs. Bhaer = Mother Bhaer
+2788 Tommy Bangs = Tommy
+12669 Miss Grizzy = Grizzy
+12669 Miss Jacky = Jacky
+12669 Miss Nicky = Nicky
+12669 Mary = Miss Mary
+49372 Gauvain = Viscount Gauvain
+544 Doctor Dave = Uncle Dave
+2710 Louise de la Vallière = Louise = Mademoiselle de la Vallière
+2710 Saint-Aignan = M. de Saint-Aignan
+384 Ivor Fedorovitch = King Ivor
+7605 Mrs. Primmins = Primmins
+7605 Francis Vivian = Vivian
+3760 Charles Egremont = Egremont
+3760 Mrs Carey = Mother Carey
+3760 Mr Franklin = Franklin
+3760 Walter Gerard = Gerard
+3760 Lord de Mowbray = Earl de Mowbray
+9845 Miss Fanny = Fanny
+9192 Arthur Channing = Mr. Arthur = Master Arthur
+30344 Roxana = Lady Roxana
+3095 Aunt Janet = Janet MacKelpie
+3095 Rupert Sent Leger = Rupert St. Leger
+5256 Jonathan Wild = Wild
+1018 Mr. Grimes = Grimes
+9959 Alice = Dame Alice
+2160 Humphry Clinker = Clinker
+2160 Mrs Tabitha = Tabby
+2524 Madame Babette = Babette
+1971 Hanky = Professor Hanky
+6824 Philippa Yordas = Lady Philippa
+6824 Mr. Mordacks = Geoffrey Mordacks
+5969 Mercy = Miss Mercy
+653 Trotty Veck = Toby
+283 George Darrow = Darrow
+1203 Mrs. Hilary Musgrave = Mrs. Hilary
+496 Prince Dolor = King Dolor
+3465 Venetia Corona = Lady Venetia
+3465 Chateauroy = M. le Marquis de Chateauroy
+3465 Bertie Cecil = Mr. Cecil
+3465 Cigarette = Le Chateau de Cigarette
+3823 Clara Winsleigh = Lady Clara
+2804 Dr. Alec = Uncle Alec
+2804 Aunt Jessie = Mrs. Jessie
+2804 Aunt Jane = Mrs. Jane
+2804 Aunt Clara = Mrs. Clara
+8737 Edward Langham = Langham
+2192 Mark Lennan = Lennan
+7671 Alban Morley = Uncle Alban
+93 Uncle Silas = Parson Silas
+14257 Oliver Haddo = Mr Haddo
+6629 Jack Easy = Jack = Easy
+6629 Agnes = Donna Agnes
+26698 Cromwell = Privy Seal
+1024 Pinkerton = Mr. Pinkerton = Jim
+1024 Bellairs = Mr. Bellairs
+1024 Carthew = Carthew Chillinghams
+746 Elam Harnish = Burning Daylight
+9983 Mark Wylder = Wylder = Brother Mark
+9983 Dorcas Brandon = Miss Dorcas
+9983 Rachel = Miss Rachel
+9983 Sir Julius Hockley = Sir Julius
+2275 Marmaduke Temple = Marmaduke = Judge Temple
+2275 Oliver Edwards = Edwards = Master Oliver
+1652 Curtis = Captain Curtis
+471 Craigengelt = Captain Craigengelt
+471 Caleb Balderstone = Mr. Caleb = Mr. Balderstone
+15627 Dan Duff = Mr. Dan
+2472 Josephine = Mademoiselle Josephine
+2472 Rose de Beaurepaire = Mademoiselle Rose
+66749 Madeline = Dame Madeline
+66749 Lord Barry = Barry
+2505 Amy = Amabel
+1965 Peter Blood = Doctor Blood
+4084 Sophy = Miss Sophy
+4084 Peregrine Pickle = Pickle
+4084 Tom Pipes = Pipes
+4084 Jack Hatchway = Hatchway = Mr. Hatchway = Lieutenant Hatchway
+4084 Commodore Trunnion = Trunnion = Mr. Trunnion
+4452 Harry Richmond = Mr. Harry
+4452 Julia Rippenger = Julia
+2463 Mrs. Harriet = Harriet Browne
+7112 Firm Gundry = Mr. Gundry
+6840 Georgie Pillson = Mr Georgie = Mr Pillson
+325 Sir Percivale = Sir Percival
+9298 Priscilla Heaven = Prissie
+9298 Harriett Frean = Hatty
+2727 Allan Quatermain = Macumazahn = Heer Allan
+2727 Stella = Miss Stella
+14739 Parson Trehawke = Mr. Trehawke
+14739 Father Dorward = Dorward = Reverend Oliver Dorward
+14739 Father Rowley = Mr. Rowley
+10057 Mary Arkroyd = Doctor Mary
+3474 Mary = Miss Mary
+2351 Lady Caroline Brithwood = Lady Caroline = Cousin Caroline
+2351 Maud = Sister Maud
+8076 Louie = Mademoiselle Louie = Miss Louie
+8076 Hannah Grieve = Aunt Hannah
+1872 Matthew Cayley = Cayley
+13944 Aurora = Lady Aurora
+34970 Pierre Glendinning = Master Pierre
+7714 Frank Hazeldean = Master Frank
+7714 Richard Avenel = Mr. Richard = Sir Richard
+7714 Nick Stirn = Stirn
+7714 John Burley = Burley
+1585 William Dent Pitman = Pitman
+9102 Rosamond Duncombe = Rosamond
+560 Blenkiron = Mr Blenkiron
+560 Mary Lamington = Miss Mary
+560 Richard Hannay = General Hannay
+10548 M. Raoul = Raoul
+2083 John Mangles = Captain John = Mr. John
+2083 Lady Helena = Helena
+16798 Mirrable = Mrs. Mirrable
+16798 David Ripper = Ripper
+2098 Raffles = Raffles Relics = J. Raffles
+4745 Harry Wethermill = M. Wethermill
+4745 Helene Vauquier = Mlle. Vauquier
+7815 Alftruda = Lady Alftruda
+7815 Judith = Countess Judith
+7815 Alef = King Alef
+7815 Waltheof = Earl Waltheof
+7815 William = King William
+7815 Sir Robert = Count Robert = Uncle Robert
+2601 Mrs. Nesbit = Aunt Nesbit
+61916 Miss Beenie = Beenie
+1969 Peter Brock = Brock
+1969 Mr. Wood = Doctor Wood
+1969 Mrs. Catherine = Miss Catherine
+1969 John Hayes = Hayes
+4085 Mr. Bowling = Lieutenant Bowling = Captain Bowling
+4085 Mr. Random = Random
+4412 Blaize = Mr. Blaize
+25955 M. le Comte d'Artois = Comte d'Artois
+7435 Zeb Tugwell = Captain Zeb
+7435 Caryl Carne = Carne = Squire Carne
+2072 Barbara Jerome = Aunt Barbara = Barbara
+12354 Lillie Ellis = Mrs. Lillie
+709 Irene = Princess Irene
+4600 Beaton = Mr. Beaton
+1421 Jemmy Jackman = Major Jackman
+177 Valentin de Bellegarde = Count Valentin = Brother Valentin
+5174 Stephen Somers = Mr. Stephen
+5174 Dogeetah = Brother Dogeetah
+5174 Charlie Scroope = Scroope
+3601 Mr. Crashaw = Crashaw
+31824 Kenyon C. Winfield = Winfield
+31824 Obadiah Kalvin = Kalvin
+13461 Hilary Leaf = Aunt Hilary
+13461 Miss Selina = Aunt Selina = Sister Selina
+1159 Phil Abingdon = Miss Phil
+4961 Lee Theresa = Theresa
+3146 Bishop Helmsdale = Dr. Helmsdale
+3146 Swithin St. Cleeve = St. Cleeve
+59848 Richard Lovat Somers = Richard Lovat = Lovat
+402 Aunt Clara = Clara
+2787 Polly = Miss Polly
+2787 Fanny Shaw = Fan
+27771 Belvane = Countess Belvane = Lady Belvane
+23810 Melicent = Miss Melicent
+506 Mary Lithcom = Lady Mary
+506 Rosalie Vanderpoel = Rosy
+2453 Gyp = Miss Gyp
+25299 Bevis = Sir Bevis
+367 Almira Todd = Mrs. Todd = Almiry Todd
+7749 Frederic Lemercier = M. Lemercier
+7749 Lebeau = M. Lebeau
+2384 Carraway = Mr. Carraway
+2384 Miss Saidie = Aunt Saidie
+27063 James Parsons = James = Jamie
+5265 James Turnbull = Turnbull
+12191 Helene Gottfried = Helene
+12191 Otho von Reuss = Duke Otho
+502 Dick Gale = Senor Dick
+4215 Boden = General Boden
+4215 Corporal Flint = Brother Flint
+361 Mrs. Kate Hartwell = Sister Kate
+2233 Lady Maud Marsh = Lady Maud
+2233 Lady Caroline Byng = Aunt Caroline
+52603 Jacque = Colonel Jacque
+3067 Thomas Hardie = Uncle Thomas
+3067 Fullalove = Mr. Fullalove
+10755 Dewes = Major Dewes
+65799 Joy = Miss Joy
+2942 Jean = Lady Jean
+2942 Margaret = Lady Margaret
+2942 Elleen = Lady Elleen
+2942 Queen Joanna = Lady Joanna
+18687 Miss Maria = Maria
+62466 Winnie = Miss Winnie = Winifred Chester
+1985 Archibald Eglantine = Eglantine = Mr. Eglantine
+6758 Sir Launcelot Greaves = Mr. Greaves
+4434 Ferdinand Laxley = Lord Laxley
+4434 Mrs. Shorne = Aunt Shorne
+4917 Meg = Miss Meg
+4917 Mat Tierney = Tierney
+4301 Pennyloaf = Mrs. Pennyloaf
+4301 Scawthorne = Mr. Scawthorne
+234 Earl Geoffrey = Sir Geoffrey
+26851 Tom = Master Tom = Cousin Tom
+26851 Drysdale = Mr. Drysdale
+22316 Lord Auberley = Viscount Auberley
+31522 Sally Kittridge = Miss Sally
+1423 Walter Wilding = Wilding
+5228 Leo Vincey = Lord Leo
+33206 Pauline = Miss Pauline
+2364 Rufus Coleman = Monsieur Coleman
+1563 Louis Prasville = Prasville
+7887 Peter Westcott = Master Peter
+7887 Stephen Brant = Mr. Brant
+7887 Herr Gottfried Hanz = Herr Gottfried
+1840 Shannon = Mr. Shannon
+1840 Frank Cowperwood = Cowperwood
+75943 Sir Oran Haut-ton = Mr. Oran
+2369 Arthur Weldon = Brother Weldon
+69087 Caroline = Miss Caroline
+1692 Fernando = Don Fernando
+1692 Don Bartholomew = Brother Bartholomew
+14597 Martin Conrad = Mr. Conrad
+3499 Mrs Meg = Meg
+3499 Mr Laurie = Laurie
+3499 Mrs Amy = Amy
+5421 Mrs. Robbie Walling = Robbie
+7079 Louis = Monsieur Louis
+7079 Père Courtois = Father Courtois
+1550 Clorinda = Clo
+2683 Miss Noel = Noel = Nollie
+2683 Leila = Cousin Leila
+27923 Betty Leicester = Miss Betty
+2696 Reverend Chauncy Fairweather = Brother Fairweather
+6872 Miss Lydia = Aunt Lydia
+6872 Mr. Bill = Uncle Bill
+6872 Great-aunt Emmeline = Aunt Emmeline
+6872 Miss Pussy = Aunt Pussy
+9311 Father Antoine = Antoine Ladeau
+3178 Henry Brierly = Mr. Brierly
+27198 Alec MacKenzie = Mr. MacKenzie
+28164 Tom Mortlake = Mortlake
+28164 Arthur Constant = Constant
+12954 Philip Vanderdecken = Mr Philip
+11918 Mrs. Olney = Mother Olney
+17769 Tom Toole = Dr. Toole
+17769 Barnabas Sturk = Sturk
+17769 Magnolia Macnamara = Magnolia
+17769 Doctor Pell = Pell
+20058 Provost Buck = Mr. Buck
+20058 General Wilson = Mr. Wilson
+21893 Patsy Ferris = Miss Patsy
+1269 Edward Scrope = Scrope
+4796 Stephen Spike = Mr. Spike
+4796 Rose Budd = Miss Rose
+1966 Aimery = Sir Aimery
+362 Billy Neilson = Miss Billy
+362 Bertram Henshaw = Uncle Bertram
+1606 Edmund Tressilian = Master Edmund
+1606 Michael Lambourne = Lambourne
+36106 Aunt Edith = Sister Edith
+36106 Cris Chattaway = Mr. Cris
+2607 Otto = Comrade Otto
+2607 Mr. Wilberfloss = Comrade Wilberfloss
+2607 Reverend Edwin T. Philpotts = Mr. Philpotts
+2607 Bat Jarvis = Comrade Jarvis
+2607 Pugsy Maloney = Comrade Maloney
+2607 Mr. Francis Parker = Comrade Parker
+25171 Mr. Simpson = Brother Simpson
+3669 Edward Severne = Severne
+3669 Miss Maitland = Aunt Maitland
+68966 Mrs. Kelligan = Mother Kelligan
+3139 Christina = Frau Christina
+3139 Ermentrude = Lady Ermentrude
+3139 Friedel = Sir Friedel = Baron Friedel
+18689 Mr. George Marshman = Uncle George
+18689 Lady Keith = Aunt Keith
+72715 Sandy Muir = Uncle Sandy
+9075 Mrs. Menotti = Mother Menotti
+2511 Father Holt = Mr. Holt
+2511 Mr. Atterbury = Dr. Atterbury
+2511 Mr. Webb = General Webb
+4460 Nevil Beauchamp = M. Nevil
+4460 Cecil Baskelett = Captain Baskelett
+4603 Father Robertson = Mr. Robertson
+53241 Miss Lucy = Lucy
+13141 Priscilla = Princess Priscilla
+22463 Katharine = Dame Katharine
+22463 Queen Ysabeau = Dame Ysabeau
+22463 Philippa = Madame Philippa
+22463 Queen Jehane = Dame Jehane
+1622 Valeria = Mrs. Valeria
+42529 Jackson Stoneman = Stoneman
+42529 Princess Marva = Queen Marva
+25919 Miss Mapp = Mapp
+25919 Major Flint = Captain Flint
+43076 Elsie = Dame Elsie
+1640 Mara = Lady Mara
+4270 Gregory = Mr. Gregory
+1686 Joseph Rouletabille = Rouletabille
+1686 Matrena Petrovna = Madame Matrena
+1686 Boris Mourazoff = Boris
+4020 President Boomer = Dr. Boomer
+4014 Guerchard = M. Guerchard
+3786 Ellen Mayford = Ellen
+14755 Father Stafford = Stafford = Mr. Stafford
+34240 Lance Trevanion = Mr. Lance
+34240 Kate Lawless = Cousin Kate
+3629 McKenty = Mr. McKenty
+1386 Eliza La Heu = Miss Eliza = Aunt Eliza
+938 Grant Imsen = Mr. Imsen
+5373 Captain Daniel = Daniel
+19732 Roma Roselli = Donna Roma
+3795 Miss Bab = Bab
+3795 Miss Celia = Mrs. Celia
+9614 Hugh Flaxman = Uncle Hugh
+9614 Edith Fox-Wilton = Lady Edith
+5677 Evelyn = Comrade Evelyn
+5677 John Meissner = Comrade Meissner
+61236 Great-Aunt Nancy = Aunt Nancy
+7426 Bussy d'Amboise = M. de Bussy = Comte de Bussy
+7426 Duc d'Anjou = M. le Duc d'Anjou
+7426 Duc de Guise = M. le Duc de Guise = Guise
+3733 Georges Duroy = Duroy = Georges = Du Roy de Cantel
+3733 Count de Vaudrec = M. de Vaudrec
+7649 Lumley Ferrers = Mr. Ferrers
+10519 Parson Dorrance = Uncle Dorrance
+3179 Washington Hawkins = Hawkins
+7926 Prince Florestan = King Florestan
+3350 M. l'Abbe d'Aigrigny = Father d'Aigrigny = Abbe d'Aigrigny = Marquis d'Aigrigny
+3350 Princess de Saint-Dizier = Madame de Saint-Dizier
+3350 M. le Baron Tripeaud = Baron Tripeaud
+12959 John Forster = Brother John
+19485 Syndic Blondel = Messer Blondel
+19485 Messer Basterga = Monsieur Basterga
+3980 Frantz Risler = Monsieur Frantz
+3922 Vivian Bell = Miss Bell
+9362 Jonah Goodge = Mr. Goodge
+15228 Oliver Vyell = Cousin Oliver
+3995 Chrysantheme = Mademoiselle Chrysantheme
+2516 Darsie Latimer = Latimer
+2516 Cristal Nixon = Nixon
+2516 Nanty Ewart = Ewart
+2516 Thomas Trumbull = Trumbull
+2516 Joe Crackenthorp = Father Crackenthorp
+38832 Dr. Bevary = Bevary
+3756 Reggie van Tuyl = Mr. van Tuyl
+12590 Charles Langholm = Langholm
+9504 Micah Clarke = Master Micah = Clarke
+9504 Robert Ferguson = Ferguson
+3259 Fanny = Lady Fanny
+20606 Lucy = Miss Lucy
+8874 Fleda Ringgan = Miss Fleda
+28637 Elinor = Nell
+2687 Ned Tremayne = Tremayne
+2687 Dick Butler = Mr. Butler
+2796 Mr. Deuceace = Mr. Algernon Deuceace
+4426 Sedgett = Mr. Sedgett
+8771 Jurgen = King Jurgen = Prince Jurgen = Master Jurgen
+8771 Dame Guenevere = Queen Guenevere = Princess Guenevere
+8771 Anaïtis = Dame Anaïtis
+43281 Thomas Kale = Master Kale
+3242 Margaret = Miss Margaret
+73425 Robert de Saint-Loup = Saint-Loup = Robert
+73425 Mme. de Parme = Princess de Parme
+73425 Prince de Foix = M. le Prince de Foix
+2291 Euphra Cameron = Euphra = Euphrasia = Miss Cameron
+11876 Alice = Ally
+3967 Florent Chapron = Colonel Chapron
+19752 Mr. Mandeville = Mandeville
+14712 Vandover = Mr. Vandover
+28988 George = Brother George
+61561 Auristella = Sister Auristella
+61561 Arnoldo = Prince Arnoldo
+69730 Father Latour = Jean Marie Latour
+48818 Teodoro Golfin = Golfin
+2028 M. Gaston Max = M. Gaston
+2028 Gianapolis = Mr. Gianapolis
+26610 Henry Frazer = Mr. Frazer
+5382 Honora = Miss Honora
+1223 Monsieur Savinien de Portenduere = Monsieur Savinien
+5847 Sabina Conti = Donna Sabina
+8558 Gervaise = Madame Gervaise
+54684 Lia = Cousin Lia
+54684 Master Cinghialenta = Cinghialenta
+2772 Gregory Vigil = Vigil
+3804 Jean = M. Jean
+20015 Andrea Sperelli = Sperelli
+20015 Francesca = Donna Francesca
+7623 Dawson = Mr. Dawson
+2194 Gaffer Patience = Patience = Master Patience
+2194 Bernard Mauprat = M. Bernard
+9840 Sir Hargrave = Mr. Hargrave
+9840 Lady Madeleine Trevor = Lady Madeleine
+47229 Frank Hurrell = Dr. Hurrell
+67622 Christopher Tietjens = Tietjens
+38871 Brougham = Lord Brougham
+1862 Tartarin = Monsieur Tartarin
+38460 Mr. Longcluse = Longcluse
+38460 Richard Arden = Master Dick
+18545 Félicie Nanteuil = Felicie = Nanteuil
+7974 Andrew Merry = Merry
+7974 Richard Barnstable = Mr. Richard Barnstable = Barnstable
+9377 Henriette = Madame Henriette
+17047 Lewis Haystoun = Lewie Haystoun
+17047 Arthur Marker = Marker
+1450 Pollyanna Whittier = Miss Pollyanna
+19754 Sturm = Mr. Sturm
+5959 Master Nehemiah Solsgrace = Mr. Solsgrace
+5959 Dick = Ganlesse
+5959 Charles Topham = Topham
+42200 Charlotte Pain = Miss Charlotte
+42200 Janet Godolphin = Miss Janet
+42200 Cecil Godolphin = Aunt Cecil
+42200 Maria Hastings = Maria
+4075 Spike Mullins = Mr. Mullins
+349 Belshazzar = Bel
+32446 Ernst = Uncle Ernst
+32446 Annette = Madame Annette

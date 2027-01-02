@@ -20,6 +20,11 @@ off.
 - Articles are saved on the reader for offline reading, with Unicode and
   paragraph breaks intact. The collection is capped at 8 MiB.
 - Star and archive articles offline. The changes sync to Wallabag next time.
+- **Front page** is a sleep screen, off until it is picked in Settings. It
+  leads with a different unread article each day over the titles of others,
+  with Read Later closed and Wi-Fi off. The opening is printed for an article
+  that has been opened here once, since that is when its text is saved.
+  Anyone who can see the sleeping reader can read it.
 - A failed refresh keeps the current list and offers **Sync** to retry. A
   failed save keeps the previous copy and offers **Retry saving**.
 

@@ -1,0 +1,423 @@
+//! Scores, and scores and songs played together, driven as the runtime
+//! drives them.
+
+use super::*;
+use crate::library::ScoreLeft;
+use crate::tests::Reader;
+use kobo_sdk::{DisplayMetrics, StoreError, TextScale, CLARA_BW_METRICS};
+use kobo_ui::Orientation;
+use std::collections::BTreeSet;
+
+fn with_scores(scores: &[(&str, &str, u32)]) -> Reader {
+    let mut reader = Reader::new(CLARA_BW_METRICS);
+    reader.push(scores);
+    reader.start();
+    reader
+}
+
+fn half(reader: &Reader, id: &str) -> (u32, bool) {
+    let left = reader.runner.app().place.score(id);
+    (left.page, left.bottom_half)
+}
+
+/// Everything the released version 0.1.18 left on a reader: its record, as
+/// that version writes it, beside the pages and the list it reads.
+#[test]
+fn a_reader_with_the_released_version_opens_with_its_library_setlists_and_marks() {
+    let mut reader = Reader::new(CLARA_BW_METRICS);
+    reader.push(&[("score-5e1f", "Prelude", 6), ("score-9a00", "Gavotte", 2)]);
+    reader.store.insert(
+        STATE.to_owned(),
+        b"v1\nlast\tscore-5e1f\nscore\tscore-5e1f\t2\t1\t1\t0\nscore\tscore-9a00\t0\t0\t0\t1\nsetlist\tSetlist 1\tscore-9a00,score-5e1f\nsetlist\tSetlist 2\t\n".to_vec(),
+    );
+    reader.start();
+    let text = reader.text();
+    assert!(
+        text.contains("Prelude") && text.contains("6 pages"),
+        "{text}"
+    );
+    assert!(text.contains("page 1 marked"), "{text}");
+    assert!(!text.contains("A Home on the Range"), "{text}");
+    assert!(!text.contains("One to try"), "{text}");
+    reader.tap("open-score-5e1f");
+    assert_eq!(half(&reader, "score-5e1f"), (2, true));
+    reader.tap(screens::MENU);
+    let text = reader.text();
+    assert!(text.contains("3 of 6 \u{b7} bottom half"), "{text}");
+    assert!(text.contains("Margins cropped, staves larger"), "{text}");
+    reader.back();
+    reader.back();
+    reader.tap(screens::SETLISTS);
+    let text = reader.text();
+    assert!(
+        text.contains("2 scores") && text.contains("Empty"),
+        "{text}"
+    );
+    reader.tap("list-0");
+    let text = reader.text();
+    assert!(text.contains("1. Gavotte") && text.contains("2. Prelude"));
+}
+
+#[test]
+fn a_setlist_of_scores_and_songs_is_turned_through_with_one_pedal() {
+    let mut reader = Reader::new(CLARA_BW_METRICS);
+    reader.push(&[("score-a", "Prelude", 2), ("score-b", "Gavotte", 1)]);
+    reader.send(&[
+        ("a", "cho", b"{t: Alpha}\n[G]A\n"),
+        ("Gig", "setlist", b"Prelude\nAlpha\nGavotte\n"),
+    ]);
+    reader.start();
+    reader.tap(screens::SETLISTS);
+    assert!(reader.text().contains("2 scores, 1 song"));
+    reader.tap("list-0");
+    reader.assert_fits("a setlist of both kinds");
+    reader.tap("entry-0");
+    for wanted in [(0, true), (1, false), (1, true)] {
+        reader.key(Key::PageDown);
+        assert_eq!(half(&reader, "score-a"), wanted);
+    }
+    reader.key(Key::PageDown);
+    assert!(reader.text().contains("Next: Gavotte"), "{}", reader.text());
+    reader.key(Key::PageDown);
+    assert_eq!(half(&reader, "score-b"), (0, false));
+    reader.key(Key::PageDown);
+    reader.key(Key::PageDown);
+    assert!(reader.text().contains("End of the setlist."));
+    reader.assert_fits("the end of a setlist");
+    // Back the same way, each piece at its last page.
+    reader.key(Key::PageUp);
+    assert_eq!(half(&reader, "score-b"), (0, false));
+    reader.key(Key::PageUp);
+    assert_eq!(reader.sheet().page + 1, reader.sheet().pages.len());
+    reader.key(Key::PageUp);
+    assert_eq!(half(&reader, "score-a"), (1, true));
+    reader.tap(screens::MENU);
+    reader.tap(screens::LEAVE);
+    assert!(reader.text().contains("1. Prelude"), "back on the setlist");
+    // Turning on into a piece starts it at the top, however it was left.
+    reader.tap("entry-1");
+    reader.key(Key::PageDown);
+    assert_eq!(half(&reader, "score-b"), (0, false));
+}
+
+#[test]
+fn a_turn_of_a_score_costs_one_screen() {
+    let mut reader = with_scores(&[("score-a", "Prelude", 3)]);
+    reader.tap("open-score-a");
+    for wanted in [(0, true), (1, false), (1, true)] {
+        let before = reader.drawn;
+        reader.key(Key::Right);
+        assert_eq!(half(&reader, "score-a"), wanted);
+        assert_eq!(reader.drawn - before, 1);
+    }
+}
+
+#[test]
+fn the_end_of_a_score_is_said_once_and_the_page_stays() {
+    let mut reader = with_scores(&[("score-a", "Prelude", 1)]);
+    reader.tap("open-score-a");
+    reader.key(Key::Right);
+    reader.key(Key::Right);
+    assert!(reader.text().contains("Last page."));
+    assert!(reader.runner.app().page.picture.is_some());
+    reader.assert_fits("the last page");
+    let drawn = reader.drawn;
+    reader.key(Key::Right);
+    assert_eq!(reader.drawn, drawn);
+    reader.key(Key::Left);
+    assert!(!reader.text().contains("Last page."));
+    // At the first half there is nothing to turn back to, and no flash.
+    let drawn = reader.drawn;
+    reader.key(Key::Left);
+    assert_eq!(reader.drawn, drawn);
+}
+
+#[test]
+fn a_score_played_through_opens_at_its_first_page_and_one_left_halfway_does_not() {
+    let mut reader = with_scores(&[("score-a", "Prelude", 2)]);
+    reader.tap("open-score-a");
+    reader.key(Key::Right);
+    reader.key(Key::Right);
+    reader.back();
+    reader.tap("open-score-a");
+    assert_eq!(half(&reader, "score-a"), (1, false));
+    reader.key(Key::Right);
+    reader.back();
+    reader.tap("open-score-a");
+    assert_eq!(half(&reader, "score-a"), (0, false));
+}
+
+#[test]
+fn a_missing_page_says_what_to_do_and_the_next_one_can_still_be_turned_to() {
+    let mut reader = with_scores(&[("score-a", "Prelude", 3)]);
+    reader.shelf.remove("score-a-001.png");
+    reader
+        .shelf
+        .insert("score-a-002.png".to_owned(), b"nonsense".to_vec());
+    reader.tap("open-score-a");
+    reader.key(Key::Right);
+    reader.key(Key::Right);
+    assert!(reader.text().contains("missing or damaged"));
+    reader.assert_fits("a missing page");
+    reader.key(Key::Right);
+    reader.key(Key::Right);
+    assert_eq!(half(&reader, "score-a"), (2, false));
+    assert!(reader.text().contains("missing or damaged"));
+    for _ in 0..3 {
+        reader.key(Key::Left);
+    }
+    assert!(!reader.text().contains("missing or damaged"));
+    assert!(reader.runner.app().page.picture.is_some());
+}
+
+#[test]
+fn closing_on_the_stand_opens_there_again_and_a_score_taken_off_opens_the_library() {
+    let mut reader = with_scores(&[("score-a", "Prelude", 3), ("score-b", "Gavotte", 1)]);
+    reader.tap("open-score-a");
+    reader.key(Key::Right);
+    reader.restart();
+    assert_eq!(half(&reader, "score-a"), (0, true));
+    assert_eq!(reader.runner.app().view, View::Stand);
+    reader.push(&[("score-b", "Gavotte", 1)]);
+    reader.come_back();
+    assert!(reader.text().contains("no longer on the reader"));
+    reader.assert_fits("a score that went");
+    reader.restart();
+    assert_eq!(reader.runner.app().view, View::Library);
+    assert_eq!(
+        reader.runner.app().place.score("score-a"),
+        ScoreLeft {
+            bottom_half: true,
+            ..ScoreLeft::default()
+        },
+        "its place is kept in case it is sent again"
+    );
+}
+
+#[test]
+fn a_score_pushed_while_the_stand_was_away_is_there_when_its_owner_comes_back() {
+    let mut reader = Reader::started(CLARA_BW_METRICS);
+    assert!(reader.text().contains("One to try"));
+    reader.tap(screens::CHECK);
+    assert!(reader.text().contains("Nothing new has arrived"));
+    reader.push(&[("score-a", "Prelude", 1)]);
+    reader.come_back();
+    assert!(reader.text().contains("Prelude"));
+    assert!(!reader.text().contains("Nothing new"), "no longer true");
+    assert!(!reader.text().contains("One to try"));
+    reader.push(&[("score-a", "Prelude", 1), ("score-b", "Gavotte", 1)]);
+    reader.tap(screens::HELP);
+    reader.tap(screens::CHECK);
+    let text = reader.text();
+    assert!(
+        text.contains("Gavotte") && !text.contains("Nothing new"),
+        "{text}"
+    );
+}
+
+/// Switches that say how each stands. A tap applies the switch and puts the
+/// panel away.
+#[test]
+fn staff_width_and_the_corner_mark_are_kept_and_the_mark_is_in_the_library() {
+    let mut reader = with_scores(&[("score-a", "Prelude", 3)]);
+    reader.tap("open-score-a");
+    reader.tap(screens::MENU);
+    assert!(reader.text().contains("The whole page"));
+    reader.tap(screens::ZOOM);
+    assert!(!reader.text().contains("Staff width"));
+    reader.tap(screens::MENU);
+    assert!(reader.text().contains("Margins cropped"));
+    reader.tap(screens::MARK);
+    reader.restart();
+    reader.back();
+    assert!(reader.text().contains("3 pages \u{b7} page 1 marked"));
+}
+
+#[test]
+fn a_failed_import_is_an_error_beside_the_music_that_did_arrive() {
+    let mut reader = with_scores(&[("score-a", "Prelude", 3)]);
+    let list = r#"{"format":"musicstand-shelf","version":"1","scores":[{"id":"score-a","title":"Prelude","digest":"d","pages":"3","width":"300","height":"420","added":"1"}],"failures":[{"input":"/home/me/Etude.pdf","reason":"not a PDF"}]}"#;
+    reader
+        .shelf
+        .insert(MANIFEST.to_owned(), list.as_bytes().to_vec());
+    reader.come_back();
+    let text = reader.text();
+    assert!(
+        text.contains("Etude.pdf did not import: not a PDF"),
+        "{text}"
+    );
+    assert!(!text.contains("/home/me") && text.contains("Prelude"));
+    reader.assert_fits("a failed import");
+}
+
+#[test]
+fn a_damaged_list_of_scores_is_told_and_the_songs_still_open() {
+    let mut reader = Reader::new(CLARA_BW_METRICS);
+    reader
+        .shelf
+        .insert(MANIFEST.to_owned(), b"nonsense".to_vec());
+    reader.start();
+    assert!(reader.text().contains("could not be listed"));
+    reader.assert_fits("a damaged list of scores");
+    assert!(reader.text().contains("A Home on the Range"));
+}
+
+#[test]
+fn an_entry_moves_past_one_that_is_off_the_reader() {
+    let mut reader = Reader::new(CLARA_BW_METRICS);
+    reader.push(&[("score-a", "Prelude", 1), ("score-c", "Gavotte", 1)]);
+    reader.store.insert(
+        STATE.to_owned(),
+        b"v1\nsetlist\tGig\tscore-a,score-gone,score-c\n".to_vec(),
+    );
+    reader.start();
+    reader.tap(screens::SETLISTS);
+    assert!(reader.text().contains("2 scores"));
+    reader.tap("list-0");
+    assert!(reader.text().contains("2. Gavotte"));
+    reader.tap("entry-2-menu");
+    reader.tap(screens::MOVE_UP);
+    assert!(reader.text().contains("1. Gavotte"));
+    assert_eq!(reader.runner.app().library.setlists[0].items.len(), 3);
+}
+
+/// Every row of every list can be reached and tapped, at every text size,
+/// and the last page says there is no more by staying where it is.
+#[test]
+fn every_piece_setlist_and_entry_is_reachable_at_every_text_size() {
+    let titles: Vec<(String, String)> = (0..24)
+        .map(|index| {
+            (
+                format!("score-{index}"),
+                format!(
+                    "Rehearsal score {index} with a title long enough to need measured wrapping"
+                ),
+            )
+        })
+        .collect();
+    let scores: Vec<(&str, &str, u32)> = titles
+        .iter()
+        .map(|(id, title)| (id.as_str(), title.as_str(), 1))
+        .collect();
+    let list = titles
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let lists = (1..=12)
+        .map(|number| format!("setlist\tSetlist {number}\t{list}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for text_scale in TextScale::STEPS {
+        let mut reader = Reader::new(DisplayMetrics {
+            text_scale,
+            ..CLARA_BW_METRICS
+        });
+        reader.push(&scores);
+        reader
+            .store
+            .insert(STATE.to_owned(), format!("v1\n{lists}").into_bytes());
+        reader.start();
+        turn_through(&mut reader, "open-score-", 24);
+        reader.tap(screens::SETLISTS);
+        turn_through(&mut reader, "list-", 12);
+        reader.tap("list-11");
+        turn_through(&mut reader, "entry-", 24);
+        reader.tap(screens::ADD);
+        turn_through(&mut reader, "pick-score-", 24);
+    }
+}
+
+fn turn_through(reader: &mut Reader, kind: &str, count: usize) {
+    let mut found = BTreeSet::new();
+    for _ in 0..=count {
+        reader.assert_fits(kind);
+        let layout = reader.layout();
+        for index in 0..count {
+            let action = action_id(&format!("{kind}{index}"));
+            if let Some(rect) = layout.rect_of_action(action) {
+                let middle = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+                assert_eq!(layout.hit_test(middle.0, middle.1), Some(action));
+                found.insert(index);
+            }
+        }
+        let before = reader.drawn;
+        reader.key(Key::PageDown);
+        if reader.drawn == before {
+            break;
+        }
+    }
+    assert_eq!(
+        found,
+        (0..count).collect(),
+        "some {kind} rows never appeared"
+    );
+}
+
+#[test]
+fn a_store_that_is_full_is_told_and_the_page_still_turns() {
+    let mut reader = with_scores(&[("score-a", "Prelude", 3)]);
+    reader.tap("open-score-a");
+    let commands = reader.runner.page_turn(true);
+    drop(commands);
+    let commands = reader
+        .runner
+        .store_result(StoreResult::Denied(StoreError::NoRoom));
+    reader.run(commands);
+    reader.back();
+    assert!(
+        reader.runner.app().keeping.trouble().is_none(),
+        "saved since"
+    );
+}
+
+/// The controls stay on the panel at every size, with the reader held either
+/// way, for a score with a message over it and for a song that has every
+/// control there is.
+#[test]
+fn both_panels_keep_every_control_at_every_size_held_either_way() {
+    for text_scale in TextScale::STEPS {
+        for orientation in [Orientation::Portrait, Orientation::Landscape] {
+            let metrics = DisplayMetrics {
+                text_scale,
+                ..CLARA_BW_METRICS
+            }
+            .oriented(orientation);
+            let mut reader = Reader::new(metrics);
+            reader.push(&[("score-a", "Prelude", 2)]);
+            let song = "{t: Song}\n[G]Oh my [Xyz]word\n".to_owned() + &"[G]On and on\n".repeat(20);
+            reader.send(&[("song", "cho", song.as_bytes())]);
+            reader.shelf.remove("score-a-001.png");
+            reader.start();
+            let at = format!("{text_scale:?} {orientation:?}");
+            reader.tap("open-score-a");
+            reader.key(Key::Right);
+            reader.key(Key::Right);
+            reader.tap(screens::MENU);
+            reader.assert_fits(&at);
+            for name in [screens::ZOOM, screens::MARK, screens::LEAVE] {
+                let found = reader.layout().rect_of_action(action_id(name));
+                assert!(found.is_some(), "{at}: {name}");
+            }
+            reader.tap(screens::LEAVE);
+            reader.open("Song");
+            reader.tap(screens::MENU);
+            reader.assert_fits(&at);
+            for name in [
+                sheet::KEY_UP,
+                sheet::CAPO_UP,
+                // The largest size has no larger one to offer.
+                if text_scale == TextScale::Largest {
+                    sheet::SMALLER
+                } else {
+                    sheet::LARGER
+                },
+                screens::MARK,
+                screens::LEAVE,
+            ] {
+                let found = reader.layout().rect_of_action(action_id(name));
+                assert!(found.is_some(), "{at}: {name}");
+            }
+        }
+    }
+}

@@ -1,0 +1,24 @@
+with: rules
+from: ^PHANTASTES`$
+heading: ^CHAPTER [XVIL]+$
+part: = 25
+
+Anodos
+" “Anodos, you never saw such a little creature before, did you?”
+
+The Ash
+" the Ash is an ogre,—you will know him by his thick fingers;
+
+The Alder
+" the Alder will smother you with her web of hair, if you let her near you at night.
+
+My white lady; The white lady
+" “It is my white lady!” I said, and flung myself on the ground beside her;
+
+The knight
+- knights
+
+The beech-tree
+" “I may love him, I may love him; for he is a man, and I am only a beech-tree.”
+
+The old woman

@@ -1,0 +1,17 @@
+# The lessons: one finished, one tapped wrong, and the place kept.
+wait-for Your records
+tap-id learn
+shot lessons
+tap-id lesson-0
+expect Put a black stone anywhere
+tap-at 536,600
+expect It stays there unless it is captured.
+shot lesson-done
+tap-id lesson-next
+expect Tap the four liberties
+shot lesson
+restart
+wait-for Tap the four liberties
+tap Back
+shot lessons-after
+clean

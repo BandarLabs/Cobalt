@@ -1,0 +1,13 @@
+{
+  "id": "openpapers",
+  "display_name": "Open Papers",
+  "short_label": "Open Papers",
+  "summary": "Search open-access papers in medicine and biology, and read them as pages with their figures, tables and references.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "flask",
+  "capabilities": [
+    "network", "frontlight-control"
+  ],
+  "page_description": "Search the open part of Europe PMC by words, author or DOI, or look through the newest papers in ten subjects. A paper opens as pages at your type size, with its figures, tables, formulas and references. Only papers whose licence allows it are opened, and the licence is shown on each one. The last 12 papers you read stay on the reader as text. The app shows research papers. It does not give medical advice, and it is not affiliated with Europe PMC or PubMed Central."
+}

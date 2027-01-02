@@ -1,0 +1,43 @@
+# The front of the theatre, a title page, a part, the part's own lines, and
+# the scenes.
+wait-for-id company
+wait-for-id bill-hamlet
+clean
+shot plays-front
+tap-id bill-dream
+wait-for Title page
+clean
+shot plays-title-page
+tap-id part-0
+wait-for Act I, Scene I
+expect THESEUS
+clean
+shot plays-script
+page next
+wait-idle
+page back
+wait-idle
+tap-id menu
+wait-for Whole play
+expect Text size
+clean
+shot plays-menu
+tap-id mine
+wait-for Act I, Scene I
+expect LYSANDER
+clean
+shot plays-my-lines
+tap-id menu
+tap-id scenes
+wait-for Acts and scenes
+wait-for-id scene-0
+clean
+shot plays-scenes
+tap-id scene-2
+wait-idle
+expect-missing Acts and scenes
+# The place, the part and the view are there after the app is closed.
+restart
+wait-for Act II
+tap-id menu
+wait-for My lines and cues

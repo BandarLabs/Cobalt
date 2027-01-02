@@ -1,0 +1,19 @@
+heading: ^CHAPTER [XVIL]+$
+part: = 6
+
+John Marcher; Marcher
+- Mr. Marcher
+A guest shown round Weatherend one October afternoon, who finds he has met May Bartram before.
+> in the course of the October afternoon, to his closer meeting with May Bartram
+> It hadn't been at Rome--it had been at Naples
+" John Marcher found himself, among such suggestions, disconcerted almost equally by the presence of those who knew too much and by that of those who knew nothing.
+
+May Bartram; Miss Bartram
+A woman Marcher met at Naples nearly ten years before. She remembers what he told her there.
+> it had been at Naples; and it hadn't been eight years before--it had been more nearly ten
+" his closer meeting with May Bartram, whose face, a reminder, yet not quite a remembrance, as they sat much separated at a very long table, had begun merely by troubling him rather pleasantly.
+
+Miss Bartram's great-aunt [Her great-aunt {her great-aunt}]
+The mother of the new owner of the great house. May Bartram lived with her there.
+> under whose wing, since losing her mother, she had to such an extent found shelter
+> though but the widowed mother of the new successor to the property

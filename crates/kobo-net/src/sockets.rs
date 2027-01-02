@@ -35,6 +35,7 @@ use super::messages::{write_frame, Part, Reader, BYTES, CLOSE, NO_CODE, PONG, TE
 use super::{
     connect as connect_to, flush_cancellable, header, parse, write_all_cancellable, Address, Held,
     Reach, Reply, WriteFailure, MAX_HEADER_BYTES, MAX_RESPONSE_HEADERS, REQUEST_HEAD_TIMEOUT,
+    USER_AGENT,
 };
 use kobo_protocol::channel;
 use kobo_protocol::sockets::{add_news, News, Said, MAX_SOCKETS};
@@ -179,7 +180,7 @@ fn greeting(address: &Address, exchange: &Exchange<'_>, key: &str) -> String {
         address.path, address.authority
     );
     if !exchange.asking.names_the_client() {
-        head.push_str("User-Agent: kobo-runtime\r\n");
+        write!(head, "User-Agent: {USER_AGENT}\r\n").expect("writing to a String cannot fail");
     }
     for (name, value) in &exchange.asking.headers {
         write!(head, "{name}: {value}\r\n").expect("writing to a String cannot fail");

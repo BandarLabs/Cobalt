@@ -1,0 +1,64 @@
+# A day built from nothing, then changed.
+wait-for Set up a day
+tap Set up a day
+wait-for Nothing in the day yet
+tap-id add
+wait-for Morning and bedtime
+clean
+shot pictureschedule-groups
+tap Morning and bedtime
+wait-for Tap a picture to add it
+clean
+shot pictureschedule-symbols
+tap-id symbol-wake_up
+wait-for is number 1 in the day.
+tap-id symbol-toilet
+wait-for is number 2 in the day.
+shot pictureschedule-added
+tap See the day
+wait-for 0 of 2 activities done
+# Its words are changed, it is marked as a change, and it is moved first.
+tap-id activity-1
+wait-for Change the words
+clean
+shot pictureschedule-activity
+tap Change the words
+wait-for-id kb.enter
+clean
+shot pictureschedule-words
+type s
+tap Save
+wait-for Toilets
+tap Mark as a change
+wait-idle
+tap Earlier
+wait-for 1 of 2
+tap Back
+wait-for 0 of 2 activities done
+expect Marked as a change
+clean
+shot pictureschedule-marked
+tap Back
+wait-for-id done
+clean
+shot pictureschedule-change
+input touch 3 47 0;3 57 9;3 53 520;3 54 500;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for 0 of 2 activities done
+# Kept under a name, and removed again only after asking.
+tap-id kept
+wait-for Save this day
+tap Save this day
+wait-for-id kb.enter
+type tuesday
+tap Save
+wait-for tuesday
+tap tuesday
+wait-for Remove it
+tap Remove it
+wait-for Remove this saved day?
+clean
+shot pictureschedule-remove-day
+tap-id no
+wait-for Remove it

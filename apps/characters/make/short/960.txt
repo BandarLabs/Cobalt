@@ -1,0 +1,18 @@
+with: rules
+heading: ^Chapter [A-Z][a-z]+([ -][A-Za-z]+)?$
+part: = 24
+
+The Tin Woodman; Nick Chopper
+" The Tin Woodman ordered food for the stranger, and in a few minutes the servant brought in a tin tray
+
+The Scarecrow
+" To hear a man stuffed with straw speak, and speak so well, quite startled Woot, and perhaps he stared a bit rudely at the Scarecrow.
+
+The Tin Soldier; Captain Fyter
+" this one is a Tin Soldier.
+
+Tommy Kwikstep
+" but, in reality, I am Tommy Kwikstep, and I live in a hollow tree that fell to the ground with age.
+
+Chopfyt
+" You'll be interested in hearing about Chopfyt.

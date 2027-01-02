@@ -1,0 +1,113 @@
+# The list of puzzles, in sections, with nothing found on a fresh reader.
+wait-for Word Search
+expect 0 of 96 finished
+clean
+shot wordsearch-list
+tap-id shelf-next
+expect 2 of 
+clean
+shot wordsearch-list-page-2
+tap-id shelf-previous
+# Rules opens from the list and goes back to it.
+tap Rules
+expect Find every word on the list.
+clean
+shot wordsearch-rules
+tap-id 4294967295
+expect 0 of 96 finished
+# A new grid with every word under it.
+tap-id puzzle-0
+expect 0 of 16 words found
+clean
+shot wordsearch-new
+# The first letter is marked, and tapping it again takes the mark away.
+tap-id cell-39
+wait-idle
+# A letter costs one update, and it does not flash the panel.
+expect-state /simulation#/transition/full false
+clean
+shot wordsearch-first-letter
+tap-id cell-39
+# Two letters with no word between them.
+tap-id cell-1
+tap-id cell-7
+expect No listed word there.
+# The two ends of a word, and then the ends the other way about.
+tap-id cell-39
+tap-id cell-89
+expect Almond, 1 of 16
+tap-id cell-114
+tap-id cell-66
+expect Clyde, 2 of 16
+tap-id cell-39
+tap-id cell-89
+expect Almond is already ringed.
+# A first letter is asked for.
+tap-id game-more
+clean
+shot wordsearch-menu
+tap Show a first letter
+expect Annan starts at the marked letter.
+clean
+shot wordsearch-shown-letter
+tap-id cell-6
+expect Annan, 3 of 16
+clean
+shot wordsearch-started
+# The same words in ordinary type.
+tap-id words
+expect Found
+expect Almond
+clean
+shot wordsearch-word-list
+tap-id 4294967295
+# What was found is there after the app is closed.
+restart
+wait-for Rivers of Scotland
+expect 3 of 16 words found
+tap-id cell-76
+tap-id cell-21
+tap-id cell-14
+tap-id cell-80
+tap-id cell-82
+tap-id cell-46
+tap-id cell-107
+tap-id cell-30
+tap-id cell-64
+tap-id cell-108
+tap-id cell-38
+tap-id cell-33
+tap-id cell-81
+tap-id cell-85
+tap-id cell-5
+tap-id cell-0
+tap-id cell-80
+tap-id cell-40
+tap-id cell-92
+tap-id cell-62
+tap-id cell-112
+tap-id cell-115
+tap-id cell-24
+tap-id cell-29
+tap-id cell-21
+tap-id cell-17
+# The last word leaves the sentence, and the way to the next puzzle.
+expect All 16 words found, 1 first letter shown
+clean
+shot wordsearch-finished
+tap Next puzzle
+expect Rivers of Europe
+expect 0 of 16 words found
+tap-id 4294967295
+expect 1 of 96 finished
+clean
+shot wordsearch-list-finished
+# A finished puzzle can be read again, and started again.
+tap-id puzzle-0
+tap-id game-more
+tap Restart puzzle
+expect Every ring is taken away.
+clean
+shot wordsearch-restart
+tap Keep playing
+expect All 16 words found

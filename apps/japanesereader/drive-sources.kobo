@@ -1,0 +1,19 @@
+# sweep: --bare
+# Who made the stories, the dictionary, the strokes and the letters.
+wait-for Japanese stories
+tap Sources
+wait-for JMdict
+expect Aozora Bunko
+expect KANJIDIC
+clean
+shot japanesereader-sources
+page next
+wait-for KanjiVG
+clean
+shot japanesereader-sources-2
+page next
+wait-for Noto Serif JP
+clean
+shot japanesereader-sources-3
+tap Back
+wait-for Japanese stories

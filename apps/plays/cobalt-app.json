@@ -1,0 +1,28 @@
+{
+  "id": "plays",
+  "display_name": "Plays",
+  "short_label": "Plays",
+  "summary": "346 plays to read by part and learn lines from, with scenes for two and long speeches to work on.",
+  "page_description": "A theatre library from Sophocles to Susan Glaspell: 346 plays from Project Gutenberg, six on the reader and the rest fetched when first opened. Find a play by how many men and women you have, its length and its kind. Look through 2,919 scenes for two and 1,948 long speeches. Take a part to have its lines marked, read only your lines and cues, or learn them with the words covered. Send your own script too.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "quote",
+  "capabilities": [
+    "network"
+  ],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "txt",
+          "fountain",
+          "epub"
+        ],
+        "one": "script",
+        "many": "scripts",
+        "max_kb": 4096,
+        "keep": "many"
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+with: rules
+heading: ^Chapter [XVIL]+\.$|^EPILOGUE$
+part: = 67
+part: Epilogue = 1
+
+The Duke of Buckingham; Monsieur de Buckingham; Buckingham
+" “They say that Monsieur de Buckingham is in France,” replied Aramis, with a significant smile which gave to this sentence, apparently so simple, a tolerably scandalous
+
+Cardinal Richelieu; Richelieu; The cardinal
+" there was the king, who made war against the cardinal;
+
+Athos; Monsieur Athos

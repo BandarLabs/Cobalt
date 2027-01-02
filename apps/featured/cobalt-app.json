@@ -1,0 +1,12 @@
+{
+  "id": "featured",
+  "display_name": "Featured Article",
+  "short_label": "Featured Article",
+  "summary": "Read Wikipedia's featured article for the day.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "books",
+  "capabilities": [
+    "network", "frontlight-control"
+  ]
+}

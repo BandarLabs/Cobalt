@@ -1,0 +1,21 @@
+# Guessing the moves of White in the first game of the second book.
+wait-for Common Sense in Chess
+tap Common Sense in Chess
+tap-id game-0
+tap-id square-d4
+wait-for moves from here
+tap-id guess-white
+wait-for Show the move
+clean
+shot chessbooks-guess
+# A piece is picked up and shows where it can go.
+tap-id square-d2
+clean
+shot chessbooks-guess-lifted
+tap-id square-d3
+wait-for was not played
+clean
+shot chessbooks-guess-wrong
+tap-id show-move
+clean
+shot chessbooks-guess-shown

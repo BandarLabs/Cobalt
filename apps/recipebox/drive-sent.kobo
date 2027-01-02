@@ -1,0 +1,39 @@
+# sweep: --bare --seed-root apps/recipebox/fixtures/sent
+# A Cooklang recipe, a saved page, an export of two recipes and a page with
+# no recipe in it, sent from the computer. tools/fixtures.py wrote them.
+wait-for Added 4 recipes.
+expect Opening hours has no recipe data in it.
+expect Baked potatoes with chives
+expect Bean chilli
+clean
+shot recipebox-sent
+tap Baked potatoes with chives
+wait-for ½ tsp salt
+expect Serves: 2
+clean
+shot recipebox-sent-page
+tap-id 4294967295
+wait-for Bean chilli
+tap Bean chilli
+wait-for 2 tins (400 g) kidney beans
+tap-id more
+tap Remove this recipe
+wait-for Removed Bean chilli.
+expect Undo
+clean
+shot recipebox-sent-removed
+tap Undo
+wait-for Bean chilli
+page next
+wait-for Thin pancakes
+tap Thin pancakes
+wait-for 125 g plain flour, sifted
+clean
+shot recipebox-sent-pancakes
+tap Start cooking
+wait-for For this step
+expect 3 eggs
+clean
+shot recipebox-sent-step
+page next
+wait-for Start 15 min timer

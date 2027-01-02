@@ -76,6 +76,9 @@ pub const MAGIC: [u8; 4] = *b"KOBO";
 /// run on a new message tag, and gives a highlighted run one more byte for
 /// the colour of its wash; see [`SWEEP_VERSION`]. Version 20 remains readable
 /// and is written exactly as it was.
+/// Version 23 lets a page whose bar is hidden keep the taps along its edge;
+/// see [`EDGE_TAPS_VERSION`]. Version 22 remains readable and is written
+/// exactly as it was.
 ///
 /// A colour picture travels the same way: a grey picture still uses the tags it
 /// always did, byte for byte, and a colour one uses tags of its own that an
@@ -425,7 +428,14 @@ pub const SWEEP_VERSION: u8 = 21;
 pub const PDF_REGION_VERSION: u8 = 22;
 /// Rich runs can select an embedded face, small capitals and fixed pitch.
 pub const BOOK_TYPE_VERSION: u8 = 22;
-pub const VERSION: u8 = 22;
+/// The protocol in which a page whose bar is hidden can keep the taps along
+/// its edge (see [`kobo_ui::Screen::taps_to_the_edge`]).
+///
+/// It is one more value of the byte that says whether there is a bar and
+/// whether it hides. An older runtime is told only that the bar hides, and
+/// goes on calling it for a tap there.
+pub const EDGE_TAPS_VERSION: u8 = 23;
+pub const VERSION: u8 = 23;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -481,7 +491,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 13] = [
+pub const ACCEPTED_VERSIONS: [u8; 14] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -497,6 +507,7 @@ pub const ACCEPTED_VERSIONS: [u8; 13] = [
     PINCH_VERSION,
     PDF_VERSION,
     SWEEP_VERSION,
+    BOOK_TYPE_VERSION,
     VERSION,
 ];
 
@@ -7300,14 +7311,17 @@ fn encode_top_bar(
     output: &mut Vec<u8>,
     top_bar: Option<&TopBar>,
     auto_hide: bool,
+    taps_to_the_edge: bool,
     version: u8,
 ) -> Result<(), ProtocolError> {
     let auto_hide = auto_hide && version >= AUTO_HIDDEN_TOP_BAR_VERSION;
+    let to_the_edge = auto_hide && taps_to_the_edge && version >= EDGE_TAPS_VERSION;
+    let hiding = (u8::from(auto_hide) << 1) | (u8::from(to_the_edge) << 2);
     let Some(top_bar) = top_bar else {
-        output.push(if auto_hide { 2 } else { 0 });
+        output.push(hiding);
         return Ok(());
     };
-    output.push(if auto_hide { 3 } else { 1 });
+    output.push(hiding | 1);
     push_u32(output, top_bar.id.0);
     push_string(output, &top_bar.title)?;
     // A count rather than a flag. One control was the whole shape of this bar
@@ -7338,6 +7352,7 @@ fn encode_screen(
         output,
         screen.top_bar.as_ref(),
         screen.auto_hide_top_bar,
+        screen.taps_to_the_edge,
         version,
     )?;
     match &screen.nav_bar {
@@ -9163,12 +9178,14 @@ fn decode_screen(
     // rather than quietly granted a hidden way out.
     let auto_hide_top_bar = match bar_flag {
         2 | 3 if version >= AUTO_HIDDEN_TOP_BAR_VERSION => true,
-        2 | 3 => return Err(ProtocolError::InvalidValue("top bar flag")),
+        6 | 7 if version >= EDGE_TAPS_VERSION => true,
+        2 | 3 | 6 | 7 => return Err(ProtocolError::InvalidValue("top bar flag")),
         _ => false,
     };
+    let taps_to_the_edge = auto_hide_top_bar && bar_flag & 4 != 0;
     let top_bar = match bar_flag {
-        0 | 2 => None,
-        1 | 3 => {
+        0 | 2 | 6 => None,
+        1 | 3 | 7 => {
             let bar_id = NodeId(reader.u32()?);
             let title = reader.string()?;
             let count = usize::from(reader.u8()?);
@@ -9401,6 +9418,7 @@ fn decode_screen(
     screen.reading = reading;
     screen.book_margins = book_margins;
     screen.auto_hide_top_bar = auto_hide_top_bar;
+    screen.taps_to_the_edge = taps_to_the_edge;
     screen.reading_font = reading_font;
     screen.typography = if version < FOLIO_VERSION {
         kobo_ui::Typography::Paperback

@@ -1,0 +1,17 @@
+[package]
+name = "kobo-readinglog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kobo-inbox = { path = "../../crates/kobo-inbox" }
+kobo-json = { path = "../../crates/kobo-json" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-state = { path = "../../crates/kobo-state" }
+kobo-ui = { path = "../../crates/kobo-ui" }
+
+[lints]
+workspace = true

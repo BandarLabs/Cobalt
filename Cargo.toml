@@ -26,6 +26,14 @@ members = [
     "crates/kobo-vault-host",
     "crates/kobo-hal",
     "crates/kobo-html",
+    "crates/kobo-inbox",
+    "crates/kobo-stitch-host",
+    "crates/kobo-parallel-host",
+    "crates/kobo-library-host",
+    "crates/kobo-gloss",
+    "crates/kobo-ics",
+    "crates/kobo-classics",
+    "crates/kobo-pieces",
     "crates/kobo-image",
     "crates/kobo-dom",
     "crates/kobo-js",
@@ -85,6 +93,7 @@ members = [
     "apps/birds",
     "apps/browser",
     "apps/calibre-web",
+    "apps/cratepusher",
     "apps/stash",
     "apps/crossword",
     "apps/draft",
@@ -121,6 +130,40 @@ members = [
     "apps/vault",
     "apps/verses",
     "apps/zotero-reader",
+    "apps/instalments",
+    "apps/morningpaper",
+    "apps/reference",
+    "apps/parallel",
+    "apps/euclid",
+    "apps/dailyoffice",
+    "apps/readinglog",
+    "apps/chessbooks",
+    "apps/chessclock",
+    "apps/go",
+    "apps/recipebox",
+    "apps/calendar",
+    "apps/dayboard",
+    "apps/bookclock",
+    "apps/solitaire",
+    "apps/mahjong",
+    "apps/wordsearch",
+    "apps/cryptograms",
+    "apps/slidingblocks",
+    "apps/shortstories",
+    "apps/featured",
+    "apps/plays",
+    "apps/characters",
+    "apps/crossstitch",
+    "apps/diary",
+    "apps/honeycomb",
+    "apps/starbattle",
+    "apps/rfcs",
+    "apps/openpapers",
+    "apps/oldnews",
+    "apps/starchart",
+    "apps/pictureschedule",
+    "apps/japanesereader",
+    "apps/knownwords",
     "tools/icon-import",
 ]
 resolver = "2"
@@ -183,7 +226,8 @@ debug-assertions = false
 [profile.dev.package.kobo-bundles]
 opt-level = 1
 
-# A walk of every welcome screen unpacks each picture many hundred times.
+# A walk of every welcome screen unpacks each picture many hundred times, and
+# an app whose screens are pictures shrinks a newspaper page for every panel.
 [profile.dev.package.kobo-image]
 opt-level = 1
 

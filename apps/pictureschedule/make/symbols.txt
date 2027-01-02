@@ -1,0 +1,200 @@
+# The symbols bundled with Picture Schedule: the name of the drawing in the
+# Mulberry set, then the word shown under it. A line beginning with a hash
+# starts a group. The last group is for the app itself and is never offered.
+# Morning and bedtime
+wake_up_,_to	Wake up
+get_up_2_,_to	Get up
+toilet_,_go_to_the	Toilet
+change_nappy_,_to	Change nappy
+wash_hands_,_to	Wash hands
+wash_face_,_to	Wash face
+brush_teeth_,_to	Brush teeth
+bathe_,_to	Bath
+shower_1_,_to	Shower
+shampoo_hair_,_to	Wash hair
+dry_hair_,_to	Dry hair
+brush_hair_,_to	Brush hair
+get_dressed_,_to	Get dressed
+undress_,_to	Get undressed
+pyjamas	Pyjamas
+make_the_bed_,_to	Make the bed
+bed_time	Bedtime
+sleep_male_,_to	Sleep
+# Getting ready
+put_on_coat_,_to	Coat on
+trainers	Trainers
+shoe_-_mans	Shoes
+wellington_boots	Boots
+socks	Socks
+jumper	Jumper
+bobble_hat	Hat
+gloves	Gloves
+school_bag	Bag
+sunscreen	Sun cream
+glasses	Glasses
+headphones	Headphones
+swimming_trunks	Swimming trunks
+swimming_costume	Swimming costume
+# Food and drink
+breakfast_1	Breakfast
+lunch_1	Lunch
+dinner	Dinner
+break_time_1	Snack
+drink	Drink
+water	Water
+milk	Milk
+cereal	Cereal
+toast	Toast
+sandwich	Sandwich
+soup	Soup
+pasta	Pasta
+pizza	Pizza
+fruit	Fruit
+apple	Apple
+banana	Banana
+yogurt	Yogurt
+biscuits	Biscuits
+ice_cream	Ice cream
+packed_lunch	Packed lunch
+picnic	Picnic
+cook_,_to	Cooking
+bake_,_to	Baking
+set_the_table_,_to	Set the table
+# School
+school	School
+class_room	Classroom
+assembly	Assembly
+circle_time	Circle time
+break_time_2	Playtime
+read_,_to	Reading
+write_,_to	Writing
+maths_class	Maths
+science_class	Science
+art_class	Art
+music_class	Music
+drama_class	Drama
+PE_class	PE
+IT_class	Computers
+group_work	Group work
+sensory_room	Sensory room
+sit_on_floor_,_to	Sit on the floor
+teacher_1a	Teacher
+study_,_to	Homework
+# Play
+play_,_to	Play
+toys	Toys
+toy_car	Toy cars
+bricks	Bricks
+teddy_bear	Teddy bear
+jigsaw_puzzle	Jigsaw
+playdough	Playdough
+sand_pit	Sand
+draw_,_to	Drawing
+paint_1_,_to	Painting
+colouring_book	Colouring
+cut_and_paste	Cut and stick
+read_book_,_to	Story
+sing_,_to	Singing
+dance_,_to	Dancing
+bubbles_blow	Bubbles
+roll_dice_,_to	Dice game
+childrens_tv	Television
+touch_screen	Tablet
+computer_game	Computer game
+# Outdoors and sport
+go_outside_,_to	Go outside
+play_area	Playground
+swing_,_to	Swing
+slide	Slide
+see_saw	See-saw
+trampoline_,_to	Trampoline
+kick_ball_,_to	Ball
+football	Football
+walk_,_to	Walk
+run_,_to	Run
+cycle_,_to	Cycling
+swim_,_to	Swimming
+climbing_wall	Climbing
+ride_horse_,_to	Horse riding
+bowling	Bowling
+back_garden	Garden
+# Going out
+car	Car
+bus_single_decker	Bus
+mini_bus	Minibus
+taxi	Taxi
+train	Train
+aeroplane	Aeroplane
+wheelchair	Wheelchair
+seat_belt	Seat belt
+house	Home
+shop_2	Shop
+cafe	Cafe
+beach	Beach
+church	Church
+visit_,_to	Visit
+theme_park	Theme park
+wait_,_to	Wait
+queue_,_to	Queue
+suitcase_1	Suitcase
+# Jobs at home
+tidy_up_,_to	Tidy up
+wash_up_,_to	Wash up
+wash_clothes_,_to	Laundry
+hoover_,_to	Vacuuming
+put_in_bin_,_to	Rubbish out
+water_plants_,_to	Water plants
+feed_cat_,_to	Feed the cat
+feed_dog_,_to	Feed the dog
+walk_dog_,_to	Walk the dog
+telephone_mobile_,_to	Phone call
+turn_off_light_switch_,_to	Light off
+# Health
+doctor_1b	Doctor
+nurse_1a	Nurse
+dentist_1b	Dentist
+surgery_health_centre	Health centre
+speech_language_therapist_1a	Speech therapy
+physio_therapist_1a	Physiotherapy
+occupational_therapist_1a	Occupational therapy
+medicine	Medicine
+inhaler	Inhaler
+eye_drops	Eye drops
+cream_ointment	Cream
+syringe	Injection
+thermometer	Temperature
+hearing_aid_1	Hearing aid
+haircut	Haircut
+clip_nails_,_to	Cut nails
+# People
+mum_parent	Mum
+dad_parent	Dad
+brother	Brother
+sister	Sister
+grandmother	Grandmother
+grandfather	Grandfather
+baby	Baby
+family	Family
+care_assistant_1a	Carer
+talk_1_,_to	Talk
+hug_,_to	Hug
+# Rest and special days
+relax_,_to	Relax
+sit_in_beanbag_,_to	Beanbag
+rest_,_to	Close eyes
+quiet	Quiet
+help_,_to	Help
+celebrate_birthday	Birthday
+party_celebration	Party
+present	Present
+Christmas	Christmas
+Halloween	Halloween
+fireworks	Fireworks
+take_picture_,_to	Photograph
+weekend	Weekend
+rain	Rain
+snow	Snow
+sun	Sunny
+what	Not sure yet
+# Own
+finish	Finished

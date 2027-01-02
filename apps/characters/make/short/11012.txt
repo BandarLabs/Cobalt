@@ -1,0 +1,45 @@
+heading: ^[IVX]+$
+part: = 11
+
+The narrator's mother [My mother]
+She sews for a living in Connecticut and gives her son every care.
+> one, my mother; and the other, a tall man
+> sewed
+> Connecticut
+
+The narrator's father [My father]
+A tall white man of the South, who visited when his son was small.
+> one of the greatest men in the country
+> a tall man with a small, dark mustache
+
+Red Head; Red
+A big, slow, faithful school friend.
+> I felt that "Red Head"--as I involuntarily called him--and I were to be friends
+
+Shiny
+The best scholar of the class, a black boy.
+> It struck me at once as appropriate to call him "Shiny Face,"
+
+The rich widow
+A white woman who comes often to the "Club" in New York.
+> This woman was known at the "Club" as the rich widow
+> New York
+
+The millionaire [My millionaire]; The narrator's millionaire friend [My millionaire friend]
+A rich man who hires the narrator to play the piano, and takes him to Europe.
+> millionaire
+> Europe
+
+The Texan
+A loud man in the smoking-car, who argues against the rights of Negroes.
+> The Texan was fierce, eloquent, and profane in his argument
+> Negroes
+
+John Brown
+A preacher, renowned for miles around.
+> John Brown, who was renowned as the most powerful preacher for miles around
+
+Singing Johnson
+A leader of singing who knows every hymn and when to begin it.
+> a wonderful leader of singing
+> "Singing Johnson"

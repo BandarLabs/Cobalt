@@ -1,0 +1,10 @@
+day,start,end,title,place,week
+Mon,06:00,14:00,Early shift,Ward 3,A
+Tue,06:00,14:00,Early shift,Ward 3,A
+Thu,14:00,22:00,Late shift,Ward 5,A
+Fri,14:00,22:00,Late shift,Ward 5,A
+Mon,14:00,22:00,Late shift,Ward 3,B
+Wed,22:00,06:00,Night shift,Ward 3,B
+Thu,22:00,06:00,Night shift,Ward 3,B
+Sat,09:00,17:00,Clinic,Ward 1,B
+Wed,10:00,11:30,Training,Seminar room,

@@ -5890,6 +5890,34 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_reaches_its_edge_takes_the_taps_there_and_a_drag_calls_the_bar() {
+        use kobo_hal::TouchEvent::{Down, Move, Up};
+        let mut state = super::AppState::default();
+        let page = kobo_ui::Screen::new(1, vec![])
+            .with_reading(true)
+            .with_auto_hidden_top_bar(true)
+            .with_taps_to_the_edge(true);
+        state.set_screen(page);
+        let hidden = kobo_ui::TopBarState::Hidden;
+        for finger in [
+            vec![Down { x: 500, y: 20 }, Up { x: 500, y: 20 }],
+            // A tap that slides a little, and a drag that began further down.
+            vec![Down { x: 500, y: 20 }, Up { x: 520, y: 60 }],
+            vec![Down { x: 500, y: 400 }, Up { x: 500, y: 700 }],
+        ] {
+            state.touched(finger.into_iter().map(|event| (event, false)).collect(), 0);
+            assert_eq!(state.top_bar, hidden);
+        }
+        let drag = [
+            Down { x: 500, y: 20 },
+            Move { x: 500, y: 150 },
+            Up { x: 500, y: 300 },
+        ];
+        state.touched(drag.into_iter().map(|event| (event, false)).collect(), 0);
+        assert_eq!(state.top_bar, kobo_ui::TopBarState::Shown);
+    }
+
+    #[test]
     fn switching_wifi_off_redraws_the_band_without_waiting_for_another_frame() {
         let _radio = RADIO_TEST
             .lock()

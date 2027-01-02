@@ -1,27 +1,27 @@
 # Library and its setlists after a score is pushed from the computer.
 companion musicstand push scripts/fixtures/musicstand/Minuet scripts/fixtures/musicstand/Gavotte --sim
-tap Check for scores
-wait-for Library
-expect Minuet
+tap Check for music
+wait-for Minuet
 expect 2 pages
 expect Gavotte
 expect 1 page
 clean
 shot library
-# Add scores explains the push and leads back to the library.
-tap Add scores
-wait-for Adding scores
-expect kobo musicstand push
+# Add music says what can be sent and how, and leads back to the library.
+tap Add music
+wait-for On your computer, type
+expect kobo send FILE --to musicstand
 expect Poppler
+expect ChordPro
 clean
-shot about
-tap Library
-wait-for Setlists
+shot add-music
+tap-id 4294967295
+wait-for Minuet
 tap Setlists
-wait-for New setlist
+wait-for No setlists yet
 clean
-shot setlists
-tap Back
+shot setlists-empty
+tap-id library
 wait-for Minuet
 # The score on the stand has the panel: no clock or title over the staves,
 # and the middle of the page opens the menu.
@@ -38,8 +38,8 @@ expect The whole page
 expect Not marked
 clean
 shot stand-menu
-# The close mark puts the menu away and leaves the page where it was.
-tap-at 942,846
+# Back puts the menu away and leaves the page where it was.
+tap-id 4294967295
 wait-idle
 expect-missing Staff width
 # A turn moves half a page at a time, so the line being played stays in
@@ -48,13 +48,13 @@ tap-id next
 wait-idle
 tap-at 536,460
 wait-for 1 of 2 · bottom half
-tap-at 942,846
+tap-id 4294967295
 wait-idle
 tap-id next
 wait-idle
 tap-at 536,460
 wait-for 2 of 2 · top half
-tap-at 942,846
+tap-id 4294967295
 wait-idle
 tap-id previous
 wait-idle
@@ -73,16 +73,17 @@ tap Corner mark
 wait-idle
 tap-at 536,460
 wait-for Marked in your library
-tap Library
+tap-id leave
 wait-for Setlists
 expect page 1 marked
 clean
 shot library-marked
-# The place, the zoom and the mark survive Music Stand being closed.
-restart
-wait-for Library
-expect page 1 marked
+# Music Stand opens again on the page it was closed on, with the zoom and
+# the mark as they were.
 tap Minuet
+wait-for-id next
+wait-idle
+restart
 wait-for-id next
 wait-idle
 tap-at 536,724
@@ -98,7 +99,7 @@ tap Corner mark
 wait-idle
 tap-at 536,460
 wait-for Not marked
-tap Library
+tap-id leave
 wait-for Setlists
 expect-missing marked
 # Back from the stand returns to the library too.

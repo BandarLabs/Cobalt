@@ -1,0 +1,39 @@
+with: rules
+heading: ^CHAPTER \d+$
+part: = 26
+
+The Wizard; The Wizard of Oz
+" Just then the Wooden Sawhorse dashed into the courtyard with the Wizard of Oz on his back.
+
+The Cowardly Lion
+" This was none other than the famous Cowardly Lion, one of the most interesting creatures in all Oz.
+
+The Frogman
+" he soon came to be called the Frogman, and that is the only name he has ever had.
+
+Ugu the Shoemaker; Ugu
+" You must explain to Ugu the Shoemaker why you did that.
+
+Scraps; The Patchwork Girl
+" There were other things about Scraps that would have seemed curious to one seeing her for the first time.
+
+Glinda; Glinda the Good
+" Glinda was Ozma’s most valued servant, for her knowledge of sorcery was wonderful
+
+The Woozy
+" I lost both my eyes in a tussle with the Woozy last night
+
+The Sawhorse
+" With this, he jumped upon the back of the Sawhorse again, and the quaint steed, which never tired, dashed away at full speed.
+
+The Lavender Bear
+" ruled by a very powerful sorcerer known as the Lavender Bear.
+
+The Little Pink Bear; The Pink Bear
+" Presently he inquired, “Where is the Little Pink Bear?”
+
+The Scarecrow
+" Dorothy had met and questioned the Scarecrow, Tik-Tok, the Shaggy Man, Button-Bright, Cap’n Bill
+
+The Tin Woodman
+" I will send the Scarecrow and the Tin Woodman into the Quadling Country, for they are fearless and brave and never tire

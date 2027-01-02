@@ -1,0 +1,67 @@
+# Every main screen, from an empty reader.
+wait-for Your records
+shot home
+tap-id rules
+expect Rules
+shot rules
+tap Back
+# The setup page: the largest board leaves the computer behind.
+tap-id new
+expect Takes and saves stones, and does not look far ahead.
+tap-id hard
+expect Plays like Medium, with up to 14 seconds a move.
+tap-id territory
+expect White adds 6.5 points
+tap-id area
+shot setup
+tap-id lines-19
+expect The computer is too weak on 19 lines to be worth playing.
+tap-id more
+expect Black starts with 2 stones
+tap-id less
+expect No handicap
+tap-id start
+expect Black to play
+shot board-19
+# On 19 lines a tap offers a stone, the arrows move it, and a button plays it.
+tap-at 536,700
+expect Play here
+shot ghost
+tap-id nudge-left
+tap-id nudge-up
+shot nudged
+tap-id play-here
+expect White to play
+tap-id game-undo
+expect Black to play
+tap-id pass
+expect Black passed
+restart
+wait-for White to play
+tap-id game-more
+shot menu
+tap-id letters
+shot no-letters
+tap-id game-more
+tap-id letters
+# The first page shows the game that is going on.
+tap Back
+wait-for Your records
+shot home-playing
+tap-id continue
+tap-id game-more
+tap-id give-up
+expect Give up this game?
+shot give-up
+tap-id yes
+expect Black wins. White gave up
+shot given-up
+tap-id game-more
+tap-id keep
+wait-for Kept in your records
+tap Back
+tap-id records
+expect Two players
+expect 19 lines, 1 move, Black wins
+shot records
+clean

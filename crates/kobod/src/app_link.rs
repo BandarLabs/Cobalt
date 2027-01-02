@@ -168,8 +168,9 @@ impl Relay for HttpsRelay {
             format!("{}:{}", address.host, address.port)
         };
         let mut head = format!(
-            "{method} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: kobo-runtime\r\n",
-            address.path
+            "{method} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept-Encoding: identity\r\nUser-Agent: {}\r\n",
+            address.path,
+            kobo_net::USER_AGENT
         );
         if let Some(token) = token {
             head.push_str("Authorization: Bearer ");

@@ -1,0 +1,16 @@
+with: rules
+heading: ^CHAPTER [XVIL]+\.|^CHAPTER THE LAST
+from: ^ILLUSTRATIONS\.$
+part: = 43
+
+The king
+" The king told us to stand well out towards the middle of the river, and not show a light till we got a long ways below the town.
+
+The duke
+" The duke says: “Leave me alone to cipher out a way so we can run in the daytime if we want to.
+
+Pap
+" Pap he hadn’t been seen for more than a year, and that was comfortable for me; I didn’t want to see him no more.
+
+The Widow Douglas; The widow; Widow Douglas
+" The Widow Douglas she took me for her son, and allowed she would sivilize me

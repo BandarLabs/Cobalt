@@ -1,0 +1,924 @@
+# play, the name as it is printed, the name to keep (none when it is not a speaker)
+henry5	King	King Henry
+caesar	Varro. Claudius	Varro and Claudius
+troilus	Andarus	Pandarus
+coriolanus	First	First Citizen
+timon	First	First Senator
+pericles	Helcanus	Helicanus
+faustus	Mephist	Mephistophilis
+faustus	C. of Lor	Cardinal of Lorrain
+faustus	Faustus Gives to Thee His Soul	
+faustus	Substance	
+faustus	and At His Command	
+faustus	and Bring Him Whatsoever He Desires	
+faustus	Be in His Chamber Or House Invisible	
+faustus	Soever He Please	
+faustus	Habitation Wheresoever	
+tamburlaine1	Attend	Attendant
+edward2	K. Edw	King Edward
+edward2	Y. Mor	Young Mortimer
+edward2	Q. Isab	Queen Isabella
+edward2	Isab	Queen Isabella
+edward2	Lan	Lancaster
+edward2	Gav	Gaveston
+edward2	War	Warwick
+edward2	Y. Spen	Young Spencer
+edward2	Light	Lightborn
+edward2	Mat	Matrevis
+edward2	E. Mor	Elder Mortimer
+edward2	K. Edw. Third	King Edward the Third
+edward2	Pem	Pembroke
+edward2	Archb. of Cant	Archbishop of Canterbury
+edward2	Bald	Baldock
+edward2	Bal	Baldock
+edward2	Gur	Gurney
+edward2	P. Edw	Prince Edward
+edward2	Arun	Arundel
+edward2	Leices	Leicester
+edward2	Sir J	Sir John of Hainault
+edward2	Rice	Rice ap Howel
+edward2	Niece	Lady Margaret
+edward2	Bish. of Win	Bishop of Winchester
+edward2	E. Spen	Elder Spencer
+edward2	Berk	Berkeley
+edward2	Bish. of Cov	Bishop of Coventry
+edward2	Mess	Messenger
+edward2	Mes	Messenger
+edward2	First Sold	First Soldier
+edward2	Sec. Lord	Second Lord
+edward2	Third P. Man	Third Poor Man
+edward2	First P. Man	First Poor Man
+edward2	Sec. P. Man	Second Poor Man
+edward2	Her	Herald
+edward2	Mow	Mower
+edward2	Trus	Trussel
+edward2	Beau	Beaumont
+edward2	Abbott	Abbot
+edward2	Cham	Champion
+spanish	Lor	Lorenzo
+spanish	Hiero	Hieronimo
+spanish	Hie	Hieronimo
+spanish	Hier	Hieronimo
+spanish	Heiro	Hieronimo
+spanish	Bel	Bel-Imperia
+spanish	Bal	Balthazar
+spanish	Balt	Balthazar
+spanish	Ba	Balthazar
+spanish	Lo	Lorenzo
+spanish	King	King of Spain
+spanish	Ped	Pedringano
+spanish	Vice	Viceroy
+spanish	Hor	Horatio
+spanish	Cas	Castile
+spanish	Cast	Castile
+spanish	Hang	Hangman
+spanish	Alex	Alexandro
+spanish	Ambass	Ambassador
+spanish	Isa	Isabella
+spanish	Gen	General
+spanish	Ii Cit	Second Citizen
+spanish	I Cit	First Citizen
+spanish	Iii Cit	Third Citizen
+spanish	Villup	Villuppo
+spanish	Vil	Villuppo
+spanish	Ii Watch	Second Watch
+spanish	I Watch	First Watch
+spanish	Iii Watch	Third Watch
+spanish	Ser	Serberine
+spanish	Depu	Deputy
+spanish	Dep	Deputy
+spanish	I Port	First Portuguese
+spanish	Ii Port	Second Portuguese
+spanish	Nob	Nobleman
+spanish	Mes	Messenger
+spanish	Cip	Don Cyprian
+spanish	Chris	Christophil
+spanish	Senex	Bazulto
+spanish	Andrea	Ghost of Andrea
+spanish	Ghost	Ghost of Andrea
+spanish	Pedro	Don Pedro
+whitedevil	Flam	Flamineo
+whitedevil	Brach	Brachiano
+whitedevil	Fran	Francisco
+whitedevil	Vit	Vittoria
+whitedevil	Lodo	Lodovico
+whitedevil	Mont	Monticelso
+whitedevil	Zan	Zanche
+whitedevil	Corn	Cornelia
+whitedevil	Cam	Camillo
+whitedevil	Marc	Marcello
+whitedevil	Gas	Gasparo
+whitedevil	Giov	Giovanni
+whitedevil	Isab	Isabella
+whitedevil	Hort	Hortensio
+whitedevil	Ant	Antonelli
+whitedevil	Conj	Conjurer
+whitedevil	Eng	English Ambassador
+humour	E. Know	Edward Knowell
+humour	Brai	Brainworm
+humour	Step	Stephen
+humour	Bob	Bobadill
+humour	Mat	Matthew
+humour	Wel	Wellbred
+humour	Clem	Clement
+humour	Dow	Downright
+humour	Kit	Kitely
+humour	Know	Knowell
+humour	Dame K	Dame Kitely
+humour	Serv	Servant
+humour	Form	Formal
+humour	Brid	Bridget
+epicoene	True	Truewit
+epicoene	Cler	Clerimont
+epicoene	Mor	Morose
+epicoene	Daup	Dauphine
+epicoene	La-F	La-Foole
+epicoene	Ott	Otter
+epicoene	Hau	Haughty
+epicoene	Epi	Epicoene
+epicoene	Cut	Cutbeard
+epicoene	Mrs. Ott	Mrs. Otter
+epicoene	Cen	Centaure
+epicoene	Mav	Mavis
+epicoene	Par	Parson
+epicoene	Trus	Trusty
+epicoene	Mistress Otter	Mrs. Otter
+epicoene	Carrying Dishes	
+epicoene	Releases La-Foole	
+volpone	Mos	Mosca
+volpone	Volp	Volpone
+volpone	Corv	Corvino
+volpone	Corb	Corbaccio
+volpone	Per	Peregrine
+volpone	Sir P	Sir Politick
+volpone	Volt	Voltore
+volpone	Lady P	Lady Politick
+volpone	First Avoc	First Avocatore
+volpone	Second Avoc	Second Avocatore
+volpone	Third Avoc	Third Avocatore
+volpone	Fourth Avoc	Fourth Avocatore
+volpone	Bon	Bonario
+volpone	Cel	Celia
+volpone	Nan	Nano
+volpone	And	Androgyno
+volpone	First Mer	First Merchant
+volpone	Second Mer	Second Merchant
+volpone	Third Mer	Third Merchant
+volpone	Not	Notary
+volpone	Wom	Woman
+volpone	First Wom	First Woman
+volpone	Com	Commandadori
+volpone	Cas	Castrone
+volpone	Cor	Corvino
+volpone	Serv	Servant
+volpone	Saffi	Commandadori
+alchemist	Sub	Subtle
+alchemist	Mam	Mammon
+alchemist	Sur	Surly
+alchemist	Kas	Kastril
+alchemist	Love	Lovewit
+alchemist	Dap	Dapper
+alchemist	Ana	Ananias
+alchemist	Drug	Drugger
+alchemist	Tri	Tribulation
+alchemist	Dame P	Dame Pliant
+alchemist	First Nei	First Neighbour
+alchemist	Second Nei	Second Neighbour
+alchemist	Third Nei	Third Neighbour
+alchemist	Fourth Nei	Fourth Neighbour
+alchemist	Fifth Nei	Fifth Neighbour
+alchemist	Sixth Nei	Sixth Neighbour
+alchemist	Offi	Officer
+alchemist	First Offi	First Officer
+alchemist	Second Offi	Second Officer
+alchemist	I Nei	First Neighbour
+doubledealer	Mel	Mellefont
+doubledealer	Mask	Maskwell
+doubledealer	Lady Touch	Lady Touchwood
+doubledealer	Lord Touch	Lord Touchwood
+doubledealer	Cynt	Cynthia
+doubledealer	Care	Careless
+doubledealer	Foot	Footman
+wayofworld	Mira	Mirabell
+wayofworld	Lady	Lady Wishfort
+wayofworld	Fain	Fainall
+wayofworld	Mrs. Mar	Mrs. Marwood
+wayofworld	Milla	Mrs. Millamant
+wayofworld	Wit	Witwoud
+wayofworld	Mrs. Fain	Mrs. Fainall
+wayofworld	Sir Wil	Sir Wilfull Witwoud
+wayofworld	Sir Will	Sir Wilfull Witwoud
+wayofworld	Sir Wilfull	Sir Wilfull Witwoud
+wayofworld	Foib	Foible
+wayofworld	Pet	Petulant
+wayofworld	Wait	Waitwell
+wayofworld	Minc	Mincing
+wayofworld	Bet	Betty
+wayofworld	Foot	Footman
+wayofworld	Serv	Servant
+wayofworld	Coach	Coachman
+wayofworld	Mess	Messenger
+wayofworld	Mi Ra	Mirabell
+loveforlove	Scan	Scandal
+loveforlove	Val	Valentine
+loveforlove	Tatt	Tattle
+loveforlove	Sir Samp	Sir Sampson Legend
+loveforlove	Sir Sampson	Sir Sampson Legend
+loveforlove	Ang	Angelica
+loveforlove	Fore	Foresight
+loveforlove	Frail	Mrs. Frail
+loveforlove	Mrs. Fore	Mrs. Foresight
+loveforlove	Jere	Jeremy
+loveforlove	Miss	Miss Prue
+loveforlove	Trap	Trapland
+loveforlove	Buck	Buckram
+loveforlove	Serv	Servant
+loveforlove	Off	Officer
+bachelor	Bell	Bellmour
+bachelor	Sharp	Sharper
+bachelor	Sir Jo	Sir Joseph Wittoll
+bachelor	Vain	Vainlove
+bachelor	Heart	Heartwell
+bachelor	Belin	Belinda
+bachelor	Fond	Fondlewife
+bachelor	Læt	Lætitia
+bachelor	Aram	Araminta
+bachelor	Bluff	Captain Bluffe
+bachelor	Set	Setter
+bachelor	Silv	Silvia
+bachelor	Sylv	Silvia
+bachelor	Bar	Barnaby
+bachelor	Foot	Footman
+bachelor	Serv	Servant
+scandal	Surface	Joseph Surface
+scandal	Charles	Charles Surface
+scandal	Song	
+scandal	Heart	
+rivals	Absolute	Captain Absolute
+rivals	Serjeant	Coachman
+patrick	Just	Justice Credulous
+patrick	Jus	Justice Credulous
+patrick	O’Con	Lieutenant O’Connor
+patrick	Rosy	Doctor Rosy
+patrick	Mrs. Bri	Mrs. Bridget Credulous
+patrick	Lau	Lauretta
+patrick	Trounce	Serjeant Trounce
+patrick	Ser	Servant
+patrick	Flint	Corporal Flint
+patrick	Sol	Soldiers
+patrick	Coun	Countryman
+vera	Pres	President
+vera	Mich	Michael
+vera	Czare	Czarevitch
+vera	Alex	Alexis
+vera	Gen	General Kotemkin
+vera	Gen. Kotemk	General Kotemkin
+vera	Gen. Kot	General Kotemkin
+vera	Count R	Count Rouvaloff
+vera	Marq	Marquis de Poivrard
+vera	Marquis de P	Marquis de Poivrard
+vera	Consps	Conspirators
+vera	Prof	Professor Marfa
+vera	Professor	Professor Marfa
+vera	Prof. Marfa	Professor Marfa
+vera	First Consp	First Conspirator
+vera	Second Consp	Second Conspirator
+vera	Third Consp	Third Conspirator
+vera	Fourth Consp	Fourth Conspirator
+vera	Fifth Consp	Fifth Conspirator
+vera	Sixth Consp	Sixth Conspirator
+vera	Seventh Consp	Seventh Conspirator
+vera	Eighth Consp	Eighth Conspirator
+vera	Ninth Consp	Ninth Conspirator
+vera	Baron R	Baron Raff
+vera	Prince Petro	Prince Petrovitch
+vera	Petrovitch	Prince Petrovitch
+vera	Paul	Prince Paul
+misalliance	Bentley’s Voice	Bentley
+misalliance	John Tarleton’s Voice	John Tarleton
+misalliance	Hypatia’s Voice Outside	Hypatia
+warren	Mrs	
+nevertell	Philip’s Voice	Philip
+nevertell	Dolly’s Voice	Dolly
+superman	Mrs. Whitefield	Mrs Whitefield
+superman	Anarchist	The Anarchist
+caesarcleo	First	First Porter
+caesarcleo	The Persian	Persian
+caesarcleo	The Sentinel	Sentinel
+caesarcleo	Guardsmen	The Guardsmen
+caesarcleo	Appolodorus	Apollodorus
+caesarcleo	Roman Soldiers	The Roman Soldiers
+brassbound	Redbook	Redbrook
+brassbound	Redrrook	Redbrook
+brassbound	Lady Cecily	Lady Cicely
+brassbound	Lady Cicily	Lady Cicely
+brassbound	Tae Cadi	The Cadi
+brassbound	Lade Cicely	Lady Cicely
+brassbound	Ladi Cicely	Lady Cicely
+oflaherty	Mrs O’Flarerty	Mrs O’Flaherty
+annajanska	Schneidkind	Schneidekind
+annajanska	Stramaifest	Strammfest
+annajanska	Grand Duchess	The Grand Duchess
+annajanska	The Gland Duchess	The Grand Duchess
+inca	Eryntrude	Ermyntrude
+inca	Erymntrude	Ermyntrude
+inca	Ermyntrudl	Ermyntrude
+inca	Tae Inca	The Inca
+augustus	Clerk	The Clerk
+augustus	Tae Lady	The Lady
+augustus	The Lady’s Voice	The Lady
+catherine	Claire’s Voice	Claire
+heartbreak	Nurse	Nurse Guinness
+heartbreak	Mrs. Hushabye	Mrs Hushabye
+heartbreak	Ladt Utterword	Lady Utterword
+heartbreak	The Captain’s Voice	The Captain
+heartbreak	Mrs Hushaye	Mrs Hushabye
+heartbreak	Lady Utterorrd	Lady Utterword
+heartbreak	Mrs Hubhabye	Mrs Hushabye
+heartbreak	Mazzini’s Voice	Mazzini
+heartbreak	Mrs Husharye	Mrs Hushabye
+heartbreak	Mrs Husahbye	Mrs Hushabye
+johnbull	Broadbfnt	Broadbent
+johnbull	Broadhhnt	Broadbent
+barbara	Have the Right to Fight	
+androcles	The Centurion	Centurion
+candida	Me	
+destiny	The Lieutenant	Lieutenant
+dilemma	B.B	B. B
+dilemma	Mrs Dudebat	Mrs Dubedat
+dilemma	Mrs. Dubedat	Mrs Dubedat
+dilemma	Mrs Dubebat	Mrs Dubedat
+dilemma	B B	B. B
+married	Mrs. George	Mrs George
+married	Tae General	The General
+married	Tie General	The General
+fanny	Margaret’s Voice	Margaret
+fanny	Dora’s Voice	Dora
+posnet	Sheriff	The Sheriff
+cuttings	Mrs Farrell	Mrs. Farrell
+joan	Joan’s Voice	Joan
+playboy	Sarah	Sara
+saints	The People	People
+cathleen	Woman	The Woman
+dollshouse	The Children	Children
+wildduck	Mrs Sorby	Mrs. Sorby
+lovescomedy	The Ladies	Ladies
+lovescomedy	Mrs Halm	Mrs. Halm
+lovescomedy	The Aunts	Aunts
+vikings	Darny	Dagny
+crimes	Henrietta	Henriette
+ivanoff	Lebe Dieff	Lebedieff
+inspector	Lock	Locksmith’s Wife
+inspector	Ammos Fiod	Ammos
+inspector	Artemy Fil	Artemy
+inspector	Luka Lukich	Luka
+inspector	Judge	Ammos
+inspector	Bobchinsky’s Voice	Bobchinsky
+inspector	Derzhimorda’s Voice	Derzhimorda
+storm	First	First Townsman
+storm	Second	Second Townsman
+storm	The First	First Townsman
+storm	The Second	Second Townsman
+storm	A Second	Second Townsman
+storm	A Third	Third Townsman
+storm	Old Lady	The Old Lady
+sganarelle	Sgan	Sganarelle
+sganarelle	Lel	Lelio
+sganarelle	Cel	Celia
+sganarelle	Gorg	Gorgibus
+sganarelle	Gr	Gros-René
+sganarelle	Rel	Relation
+sganarelle	Vill	Villebrequin
+sganarelle	Gel	Celia
+sganarelle	Sgan’s Wife	Wife
+schoolhusbands	Sgan	Sganarelle
+schoolhusbands	Val	Valère
+schoolhusbands	Isa	Isabella
+schoolhusbands	Ar	Ariste
+schoolhusbands	Erg	Ergaste
+schoolhusbands	Leo	Leonor
+schoolhusbands	Mag	Magistrate
+schoolhusbands	Lis	Lisette
+schoolhusbands	Not	Notary
+miser	Har	Harpagon
+miser	Cle	Cléante
+miser	Val	Valère
+miser	Jac	Master Jacques
+miser	La Fl	La Flèche
+miser	Fro	Frosine
+miser	Eli	Élise
+miser	Mar	Mariane
+miser	Ans	Anselme
+miser	Off	Officer
+miser	Sim	Master Simon
+miser	La Mer	La Merluche
+miser	Brind	Brindavoine
+blunderer	Masc	Mascarille
+blunderer	Lel	Lelio
+blunderer	Ans	Anselmo
+blunderer	Truf	Trufaldin
+blunderer	Leand	Leander
+blunderer	And	Andrès
+blunderer	Cel	Celia
+blunderer	Pand	Pandolphus
+blunderer	Hipp	Hippolyta
+blunderer	Erg	Ergaste
+blunderer	Mess	Messenger
+pourceaugnac	Mr. Pour	Monsieur de Pourceaugnac
+pourceaugnac	Sbri	Sbrigani
+pourceaugnac	Era	Éraste
+pourceaugnac	Oro	Oronte
+pourceaugnac	First Phy	First Physician
+pourceaugnac	Second Phy	Second Physician
+pourceaugnac	Jul	Julia
+pourceaugnac	Ner	Nérine
+pourceaugnac	Luc	Lucette
+pourceaugnac	Apo	Apothecary
+pourceaugnac	Off	Officer
+pourceaugnac	C. Wom	Countrywoman
+pourceaugnac	C. Man	Countryman
+pourceaugnac	Chi	Child
+pourceaugnac	Chil	Children
+pourceaugnac	Ballet	
+learned	Phi	Philaminte
+learned	Phil	Philaminte
+learned	Chry	Chrysale
+learned	Tri	Trissotin
+learned	Arm	Armande
+learned	Hen	Henriette
+learned	Bel	Bélise
+learned	Ari	Ariste
+learned	Cli	Clitandre
+learned	Vad	Vadius
+learned	Mar	Martine
+learned	Not	Notary
+learned	Lep	Lépine
+learned	Jul	Julien
+scapin	Sca	Scapin
+scapin	Ger	Géronte
+scapin	Arg	Argante
+scapin	Oct	Octave
+scapin	Lea	Léandre
+scapin	Sil	Silvestre
+scapin	Zer	Zerbinette
+scapin	Hya	Hyacintha
+scapin	Car	Carle
+scapin	Ner	Nérine
+invalid	Arg	Argan
+invalid	Toi	Toinette
+invalid	Ang	Angélique
+invalid	Ber	Béralde
+invalid	Bel	Béline
+invalid	Lou	Louison
+invalid	Cle	Cléante
+invalid	Mr. Dia	Monsieur Diafoirus
+invalid	Mr. Pur	Monsieur Purgon
+invalid	T. Dia	Thomas Diafoirus
+invalid	Mr. de Bon	Monsieur de Bonnefoi
+invalid	Mr. Fleu	Monsieur Fleurant
+gentleman	Mr. Jour	Monsieur Jourdain
+gentleman	Jourdain	Monsieur Jourdain
+gentleman	Cov	Covielle
+gentleman	Mrs. Jour	Madame Jourdain
+gentleman	Mrs Jour	Madame Jourdain
+gentleman	Dor	Dorante
+gentleman	Nic	Nicole
+gentleman	Cle	Cléonte
+gentleman	Cleonte	Cléonte
+gentleman	Prof. Phil	Professor of Philosophy
+gentleman	Mus	Music Master
+gentleman	Dan	Dancing Master
+gentleman	Luc	Lucile
+gentleman	Dori	Dorimène
+gentleman	Tail	Tailor
+gentleman	Tails	Tailors
+gentleman	Fen	Fencing Master
+gentleman	Tur	Turk
+gentleman	Muf	Mufti
+gentleman	The Mufti	Mufti
+gentleman	Ser	Servant
+gentleman	Lady Sing	Lady Singer
+gentleman	First Sing	First Singer
+gentleman	Second Sing	Second Singer
+gentleman	First Lack	First Lackey
+gentleman	Second Lack	Second Lackey
+gentleman	Lack	Lackeys
+gentleman	Pup	Pupil
+gentleman	The Turks	Turks
+ladies	Masc	Mascarille
+ladies	Mad	Madelon
+ladies	Cat	Cathos
+ladies	Jod	Jodelet
+ladies	Gorg	Gorgibus
+ladies	Mar	Marotte
+ladies	Du	Du Croisy
+ladies	Du Cr	Du Croisy
+ladies	La	La Grange
+ladies	La Gr	La Grange
+ladies	Alm	Almanzor
+ladies	First Chair	First Chairman
+ladies	Second Chair	Second Chairman
+ladies	First Mus	First Musician
+ladies	Luc	
+ladies	Job	
+flying	Sgan	Sganarelle
+flying	Gor	Gorgibus
+flying	Val	Valère
+flying	Gr	Gros-René
+flying	Sab	Sabine
+flying	Law	Lawyer
+polyeucte	Paul	Pauline
+polyeucte	Poly	Polyeucte
+polyeucte	Sev	Severus
+polyeucte	Near	Nearchus
+polyeucte	Strat	Stratonice
+cyrano	Roxane’s Voice	Roxane
+cyrano	Rageneau	Ragueneau
+cyrano	A Woman’s Voice	A Woman
+cyrano	Cadets	The Cadets
+cyrano	Voice	The Voice
+cyrano	Musketeer	The Musketeer
+cyrano	Cyrano’s Voice	Cyrano
+cyrano	The First Cadet	First Cadet
+cyrano	The Third Cadet	Third Cadet
+faust	Mephistopbeles	Mephistopheles
+faust	First	The First
+faust	Animals	The animals
+faust	Witch	The witch
+faust	Mephtftopheles	Mephistopheles
+iphigenia-goethe	Orestes. Iphigenia. Thoas	Orestes and Iphigenia and Thoas
+tell	Stauff	Stauffacher
+tell	Melch	Melchthal
+tell	Hedw	Hedwig
+tell	Rud	Rudenz
+tell	Gessl	Gessler
+tell	Walt	Walter
+tell	Atting	Attinghausen
+tell	Baum	Baumgarten
+tell	Konrad Baumgarten	Baumgarten
+tell	Rossel	Rösselmann
+tell	Berth	Bertha
+tell	Friess	Friesshardt
+tell	Stussi	Stüssi
+tell	Arm	Armgart
+tell	Har	Harras
+tell	John	John of Swabia
+tell	Gert	Gertrude
+tell	Mason	Master Mason
+tell	Mas. M	Master Mason
+tell	Leuth	Leuthold
+tell	First W	First Workman
+tell	Wink	Winkelried
+tell	Mauer	Hans of the Wall
+tell	Task	Taskmaster
+tell	Sacris	Sacristan
+tell	Sacrist	Sacristan
+tell	Will	William
+tell	Wil	William
+tell	Buhel	Bühel
+tell	Uri	
+tell	Rossel.	Rösselmann
+tell	Fisher.	Fisher
+robbers	Old M	Old Moor
+robbers	Charles Von M	Charles
+robbers	Moor	Charles
+robbers	R. Moor	Charles
+robbers	Schw	Schweitzer
+robbers	Schweit	Schweitzer
+robbers	Spiegel	Spiegelberg
+robbers	Raz	Razman
+robbers	Schuf	Schufterle
+robbers	Schuft	Schufterle
+robbers	Grimmm	Grimm
+robbers	Father Dom	Father Dominic
+robbers	The Robbers	Robbers
+robbers	Paz	Razman
+robbers	The Old Man	
+intrigue	Mrs Miller	Mrs. Miller
+intrigue	Sophia	Sophy
+intrigue	Sofhy	Sophy
+intrigue	Kalb	Marshal
+carlos	Eboli	Princess Eboli
+carlos	Princess	Princess Eboli
+carlos	Marquis	Marquis of Posa
+carlos	Count	
+carlos	Media Sidonia	Medina Sidonia
+carlos	Leema	Lerma
+orleans	Thibault	Thibaut
+orleans	Jhanna	Johanna
+orleans	Raimmond	Raimond
+lifedream	Seg	Segismund
+lifedream	Clo	Clotaldo
+lifedream	Ros	Rosaura
+lifedream	Capt	Captain
+lifedream	Chamb	Chamberlain
+lifedream	Ast	Astolfo
+lifedream	Est	Estrella
+lifedream	Sol	Soldiers
+lifedream	Lord	Lords
+lifedream	A Lord	Lords
+lifedream	A Soldier	Soldiers
+lifedream	Soldier	Soldiers
+lifedream	Sol. 2	Second Soldier
+lifedream	Soldier 1	First Soldier
+lifedream	Soldier 2	Second Soldier
+trojan	And	Andromache
+trojan	Hec	Hecuba
+iphigenia	Iphigenia’	
+christie	Cheis	Chris
+christie	Burke’s	
+gold	Mrs. B	Mrs. Bartlett
+firstman	Mrs. D	Mrs. Davidson
+firstman	Esthee	Esther
+crichton	Lady Mart	Lady Mary
+brutus	Joanne	Joanna
+brutus	Purdue	Purdie
+quality	Bc	
+quality	Miss Henrietta’s	
+pim	R.C	
+silverbox	M.P	
+silverbox	Levins	Livens
+strife	Henry	Henry Rous
+strife	Robert	Roberts
+strife	Mrs Roberts	Mrs. Roberts
+strife	Mrs	
+justice	Judge	The Judge
+justice	Jades	James
+justice	Froze	Frome
+justice	Falser	Falder
+skingame	Mrs. H	Mrs. Hillcrist
+skingame	Mrs. J	Mrs. Jackman
+skingame	First S	First Stranger
+skingame	Second S	Second Stranger
+skingame	Role	Rolf
+skingame	Hint	
+skingame	Dawkers	Dawker
+skingame	Rolf’s Voice	Rolf
+skingame	Hounblower	Hornblower
+littleman	Little Mam	Little Man
+loyalties	Dancy’s Voice	Dancy
+hobson	Will	Willie
+rur	L.C	
+rur	Robots R.C	Robots
+rur	Helen	Helena
+venice	Jaf	Jaffier
+venice	Bel	Belvidera
+venice	Ren	Renault
+venice	Beda	Bedamar
+venice	Spin	Spinosa
+venice	Capt	Captain
+venice	Theo	Theodore
+stratagem	Aim	Aimwell
+stratagem	Arch	Archer
+stratagem	Bon	Boniface
+stratagem	Cher	Cherry
+stratagem	Dor	Dorinda
+stratagem	Foi	Foigard
+stratagem	Gib	Gibbet
+stratagem	Gip	Gipsy
+stratagem	Squire Sul	Sullen
+stratagem	Mrs. Sul	Mrs. Sullen
+stratagem	Mrs. Su	Mrs. Sullen
+stratagem	Mrs. Sut	Mrs. Sullen
+stratagem	Lady Boun	Lady Bountiful
+stratagem	Sir Chas	Sir Charles Freeman
+stratagem	Serv	Servant
+stratagem	Coun	Countryman
+stratagem	Anno Domini	
+stratagem	Houn.,Bag	
+stratagem	Houn	Hounslow
+stratagem	Bag	Bagshot
+stratagem	Count Bel	Count Bellair
+stratagem	Lady Boun.	Lady Bountiful
+stratagem	Aim.	Aimwell
+recruiting	Bal	Justice Balance
+recruiting	Wor	Worthy
+recruiting	Syl	Sylvia
+recruiting	Mel	Melinda
+recruiting	Cost	Pearmain
+recruiting	Bul	Bullock
+recruiting	Tho	Appletree
+recruiting	Const	Constable
+recruiting	Scrup	Scruple
+recruiting	Serv	Servant
+recruiting	Stew	Steward
+recruiting	Both Rec	
+recruiting	All Just	
+recruiting	Scale. Scrup	
+recruiting	All Mob	Mob
+recruiting	Mel.	Melinda
+trelawny	Tom.	Tom
+desperate	Mrs. S	Mrs. Somerton
+desperate	Somerton	Mrs. Somerton
+desperate	R. C	
+desperate	Rat	Ratcliffe
+desperate	Pos	Postlethwaite
+desperate	Dav	David
+laundress	Wid	Widgetts
+laundress	Cheri	Cheri Bounce
+laundress	Wai	Waiter
+baker	L.C	
+baker	D. L. F	
+baker	Crum	Crummy
+baker	Mous	Mrs. Mouser
+baker	Mrs. M	Mrs. Mouser
+baker	Bet	Betsy
+honourbound	Sir G	Sir George
+honourbound	Lady C	Lady Carlyon
+bluebird	Blue Children	The Blue Children
+darkness	The Matchmaker	Matchmaker
+darkness	Mítrich	Mítritch
+distiller	The Chief	Chief
+fruits	First	First Peasant
+spring	Ernst	Ernest
+circle	Kitty	Lady Kitty
+rachel	Place	
+votes	Miss L	Miss Levering
+votes	Farn	Farnborough
+votes	Lord J	Lord John
+votes	Great	Greatorex
+votes	Miss E. B	Miss Ernestine Blunt
+votes	Mrs. F	Mrs. Freddy
+votes	Mrs. H	Mrs. Heriot
+votes	Levering	Miss Levering
+votes	Jean	Jean Dunbarton
+votes	Freddy	Mrs. Freddy
+votes	Heriot	Mrs. Heriot
+votes	Ernestine Blunt	Miss Ernestine Blunt
+votes	John	Lord John
+votes	John Greatorex	Greatorex
+votes	Mr. P	Mr. Pilcher
+votes	A Beery	
+votes	Dirty Fellow of Fifty	
+votes	M.P	
+waste	Amy	Amy O’Connell
+waste	O’Connell	Amy O’Connell
+waste	Frances Trebell	Frances
+waste	Miss Trebell	Frances
+waste	Walter	Walter Kent
+waste	Kent	Walter Kent
+waste	Lucy Davenport	Lucy
+waste	Davenport	Lady Davenport
+waste	Mrs	
+civilization	Captain Lucas	
+diamond	Mrs Perkins	Mrs. Perkins
+diamond	Mr Perkins	Mr. Perkins
+diamond	Stranger	The Stranger
+jackdaw	Caoney	Cooney
+clod	S-A-L-T	
+defeat	Young Off	Young Officer
+punchandgo	Prof	Professor
+punchandgo	The Wife	Wife
+punchandgo	Miss H	Miss Hopkins
+punchandgo	Miss Hopk	Miss Hopkins
+boycomeshome	Aunt Emily	Emily
+godsmountain	One	First Citizen
+godsmountain	One Lingers	
+goldendoom	Sentries	The Sentries
+silkhat	The Caller	Caller
+silkhat	The Laborer	Laborer
+unicorn	Johnny B	Johnny Bocach
+father	Bertra	Bertha
+outlaw	Valgred	Valgerd
+outlaw	Thornfinn	Thorfinn
+pariah	Mr. X	Mr. X.
+pariah	Mr. Y	Mr. Y.
+pariah	Mr	
+highroad	Merin	Merik
+wedding	The Groomsman	Groomsman
+sisters	Andrey’s Voice	Andrey
+sisters	Vershinin’s Voice	Vershinin
+orchard	Lubov Andreyevna	Lubov
+orchard	Charlotta Ivanovna	Charlotta
+orchard	The Voice of Varya	Varya
+orchard	Anya’s Voice	Anya
+orchard	Trofimov’s Voice	Trofimov
+peace	The Son of Lamachus	Son of Lamachus
+plutus	Cairo	Cario
+thesmo	The Prytanis	Prytanis
+aias	Ch	Chorus
+aias	Tec	Tecmessa
+aias	Ai	Aias
+aias	Od	Odysseus
+aias	Teu	Teucer
+aias	Ath	Athena
+aias	Ag	Agamemnon
+aias	Men	Menelaus
+aias	Mess	Messenger
+aias	Leader of Ch	Chorus
+electra-soph	El	Electra
+electra-soph	Or	Orestes
+electra-soph	Chr	Chrysothemis
+electra-soph	Ch	Chorus
+electra-soph	Cly	Clytemnestra
+electra-soph	Old M	Old Man
+electra-soph	Aeg	Aegisthus
+electra-soph	Leader of Ch	Chorus
+electra-soph	Half-Ch	Chorus
+trachinian	De	Deanira
+trachinian	Hyl	Hyllus
+trachinian	Her	Heracles
+trachinian	Ch	Chorus
+trachinian	Lich	Lichas
+trachinian	Mess	Messenger
+trachinian	Nur	Nurse
+trachinian	Old M	Old Man
+trachinian	Leader of Ch	Chorus
+philoctetes	Neo	Neoptolemus
+philoctetes	Phi	Philoctetes
+philoctetes	Od	Odysseus
+philoctetes	Ch	Chorus
+philoctetes	Mer	Merchantman
+philoctetes	Her	Heracles
+colonus	Antigone 4	Antigone
+libation	Clytemnestsa	Clytemnestra
+furies	Osestes	Orestes
+furies	Chant	
+furies	Ghost	Ghost of Clytemnestra
+furies	The Furies	Chorus
+furies	Chorus of Furies	Chorus
+hippolytus	Euripides	
+hippolytus	The Leader	Leader
+hippolytus	Leader of the Chorus	Leader
+hippolytus	Leader of Chorus	Leader
+kilmhor	Mary Stewaet	Mary Stewart
+knave	Cooks	Pastry Cooks
+knave	Pompdebilb	Pompdebile
+captaingate	Butlek	Butler
+captaingate	Newcombb	Newcombe
+lonesome	Sabah	Sarah
+lithend	The Voices	Voices
+gazingglobe	Place	
+laststraw	Lane’s Voice	Lane
+laststraw	Bauer’s Voice	Bauer
+laststraw	Karl’s Voice	Karl
+laststraw	Mrs. Bauer’s Voice	Mrs. Bauer
+deaconshat	Mrs. Jones the Wash	Mrs. Jones
+deaconshat	Tom Morris the Sheep	Tom Morris
+deaconshat	Mrs. Jenkins the Midwife	Mrs. Jenkins
+deaconshat	The Wash	Mrs. Jones
+princess	Strübel’s Voice	Strübel
+princess	Princess’s	The Princess
+literature	Marg	Margaret
+literature	Gil	Gilbert
+literature	Clem	Clement
+stonehouse	Ast	Asteryi
+stonehouse	Pras	Praskovya
+stonehouse	Var	Varvara
+stonehouse	Spir	Spiridon
+stonehouse	Corp	Corporal
+maryswedding	Mrs. A	Mrs. Airey
+maryswedding	Bill	Bill Airey
+babycarriage	Mr.	Mr. Rosenbloom
+widowshusband	Florence	Florencio
+potboiler	Mr. Inkwell	Inkwell
+potboiler	Mr. Ivory	Ivory
+enterhero	Mrs. Carey’s Voice	Mrs. Carey
+wayout	Baroness de Meauville	Baroness
+critic	Dang	Dangle
+critic	Sir Fret	Sir Fretful Plagiary
+critic	Mrs. Dang	Mrs. Dangle
+critic	Tilb	Tilburina
+critic	Sir Walt	Sir Walter Raleigh
+critic	Gov	Governor
+critic	Sir Christ	Sir Christopher Hatton
+critic	Whisk	Whiskerandos
+critic	Beef	Beefeater
+critic	Just	Justice
+critic	Interp	Interpreter
+critic	Und. Promp	Under Prompter
+critic	Under Promp	Under Prompter
+critic	Ser	Servant
+critic	Signor Past	Signor Pasticcio
+critic	Const	Constable
+critic	Con	
+critic	Pang	Dangle
+critic	Leic	Leicester
+critic	First Signora Past	First Signora Pasticcio
+critic	Second Signora Past	Second Signora Pasticcio
+critic	Third Signora Past	Third Signora Pasticcio
+critic	First Sent	First Sentinel
+critic	Second Sent	Second Sentinel
+critic	Mr. Hop	Mr. Hopkins
+critic	Dang. Nem. con	Dangle
+critic	All Italians	
+critic	Lady	Justice’s Lady
+critic	Thames	
+critic	Sir Christ.	Sir Christopher Hatton
+scarborough	Fash	Tom Fashion
+scarborough	Lord Fop	Lord Foppington
+scarborough	Ber	Berinthia
+scarborough	Love	Loveless
+scarborough	Aman	Amanda
+scarborough	Miss Hoyd	Miss Hoyden
+scarborough	Col. Town	Colonel Townly
+scarborough	Sir Tun	Sir Tunbelly Clumsy
+scarborough	Ser	Servant
+scarborough	Mrs. Coup	Mrs. Coupler
+scarborough	La Var	La Varole
+scarborough	Post	Postilion
+scarborough	Shoe	Shoemaker
+scarborough	Tai	Tailor
+scarborough	Semp	Sempstress
+scarborough	Mend	Mendlegs
+scarborough	Jewel	Jeweller

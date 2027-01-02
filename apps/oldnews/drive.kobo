@@ -1,0 +1,22 @@
+# sweep: offline
+# The first run, away from a network and with no page kept. The app knows
+# which papers were printed on every day without asking anybody, so choosing
+# one works, and only the page itself has to wait.
+wait-for This reader is not on Wi-Fi
+expect Join Wi-Fi
+clean
+shot oldnews-first-run
+tap-id retry
+wait-for Getting the page
+wait-for This reader is not on Wi-Fi
+tap-id papers
+wait-for Printed on
+clean
+shot oldnews-first-papers
+tap-id another-day
+wait-for 28,708 issues of 54 papers
+tap-id month-7
+wait-for July
+tap-id day-30
+wait-for Printed on 30 July
+expect The Ogden Standard-Examiner

@@ -1,0 +1,22 @@
+{
+  "id": "crossstitch",
+  "display_name": "Cross Stitch",
+  "short_label": "Cross Stitch",
+  "summary": "Work through a cross stitch chart and mark what is done.",
+  "page_description": "Sew from ten squares at a time, with every sign large enough to read. Tap a stitch when it is sewn, show one thread and hide the rest, and go to the next place that thread is needed. Takes OXS charts, and pictures that your computer turns into charts.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "yarn",
+  "capabilities": [],
+  "companion": {
+    "receives": [
+      {
+        "types": ["oxs"],
+        "one": "chart",
+        "many": "charts",
+        "max_kb": 16384,
+        "keep": "many"
+      }
+    ]
+  }
+}

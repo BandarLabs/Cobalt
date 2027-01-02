@@ -1,0 +1,34 @@
+# sweep: --seed-root apps/sudoku/fixtures/released-1.0.25
+# A game saved by version 1.0.25, before there were two kinds, opens where it
+# was left: its answers, notes, hint, shown mistakes and landscape board.
+wait-for Sudoku · Medium 2
+expect Killer Sudoku
+clean
+shot sudoku-released-landscape
+tap-id game-more
+expect Hide mistakes
+expect Use portrait
+tap-id rotate
+wait-idle
+expect Sudoku · Medium 2
+clean
+shot sudoku-released
+# All eight of its changes can still be undone, one by one.
+tap-id game-undo
+tap-id game-undo
+tap-id game-undo
+tap-id game-undo
+tap-id game-undo
+tap-id game-undo
+tap-id game-undo
+tap-id game-undo
+wait-idle
+expect-missing Nothing to undo yet.
+tap-id game-undo
+wait-idle
+expect Nothing to undo yet.
+# New game goes on from the puzzle each difficulty had reached.
+tap-id game-more
+tap-id game-new
+tap-id new-hard
+wait-for Sudoku · Hard 2

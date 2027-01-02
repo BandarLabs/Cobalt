@@ -1,0 +1,22 @@
+{
+  "id": "recipebox",
+  "display_name": "Recipe Box",
+  "short_label": "Recipe Box",
+  "summary": "Keep recipes from Paprika, Cooklang and web pages, and cook a step at a time.",
+  "page_description": "Read a recipe like a page of a cookbook, at the number of servings you want, then cook with one step on the screen, a timer, and the ingredients to tick off. The screen stays on while you cook. Takes saved web pages, Cooklang files and Paprika exports from your computer, and comes with three recipes from a 1910 cookbook.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "cutlery",
+  "capabilities": ["keep-awake"],
+  "companion": {
+    "receives": [
+      {
+        "types": ["cook", "html", "htm", "paprikarecipes", "paprikarecipe", "zip", "json"],
+        "one": "recipe file",
+        "many": "recipe files",
+        "max_kb": 32768,
+        "keep": "many"
+      }
+    ]
+  }
+}

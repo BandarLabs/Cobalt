@@ -1,0 +1,250 @@
+Edmond Dantès; Dantès; Edmond
+The young mate of the Pharaon, who hopes to be her captain and to marry Mercédès.
+> Ah, is it you, Dantès?
+> Pharaon
+> the lovely Mercédès
+
+M. Morrel; Morrel
+Shipowner at Marseilles, owner of the Pharaon.
+> Pharaon
+> A great misfortune, M. Morrel
+
+Danglars; M. Danglars; Baron Danglars
+Supercargo of the Pharaon, disliked by the crew and jealous of Dantès.
+> here is your supercargo, M. Danglars
+> disliked by the crew
++ Once supercargo of the Pharaon, now a millionaire banker and a baron.
+> now he is the Baron Danglars
+
+Captain Leclere
+Captain of the Pharaon, who died on the voyage.
+> we lost our brave Captain Leclere
+
+Mercédès
+The young woman Dantès is to marry.
+> the lovely Mercédès
+
+Caderousse
+A tailor, the Dantès' neighbour.
+> a little debt to our neighbor, Caderousse
+> tailor
+
+Louis Dantès; Old Dantès
+Edmond's father, old and poor.
+> And you paid him out of the two hundred francs I left you
+
+Fernand; Comte de Morcerf; Count of Morcerf; Fernand Mondego
+A Catalan fisherman, Mercédès' cousin, in love with her.
+> I have answered you a hundred times, Fernand
+> cousin
++ Once a Catalan fisherman, now a general and the Comte de Morcerf.
+> the Comte de Morcerf (this was the name he bore) had entered the service of Ali Pasha
+
+M. de Villefort; Villefort; Gérard de Villefort
+Deputy procureur at Marseilles, young and ambitious.
+> M. de Villefort, the assistant procureur
+
+M. de Saint-Méran; Marquis de Saint-Méran
+A royalist nobleman, Renée's father.
+> It was the Marquis de Saint-Méran
+
+Marquise de Saint-Méran; Madame de Saint-Méran
+Renée's mother, stern and royalist.
+> the Marquise de Saint-Méran, a woman with a stern, forbidding eye
+
+Renée
+The young woman engaged to M. de Villefort.
+> Never mind, Renée
+
+Noirtier; M. Noirtier; Count Noirtier
+Villefort's father, a Bonapartist.
+> while the Citizen Noirtier was a Girondin
+> father
+
+General Quesnel
+A general whose death is being looked into.
+> the death of General Quesnel
+
+Abbé Faria; Faria; mad abbé
+A learned Italian priest, a prisoner in the Château d'If.
+> The Abbé Faria
+> Château d'If
+
+Jacopo
+A sailor on the smugglers' ship, kind to Dantès.
+> returned the Captain
+> replied Jacopo
+
+La Carconte; Madeleine Radelle
+Caderousse's wife, always ill.
+> The sobriquet of La Carconte had been bestowed on Madeleine
+
+Abbé Busoni; Busoni
+A priest who heard Bertuccio's confession.
+> did not the Abbé Busoni, who heard my confession
+
+Lord Wilmore
+The name on an English passport that Dantès carries.
+> under the name of Lord Wilmore
+
+M. de Boville; Boville
+Inspector of prisons at Marseilles.
+> M. de Boville, the inspector of prisons
+
+Julie {Mademoiselle Julie}; Julie Morrel; Madame Herbault
+M. Morrel's daughter.
+> Mademoiselle Julie
+> daughter
+
+Emmanuel; M. Emmanuel
+A young clerk in M. Morrel's house, in love with Julie.
+> Emmanuel received him
+> Julie
+
+Cocles
+M. Morrel's faithful old cashier.
+> an old one-eyed cashier, called "Cocles,"
+
+Madame Morrel
+M. Morrel's wife.
+> Madame Morrel sat down by her husband
+
+Penelon
+An old seaman of the Pharaon.
+> An old seaman, bronzed by the tropical sun
+
+Sinbad the Sailor; Sinbad
+The name signed to a letter that comes to Julie.
+> one day you will receive a letter signed 'Sinbad the Sailor.'
+
+Maximilian Morrel; Maximilian
+M. Morrel's son, an officer.
+> Maximilian Morrel, though hardly two-and-twenty
+
+Baron Franz d'Épinay; Franz d'Épinay; Franz
+A young nobleman of Paris, Albert's friend, who knows Italy well.
+> the Baron Franz d'Épinay, were at Florence
+
+Viscount Albert de Morcerf; Albert de Morcerf; Albert
+Mercédès' son.
+> little Albert
++ A young man of Paris society, at Rome for the Carnival with Franz.
+> They had agreed to see the Carnival at Rome that year
+
+Gaetano
+A boat captain who takes Franz to an island.
+> Gaetano," said he to the captain
+
+Signor Pastrini; Pastrini
+Landlord of the Hôtel de Londres at Rome.
+> Signor Pastrini, the proprietor of the Hôtel de Londres
+
+Luigi Vampa; Vampa
+A famous bandit near Rome.
+> On account of the famous Luigi Vampa
+
+Teresa
+The girl Luigi Vampa grew up with.
+> she was an orphan, born at Valmontone and was named Teresa
+
+Cucumetto
+A bandit chief.
+> The celebrated Cucumetto, pursued in the Abruzzo
+
+Count of Monte Cristo
+A rich stranger met at Rome, whom nobody can place.
+> the name of the Count of Monte Cristo
+> Rome
+
+Ali {Ali extended his hands}
+The Count's Nubian servant, who cannot speak.
+> Ali extended his hands
+> Nubian
+> mute
+
+Countess G——
+A Venetian lady at Rome.
+> No; a Venetian
+
+Peppino; Rocca Priori
+A shepherd condemned with Andrea Rondolo.
+> Peppino, otherwise called Rocca Priori
+
+Bertuccio; Monsieur Bertuccio
+The Count's steward, a Corsican.
+> spare these gentlemen all such domestic arrangements
+> Corsican
+
+Lucien Debray; Debray
+A minister's secretary, Albert's friend.
+> the servant announced M. Lucien Debray
+> minister
+
+Beauchamp
+A journalist, Albert's friend.
+> About the papers
+
+Château-Renaud
+A young nobleman, Albert's friend.
+> Château-Renaud offered you four hundred louis
+
+Madame Danglars; Baroness Danglars
+A banker's wife with a box at the Opera.
+> Let Madame Danglars know that I accept the place she offers me in her box
+
+Eugénie Danglars; Eugénie; Mademoiselle Danglars
+M. Danglars' daughter, whom Albert is expected to marry.
+> gossip has spoken of a marriage between myself and Mlle. Eugénie Danglars
+
+Benedetto
+A boy brought up in Corsica by Assunta.
+> have called it Benedetto
+> Assunta
+
+Assunta
+Bertuccio's sister-in-law.
+> Assunta, my sister-in-law
+
+Haydée
+A young Greek woman in the Count's household.
+> Haydée will soon be here
+> Greek
+
+Baptistin; Monsieur Baptistin
+The Count's valet.
+> Monsieur Baptistin," said the count, "you have been in my service one year
+
+Madame de Villefort; Héloïse de Villefort; Héloïse
+M. de Villefort's wife, mother of Edward.
+> speak to your mother
+> And I am Madame Héloïse de Villefort
+
+Edward {my darling Edward}
+Madame de Villefort's spoiled little boy.
+> My child, my darling Edward
+
+Valentine; Valentine de Villefort
+M. de Villefort's daughter by his first wife.
+> in that delicate, fragile body. Valentine sends
+> the daughter by my first wife
+
+Louise d'Armilly; Mademoiselle Louise d'Armilly
+Mademoiselle Danglars' music teacher and friend.
+> that was the name of the young virtuosa
+
+Major Cavalcanti; Major Bartolomeo Cavalcanti
+An Italian major who comes to see the Count.
+> This Major Cavalcanti is an old friend of yours
+
+Andrea Cavalcanti; Andrea {is not his name Andrea}
+A young man presented as Major Cavalcanti's son.
+> The register of the birth of Andrea Cavalcanti
+
+Barrois
+M. Noirtier's old servant.
+> Barrois, a faithful servant, who had been twenty-five years in his service
+
+Dr. d'Avrigny; M. d'Avrigny; d'Avrigny
+The Villeforts' doctor.
+> doctor
+> dear M. d'Avrigny

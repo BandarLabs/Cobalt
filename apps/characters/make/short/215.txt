@@ -1,0 +1,27 @@
+with: rules
+heading: ^ *Chapter [XVI]+\.
+part: = 7
+
+Spitz
+" He saw Spitz run out his scarlet tongue in a way he had of laughing
+
+Dave
+" “Dave” he was called, and he ate and slept, or yawned between times
+
+Curly
+" Buck saw money pass between them, and was not surprised when Curly, a good-natured Newfoundland, and he were led away by the little weazened man.
+
+Billee
+" Billee’s one fault was his excessive good nature, while Joe was the very opposite, sour and introspective
+
+Dub
+" Dub, an awkward blunderer who was always getting caught, was punished for Buck’s misdeed.
+
+Skeet
+" Skeet was a little Irish setter who early made friends with Buck
+
+Manuel
+" he did not know that Manuel, one of the gardener’s helpers, was an undesirable acquaintance.
+
+The man in the red sweater
+" He lay where he had fallen, and from there he watched the man in the red sweater.

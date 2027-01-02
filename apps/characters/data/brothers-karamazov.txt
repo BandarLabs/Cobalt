@@ -1,0 +1,185 @@
+title: The Brothers Karamazov
+author: Fyodor Dostoevsky
+edition: the translation by Constance Garnett
+part: Book 1 = 5
+part: Book 2 = 8
+part: Book 3 = 11
+part: Book 4 = 7
+part: Book 5 = 7
+part: Book 6 = 3
+part: Book 7 = 4
+part: Book 8 = 8
+part: Book 9 = 9
+part: Book 10 = 7
+part: Book 11 = 10
+part: Book 12 = 14
+part: Epilogue = 3
+
+1 Fyodor Pavlovitch Karamazov
+1 = Fyodor Pavlovitch
+1 : A landowner, father of the three brothers. He has made money, neglected his sons and played the buffoon.
+
+2 Dmitri Fyodorovitch
+1 = Dmitri
+1 = Mitya
+93 = Mitenka
+2 : The eldest son, by the first wife. An officer, always short of money, and at odds with his father over his inheritance.
+
+3 Ivan Fyodorovitch
+1 = Ivan
+3 : The second son, educated at the university, a writer of articles that are talked about.
+
+1 Alexey Fyodorovitch Karamazov
+1 = Alexey
+1 = Alexey Fyodorovitch
+4 = Alyosha
+1 : The youngest son, by the second wife.
+4 : The youngest son, twenty years old, living in the monastery as a novice.
+
+1 Adelaida Ivanovna
+1 = Adelaida Ivanovna Miusov
+1 : Fyodor Pavlovitch's first wife and Dmitri's mother.
+
+2 Pyotr Alexandrovitch Miusov
+2 = Miusov
+2 : A cousin of Dmitri's mother, a landowner who has lived long in Paris.
+
+2 Grigory
+14 = Grigory Vassilyevitch
+2 : Fyodor Pavlovitch's old servant, who looked after the boys when nobody else did.
+
+3 Sofya Ivanovna
+3 : Fyodor Pavlovitch's second wife, mother of Ivan and Alexey.
+
+3 Yefim Petrovitch Polenov
+3 : A Marshal of Nobility who looked after Ivan and Alexey as boys.
+
+5 Father Zossima
+39 = Elder Zossima
+5 : The elder of the monastery, to whom people come for advice and healing. Alyosha's teacher.
+
+6 Pyotr Fomitch Kalganov
+6 = Kalganov
+6 : A young man of twenty, a distant relation of Miusov's.
+
+6 Maximov
+6 : A landowner of Tula, who attaches himself to the visitors at the monastery.
+
+6 Madame Hohlakov
+6 : A well-off lady with a sick daughter, staying near the monastery.
+
+7 Father Paissy
+7 : A learned monk in poor health.
+
+7 Rakitin
+44 = Mihail Osipovitch
+7 : A divinity student at the monastery whom Alyosha knows well.
+
+9 Lise
+9 : Madame Hohlakov's young daughter, who has been ill and cannot walk.
+
+9 Doctor Herzenstube
+9 = Herzenstube
+9 : The town's doctor.
+
+9 Katerina Ivanovna
+12 = Katya
+9 : A young lady who asks Alyosha to come and see her.
+12 : A young lady engaged to Dmitri.
+
+10 Father Iosif
+10 : The monastery's librarian.
+
+11 Smerdyakov
+33 = Pavel Fyodorovitch
+11 : Fyodor Pavlovitch's valet.
+14 : Fyodor Pavlovitch's young servant and cook, brought up by Grigory and Marfa.
+
+12 Grushenka
+23 = Agrafena Alexandrovna
+12 : The woman for whom Dmitri has left his betrothed. The merchant Samsonov keeps her.
+
+12 Samsonov
+46 = Kuzma Samsonov
+12 : An old merchant, Grushenka's protector.
+
+14 Marfa Ignatyevna
+14 = Marfa
+14 : Grigory's wife.
+
+14 Lizaveta Smerdyastchaya
+14 : A homeless woman who wandered the town years ago.
+
+17 Agafya Ivanovna
+17 : Katerina Ivanovna's half-sister.
+
+25 Father Ferapont
+25 : An old monk who fasts and keeps silence, and is against the elders.
+
+27 Smurov
+27 : A left-handed schoolboy.
+
+63 Kolya Krassotkin
+27 = Krassotkin
+27 : A schoolboy.
+63 : A clever schoolboy of thirteen, looked up to by the others.
+
+30 Captain Snegiryov
+29 = Snegiryov
+29 : A poor captain, discharged from the army.
+
+30 Ilusha
+30 : Captain Snegiryov's little son.
+
+30 Nina
+30 : Captain Snegiryov's daughter, a gentle invalid.
+
+30 Varvara
+30 : Captain Snegiryov's other daughter, a student.
+
+33 Marya Kondratyevna
+33 : A neighbour's daughter, who admires Smerdyakov.
+
+38 Lyagavy
+38 = Gorstkin
+38 : A peasant dealer in timber.
+
+44 Fenya
+44 : Grushenka's maid.
+
+50 Pyotr Ilyitch Perhotin
+50 = Pyotr Ilyitch
+50 = Perhotin
+50 : A young official who lends money to Dmitri on his pistols.
+
+51 Trifon Borissovitch
+51 : The innkeeper at Mokroe.
+
+52 Vrublevsky
+52 = Pan Vrublevsky
+52 : A tall Pole at the inn.
+
+53 Mihail Makarovitch
+53 : The police captain.
+
+55 Ippolit Kirillovitch
+55 : The prosecutor.
+
+55 Nikolay Parfenovitch Nelyudov
+55 = Nikolay Parfenovitch
+55 : The young investigating lawyer, two months in the town.
+
+55 Varvinsky
+55 : The district doctor, a young man from Petersburg.
+
+61 Mussyalovitch
+61 : A Pole, once an official in Siberia.
+
+63 Perezvon
+63 : Kolya Krassotkin's shaggy dog.
+
+67 Kartashov
+67 : A shy schoolboy of about eleven.
+
+70 Fetyukovitch
+70 : A famous lawyer from Petersburg.

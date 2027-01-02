@@ -1,0 +1,27 @@
+{
+  "id": "instalments",
+  "display_name": "Instalments",
+  "short_label": "Instalments",
+  "summary": "Read a novel in dated parts of ten, twenty or thirty minutes. Hundreds are chosen for you, nearly 17,000 more can be found, and you can send your own.",
+  "page_description": "Choose a novel and read a part of it a day, ending where a chapter or a scene ends. Find one by kind, by how many days it takes, by author, or among those first printed in magazines, or search every novel in English at Project Gutenberg. Send an EPUB or a text file and it is cut into parts the same way. All are in the public domain in the United States.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "bookmark",
+  "capabilities": [
+    "network", "frontlight-control"
+  ],
+  "companion": {
+    "receives": [
+      {
+        "types": [
+          "epub",
+          "txt"
+        ],
+        "one": "novel",
+        "many": "novels",
+        "max_kb": 4096,
+        "keep": "many"
+      }
+    ]
+  }
+}

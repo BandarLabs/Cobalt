@@ -1,0 +1,26 @@
+# sweep: --seed-root apps/starbattle/fixtures/unreadable-save
+# A save the app cannot read is kept and explained, never silently replaced.
+wait-for Cannot open puzzles
+expect Your saved puzzles have been kept.
+expect Try again
+expect-missing 6×6 · Easy 1
+clean
+shot starbattle-unreadable
+tap Try again
+wait-for Cannot open puzzles
+# Start over is the way past it: it asks first, keeps a copy of the unreadable
+# record, and the fresh puzzles are what a restart finds.
+tap Start over
+wait-for Start over?
+expect Your saved puzzles stay on the Kobo as a separate copy
+clean
+shot starbattle-unreadable-start-over
+tap Go back
+wait-for Cannot open puzzles
+tap Start over
+wait-for Start over?
+tap-id confirm-start-over
+wait-for 6×6 · Easy 1
+restart
+wait-for 6×6 · Easy 1
+expect-missing Cannot open puzzles
