@@ -517,13 +517,14 @@ fn a_file_that_is_not_a_page_is_named_and_text_is_shown_as_lines() {
     follow(&mut runner, web);
     let task = pending_task(&runner);
     runner.task_outcome(task, TaskOutcome::Completed(b"%PDF-1.7 ...".to_vec()));
+    // It is fetched to be read, without a question first.
     assert!(runner.app().downloads.visible);
     assert_eq!(
         runner.app().downloads.transfer.as_ref().unwrap().phase,
-        downloads::Phase::Confirm
+        downloads::Phase::Fetching
     );
     assert_eq!(runner.app().history.entries().len(), 1);
-    runner.action(action_id("download-cancel"));
+    give_up(&mut runner);
     let web = link_to(&runner, "example.com");
     follow(&mut runner, web);
     let task = pending_task(&runner);
@@ -1086,6 +1087,31 @@ impl Store {
         }
         rest
     }
+}
+
+/// Follows an address to a file, and answers the shelf until the file itself
+/// is asked for. What is left is what Browse then wants of the runtime.
+fn keep(r: &mut AppRunner<Browser>, store: &mut Store, url: &str) -> Vec<kobo_sdk::Command> {
+    let commands = r.open_url(url);
+    store.pump(r, commands)
+}
+
+/// Gives up the file that has the screen, as its own button does, and hears
+/// the shelf let go of what had come of it.
+fn give_up(r: &mut AppRunner<Browser>) {
+    // What was asked for of the file is let go of, and the runtime says so.
+    for command in r.action(action_id("download-cancel")) {
+        if let kobo_sdk::Command::Cancel(task) = command {
+            r.task_outcome(task, TaskOutcome::Cancelled);
+        }
+    }
+    let key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
+    let gone = StoreResult::ShelfRemoved { name: key.clone() };
+    // Said to Browse itself: a runner without a store has answers owing for
+    // what was asked before, and would take this for one of those.
+    let mut context = r.context();
+    assert!(r.app_mut().downloads.shelf(&mut context, &key, &gone));
+    r.action(action_id("download-done"));
 }
 
 fn runner_with(store: &mut Store) -> AppRunner<Browser> {
@@ -5075,12 +5101,10 @@ fn download_stream_saves_before_explicit_open_and_preserves_the_page() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
     let before = title(&r);
-    r.app_mut()
-        .downloads
-        .offer(Url::parse("https://example.org/book.txt").unwrap());
-    let commands = r.action(action_id("download-start"));
-    let commands = store.pump(&mut r, commands);
+    let commands = keep(&mut r, &mut store, "https://example.org/book.txt");
     let task = fetches(&commands)[0].0;
+    assert!(!r.app().downloads.visible, "the page stays in front");
+    assert_eq!(title(&r), before);
     assert_eq!(r.app().downloads.transfer.as_ref().unwrap().done, 0);
     let commands = r.task_outcome(
         task,
@@ -5094,27 +5118,130 @@ fn download_stream_saves_before_explicit_open_and_preserves_the_page() {
     );
     assert!(!r.app().downloads.book.is_open());
     assert_eq!(title(&r), before);
-    let commands = r.action(action_id("download-open"));
+    assert_eq!(
+        r.app().downloads.note(),
+        Some(downloads::Note::Saved("book.txt".into()))
+    );
+    let commands = r.action(action_id(downloads::OPEN_KEPT));
     store.pump(&mut r, commands);
     assert!(r.app().downloads.book.is_open());
     // The page shows the level the light is at, not a number of its own.
     r.device_result(kobo_sdk::DeviceResult::Frontlight { percent: 40 });
     assert_eq!(r.app().downloads.book.memory().unwrap().light, Some(40));
+    // Closing what was opened from the line leads back to the page.
     r.action(ActionId::BACK);
     assert!(!r.app().downloads.book.is_open());
-    r.action(action_id("download-done"));
     assert!(!r.app().downloads.visible);
+    assert_eq!(r.app().downloads.note(), None);
     assert_eq!(title(&r), before);
 }
+#[test]
+fn a_file_that_a_server_sends_to_be_kept_is_kept_and_the_page_before_it_stays() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let before = title(&r);
+    let web = link_to(&r, "example.com");
+    follow(&mut r, web);
+    // Nothing on the page says that the link is to a file. Its server does,
+    // in what it says besides the file, and this is that as it is read.
+    r.app_mut().pending.as_mut().unwrap().attached =
+        Some(("march.csv".into(), Some("text/csv".into())));
+    let task = pending_task(&r);
+    let table = b"day,spent\n1,40\n".to_vec();
+    let commands = r.task_outcome(task, TaskOutcome::Completed(table.clone()));
+    store.pump(&mut r, commands);
+    let mut kept = store
+        .shelf
+        .iter()
+        .filter(|file| file.0.starts_with("download-"));
+    let (key, bytes) = kept.next().expect("a kept file");
+    assert_eq!(downloads::download_name(key), "march.csv");
+    assert_eq!(*bytes, table);
+    assert_eq!(
+        r.app().downloads.note(),
+        Some(downloads::Note::Saved("march.csv".into()))
+    );
+    // The page the link was on is still the one in front.
+    assert!(!r.app().downloads.visible);
+    assert_eq!(title(&r), before);
+    assert_eq!(r.app().history.entries().len(), 1);
+    // One it cannot keep is not shown as a page of letters either.
+    let web = link_to(&r, "example.com");
+    follow(&mut r, web);
+    r.app_mut().pending.as_mut().unwrap().attached =
+        Some(("tool.bin".into(), Some("application/octet-stream".into())));
+    let task = pending_task(&r);
+    let commands = r.task_outcome(task, TaskOutcome::Completed(vec![0x4d, 0x5a, 0, 1]));
+    store.pump(&mut r, commands);
+    assert!(matches!(
+        r.app().downloads.note(),
+        Some(downloads::Note::Refused(_))
+    ));
+    assert_eq!(title(&r), before);
+}
+
+#[test]
+fn the_line_about_a_file_fits_over_the_bar_at_every_text_size_with_its_button_beside_it() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let metrics_at = |scale| DisplayMetrics {
+        text_scale: scale,
+        ..kobo_ui::CLARA_BW_METRICS
+    };
+    let faults = |r: &AppRunner<Browser>, scale| {
+        let metrics = metrics_at(scale);
+        let found = r.app().screen(&metrics).build();
+        let found = found.diagnostics(&metrics, &Chrome::measuring(true));
+        let errors = |issue: &kobo_ui::LayoutIssue| issue.severity == DiagnosticSeverity::Error;
+        found.issues.into_iter().filter(errors).count()
+    };
+    // What the page under the line does not fit at a size is not the line's.
+    let before: Vec<_> = TextScale::STEPS.map(|scale| faults(&r, scale)).into();
+    // The longest name a kept file is shown under.
+    let url = "https://example.org/a-long-name-of-a-table-of-things.txt";
+    let task = fetches(&keep(&mut r, &mut store, url))[0].0;
+    let mut lines = Vec::new();
+    for done in [false, true] {
+        if done {
+            let commands = r.task_outcome(task, TaskOutcome::Completed(b"Words.".to_vec()));
+            store.pump(&mut r, commands);
+        }
+        for (scale, before) in TextScale::STEPS.into_iter().zip(&before) {
+            let metrics = metrics_at(scale);
+            let screen = r.app().screen(&metrics).build();
+            assert_eq!(faults(&r, scale), *before, "{scale:?}");
+            let overlay = screen.overlay.as_ref().expect("a line over the bar");
+            let Some(kobo_ui::Node::Banner { text, action, .. }) = overlay.nodes.first() else {
+                panic!("{:?}", overlay.nodes);
+            };
+            let button = action.as_ref().expect("the one thing to do about it");
+            lines.push(format!("{text} / {}", button.label));
+            // The button stands beside the words and not under them, and
+            // both are inside the panel.
+            let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+            let at = |action| layout.rect_of_action(action).expect("a button");
+            let button = at(button.action);
+            let bar = at(action_id("browser-more"));
+            assert!(button.y + button.height <= bar.y, "{scale:?}");
+            assert!(button.x + button.width <= metrics.width, "{scale:?}");
+            if scale == TextScale::Default {
+                assert!(button.height < 2 * bar.height, "{button:?} over {bar:?}");
+            }
+        }
+    }
+    assert_eq!(lines[0], "Saving a-long-name-of-a-table-o.txt / Cancel");
+    assert_eq!(
+        lines.last().unwrap(),
+        "Saved a-long-name-of-a-table-o.txt / Open"
+    );
+}
+
 #[test]
 fn a_full_shelf_rejects_the_write_without_leaving_a_book() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
     store.full = true;
-    r.app_mut()
-        .downloads
-        .offer(Url::parse("https://example.org/book.txt").unwrap());
-    let commands = r.action(action_id("download-start"));
+    let commands = keep(&mut r, &mut store, "https://example.org/book.txt");
     let task = fetches(&commands)[0].0;
     let result = r.task_outcome(task, TaskOutcome::Completed(b"Chapter one".to_vec()));
     store.pump(&mut r, result);
@@ -5131,10 +5258,7 @@ fn only_a_final_pdf_marker_completes_a_download() {
     for (end, complete) in [(b"OF\r\n".as_slice(), true), (b"OF\n1 0 obj", false)] {
         let mut store = Store::default();
         let mut r = runner_with(&mut store);
-        r.app_mut()
-            .downloads
-            .offer(Url::parse("https://example.org/manual.pdf").unwrap());
-        let commands = r.action(action_id("download-start"));
+        let commands = keep(&mut r, &mut store, "https://example.org/manual.pdf");
         let mut data = b"%PDF-1.7\n".to_vec();
         data.resize(downloads::CHUNK - 3, b' ');
         data.extend_from_slice(b"%%E");
@@ -5177,23 +5301,18 @@ fn script_shells_explain_why_they_cannot_finish_loading() {
 fn cancelling_download_waits_for_remove_and_ignores_late_data() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
-    r.app_mut()
-        .downloads
-        .offer(Url::parse("https://example.org/book.epub").unwrap());
-    let commands = r.action(action_id("download-start"));
-    let commands = store.pump(&mut r, commands);
+    let commands = keep(&mut r, &mut store, "https://example.org/book.epub");
     let task = fetches(&commands)[0].0;
     let key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
-    let commands = r.action(action_id("download-cancel"));
+    let commands = r.action(action_id(downloads::STOP_KEEPING));
     assert_eq!(
         r.app().downloads.transfer.as_ref().unwrap().phase,
         downloads::Phase::Removing
     );
+    assert_eq!(r.app().downloads.note(), None);
     store.pump(&mut r, commands);
-    assert_eq!(
-        r.app().downloads.transfer.as_ref().unwrap().phase,
-        downloads::Phase::Cancelled
-    );
+    assert!(r.app().downloads.transfer.is_none());
+    assert!(!r.app().downloads.busy());
     let commands = r.task_outcome(task, TaskOutcome::Completed(b"late".to_vec()));
     assert!(!commands.iter().any(|c| matches!(
         c,
@@ -5205,11 +5324,7 @@ fn cancelling_download_waits_for_remove_and_ignores_late_data() {
 fn bad_epub_is_rejected_before_publication() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
-    r.app_mut()
-        .downloads
-        .offer(Url::parse("https://example.org/book.epub").unwrap());
-    let commands = r.action(action_id("download-start"));
-    let commands = store.pump(&mut r, commands);
+    let commands = keep(&mut r, &mut store, "https://example.org/book.epub");
     let task = fetches(&commands)[0].0;
     let commands = r.task_outcome(
         task,
@@ -5217,13 +5332,16 @@ fn bad_epub_is_rejected_before_publication() {
     );
     store.pump(&mut r, commands);
     let key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
-    let commands = r.action(action_id("download-open"));
-    store.pump(&mut r, commands);
-    assert!(!r.app().downloads.book.is_open());
     assert!(matches!(
         r.app().downloads.transfer.as_ref().unwrap().phase,
         downloads::Phase::Failed(_)
     ));
+    // The line says why, and there is nothing to open.
+    let note = r.app().downloads.note().expect("a line");
+    assert!(matches!(note, downloads::Note::Refused(_)) && note.action().is_none());
+    let commands = r.action(action_id(downloads::OPEN_KEPT));
+    store.pump(&mut r, commands);
+    assert!(!r.app().downloads.book.is_open());
     assert!(!store.shelf.contains_key(&key));
 }
 #[test]
@@ -5258,11 +5376,12 @@ fn archive_navigation_fetches_official_api_and_keeps_original_address() {
         let link = link_to(&r, "Download EPUB");
         follow(&mut r, link)
     };
-    assert!(r.app().downloads.visible);
-    assert_eq!(
-        r.app().downloads.transfer.as_ref().unwrap().phase,
-        downloads::Phase::Confirm
-    );
+    // It is kept behind the page, which only says so in a line.
+    assert!(!r.app().downloads.visible);
+    assert!(matches!(
+        r.app().downloads.note(),
+        Some(downloads::Note::Saving(..))
+    ));
     assert!(r.app().pending.is_none());
 }
 
@@ -5293,25 +5412,24 @@ fn download_list_fits_all_text_sizes_and_keeps_local_urls_private() {
 }
 
 #[test]
-fn download_stale_actions_never_replace_active_transfer_or_open_twice() {
+fn a_second_file_never_replaces_the_one_on_its_way_and_a_kept_one_opens_once() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
-    r.app_mut()
-        .downloads
-        .offer(Url::parse("https://example.org/book.txt").unwrap());
-    let commands = r.action(action_id("download-start"));
-    let commands = store.pump(&mut r, commands);
+    let commands = keep(&mut r, &mut store, "https://example.org/book.txt");
     let task = fetches(&commands)[0].0;
     let key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
-    let commands = r.action(action_id("download-start"));
+    // Asked for again while it comes, it waits its turn.
+    let commands = keep(&mut r, &mut store, "https://example.org/other.txt");
     assert!(fetches(&commands).is_empty());
     assert_eq!(r.app().downloads.transfer.as_ref().unwrap().key, key);
-    r.action(action_id("download-done"));
-    assert!(r.app().downloads.visible);
     let commands = r.task_outcome(task, TaskOutcome::Completed(b"Book words.".to_vec()));
+    let commands = store.pump(&mut r, commands);
+    assert_eq!(store.shelf[&key], b"Book words.");
+    let next = fetches(&commands)[0].0;
+    let commands = r.task_outcome(next, TaskOutcome::Completed(b"Other words.".to_vec()));
     store.pump(&mut r, commands);
-    let commands = r.action(action_id("download-open"));
-    let again = r.action(action_id("download-open"));
+    let commands = r.action(action_id(downloads::OPEN_KEPT));
+    let again = r.action(action_id(downloads::OPEN_KEPT));
     assert!(!again.iter().any(|c| matches!(
         c,
         kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfRead { .. })
@@ -5344,11 +5462,7 @@ fn download_list_accepts_only_the_visible_files() {
 fn download_transient_retry_keeps_acknowledged_offset_and_is_bounded() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
-    r.app_mut()
-        .downloads
-        .offer(Url::parse("https://example.org/book.epub").unwrap());
-    let commands = r.action(action_id("download-start"));
-    let commands = store.pump(&mut r, commands);
+    let commands = keep(&mut r, &mut store, "https://example.org/book.epub");
     let mut task = fetches(&commands)[0].0;
     for _ in 0..2 {
         let commands = r.task_outcome(task, TaskOutcome::Failed(TaskError::Unreachable));
@@ -5974,74 +6088,55 @@ fn both_routes_to_the_computer_share_one_render_deadline() {
 }
 
 #[test]
-fn queued_downloads_require_separate_approval_and_keep_distinct_files() {
+fn files_asked_for_together_are_kept_one_after_another_as_distinct_files() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
     let text = "https://example.org/notes.txt";
-    assert!(fetches(&r.open_url(text)).is_empty());
-    let first = fetches(&r.action(action_id("download-start")))[0].0;
+    let mut task = fetches(&keep(&mut r, &mut store, text))[0].0;
     for url in [
-        "https://example.org/skip.pdf",
         text,
         "https://example.org/cover.png",
         "https://example.org/notes.pdf",
     ] {
-        assert!(fetches(&r.open_url(url)).is_empty());
+        assert!(fetches(&keep(&mut r, &mut store, url)).is_empty());
     }
-    let words = b"First copy".to_vec();
-    let commands = r.task_outcome(first, TaskOutcome::Completed(words.clone()));
-    store.pump(&mut r, commands);
-    let first_key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
-    assert_eq!(store.shelf[&first_key], words);
-    // Back during a local open should still present the next confirmation.
-    let opening = r.action(action_id("download-open"));
-    assert!(!opening.is_empty());
-    assert!(fetches(&r.action(action_id("back"))).is_empty());
-    store.pump(&mut r, opening);
-    assert!(r
-        .app()
-        .downloads
-        .transfer
-        .as_ref()
-        .unwrap()
-        .url
-        .path()
-        .contains("skip.pdf"));
-    assert!(fetches(&r.action(action_id("download-cancel"))).is_empty());
     let png = kobo_image::encode_png_grey(2, 1, &[0, 255]).unwrap();
-    for (bytes, ext) in [
-        (b"Second copy".to_vec(), ".txt"),
-        (png, ".epub"),
-        (b"%PDF-1.5\n%%EOF".to_vec(), ".pdf"),
+    let mut kept = Vec::new();
+    for (bytes, name) in [
+        (b"First copy".to_vec(), "notes.txt"),
+        (b"Second copy".to_vec(), "notes-2.txt"),
+        (png, "cover.epub"),
+        (b"%PDF-1.5\n%%EOF".to_vec(), "notes.pdf"),
     ] {
-        assert_eq!(
-            r.app().downloads.transfer.as_ref().unwrap().phase,
-            downloads::Phase::Confirm
-        );
-        let task = fetches(&r.action(action_id("download-start")))[0].0;
         let commands = r.task_outcome(task, TaskOutcome::Completed(bytes.clone()));
-        store.pump(&mut r, commands);
-        let t = r.app().downloads.transfer.as_ref().unwrap();
-        assert_eq!(t.phase, downloads::Phase::Complete);
-        assert!(t.key.ends_with(ext));
-        if ext == ".epub" {
-            assert_eq!(
-                kobo_doc::epub::parse(&store.shelf[&t.key])
-                    .unwrap()
-                    .images
-                    .len(),
-                1
-            );
+        let commands = store.pump(&mut r, commands);
+        let (key, blob) = store
+            .shelf
+            .iter()
+            .find(|(key, _)| downloads::download_name(key) == name)
+            .unwrap_or_else(|| panic!("{name} among {:?}", store.shelf.keys()));
+        if name == "cover.epub" {
+            assert_eq!(kobo_doc::epub::parse(blob).unwrap().images.len(), 1);
         } else {
-            assert_eq!(store.shelf[&t.key], bytes);
+            assert_eq!(*blob, bytes);
         }
-        assert!(fetches(&r.action(action_id("download-done"))).is_empty());
+        kept.push(key.clone());
+        // The next begins by itself, and nobody is asked.
+        if let Some(next) = fetches(&commands).first() {
+            task = next.0;
+        }
     }
     assert!(!r.app().downloads.visible);
-    assert_eq!(store.shelf[&first_key], words);
+    assert_eq!(
+        r.app().downloads.note(),
+        Some(downloads::Note::Saved("notes.pdf".into()))
+    );
+    assert_eq!(store.shelf[&kept[0]], b"First copy");
     let commands = r.action(action_id("downloads"));
     store.pump(&mut r, commands);
     assert_eq!(r.app().downloads.files.len(), 4);
+    // The one kept last is the first in the list.
+    assert_eq!(r.app().downloads.files[0].0, kept[3]);
 }
 
 #[test]
@@ -6556,7 +6651,7 @@ fn javascript_actions_fit_on_small_and_large_screens() {
 }
 
 #[test]
-fn live_files_require_a_same_origin_link_and_explicit_confirmation() {
+fn live_files_require_a_same_origin_link_that_somebody_tapped() {
     let mut r = runner(TextScale::Default);
     local_page(&mut r, "https://example.org/books");
     r.app_mut().companion.configure(Some(
@@ -6576,7 +6671,6 @@ fn live_files_require_a_same_origin_link_and_explicit_confirmation() {
             1,
         ));
         let commands = r.task_outcome(job, TaskOutcome::Completed(bytes));
-        assert!(fetches(&commands).is_empty());
         for c in &commands {
             if let kobo_sdk::Command::Cancel(task) = c {
                 r.task_outcome(*task, TaskOutcome::Cancelled);
@@ -6585,6 +6679,7 @@ fn live_files_require_a_same_origin_link_and_explicit_confirmation() {
         commands
     };
     let first = reply(&mut r, job, 1, "https://example.org/not-clicked.pdf");
+    assert!(fetches(&first).is_empty());
     let layout = first
         .iter()
         .find_map(|c| match c {
@@ -6602,24 +6697,27 @@ fn live_files_require_a_same_origin_link_and_explicit_confirmation() {
     ] {
         assert!(!r.app().downloads.visible);
         let (job, _) = live_post(&r.action(tap)).unwrap();
-        reply(&mut r, job, rev, url);
+        // Only the last is one of this site's that Browse keeps, and it is
+        // asked for without a question.
+        let asked = fetches(&reply(&mut r, job, rev, url));
+        assert_eq!(asked.len(), usize::from(rev == 4), "{url}");
     }
     assert!(r.app().downloads.visible);
     assert_eq!(
         r.app().downloads.transfer.as_ref().unwrap().phase,
-        downloads::Phase::Confirm
+        downloads::Phase::Fetching
     );
-    r.action(action_id("download-cancel"));
+    give_up(&mut r);
     assert!(!r.app().downloads.visible);
     assert!(r.app().live.is_some());
 }
 
 #[test]
-fn pdf_preview_is_explicit_and_preserves_the_download_prompt() {
+fn pdf_preview_is_explicit_and_the_pdf_goes_on_coming() {
     let mut r = runner(TextScale::Default);
     let url = "https://example.org/manual.pdf";
     let open = r.open_url(url);
-    assert!(fetches(&open).is_empty() && live_post(&open).is_none());
+    assert!(fetches(&open).len() == 1 && live_post(&open).is_none());
     assert!(r.app().pdf_source().is_none());
     r.app_mut().companion.configure(Some(
         format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44)).as_bytes(),
@@ -6630,10 +6728,18 @@ fn pdf_preview_is_explicit_and_preserves_the_download_prompt() {
     assert_eq!(body.get("url").unwrap().as_str(), Some(url));
     assert!(r.app().downloads.previewing_pdf);
     assert!(fetches(&start).is_empty());
-    r.action(ActionId::BACK);
+    // The PDF itself is still on its way, so the computer's picture gets a
+    // place again only once the runtime has let go of the first.
+    let mut let_go = false;
+    for command in r.action(ActionId::BACK) {
+        if let kobo_sdk::Command::Cancel(ended) = command {
+            let_go |= ended == task;
+            r.task_outcome(ended, TaskOutcome::Cancelled);
+        }
+    }
+    assert!(let_go);
     assert!(!r.app().downloads.previewing_pdf);
     assert!(r.app().live.is_none());
-    r.task_outcome(task, TaskOutcome::Cancelled);
     assert_eq!(r.app().pdf_source().unwrap().to_string(), url);
     let (job, _) = live_post(&r.action(action_id("preview-pdf"))).unwrap();
     r.task_outcome(job, TaskOutcome::Cancelled);
@@ -6641,9 +6747,9 @@ fn pdf_preview_is_explicit_and_preserves_the_download_prompt() {
     assert!(!r.app().companion.help);
     assert_eq!(
         r.app().downloads.transfer.as_ref().unwrap().phase,
-        downloads::Phase::Confirm
+        downloads::Phase::Fetching
     );
-    r.action(action_id("download-cancel"));
+    give_up(&mut r);
     for denied in [
         "https://example.org/file.txt",
         "https://example.org/file.pdf#private",

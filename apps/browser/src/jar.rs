@@ -390,6 +390,43 @@ pub(crate) enum Led {
     /// cookies. [`Cookies::can_send`] says so from here on.
     Older(Box<Request>),
 }
+/// What a header says, in its parts. A semicolon between quotes is one of a
+/// name and ends nothing.
+fn parts_of(said: &str) -> Vec<&str> {
+    let (mut parts, mut from) = (Vec::new(), 0);
+    let (mut is_quoted, mut is_escaped) = (false, false);
+    for (at, letter) in said.char_indices() {
+        match letter {
+            _ if is_escaped => is_escaped = false,
+            '\\' if is_quoted => is_escaped = true,
+            '"' => is_quoted = !is_quoted,
+            ';' if !is_quoted => {
+                parts.push(&said[from..at]);
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&said[from..]);
+    parts
+}
+/// What stands between the quotes, if there are any.
+fn unquoted(value: &str) -> String {
+    let Some(quoted) = value.strip_prefix('"') else {
+        return value.to_owned();
+    };
+    let mut plain = String::new();
+    let mut letters = quoted.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '"' => break,
+            '\\' => plain.extend(letters.next()),
+            _ => plain.push(letter),
+        }
+    }
+    plain
+}
+
 /// All that a server has answered.
 #[derive(Clone)]
 pub(crate) struct Answer {
@@ -514,6 +551,12 @@ impl Errand {
         self.url.href()
     }
 
+    /// Whether the site knows who asks by what goes along with it.
+    pub(crate) fn is_known(&self, cookies: &mut Cookies) -> bool {
+        let url = self.url.without_fragment();
+        !cookies.jar.for_request(&url, &self.why).is_empty()
+            || cookies.signature(&url, &self.request).is_some()
+    }
     /// The task that sends it. `None` when Cobalt would refuse it.
     pub(crate) fn task(&self, cookies: &mut Cookies, max_bytes: u32) -> Option<Task> {
         if self.ask != Ask::It {
@@ -786,6 +829,10 @@ impl Answer {
             _ => TaskError::Unreachable,
         })
     }
+    /// What its server says it is.
+    pub(crate) fn kind(&self) -> Option<&str> {
+        self.field("content-type")
+    }
     /// The last header of a name, which is the one that counts.
     fn field(&self, name: &str) -> Option<&str> {
         let mut all = self.headers.iter().rev();
@@ -811,6 +858,30 @@ impl Answer {
                         .any(|way| way.split_whitespace().next() == Some("basic"))
                 }
             })
+    }
+    /// Whether the server sends this to be kept and not shown, and then the
+    /// name it gives it, which may be none, and what it says it is.
+    pub(crate) fn attached(&self) -> Option<(String, Option<String>)> {
+        let said = self.field("content-disposition")?;
+        let parts = parts_of(said);
+        if !parts.first()?.trim().eq_ignore_ascii_case("attachment") {
+            return None;
+        }
+        let named = |key: &str| {
+            parts.iter().skip(1).find_map(|part| {
+                let (name, value) = part.split_once('=')?;
+                name.trim()
+                    .eq_ignore_ascii_case(key)
+                    .then(|| unquoted(value.trim()))
+            })
+        };
+        // The second form says how it is written before the name itself.
+        let name = named("filename").or_else(|| {
+            let long = named("filename*")?;
+            Some(long.rsplit('\'').next().unwrap_or_default().to_owned())
+        });
+        let kind = self.field("content-type").map(str::to_owned);
+        Some((name.unwrap_or_default(), kind))
     }
     /// Whether the server wants no copy to stay behind.
     pub(crate) fn may_be_kept(&self) -> bool {
@@ -1042,6 +1113,41 @@ pub(crate) mod tests {
             _ => (403, Vec::new(), "No".into()),
         }
     }
+    #[test]
+    fn a_server_says_that_a_file_is_to_be_kept_and_may_say_under_which_name() {
+        let answer = |said: &[(&str, &str)]| Answer {
+            status: 200,
+            url: BANK.into(),
+            headers: said.iter().map(|h| (h.0.into(), h.1.into())).collect(),
+            body: Vec::new(),
+        };
+        let kind = ("Content-Type", "text/csv");
+        let kept = |how: &'static str| answer(&[kind, ("Content-Disposition", how)]).attached();
+        let named = |name: &str| Some((name.to_owned(), Some("text/csv".to_owned())));
+        assert_eq!(
+            kept("attachment; filename=\"march.csv\""),
+            named("march.csv")
+        );
+        assert_eq!(kept("Attachment;filename=march.csv"), named("march.csv"));
+        assert_eq!(
+            kept("attachment; filename*=UTF-8''m%C3%A4rz.csv"),
+            named("m%C3%A4rz.csv")
+        );
+        // What is between quotes is the name, whatever is in it.
+        assert_eq!(
+            kept("attachment; filename=\"report;final.csv\"; size=7"),
+            named("report;final.csv")
+        );
+        assert_eq!(
+            kept(r#"attachment; filename="the \"big\" one; 2.csv""#),
+            named(r#"the "big" one; 2.csv"#)
+        );
+        assert_eq!(kept("attachment"), named(""));
+        // What is shown in the page is a page, whatever it is called.
+        assert_eq!(kept("inline; filename=\"march.csv\""), None);
+        assert_eq!(answer(&[kind]).attached(), None);
+    }
+
     pub(crate) fn is_exchange(header: &Header) -> bool {
         header.name.eq_ignore_ascii_case("x-cobalt-exchange")
     }

@@ -1034,19 +1034,24 @@ fn a_painted_page_can_be_bookmarked_and_opened_again_after_a_restart() {
 }
 
 #[test]
-fn a_book_linked_from_a_painted_page_is_offered_and_the_page_is_still_there_after() {
+fn a_book_linked_from_a_painted_page_is_kept_and_the_page_is_still_there() {
     let mut reader = three_written_by_scripts();
     tap(&mut reader, TargetKind::Link);
     tap(&mut reader, TargetKind::Link);
     tap(&mut reader, TargetKind::Link);
     let app = reader.runner.app();
-    assert!(app.downloads.visible);
-    let offered = app.downloads.transfer.as_ref().expect("an offer");
-    assert_eq!(offered.url.to_string(), "https://example.com/book.epub");
-    assert_eq!(offered.phase, downloads::Phase::Confirm);
-    assert!(!reader.asked.iter().any(|url| url.contains("book.epub")));
-    reader.act("download-cancel");
-    reader.act("download-done");
+    // Nobody is asked whether they meant it: the page stays, and a line over
+    // its bar says what is coming.
+    assert!(!app.downloads.visible);
+    assert!(reader.asked.iter().any(|url| url.contains("book.epub")));
+    // There is no such book here, which the line says.
+    assert!(matches!(
+        app.downloads.note(),
+        Some(downloads::Note::Refused(_))
+    ));
+    assert!(reader.text().contains("Third"), "{}", reader.text());
+    reader.act("back");
+    assert_eq!(reader.runner.app().downloads.note(), None);
     assert!(!reader.runner.app().downloads.visible);
     assert!(reader.text().contains("Third"), "{}", reader.text());
     glass(&reader);
@@ -1406,4 +1411,179 @@ fn a_page_keeps_its_size_above_a_keyboard_and_every_key_is_there() {
             }
         }
     }
+}
+
+/// A page with a button that writes a file out itself, as a page of results
+/// does: it makes the file, clicks a link to it that nobody sees, and takes
+/// the link away again. It does so twice, and says when it has.
+const WRITES: &str = "<!doctype html><title>Report</title>\
+    <button id=b>Download JSON</button><p id=p>Ready</p><script>\
+    function save(name, text, type) {\
+      const a = document.createElement('a');\
+      a.href = URL.createObjectURL(new Blob([text], {type}));\
+      a.download = name; document.body.append(a); a.click(); a.remove();\
+      URL.revokeObjectURL(a.href);\
+    }\
+    b.onclick = () => {\
+      save('results.json', '{\"score\": 0.3}', 'application/json');\
+      save('again.json', '{}', 'application/json');\
+      p.textContent = 'Written';\
+    };</script>";
+
+/// The kept files of a reader by the names they are shown under, in the order
+/// of those names: where a file lies on the shelf follows from its address,
+/// and the address of a file that a page wrote is different every time.
+fn kept(reader: &Reader) -> Vec<(String, Vec<u8>)> {
+    let shelf = &reader.store.as_ref().expect("a shelf").shelf;
+    let files = shelf.iter().filter(|(key, _)| key.starts_with("download-"));
+    let mut files: Vec<_> = files
+        .map(|(key, bytes)| (downloads::download_name(key), bytes.clone()))
+        .collect();
+    files.sort();
+    files
+}
+
+/// What stands over the bar of the screen that was shown last, with the word
+/// on its button.
+fn line(reader: &Reader) -> Option<(String, Option<String>)> {
+    let overlay = reader.screen.as_ref()?.overlay.as_ref()?;
+    overlay.nodes.iter().find_map(|node| match node {
+        kobo_ui::Node::Banner { text, action, .. } => Some((
+            text.clone(),
+            action.as_ref().map(|action| action.label.clone()),
+        )),
+        _ => None,
+    })
+}
+
+fn writes() -> Reader {
+    let mut reader = Reader::with_shelf(&[(HOME, WRITES)]);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    reader
+}
+
+#[test]
+fn a_file_that_a_button_of_the_page_writes_is_kept_at_once_and_the_page_stays() {
+    let mut reader = writes();
+    assert!(kept(&reader).is_empty() && line(&reader).is_none());
+    tap(&mut reader, TargetKind::Press);
+    // One touch is one file: the second that the page sends after it is not
+    // kept, and nobody is asked about either.
+    assert_eq!(
+        kept(&reader),
+        [("results.json".to_owned(), b"{\"score\": 0.3}".to_vec())]
+    );
+    assert!(reader.text().contains("Written"), "{}", reader.text());
+    glass(&reader);
+    assert!(!reader.runner.app().downloads.visible);
+    assert_eq!(
+        line(&reader),
+        Some(("Saved results.json".into(), Some("Open".into())))
+    );
+    // A touch beside the line puts it away, and does nothing else.
+    reader.act("back");
+    assert_eq!(line(&reader), None);
+    assert!(reader.text().contains("Written"));
+    glass(&reader);
+    // The same file again is another file, under a name of its own.
+    tap(&mut reader, TargetKind::Press);
+    let names: Vec<_> = kept(&reader).into_iter().map(|file| file.0).collect();
+    assert_eq!(names, ["results-2.json", "results.json"]);
+}
+
+#[test]
+fn turning_a_page_after_a_file_was_kept_is_no_touch_that_another_may_come_for() {
+    let words = "<p>Words of a long report.</p>".repeat(200);
+    let page = WRITES.replace(
+        "</script>",
+        "let heard = 0; addEventListener('scroll', () => {\
+        heard++; save('unasked.json', '{}', 'application/json'); });</script>",
+    ) + &words;
+    let mut reader = Reader::with_shelf(&[(HOME, &page)]);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    tap(&mut reader, TargetKind::Press);
+    assert_eq!(kept(&reader).len(), 1);
+    reader.act("back");
+    reader.act("next-page");
+    reader.wait();
+    assert_eq!(kept(&reader).len(), 1);
+    assert_eq!(line(&reader), None);
+}
+
+#[test]
+fn a_kept_file_opens_from_its_line_and_closing_it_leads_back_to_the_page() {
+    let mut reader = writes();
+    tap(&mut reader, TargetKind::Press);
+    reader.act(downloads::OPEN_KEPT);
+    assert!(reader.runner.app().downloads.book.is_open());
+    let commands = reader.runner.action(ActionId::BACK);
+    reader.serve(commands);
+    assert!(!reader.runner.app().downloads.visible);
+    assert_eq!(line(&reader), None);
+    assert!(reader.text().contains("Written"));
+    glass(&reader);
+    // It is still found where the kept files are listed, the first of them.
+    reader.act("browser-more");
+    reader.act("navigate");
+    reader.act("downloads");
+    let files = &reader.runner.app().downloads.files;
+    assert_eq!(files.len(), 1);
+    assert_eq!(downloads::download_name(&files[0].0), "results.json");
+}
+
+#[test]
+fn a_page_that_writes_a_file_out_by_itself_keeps_nothing() {
+    let unasked = WRITES.replace("b.onclick = () =>", "const go = () =>")
+        + "<script>go(); setTimeout(go, 50)</script>";
+    let mut reader = Reader::with_shelf(&[(HOME, &unasked)]);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    reader.wait();
+    assert!(reader.text().contains("Written"), "{}", reader.text());
+    assert!(kept(&reader).is_empty());
+    assert_eq!(line(&reader), None);
+}
+
+#[test]
+fn a_link_that_a_page_marks_to_be_kept_is_kept_under_the_name_the_page_gives_it() {
+    let page = "<!doctype html><title>Tables</title><p>Here</p>\
+                <a href=/export?id=7 download=march.csv>Get the table</a>";
+    let table = "day,steps\n1,4000\n";
+    let mut reader =
+        Reader::with_shelf(&[(HOME, page), ("https://example.com/export?id=7", table)]);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    tap(&mut reader, TargetKind::Link);
+    assert_eq!(
+        kept(&reader),
+        [("march.csv".to_owned(), table.as_bytes().to_vec())]
+    );
+    assert_eq!(
+        line(&reader),
+        Some(("Saved march.csv".into(), Some("Open".into())))
+    );
+    // The page is the one the link was on, and was not left for the file.
+    assert!(reader.text().contains("Here"), "{}", reader.text());
+    assert_eq!(reader.runner.app().history.entries().len(), 1);
+}
+
+#[test]
+fn a_file_of_a_kind_that_cannot_be_kept_says_so_in_the_line_and_keeps_nothing() {
+    let page = "<!doctype html><title>Tools</title><p>Here</p>\
+                <a href=/tool.bin download>Get the tool</a>";
+    let mut reader = Reader::with_shelf(&[
+        (HOME, page),
+        ("https://example.com/tool.bin", "MZ\u{0}\u{1}"),
+    ]);
+    reader.runner.app_mut().plain = false;
+    reader.open(HOME);
+    tap(&mut reader, TargetKind::Link);
+    assert!(kept(&reader).is_empty());
+    assert_eq!(
+        line(&reader),
+        Some(("Browse cannot keep this kind of file.".into(), None))
+    );
+    assert!(reader.text().contains("Here"));
 }

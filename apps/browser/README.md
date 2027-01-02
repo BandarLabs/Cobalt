@@ -143,18 +143,28 @@ it explains why the page was not saved.
 
 ## Downloads
 
-Open a direct file link and choose **Save**. Books lists the completed files
-in Cobalt’s library. The browser checks the extension and contents before
-publishing a file. If Cobalt opens more file links during a download, Browse
-queues up to eight more URLs. Each file needs its own confirmation. Choose
-**Done** after a transfer or cancel a prompt to move to the next file. Open
-**Downloads** on the start screen to see saved files.
+Tap a link to a file, or a button that makes one, and Browse keeps it at
+once. The page stays where it is. A line over the bar says **Saved** with the
+file's name and **Open** beside it, and the next touch puts the line away.
+Nobody is asked whether they meant it. A page gets one file for each touch:
+what it sends without one, or after the first, is not kept.
+
+This is the same for a link the page marks as a download, a file the page
+makes itself, and a file a server sends to be kept. The browser checks the
+name and contents before publishing a file. A file of a kind Browse cannot
+keep is refused in the same line. A second file of a name gets a number and
+never replaces the first. If more files are asked for while one is on its
+way, Browse queues up to eight and keeps them one after another. Open
+**Downloads** on the start screen, or under **More** and **Page tools**, to
+see saved files.
 
 | Format | Limit | How it opens |
 | --- | ---: | --- |
-| EPUB or UTF-8 TXT | 4 MiB | Cobalt reader |
+| EPUB or UTF-8 TXT | 4 MiB | Cobalt reader, and listed in Books |
 | JPEG or PNG | 2 MiB | One-page EPUB in Books |
-| PDF | 32 MiB | Choose Open PDF to read the saved copy in Browse, or Save only to read it later in Books. |
+| PDF | 32 MiB | A link to a PDF opens it when it is here. One marked as a download is kept for later. Both are in Books. |
+| JSON, CSV, XML or log text | 4 MiB | Plain text, from Downloads only |
+| Markdown or HTML | 4 MiB | Cobalt reader, and listed in Books |
 
 The PDF check looks for the header and a final end marker. EPUB checks cover the
 mimetype and package entries. These checks cannot guarantee that a book is
