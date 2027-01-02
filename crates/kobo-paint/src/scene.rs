@@ -540,6 +540,30 @@ impl Item {
     pub fn layer(l: Layer) -> Item {
         Item::Push(Box::new(l))
     }
+    /// The picture that this shows, and where one of it goes. It may be there
+    /// again and again with room in between.
+    pub fn picture(&self) -> Option<(&Image, &Rect)> {
+        match self {
+            Item::Image { image, to, .. } => Some((image, to)),
+            Item::Tiles { items, .. } => match &items[..] {
+                [Item::Image { image, to, .. }] => Some((image, to)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    /// The same, to give it other pixels.
+    pub fn picture_mut(&mut self) -> Option<(&mut Image, &Rect)> {
+        self.picture()?;
+        match self {
+            Item::Image { image, to, .. } => Some((image, to)),
+            Item::Tiles { items, .. } => match Rc::make_mut(items) {
+                [Item::Image { image, to, .. }] => Some((image, to)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
     /// Puts a line along text after other things, together with those just
     /// before it that look the same.
     pub fn add_stroke(to: &mut Vec<Item>, look: (f32, LineStyle, Color), at: [f32; 2], long: f32) {

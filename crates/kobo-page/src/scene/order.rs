@@ -618,7 +618,7 @@ impl Painter<'_, '_> {
             }
             // They are small, and seldom more than a drawing.
             for (i, address) in std::mem::take(&mut sink.pictures) {
-                if let Some(Item::Image { image, to, .. }) = sink.items.get_mut(i) {
+                if let Some((image, to)) = sink.items.get_mut(i).and_then(Item::picture_mut) {
                     if let Some(p) = Of(self.vm).pixels(&address, to.size) {
                         *image = p;
                     }

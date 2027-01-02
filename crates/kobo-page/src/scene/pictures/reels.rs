@@ -7,10 +7,10 @@
 //! as fast as they are meant.
 
 use super::super::helpers::Helpers;
-use super::clocks::file_of;
+use super::clocks::{file_of, is_own};
 use super::{Key, Pictures};
 
-use kobo_paint::scene::{Frames, Image, Loose, Place};
+use kobo_paint::scene::{Frames, Image, Loose, Place, FIRST};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -20,17 +20,58 @@ pub struct Reel {
     job: u64,
     makes: Option<Box<dyn Frames>>,
     next: Option<(Image, Duration, Place)>,
-    /// Which of them is shown, once it is one that was made here.
-    pub(super) place: Option<Place>,
-    /// So long the one that is shown now stays.
-    until: Option<Instant>,
-    /// It stays at the one that is shown, and after that so long.
+    /// Which of them is shown, once it is one that was made here. Until then
+    /// it is another's that had come as far as `begins`.
+    place: Option<Place>,
+    begins: Place,
+    left: Option<Left>,
+    /// It stays at the one that is shown.
     pub(super) is_held: bool,
-    rest: Option<Duration>,
     /// What is kept to make them.
     bytes: usize,
     /// There is none after the one that is shown.
     is_over: bool,
+}
+/// How long the picture that is shown stays. Time stands still for one that is
+/// held, so that it has as much left whenever it goes on.
+#[derive(Clone, Copy)]
+enum Left {
+    Until(Instant),
+    For(Duration),
+}
+impl Left {
+    fn until(self, now: Instant) -> Instant {
+        match self {
+            Left::Until(t) => t,
+            Left::For(d) => now + d,
+        }
+    }
+    fn of(until: Instant, now: Instant, is_held: bool) -> Left {
+        match is_held {
+            true => Left::For(until.saturating_duration_since(now)),
+            false => Left::Until(until),
+        }
+    }
+}
+/// How far one has come, for another to go on from there.
+#[derive(Clone, Copy)]
+pub(super) struct Spot {
+    pub place: Place,
+    left: Option<Left>,
+}
+impl Spot {
+    pub const START: Spot = Spot {
+        place: FIRST,
+        left: None,
+    };
+}
+impl Reel {
+    pub(super) fn spot(&self) -> Spot {
+        Spot {
+            place: self.place.unwrap_or(self.begins),
+            left: self.left,
+        }
+    }
 }
 /// What is shown otherwise from now on.
 #[derive(Default)]
@@ -66,12 +107,16 @@ pub(super) fn may_move(file: &[u8]) -> bool {
 impl Pictures {
     /// A picture has been made of a file, which may have others after it.
     pub(super) fn opens(&mut self, key: &Key) {
-        if let Some((place, is_held)) = self.begins_at(&key.0) {
-            self.opens_at(key, place, is_held);
+        if let Some((spot, is_held)) = self.begins_at(&key.0) {
+            if is_own(&key.0) {
+                // The pixels that it had last were let go of.
+                self.reels.remove(key);
+            }
+            self.opens_at(key, spot, is_held);
         }
     }
-    /// The same for one that was seen up to some place already.
-    pub(super) fn opens_at(&mut self, key: &Key, place: Place, is_held: bool) {
+    /// The same for one that has come some way already.
+    pub(super) fn opens_at(&mut self, key: &Key, spot: Spot, is_held: bool) {
         let file = match self.files.get(file_of(&key.0)) {
             Some(e) if self.helpers.is_some() && e.moves => match &e.file {
                 super::File::Here(b) => b.clone(),
@@ -85,23 +130,31 @@ impl Pictures {
         let bytes: usize = self.reels.values().map(|r| r.bytes).sum();
         if bytes > self.room_most / 2 {
             // Those that nobody sees begin anew when they are seen again.
-            let (made, since) = (&mut self.made, self.since);
-            self.reels.retain(|k, _| {
-                let is_seen = made.get(k).is_some_and(|m| m.0 >= since);
-                if !is_seen {
-                    made.remove(k);
-                }
-                is_seen
-            });
+            // One of an element's own goes on from where it was.
+            let (made, since) = (&self.made, self.since);
+            let is_unseen = |k: &Key| made.get(k).is_none_or(|m| m.0 < since);
+            let gone = { self.reels.keys() }.filter(|k| is_unseen(k));
+            self.puts_away(gone.cloned().collect());
         }
         self.jobs += 1;
         let reel = Reel {
             job: self.jobs,
+            begins: spot.place,
+            left: spot.left,
             is_held,
             ..Reel::default()
         };
         self.reels.insert(key.clone(), reel);
-        self.asks(|h, job| h.opens(job, file, (key.1, key.2), place));
+        self.asks(|h, job| h.opens(job, file, (key.1, key.2), spot.place));
+    }
+    /// Lets go of some, and of their pixels.
+    fn puts_away(&mut self, gone: Vec<Key>) {
+        for key in gone {
+            self.made.remove(&key);
+            if let Some(reel) = self.reels.remove(&key) {
+                self.remembers(&key.0, reel.spot());
+            }
+        }
     }
     fn asks(&mut self, what: impl FnOnce(&mut Helpers, u64)) {
         if let Some(h) = &mut self.helpers {
@@ -126,8 +179,17 @@ impl Pictures {
     }
     #[cfg(any(test, feature = "helpers"))]
     fn plays(&mut self, now: Instant) -> Played {
-        let (made, since) = (&mut self.made, self.since);
-        self.reels.retain(|k, _| made.contains_key(k));
+        let (made, since) = (&self.made, self.since);
+        let is_seen = |k: &Key| made.get(k).is_some_and(|m| m.0 >= since);
+        // An element shows its own at another size than before, and the one it
+        // showed until then would not be as far when it is that large again.
+        let is_old = |k: &Key| {
+            let mut others = self.reels.keys().filter(|o| o.0 == k.0 && *o != k);
+            is_own(&k.0) && !is_seen(k) && others.any(is_seen)
+        };
+        let gone = { self.reels.keys() }.filter(|k| !made.contains_key(k) || is_old(k));
+        self.puts_away(gone.cloned().collect());
+        let made = &mut self.made;
         let mut out = Played::default();
         let mut asks = Vec::new();
         for (key, reel) in &mut self.reels {
@@ -137,25 +199,28 @@ impl Pictures {
             if *seen < since {
                 continue;
             }
-            if !reel.is_held {
-                reel.until = reel.rest.take().map(|r| now + r).or(reel.until);
-            } else if reel.place.is_some() {
-                let until = reel.until.take();
-                reel.rest = until.map(|t| t - now).or(reel.rest);
+            let until = reel.left.map(|l| l.until(now));
+            reel.left = until.map(|t| Left::of(t, now, reel.is_held));
+            let is_first = reel.place.is_none();
+            if reel.is_held && !is_first {
                 continue;
             }
-            let is_due = reel.until.is_none_or(|t| t <= now);
-            if is_due {
+            if is_first || until.is_none_or(|t| t <= now) {
                 if let Some((picture, stays, place)) = reel.next.take() {
                     reel.place = Some(place);
                     *image = Some(picture);
                     out.others.push(key.0.clone());
+                    // What another has shown of it already is not shown again.
                     // A little late is made up for, and more is not.
-                    let on_time = reel.until.map(|t| t + stays).filter(|t| *t > now);
-                    reel.until = Some(on_time.unwrap_or(now + stays));
+                    let on_time = match is_first {
+                        true => until,
+                        false => until.map(|t| t + stays).filter(|t| *t > now),
+                    };
+                    let until = on_time.unwrap_or(now + stays);
+                    reel.left = Some(Left::of(until, now, reel.is_held));
                 }
             }
-            if reel.is_over && reel.until.take().is_some() {
+            if reel.is_over && reel.left.take().is_some() {
                 out.over.push(key.0.clone());
             }
             if reel.next.is_none() {
@@ -164,7 +229,7 @@ impl Pictures {
                     reel.job = self.jobs;
                     (reel.job, m)
                 }));
-            } else if let Some(at) = reel.until {
+            } else if let Some(Left::Until(at)) = reel.left {
                 out.next = Some(out.next.map_or(at, |n| n.min(at)));
             }
         }

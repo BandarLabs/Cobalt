@@ -123,8 +123,6 @@ fn seen_in(svg: &str, [w, h]: [f32; 2]) -> Option<String> {
 pub trait Gallery {
     /// `None` for what is not there, or not yet.
     fn art(&mut self, address: &str) -> Option<Art>;
-    /// Decoded at once, for a picture that is drawn that large.
-    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image>;
     /// What the scene is to call it. One that moves may be another picture in
     /// each element.
     fn name(&mut self, address: &Rc<str>) -> Rc<str> {
@@ -840,7 +838,10 @@ impl Gallery for Of<'_> {
         let is_there = !matches!(e.file, File::Broken);
         e.art.clone().filter(|_| is_there)
     }
-    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image> {
+}
+impl Of<'_> {
+    /// Decoded at once, for a picture that is drawn that large.
+    pub fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image> {
         let p = pictures(self.0);
         let need = need.map(|x| (x * 2.0).ceil().max(1.0) as u32);
         // It stays for as long as the scene does, on the screen or not.
@@ -870,9 +871,6 @@ impl Gallery for For<'_> {
         }
         art
     }
-    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image> {
-        Of(self.0).pixels(address, need)
-    }
 }
 /// The pictures of a page for the scene, where an element shows them. For one
 /// that is nobody's they are as they are for all.
@@ -883,9 +881,6 @@ impl Gallery for By<'_> {
             Some(k) => For(self.0, k.0).art(address),
             None => Of(self.0).art(address),
         }
-    }
-    fn pixels(&mut self, address: &str, need: [f32; 2]) -> Option<Image> {
-        Of(self.0).pixels(address, need)
     }
     fn name(&mut self, address: &Rc<str>) -> Rc<str> {
         match self.1 {
@@ -1005,9 +1000,10 @@ impl Pictures {
                 i.lean(w * h / 4, greys)
             });
         }
+        let shown = self.meanwhile(&key).or(image);
         self.opens(&key);
-        self.made.insert(key, (self.clock, image.clone()));
-        image
+        self.made.insert(key, (self.clock, shown.clone()));
+        shown
     }
     /// The same as [`Pictures::pixels`], but what takes long is left to the
     /// helpers. `None` until they have made it.
@@ -1146,7 +1142,7 @@ fn heights(items: &[Item], viewport: Option<[f32; 2]>) -> HashMap<usize, [f32; 2
                 }
             }
             Item::Pop => now = around.pop().unwrap_or(now),
-            Item::Image { shown, .. } => {
+            Item::Image { shown, .. } | Item::Tiles { shown, .. } => {
                 let (at, size) = (shown.rect.at, shown.rect.size);
                 let first = now[0] * at[0] + now[1] * at[1] + now[2];
                 let (x, y) = (now[0] * size[0], now[1] * size[1]);
@@ -1177,7 +1173,7 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
     let mut gone: Vec<Rc<str>> = Vec::new();
     for s in sources.iter() {
         let list = if s.fixed { &mut *fixed } else { &mut *items };
-        if let Some(Item::Image { image, .. }) = list.get_mut(s.item) {
+        if let Some((image, _)) = list.get_mut(s.item).and_then(Item::picture_mut) {
             image.rgba = Rc::new([]);
         }
         if !is_seen(s) {
@@ -1203,7 +1199,7 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
     let mut wanted = Vec::new();
     for s in sources.iter().filter(|s| is_seen(s)) {
         let list = if s.fixed { &mut *fixed } else { &mut *items };
-        if let Some(Item::Image { image, to, .. }) = list.get_mut(s.item) {
+        if let Some((image, to)) = list.get_mut(s.item).and_then(Item::picture_mut) {
             let need = kobo_paint::raster::pixels(to, density);
             wanted.push(&s.address);
             if let Some(i) = p.pixels_soon(&s.address, need) {
@@ -1219,7 +1215,7 @@ pub fn develop(vm: &mut Vm, scene: &mut Scene, top: f32, bottom: f32, density: f
             at.is_some_and(|p| p[0] < bottom + high && p[1] > top - high)
         };
         for s in sources.iter().filter(|s| !is_seen(s) && is_near(s)) {
-            if let Some(Item::Image { to, .. }) = items.get(s.item) {
+            if let Some((_, to)) = items.get(s.item).and_then(Item::picture) {
                 let need = kobo_paint::raster::pixels(to, density);
                 wanted.push(&s.address);
                 p.makes_ahead(&s.address, need);
@@ -1260,33 +1256,50 @@ pub fn is_awaited(vm: &mut Vm) -> bool {
 /// Whether a scene that was just made is the one that was developed before,
 /// whatever pixels that one has got since.
 pub fn is_same(new: &Scene, developed: &Scene) -> bool {
-    let is_alike = |a: &Item, b: &Item| match (a, b) {
-        (
-            Item::Image {
-                image,
-                to,
-                shown,
-                repeats,
-                pixelated,
-            },
-            Item::Image {
-                image: own,
-                to: own_to,
-                shown: own_shown,
-                repeats: own_repeats,
-                pixelated: own_pixelated,
-            },
-        ) => {
-            // One without pixels gets them by its address, which is compared
-            // with the others below.
-            (image.rgba.is_empty() || image == own)
-                && (to, shown, repeats, pixelated)
-                    == (own_to, own_shown, own_repeats, own_pixelated)
+    fn is_alike(a: &Item, b: &Item) -> bool {
+        match (a, b) {
+            (
+                Item::Image {
+                    image,
+                    to,
+                    shown,
+                    repeats,
+                    pixelated,
+                },
+                Item::Image {
+                    image: own,
+                    to: own_to,
+                    shown: own_shown,
+                    repeats: own_repeats,
+                    pixelated: own_pixelated,
+                },
+            ) => {
+                // One without pixels gets them by its address, which is compared
+                // with the others below.
+                (image.rgba.is_empty() || image == own)
+                    && (to, shown, repeats, pixelated)
+                        == (own_to, own_shown, own_repeats, own_pixelated)
+            }
+            (
+                Item::Tiles {
+                    items,
+                    tile,
+                    step,
+                    shown,
+                },
+                Item::Tiles {
+                    items: own,
+                    tile: own_tile,
+                    step: own_step,
+                    shown: own_shown,
+                },
+            ) => (tile, step, shown) == (own_tile, own_step, own_shown) && are_alike(items, own),
+            _ => a == b,
         }
-        _ => a == b,
-    };
-    let are_alike =
-        |a: &[Item], b: &[Item]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| is_alike(a, b));
+    }
+    fn are_alike(a: &[Item], b: &[Item]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| is_alike(a, b))
+    }
     // No part of a scene is forgotten here when another is added.
     let Scene {
         size,
@@ -1754,11 +1767,8 @@ mod tests {
     }
     /// The first byte of each picture that has its pixels.
     fn numbers(s: &Scene) -> Vec<u8> {
-        let all = s.items.iter().filter_map(|i| match i {
-            Item::Image { image, .. } => image.rgba.first().copied(),
-            _ => None,
-        });
-        all.collect()
+        let all = s.items.iter().filter_map(Item::picture);
+        all.filter_map(|(i, _)| i.rgba.first().copied()).collect()
     }
     /// Counts up to three, and is done.
     struct Counts(u8);
@@ -1855,6 +1865,94 @@ mod tests {
         assert_eq!(at("a.style = 'image-animation:paused'", 9), [2]);
         assert_eq!(at("a.style.display = 'none'", 10), []);
         assert_eq!(at("a.style.display = ''", 11), [1]);
+    }
+    #[test]
+    fn a_picture_that_is_held_has_as_much_time_left_when_it_goes_on() {
+        let mut p = counting(
+            "<style>img{width:9px;height:9px}</style><img id=a src=/200>\
+             <img id=b style='image-animation:running' src=/200>",
+        );
+        let start = std::time::Instant::now();
+        let mut at = |script: &str, seconds: u64| {
+            p.eval(script).expect("a script that is right");
+            shows(&mut p, start, seconds)
+        };
+        // Each is shown for five seconds: the second one from 6 to 11.
+        assert_eq!((at("", 1), at("", 7)), (vec![1, 1], vec![2, 2]));
+        // One that was as all others are, and one that was not.
+        let hold = "a.style.imageAnimation = b.style.imageAnimation = 'paused'";
+        assert_eq!(at(hold, 10), [2, 2]);
+        assert_eq!(at("", 30), [2, 2]);
+        let go = "a.style.imageAnimation = b.style.imageAnimation = 'running'";
+        assert_eq!(at(go, 40), [2, 2]);
+        assert_eq!(at("", 42), [3, 3]);
+    }
+    #[test]
+    fn a_picture_goes_on_from_where_it_is_when_it_is_shown_in_another_size() {
+        let mut p = counting("<img id=a src=/200 style='width:9px;height:9px'>");
+        let start = std::time::Instant::now();
+        let mut at = |script: &str, seconds: u64| {
+            p.eval(script).expect("a script that is right");
+            shows(&mut p, start, seconds)
+        };
+        assert_eq!(at("a.style.imageAnimation = 'running'", 1), [1]);
+        assert_eq!(at("", 7), [2]);
+        assert_eq!(at("a.style.width = '20px'", 9), [2]);
+        // It is not shown for longer because of that.
+        assert_eq!(at("", 12), [3]);
+        // The one of the first size has not come as far.
+        assert_eq!(at("a.style.width = '9px'", 13), [3]);
+        assert_eq!(at("a.style.imageAnimation = 'paused'", 14), [3]);
+        assert_eq!(at("a.style.width = '30px'", 15), [3]);
+    }
+    #[test]
+    fn a_picture_goes_on_from_where_it_was_when_its_pixels_were_let_go_of() {
+        for how in ["running", "paused"] {
+            let mut p = counting("<img id=a src=/200 style='image-animation:running'>");
+            let start = std::time::Instant::now();
+            shows(&mut p, start, 1);
+            assert_eq!(shows(&mut p, start, 7), [2]);
+            p.eval(&format!("a.style.imageAnimation = '{how}'"))
+                .unwrap();
+            assert_eq!(shows(&mut p, start, 8), [2]);
+            p.eval("a.style.visibility = 'hidden'").unwrap();
+            assert_eq!(shows(&mut p, start, 9), []);
+            p.give_back();
+            shows(&mut p, start, 9);
+            p.eval("a.style.visibility = ''").unwrap();
+            // Its file is sent for again.
+            shows(&mut p, start, 10);
+            p.run(std::time::Duration::from_millis(500));
+            assert_eq!(shows(&mut p, start, 10), [2], "{how}");
+        }
+    }
+    #[test]
+    fn a_picture_with_room_between_its_copies_moves_as_others_do() {
+        let spaced = "background:url(/200) 0 0/9px 9px space";
+        let border = "border:9px solid;border-image:url(/200) 300 space";
+        for look in [spaced, border] {
+            let mut p = counting(&format!(
+                "<div id=a style='width:31px;height:31px;image-animation:running;{look}'></div>"
+            ));
+            let scene = p.scene().unwrap();
+            let is_spaced = |i: &Item| matches!(i, Item::Tiles { .. }) && i.picture().is_some();
+            assert!(scene.items.iter().any(is_spaced), "{look}");
+            let start = std::time::Instant::now();
+            let mut at = |seconds: u64| {
+                let mut all = shows(&mut p, start, seconds);
+                all.dedup();
+                all
+            };
+            assert_eq!(
+                (at(1), at(7), at(12)),
+                (vec![1], vec![2], vec![3]),
+                "{look}"
+            );
+            p.eval("a.style.imageAnimation = 'stopped'").unwrap();
+            let mut all = shows(&mut p, start, 13);
+            all.dedup();
+            assert_eq!(all, [1], "{look}");
+        }
     }
     #[test]
     fn the_picture_behind_a_page_moves_as_its_outermost_element_says() {

@@ -72,9 +72,7 @@ impl Photos {
         };
         all.into_iter().filter_map(move |i| {
             let i = i as usize;
-            let Item::Image { to, .. } = &p.scene.items[i] else {
-                return None;
-            };
+            let (_, to) = p.scene.items[i].picture()?;
             let address = named(&p.scene, i)?;
             Some((i, self.of(address, pixels(to, self.scale))))
         })
@@ -100,7 +98,7 @@ pub fn swap(p: &mut Plate, mut all: Vec<(usize, Image)>) -> Vec<(usize, Image)> 
     }
     let scene = Rc::make_mut(&mut p.scene);
     for (i, new) in &mut all {
-        if let Some(Item::Image { image, .. }) = scene.items.get_mut(*i) {
+        if let Some((image, _)) = scene.items.get_mut(*i).and_then(Item::picture_mut) {
             std::mem::swap(image, new);
         }
     }
@@ -111,9 +109,7 @@ pub fn named(s: &Scene, item: usize) -> Option<&str> {
     Some(&source(s, item)?.address)
 }
 fn source(s: &Scene, item: usize) -> Option<&kobo_paint::scene::Source> {
-    if !matches!(s.items[item], Item::Image { .. }) {
-        return None;
-    }
+    s.items[item].picture()?;
     // They are in the order of the items.
     let at = s.pictures.binary_search_by_key(&item, |p| p.item).ok()?;
     s.pictures.get(at)
@@ -164,7 +160,7 @@ impl View {
         ph.got.clear();
         for s in &whole.pictures {
             let list = if s.fixed { &whole.fixed } else { &whole.items };
-            if let Some(Item::Image { image, to, .. }) = list.get(s.item) {
+            if let Some((image, to)) = list.get(s.item).and_then(Item::picture) {
                 if !image.rgba.is_empty() {
                     let all = ph.got.entry(s.address.clone()).or_default();
                     all.push((pixels(to, self.scale), image.clone()));

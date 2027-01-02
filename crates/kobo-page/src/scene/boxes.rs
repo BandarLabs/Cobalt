@@ -40,15 +40,36 @@ impl Sink {
     ) {
         self.pictures.push((self.items.len(), address));
         self.items.push(Item::Image {
-            image: Image {
-                size: size.map(|x| x.max(1.0) as u32),
-                rgba: Rc::new([]),
-            },
+            image: without_pixels(size),
             to,
             shown,
             repeats,
             pixelated,
         });
+    }
+    /// The same again and again, with room in between or only a part of it.
+    fn spaced(
+        &mut self,
+        address: Rc<str>,
+        size: [f32; 2],
+        (to, pixelated): (Rect, bool),
+        (tile, step, shown): (Rect, [f32; 2], Shape),
+    ) {
+        self.pictures.push((self.items.len(), address));
+        let one = Item::Image {
+            image: without_pixels(size),
+            to,
+            shown: plain(tile),
+            repeats: [false; 2],
+            pixelated,
+        };
+        tiles(self, one, tile, step, shown);
+    }
+}
+fn without_pixels(size: [f32; 2]) -> Image {
+    Image {
+        size: size.map(|x| x.max(1.0) as u32),
+        rgba: Rc::new([]),
     }
 }
 
@@ -419,17 +440,9 @@ fn border_picture(out: &mut Sink, b: &BorderPicture, f: &Frame, art: &mut dyn Ga
                     out.repeated(art.name(url), *size, all, shown, [false; 2], b.coarse);
                     continue;
                 }
-                let name = art.name(url);
-                let Some(image) = art.pixels(&name, all.size) else {
-                    continue;
-                };
-                vec![Item::Image {
-                    image,
-                    to: all,
-                    shown,
-                    repeats: [false; 2],
-                    pixelated: b.coarse,
-                }]
+                let tiles = (one, step, plain(room));
+                out.spaced(art.name(url), *size, (all, b.coarse), tiles);
+                continue;
             }
             (_, Some(Art::Drawing { svg, .. })) => vec![Item::Drawing {
                 svg: svg.clone(),
@@ -634,17 +647,8 @@ pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn G
                 out.repeated(art.name(url), natural, tile, shown, repeats, l.coarse);
                 return;
             }
-            let name = art.name(url);
-            if let Some(image) = art.pixels(&name, tile.size) {
-                let one = Item::Image {
-                    image,
-                    to: tile,
-                    shown: plain(tile),
-                    repeats: [false; 2],
-                    pixelated: l.coarse,
-                };
-                tiles(out, one, tile, step, shown);
-            }
+            let tiles = (tile, step, shown);
+            out.spaced(art.name(url), natural, (tile, l.coarse), tiles);
         }
         (_, Some(art @ Art::Drawing { .. })) => {
             let Some(svg) = art.drawing(tile.size) else {
@@ -950,9 +954,6 @@ mod tests {
             fn art(&mut self, _: &str) -> Option<Art> {
                 Some(Art::Pixels([10.0, 10.0]))
             }
-            fn pixels(&mut self, _: &str, _: [f32; 2]) -> Option<Image> {
-                None
-            }
         }
         let mut out = Sink::default();
         let room = rect(0.0, 0.0, 100.0, 30.0);
@@ -976,9 +977,6 @@ mod tests {
             impl Gallery for One {
                 fn art(&mut self, _: &str) -> Option<Art> {
                     Some(self.0.clone())
-                }
-                fn pixels(&mut self, _: &str, _: [f32; 2]) -> Option<Image> {
-                    None
                 }
             }
             let l = Back {
@@ -1058,9 +1056,6 @@ mod tests {
         impl Gallery for Dot {
             fn art(&mut self, _: &str) -> Option<Art> {
                 Some(Art::Pixels([1.0, 1.0]))
-            }
-            fn pixels(&mut self, _: &str, _: [f32; 2]) -> Option<Image> {
-                None
             }
         }
         let b = BorderPicture {

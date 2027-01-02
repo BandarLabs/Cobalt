@@ -198,18 +198,21 @@ fn tiles_show_a_picture_as_the_styles_of_each_element_have_it_move() {
         &format!(
             "<!doctype html><style>body{{margin:0}}img{{float:left;width:100px;height:100px}}\
              </style><img id=a src='{MOVES}'>\
-             <img id=b style='image-animation:paused' src='{MOVES}'>"
+             <img id=b style='image-animation:paused' src='{MOVES}'>\
+             <div id=c style='clear:both;width:220px;height:100px;image-animation:paused;\
+             background:url({MOVES}) 0 0/100px 100px space'></div>"
         ),
         Some(glass.clone()),
     );
     let mut number = 10;
-    let mut after = |script: &str, want: [[u8; 3]; 2]| {
+    let mut after = |script: &str, want: [[u8; 3]; 3]| {
         number += 1;
         ask(Msg::new(b'e', 0).num(number).with(script));
         let seen = || {
             let glass = glass.lock().unwrap();
-            [20, 120].map(|x| {
-                let at = (20 * 240 + x) * 3;
+            // The last one is the second copy, after some room.
+            [(20, 20), (120, 20), (140, 120)].map(|(x, y)| {
+                let at = (y * 240 + x) * 3;
                 [glass[at], glass[at + 1], glass[at + 2]]
             })
         };
@@ -221,9 +224,10 @@ fn tiles_show_a_picture_as_the_styles_of_each_element_have_it_move() {
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(seen(), want, "{script}");
     };
-    after("", [GREEN, RED]);
-    after("a.style.imageAnimation = 'paused'", [GREEN, RED]);
-    after("b.style.imageAnimation = 'running'", [GREEN, GREEN]);
-    after("a.style.imageAnimation = 'stopped'", [RED, GREEN]);
-    after("a.style.imageAnimation = ''", [GREEN, GREEN]);
+    after("", [GREEN, RED, RED]);
+    after("a.style.imageAnimation = 'paused'", [GREEN, RED, RED]);
+    after("b.style.imageAnimation = 'running'", [GREEN, GREEN, RED]);
+    after("c.style.imageAnimation = 'running'", [GREEN; 3]);
+    after("a.style.imageAnimation = 'stopped'", [RED, GREEN, GREEN]);
+    after("a.style.imageAnimation = ''", [GREEN; 3]);
 }
