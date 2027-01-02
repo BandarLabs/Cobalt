@@ -2210,6 +2210,45 @@ fn the_paperterm_panel_reads_the_stream_status_and_pairs_or_stops_with_the_strea
     assert_eq!(page.post("/api/helper", &open).status, 400);
 }
 
+#[cfg(unix)]
+#[test]
+fn the_reading_stats_are_read_once_and_their_picture_is_drawn_from_what_was_kept() {
+    let (running, desk) = running("reading-stats");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let stats = json!({"received": 1_767_000_000, "kept": true, "finished": 12});
+    let said = json!({"command": "stats", "data": stats});
+    fs::write(desk.root.join("kobo.stdout"), format!("{said}\n")).expect("said");
+    let reply = page.get("/api/reader/read?what=stats&reader=kobo");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json(), stats);
+    assert_eq!(desk.commands(), ["stats --json --reader kobo"]);
+
+    // A command that does what `kobo stats --out FILE` does.
+    crate::test_programs::write(
+        &desk.root.join("kobo"),
+        b"#!/bin/sh\necho \"$*\" >> \"$0.log\"\nprintf 'a picture' > \"$4\"\n",
+        0o755,
+    )
+    .expect("stand-in command");
+    let reply = page.get("/api/reader/stats.png?reader=kobo&received=1767000000");
+    assert_eq!((reply.status, reply.body.as_str()), (200, "a picture"));
+    assert_eq!(reply.header("content-type"), Some("image/png"));
+    let ran = desk.commands().pop().expect("a run");
+    assert!(ran.starts_with("stats --kept --out "), "{ran}");
+    assert!(ran.ends_with(" --reader kobo"), "{ran}");
+    let scratch = fs::read_dir(desk.root.join("scratch")).expect("scratch");
+    assert_eq!(scratch.count(), 0, "the picture is not left behind");
+
+    // Only a saved reader is asked, and never by an option in its place.
+    let runs = desk.commands().len();
+    for reader in ["other", "--sim"] {
+        let reply = page.get(&format!("/api/reader/stats.png?reader={reader}"));
+        assert_ne!(reply.status, 200, "{reader}");
+    }
+    assert_eq!(desk.commands().len(), runs);
+}
+
 /// What `kobo apps installed --json` prints for a reader on Wi-Fi whose
 /// Cobalt can be asked, with one app on it. Only the test that runs the
 /// kobo command through a shell reads it, so it is built where that test is.

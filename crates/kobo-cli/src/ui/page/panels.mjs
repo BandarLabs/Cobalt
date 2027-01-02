@@ -70,6 +70,8 @@ export const panels = [
       }),
     ],
   },
+  // Books is part of Cobalt, so every reader has these.
+  { id: "stats", title: "Reading Stats", read: true },
   {
     id: "sidekick",
     title: "Sidekick",
@@ -334,6 +336,19 @@ export function accountFields(account) {
   if (account.username) fields.username = { label: "Username" };
   fields.token = { label: account.username ? "Password" : "Access token", type: "password" };
   return fields;
+}
+
+// What the picture shows, for someone who cannot see it.
+export function statsSummary(data) {
+  const count = (n, one, many = one + "s") => n.toLocaleString("en") + " " + (n === 1 ? one : many);
+  return [
+    data.year && count(data.days_read, "day") + " read in " + data.year,
+    data.days_in_a_row > 1 && data.days_in_a_row + " days in a row",
+    data.finished + " of " + count(data.books, "book") + " finished",
+    count(data.pages, "page"),
+    count(data.articles_read, "article") + " read",
+    count(data.words, "word"),
+  ].filter(Boolean).join(". ") + ".";
 }
 
 export function appTool(id, accounts) {

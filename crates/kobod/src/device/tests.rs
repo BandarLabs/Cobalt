@@ -36,92 +36,89 @@ const FORM: &str = "application/x-www-form-urlencoded";
 static HOSTED_PEER: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
-fn launch_splash_covers_the_panel_and_centres_the_mark_without_chrome() {
-    for (width, height) in [(600_i32, 800_i32), (1072, 1448), (1440, 1920), (1872, 1404)] {
-        let surface = super::launch_surface(
-            kobo_hal::Rect {
-                x: 0,
-                y: 0,
-                width: u32::try_from(width).unwrap(),
-                height: u32::try_from(height).unwrap(),
-            },
-            false,
+fn launch_splash_centres_the_visible_mark_and_keeps_its_physical_size() {
+    for (width, height, ppi, mark_width) in [
+        (600, 800, 167, 217),
+        (758, 1024, 212, 248),
+        (1072, 1448, 300, 372),
+        (1264, 1680, 300, 372),
+        (1440, 1920, 300, 372),
+        (1872, 1404, 227, 279),
+    ] {
+        let whole = kobo_hal::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let (frame, dots) = super::launch_surface(whole, ppi, false);
+        assert_eq!(
+            (frame.width, frame.height),
+            (width as usize, height as usize)
         );
-        assert_eq!(surface.width, usize::try_from(width).unwrap());
-        assert_eq!(surface.height, usize::try_from(height).unwrap());
-        let mark_width = width.min(height) * 3 / 5;
-        let mark_height = mark_width * super::LOGO_HEIGHT / super::LOGO_WIDTH;
-        for (index, pixel) in surface.pixels.iter().enumerate() {
-            if *pixel == kobo_ui::tone::PAPER {
-                continue;
-            }
-            let x = i32::try_from(index % surface.width).unwrap();
-            let y = i32::try_from(index / surface.width).unwrap();
-            assert!(x >= (width - mark_width) / 2 && x < (width + mark_width) / 2);
-            assert!(y >= (height - mark_height) / 2 && y < (height + mark_height) / 2);
-        }
-        assert!(surface
+        assert!(!frame.has_colour());
+        let left = (frame.width - mark_width) / 2;
+        let top = frame.pixels.iter().position(|&v| v == 0).unwrap() / frame.width;
+        let bottom = frame.pixels.iter().rposition(|&v| v == 0).unwrap() / frame.width;
+        assert!(frame.pixels.chunks_exact(frame.width).all(|row| {
+            row[..left]
+                .iter()
+                .chain(&row[left + mark_width..])
+                .all(|&v| v == 255)
+        }));
+        assert_eq!(frame.pixels[top * frame.width + left], 0);
+        assert!(frame
             .pixels
-            .iter()
-            .any(|pixel| *pixel != kobo_ui::tone::PAPER));
+            .chunks_exact(frame.width)
+            .any(|row| row[left + mark_width - 1] == 0));
+        let dots_top = usize::try_from(dots.y).unwrap();
+        assert!(bottom < dots_top);
+        assert!(
+            (top + dots_top + usize::try_from(dots.height).unwrap()).abs_diff(frame.height) < 12
+        );
     }
 }
 
 #[test]
-fn launch_logo_keeps_its_blue_and_a_legible_greyscale_plane() {
-    let mut surface = kobo_ui::Surface::new(264, 111);
-    super::draw_cobalt_logo(
-        &mut surface,
-        kobo_ui::Rect {
+fn launch_logo_keeps_the_white_letters_and_blue_strokes_on_the_colour_grid() {
+    let blue = kobo_ui::Accent::Cobalt.shades().strong;
+    for (width, height) in [(1072, 1448), (1264, 1680)] {
+        let whole = kobo_hal::Rect {
             x: 0,
             y: 0,
-            width: 264,
-            height: 111,
-        },
-        true,
-    );
-    let at = |x: usize, y: usize| y * surface.width + x;
-    assert_eq!(
-        surface.rgb_at(at(120, 10)),
-        Some(kobo_ui::Accent::Cobalt.shades().strong)
-    );
-    assert_eq!(surface.rgb_at(at(8, 8)), Some([255; 3]));
-    assert_eq!(surface.rgb_at(at(17, 17)), Some(super::COBALT_BLUE));
-    assert_eq!(surface.rgb_at(at(129, 40)), Some([255; 3]));
-    assert!(surface.has_colour());
-    assert!(surface.pixels[at(120, 10)] > 0);
-    assert!(surface.pixels[at(120, 10)] < 255);
-
-    let mut greyscale = kobo_ui::Surface::new(264, 111);
-    super::draw_cobalt_logo(
-        &mut greyscale,
-        kobo_ui::Rect {
-            x: 0,
-            y: 0,
-            width: 264,
-            height: 111,
-        },
-        false,
-    );
-    assert!(!greyscale.has_colour());
-    assert_eq!(greyscale.pixels[at(120, 10)], kobo_ui::tone::INK);
-
-    let source = include_str!("../../../../assets/cobalt-logo.svg");
-    assert!(source.contains("viewBox=\"0 0 264 111\""));
-    assert!(source.contains("#6699DD"));
+            width,
+            height,
+        };
+        let (frame, _) = super::launch_surface(whole, 300, true);
+        let first = frame.pixels.iter().position(|&v| v < 255).unwrap();
+        let at = |x: usize, y: usize| first + y * frame.width + x;
+        assert_eq!(first % frame.width, (frame.width - 372) / 2);
+        assert_eq!(frame.rgb_at(first), Some(blue));
+        assert_eq!(frame.rgb_at(at(26, 26)), Some([255; 3])); // 27
+        assert_eq!(frame.rgb_at(at(28, 76)), Some([255; 3])); // Co
+        assert_eq!(frame.rgb_at(at(180, 70)), Some([255; 3])); // gap
+        assert_eq!(frame.rgb_at(at(196, 70)), Some(blue)); // b
+        assert_eq!(frame.pixels[first], kobo_ui::luma(blue));
+        for pair in frame.pixels.chunks_exact(2 * frame.width) {
+            let (a, b) = pair.split_at(frame.width);
+            assert_eq!(a, b);
+            assert!(a.chunks_exact(2).all(|p| p[0] == p[1]));
+        }
+    }
 }
 
 #[test]
 #[ignore = "writes an explicit launch preview for visual review"]
 fn export_launch_splash_preview() {
     let path = std::env::var("COBALT_LAUNCH_PREVIEW").expect("preview output path");
-    let surface = super::launch_surface(
+    let (surface, _) = super::launch_surface(
         kobo_hal::Rect {
             x: 0,
             y: 0,
             width: 1072,
             height: 1448,
         },
+        300,
         false,
     );
     let mut bytes = format!("P5\n{} {}\n255\n", surface.width, surface.height).into_bytes();
@@ -147,7 +144,7 @@ fn export_handoff_previews() {
             width,
             height,
         };
-        let mut surface = super::launch_surface(whole, colour);
+        let (mut surface, dots) = super::launch_surface(whole, pixels_per_inch, colour);
         let save = |surface: &kobo_ui::Surface, page: &str| {
             let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
             for index in 0..surface.pixels.len() {
@@ -156,6 +153,14 @@ fn export_handoff_previews() {
             std::fs::write(root.join(format!("{name}-{page}.ppm")), bytes).unwrap();
         };
         save(&surface, "launch");
+        // One full cycle after the version appears for an animated preview.
+        for step in 0..2 + kobo_ui::LOADING_DOTS {
+            kobo_ui::draw_loading(&mut surface, dots, step % kobo_ui::LOADING_DOTS);
+            if step == 2 {
+                kobo_ui::draw_loading_version(&mut surface, super::LAUNCH_VERSION);
+            }
+            save(&surface, &format!("loading-{step}"));
+        }
         let appearance = if colour {
             kobo_ui::Appearance::Colour
         } else {
@@ -385,8 +390,7 @@ fn assert_outcome(runner: &mut TaskRunner, task: TaskId, expected: &TaskOutcome)
 fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
     use super::{ApplicationChild, Hosted};
     use kobod::power::{Effect, WakeReason};
-    let root =
-        std::env::temp_dir().join(format!("cobalt-native-power-host-{}", std::process::id()));
+    let root = test_root("native-power-host");
     std::fs::create_dir_all(&root).unwrap();
     let (runtime, mut client) = kobo_protocol::channel::pair().unwrap();
     client
@@ -396,6 +400,8 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
     let mut apps = vec![Hosted {
         visit: kobod::navigation::Visit::default(),
         tap: kobod::navigation::Tap::default(),
+        install: std::sync::Weak::new(),
+        selection: kobod::displays::Selection::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol: kobo_protocol::VERSION,
@@ -557,6 +563,8 @@ pub(super) fn hosted_peer(
     let hosted = Hosted {
         visit: kobod::navigation::Visit::default(),
         tap: kobod::navigation::Tap::default(),
+        install: std::sync::Weak::new(),
+        selection: kobod::displays::Selection::default(),
         top_bar: kobo_ui::TopBarState::Hidden,
         id: 1,
         protocol,
@@ -1273,7 +1281,7 @@ fn touches_follow_the_application_that_is_on_the_panel_now() {
     sink.send(TouchEvent::Up { x: 1, y: 1 });
     assert!(matches!(
         launcher.try_recv(),
-        Ok(Event::Touch(TouchEvent::Up { x: 1, y: 1 }))
+        Ok(Event::Touch(TouchEvent::Up { x: 1, y: 1 }, _))
     ));
 
     let (second, application) = mpsc::channel();
@@ -1281,7 +1289,7 @@ fn touches_follow_the_application_that_is_on_the_panel_now() {
     sink.send(TouchEvent::Up { x: 2, y: 2 });
     assert!(matches!(
         application.try_recv(),
-        Ok(Event::Touch(TouchEvent::Up { x: 2, y: 2 }))
+        Ok(Event::Touch(TouchEvent::Up { x: 2, y: 2 }, _))
     ));
     // and not to the application that just closed.
     assert!(launcher.try_recv().is_err());
@@ -2125,8 +2133,15 @@ fn open_applications_are_listed_under_the_names_their_owner_knows_them_by() {
     let mut screen = kobo_ui::Screen::new(1, Vec::new());
     screen.top_bar = Some(kobo_ui::TopBar::new(kobo_ui::NodeId(1), "Almanac"));
     titled.screen = Some(screen);
+    for app in [&mut launcher, &mut labelled, &mut titled] {
+        app.painted = 1;
+    }
+    // Made ready while nobody asked for it, and never shown to anyone.
+    let (mut ready, _ready_end, ready_root) = hosted_peer(kobo_protocol::VERSION);
+    ready.id = 4;
+    ready.label = Some("Settings".into());
 
-    let listed = super::running(&[launcher, labelled, titled], &home);
+    let listed = super::running(&[launcher, labelled, titled, ready], &home);
 
     assert_eq!(
         listed
@@ -2139,7 +2154,7 @@ fn open_applications_are_listed_under_the_names_their_owner_knows_them_by() {
             (3, "Almanac", false)
         ]
     );
-    for root in [launcher_root, labelled_root, titled_root] {
+    for root in [launcher_root, labelled_root, titled_root, ready_root] {
         let _ignored = std::fs::remove_dir_all(root);
     }
 }
@@ -2169,6 +2184,101 @@ fn a_picture_is_taken_only_of_an_application_that_has_drawn() {
     let _ignored = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn home_tiles_mark_the_space_under_the_label_and_keep_shortcuts_padded() {
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let tile = kobo_ui::Rect {
+        x: 48,
+        y: 250,
+        width: 226,
+        height: 192,
+    };
+    let mark = super::tap_feedback(tile, &metrics, true);
+    assert!(mark.y >= tile.y + tile.height - 12);
+    assert_eq!(mark.intersection(tile), Some(mark));
+    assert!(mark.width * mark.height < tile.width * tile.height / 30);
+    assert_eq!(super::tap_feedback(tile, &metrics, false), tile);
+    let shortcut = kobo_ui::Rect {
+        x: 721,
+        y: 165,
+        width: 197,
+        height: 82,
+    };
+    assert_eq!(super::tap_feedback(shortcut, &metrics, true), shortcut);
+}
+
+#[test]
+fn tab_feedback_preserves_the_full_target_and_restores_the_selected_tab() {
+    use kobo_ui::{
+        ActionId, BarAction, Chrome, Glyph, LayoutKind, NavBar, NodeId, PictureCache, Screen,
+        Surface,
+    };
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let chrome = Chrome::default();
+    let mut screen = Screen::new(1, vec![]).with_nav_bar(NavBar::new(
+        NodeId(2),
+        vec![
+            BarAction::new(ActionId(3), "Home").with_glyph(Glyph::App),
+            BarAction::new(ActionId(4), "Library").with_glyph(Glyph::Book),
+        ],
+        Some(0),
+    ));
+    let mut page = Surface::new(1072, 1448);
+    let pictures = PictureCache::default();
+    kobo_ui::render_all(&screen, &metrics, &chrome, &pictures, &mut page, None);
+    let layout = screen.layout_with(&metrics, &chrome);
+    let tabs: Vec<_> = layout
+        .nodes
+        .iter()
+        .filter(|node| {
+            matches!(
+                node.kind,
+                LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..)
+            )
+        })
+        .collect();
+    assert_eq!(tabs.len(), 2);
+    for tab in tabs {
+        let target = tab.rect;
+        let mark = super::drawn_control(&layout, target, &metrics);
+        assert_eq!(mark.intersection(target), Some(mark));
+        assert!(mark.y > target.y + target.height / 2);
+        assert!(mark.height <= metrics.rule_thickness() * 4 && mark.width < target.width);
+        for x in [target.x + 2, target.x + target.width - 2] {
+            assert_eq!(
+                layout.pressed_control(x, target.y + target.height - 3),
+                Some(target)
+            );
+        }
+        let mut marked = page.clone();
+        marked.invert_press(mark, &metrics);
+        assert_ne!(marked.pixels, page.pixels);
+        let press = super::Press {
+            target,
+            mark,
+            metrics,
+            kind: super::FeedbackKind::Control,
+        };
+        assert_eq!(press.undo(&mut marked), mark);
+        assert_eq!(marked.pixels, page.pixels);
+    }
+    let foot = layout
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, LayoutKind::NavBar))
+        .unwrap()
+        .rect;
+    screen.nav_bar.as_mut().unwrap().selected = Some(1);
+    let mut expected = page.clone();
+    kobo_ui::render_all(&screen, &metrics, &chrome, &pictures, &mut expected, None);
+    // The page left up while a new app starts can contain another app's picture.
+    page.pixels[100] = 77;
+    kobo_ui::render_all(&screen, &metrics, &chrome, &pictures, &mut page, Some(foot));
+    assert_eq!(page.pixels[100], 77);
+    page.pixels[100] = expected.pixels[100];
+    assert!(page.pixels == expected.pixels);
+}
+
 /// A control under a finger is drawn inverted on the surface. A key that
 /// changes what is on the panel while the finger is still down takes the
 /// mark off first, so it is neither in the picture nor undone later onto a
@@ -2186,7 +2296,12 @@ fn a_finger_still_down_leaves_no_mark_when_a_key_changes_the_screen() {
     };
     surface.invert_press(rect, &metrics);
     assert_ne!(surface.pixels, untouched.pixels);
-    let mut pressed = Some((rect, metrics, super::FeedbackKind::Control));
+    let mut pressed = Some(super::Press {
+        target: rect,
+        mark: rect,
+        metrics,
+        kind: super::FeedbackKind::Control,
+    });
 
     super::lift_press(&mut pressed, &mut surface);
 
@@ -2485,4 +2600,76 @@ fn flashcards_notice_can_only_refresh_its_own_collection() {
     );
     assert!(notice(NOTICES_VERSION - 1, "collection.cobfc").is_none());
     assert!(notice(NOTICES_VERSION, "0/Books/novel.epub").is_none());
+}
+
+#[test]
+fn a_hold_undoes_the_full_mark_even_when_the_menu_target_is_inset() {
+    let metrics = crate::device_metrics();
+    let mark = kobo_ui::Rect {
+        x: 0,
+        y: 100,
+        width: 900,
+        height: 100,
+    };
+    let inside = kobo_ui::Rect {
+        x: 40,
+        width: 820,
+        ..mark
+    };
+    let press = super::Press {
+        target: mark,
+        mark,
+        metrics,
+        kind: super::FeedbackKind::Control,
+    };
+    assert_eq!(super::hold_feedback(Some(&press), inside, metrics).0, mark);
+    assert_eq!(super::hold_feedback(None, inside, metrics).0, inside);
+}
+#[test]
+fn tapping_home_skips_the_application_outbox() {
+    let bar = kobo_ui::NavBar::new(
+        kobo_ui::NodeId(1),
+        [
+            "place-home",
+            "place-apps",
+            "place-library",
+            "place-store",
+            "place-settings",
+        ]
+        .into_iter()
+        .map(|name| kobo_ui::BarAction {
+            action: ActionId::from_name(name),
+            label: name.into(),
+            glyph: None,
+        })
+        .collect(),
+        Some(2),
+    );
+    let screen = kobo_ui::Screen::new(1, vec![]).with_nav_bar(bar);
+    let chrome = kobo_ui::Chrome::default();
+    let rect = screen
+        .layout_with(&crate::device_metrics(), &chrome)
+        .rect_of_action(kobo_ui::PLACE_HOME)
+        .unwrap();
+    let (runtime, _app) = kobo_protocol::channel::pair().unwrap();
+    let event = TouchEvent::Up {
+        x: u32::try_from(rect.x + rect.width / 2).unwrap(),
+        y: u32::try_from(rect.y + rect.height / 2).unwrap(),
+    };
+    assert_eq!(
+        super::deliver_touch(
+            &super::outbox(runtime),
+            event,
+            Some(&screen),
+            &chrome,
+            false,
+            kobo_ui::Orientation::Portrait,
+            kobo_ui::LandscapeTurn::Clockwise,
+            kobo_protocol::VERSION,
+            kobo_ui::TopBarState::Hidden,
+            false
+        )
+        .unwrap(),
+        super::Tap::Home
+    );
 }

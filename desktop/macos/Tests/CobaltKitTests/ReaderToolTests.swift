@@ -48,7 +48,7 @@ struct ReaderToolTests {
                 }
             }
         }
-        #expect(Set(PanelApp.allCases.filter { $0 != .access && $0 != .receive }.map(\.rawValue)).isSubset(of: seen))
+        #expect(Set(PanelApp.allCases.filter { ![.access, .receive, .stats].contains($0) }.map(\.rawValue)).isSubset(of: seen))
         #expect(PanelApp.setupTool("echo kobo deck") == nil)
         #expect(PanelApp.setupTool("kobo unknown") == nil)
     }
@@ -60,11 +60,11 @@ struct ReaderToolTests {
         store.sendTo(reader: "Test Reader One")
         store.settlePanels()
         store.panels.installed.value = ["sidekick", "rss", "deck", "deck", "unknown", "access"]
-        #expect(store.readerTools == [.receive, .feeds, .sidekick, .deck, .access])
+        #expect(store.readerTools == [.stats, .receive, .feeds, .sidekick, .deck, .access])
         store.sendTo(reader: "Test Reader Two")
         store.settlePanels()
         store.panels.installed.value = ["parser", "frame"]
-        #expect(store.readerTools == [.receive, .frame, .parser, .access])
+        #expect(store.readerTools == [.stats, .receive, .frame, .parser, .access])
         #expect(PanelApp.exportSources(installed: ["draft", "fieldbook", "deck", "inkling", "stash"]) == ["books", "draft", "inkling"])
     }
 
@@ -234,6 +234,8 @@ extension ReaderToolTests {
         let reader = "Clara BW"
         let suffix = ["--reader", reader]
         #expect(PanelApp.setupTool("kobo stash sync DIR --dry-run") == .stash)
+        #expect(PanelApp.setupTool("kobo stats --out FILE.png") == .stats)
+        #expect(PanelApp.shown(for: ["stats"]).isEmpty)
         #expect(PanelApp.shown(for: ["stash"]) == [.stash])
         #expect(PanelApp.exportSources(installed: ["stash"]) == ["books"])
         #expect(StashAction.preview.command(folder: folder, reader: reader).arguments ==

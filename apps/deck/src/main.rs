@@ -1018,6 +1018,18 @@ impl App {
     }
 }
 impl KoboApp for App {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        (!matches!(self.view, View::Opening)).then(|| {
+            let pages = self.deck.pages.len();
+            let keys: usize = self.deck.pages.iter().map(|p| p.keys.len()).sum();
+            kobo_sdk::HomeDisplay::new(
+                "Computer controls",
+                format!("{keys} {}", if keys == 1 { "key" } else { "keys" }),
+                format!("{pages} {}", if pages == 1 { "page" } else { "pages" }),
+            )
+        })
+    }
+
     fn on_start(&mut self, cx: &mut Context) {
         // The hosts first, so they are in hand when the pairing arrives and
         // its first look goes out.

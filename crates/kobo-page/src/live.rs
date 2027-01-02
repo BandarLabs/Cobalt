@@ -1520,6 +1520,20 @@ impl LivePage {
         let scene = std::rc::Rc::make_mut(scene);
         crate::scene::pictures::develop(&mut self.vm, scene, top, bottom, density, stuck);
     }
+    /// Puts the pixels of the pictures of another screen in as well, so that it
+    /// can be painted before it is turned to. Those of the one in front stay.
+    /// `None` when there is no room for them, see
+    /// [`develop_beside`](crate::scene::pictures::develop_beside).
+    pub fn develop_beside(
+        &mut self,
+        scene: &mut std::rc::Rc<kobo_paint::Scene>,
+        top: f32,
+        bottom: f32,
+    ) -> Option<Vec<usize>> {
+        let density = self.page().options.scale as f32;
+        let scene = std::rc::Rc::make_mut(scene);
+        crate::scene::pictures::develop_beside(&mut self.vm, scene, top, bottom, density)
+    }
     /// Whether the page has more text than can be laid out. What is shown of it
     /// goes by what was there before.
     pub fn leaves_text_out(&mut self) -> bool {

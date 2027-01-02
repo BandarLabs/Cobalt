@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/kobo-bundles",
+    "crates/kobo-store-art",
     "crates/kobo-browser",
     "crates/kobo-web-document",
     "crates/kobo-web-layout",
@@ -43,6 +44,7 @@ members = [
     "crates/kobo-policy",
     "crates/kobo-profile",
     "crates/kobo-read",
+    "crates/kobo-reading-stats",
     "crates/kobo-protocol",
     "crates/kobo-screen",
     "crates/kobo-sdk",

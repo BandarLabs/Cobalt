@@ -1542,11 +1542,13 @@ name = "kobo-books"
 version = "0.3.100"
 dependencies = [
  "kobo-bookview",
+ "kobo-bundles",
  "kobo-dial",
  "kobo-doc",
  "kobo-image",
  "kobo-json",
  "kobo-read",
+ "kobo-reading-stats",
  "kobo-sdk",
  "kobo-text",
  "kobo-ui",
@@ -1699,6 +1701,7 @@ dependencies = [
  "kobo-policy",
  "kobo-profile",
  "kobo-protocol",
+ "kobo-reading-stats",
  "kobo-screen",
  "kobo-sdk",
  "kobo-sim",
@@ -2418,6 +2421,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-reading-stats"
+version = "0.3.100"
+dependencies = [
+ "kobo-image",
+ "kobo-sdk",
+ "kobo-text",
+ "kobo-ui",
+]
+
+[[package]]
 name = "kobo-readlater"
 version = "0.3.100"
 dependencies = [
@@ -2614,9 +2627,17 @@ dependencies = [
  "kobo-image",
  "kobo-profile",
  "kobo-sdk",
+ "kobo-store-art",
  "kobo-text",
  "kobo-ui",
  "qrcodegen",
+]
+
+[[package]]
+name = "kobo-store-art"
+version = "0.3.100"
+dependencies = [
+ "kobo-image",
 ]
 
 [[package]]

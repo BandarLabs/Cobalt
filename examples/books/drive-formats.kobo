@@ -3,56 +3,98 @@
 # a damaged EPUB says it could not be opened, and PDF appears on the
 # same shelf. Enough files are seeded that the
 # Library shelf turns pages both ways.
-wait-for Library
-expect 16 books
+#
+# The shelves are drawn pictures with no words to look for. A book is reached
+# by its place in the listing, book-0 to book-15 here, and a finger held on
+# one brings up a sheet that names it.
+wait-for-id book-0
+expect Library
+wait-idle
 shot books-many
+# Six books to a page, the sixteenth on the third.
 tap Library
-wait-for 1 of
+wait-for-id shelf-sort
+wait-for-id book-0
+wait-for-id book-5
+wait-idle
 shot books-library-shelf
 tap-id next
-wait-for 2 of
+wait-for-id book-6
+wait-for-id book-11
+tap-id next
+wait-for-id book-15
 tap-id previous
-wait-for 1 of
+wait-for-id book-11
+tap-id previous
+wait-for-id book-0
 # Each book closes back to the shelf it was opened from.
-tap-paged A Letter Home
+tap-id book-0
 wait-for hill behind the house
 shot books-text
 tap-id 4294967295
-wait-for 1 of
+wait-for-id shelf-sort
 expect-missing hill behind the house
-tap-paged Damaged
+wait-for-id book-1
+tap-id book-1
 wait-for could not be opened
+expect Damaged
 expect-missing not a zip
 shot books-damaged
 tap-id 4294967295
-wait-for 1 of
-tap-paged Index of Streets
+wait-for-id shelf-sort
+wait-idle
+tap-id next
+wait-for-id book-6
+tap-id next
+wait-for-id book-12
+tap-id book-12
 wait-for Market Street runs east
 shot books-html
+# The third page is still the one that is up.
 tap-id 4294967295
-wait-for of 
-tap-paged Notes on a Rainy Afternoon
+wait-for-id shelf-sort
+wait-for-id book-13
+tap-id book-13
 wait-for kettle boiled
 expect-missing # Notes
 shot books-markdown
 tap-id 4294967295
-wait-for of 
-tap-id 4294967295
-wait-for Your books
-# What was opened is on the Recent shelf, newest first, and the last
-# readable book is offered to continue.
-expect Open book
-expect Recent
-tap Recent
-wait-for Notes on a Rainy Afternoon
-expect Index of Streets
-expect A Letter Home
-expect-missing Damaged
+wait-for-id shelf-sort
+wait-idle
+# What was opened is under Recent, newest first.
+tap-id shelf-recent
+wait-for-id book-13
+wait-idle
 shot books-recent
+input touch 3 47 0;3 57 9;3 53 320;3 54 672;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for Notes on a Rainy Afternoon
+expect Finished
+expect Open
 tap-id 4294967295
-wait-for Your books
-tap Library
-wait-for 1 of
-tap-paged Timetable
+wait-idle
+wait-for-id shelf-recent
+input touch 3 47 0;3 57 9;3 53 530;3 54 672;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for Index of Streets
+tap-id 4294967295
+wait-idle
+input touch 3 47 0;3 57 9;3 53 740;3 54 672;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for A Letter Home
+tap-id 4294967295
+wait-idle
+tap-id shelf-library
+wait-for-id shelf-sort
+wait-idle
+tap-id next
+wait-for-id book-6
+tap-id next
+wait-for-id book-15
+tap-id book-15
 wait-for PDF
+expect Timetable
 shot books-pdf

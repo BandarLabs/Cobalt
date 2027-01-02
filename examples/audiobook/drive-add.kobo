@@ -1,0 +1,36 @@
+# sweep: --bare
+# Adding audiobooks: the page behind the plus sign, a classic from it, and a
+# search with Wi-Fi off, which says so and can be tried again. Nothing is
+# asked of the network here.
+wait-for-id sample
+wait-idle
+tap-id new
+wait-for Add audiobooks
+wait-for-id add-search
+wait-idle
+clean
+shot audiobook-add
+tap-id classic-0
+wait-for Free classics
+wait-for-id classic-get
+tap back
+wait-for Add audiobooks
+wait-idle
+scenario offline
+tap-id add-search
+wait-for Title or author
+type sherlock
+tap Search
+wait-for Search LibriVox
+wait-for-id add-again
+wait-idle
+clean
+shot audiobook-search-offline
+tap-id add-again
+wait-for-id add-again
+wait-idle
+tap back
+wait-for Add audiobooks
+wait-idle
+tap back
+wait-for-id sample

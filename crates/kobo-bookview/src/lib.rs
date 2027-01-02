@@ -988,6 +988,13 @@ impl BookView {
             .count()
     }
 
+    /// Whether Back has something of the book's own to put away before it
+    /// leaves the book.
+    #[must_use]
+    pub fn keeps_back(&self) -> bool {
+        self.copy.is_some() || self.reader.as_ref().is_some_and(Reader::keeps_back)
+    }
+
     /// An image-only cover has nothing to show until its pixels arrive.
     /// Only wait when a callback is scheduled to finish the work.
     #[must_use]

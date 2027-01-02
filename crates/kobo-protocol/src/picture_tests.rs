@@ -387,18 +387,21 @@ fn picture_touch_targets_require_browser_support_and_fit_the_source() {
     let picture = |version, links| Frame {
         version,
         request_id: 1,
-        message: Message::SetScreen(Screen::new(
-            1,
-            vec![Node::Picture {
-                id: NodeId(1),
-                handle: PictureHandle(1),
-                source: (100, 100),
-                max_height_tenths_mm: 400,
-                framed: false,
-                bleed: false,
-                links,
-            }],
-        )),
+        message: Message::SetScreen(
+            Screen::new(
+                1,
+                vec![Node::Picture {
+                    id: NodeId(1),
+                    handle: PictureHandle(1),
+                    source: (100, 100),
+                    max_height_tenths_mm: 400,
+                    framed: false,
+                    bleed: false,
+                    links,
+                }],
+            )
+            .with_typography(kobo_ui::Typography::Fine),
+        ),
     };
     let frame = picture(BROWSER_BAR_VERSION, vec![link]);
     assert_eq!(decode(&encode(&frame).unwrap()).unwrap(), frame);

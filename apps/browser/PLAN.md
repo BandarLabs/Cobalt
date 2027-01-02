@@ -88,7 +88,7 @@ Branch: `agent/browser` on mp663z/Cobalt, cut from upstream `beta` at fc88fd3.
 - [x] M2.6 Error screens: offline, timeout, denied, too large, not found, unsupported type, TLS failure; each with a way back and retry
 - [x] M2.7 Loading state with Heartbeat, Cancel
 - [x] M2.8 Local HTTPS fixture server for integration tests (delayed, chunked, wrong Content-Length, truncated, gzip bomb, redirect loop, cross-origin redirect, wrong MIME, connection drop)
-- [x] M2.9 Simulator failure scenarios: offline, timeout, denied permission, full storage, background/foreground during fetch (`failures.kobo`; storage full does not touch fetch, since the browser stores nothing yet)
+- [x] M2.9 Simulator failure scenarios: offline, timeout, denied permission, full storage, background/foreground during fetch (`drive-failures.kobo`; storage full does not touch fetch, since the browser stores nothing yet)
 - [x] M2.10 Live-site screenshots (real pages, labelled with URL and time) (text.npr.org, lite.cnn.com, en.wikipedia.org/wiki/E-reader on clara-bw, libra-colour and extra-large text, 2026-09-25)
 - Gate: deterministic local-server suite + simulator failure scenarios
 - Found while taking the live shots, carried forward:

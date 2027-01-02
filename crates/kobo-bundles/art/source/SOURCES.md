@@ -24,10 +24,8 @@ holds the outlines of the flat colours that go under the ink on a colour
 reader, drawn by hand for Cobalt. `pack.py OUTDIR NAME` writes one finished
 picture. They need numpy, scipy and pillow, and expect the scans in `full/`.
 
-## Welcome illustrations
+## Figures
 
-The four monochrome vignettes are original generated artwork for Cobalt's
-welcome screens. The open book and mountains (`bookplate.png`), sleeping
-cat (`nook.png`), starter sets (`starters.png`) and bird (`wren.png`)
-are the four panels of a single print sheet, packed as 768 × 512 one-bit
-PNGs. They contain no colour tints.
+`figures/` holds one small mask for each figure that stands on a flat ground
+in the welcome. `figures.py` makes them from the pictures above and the loose
+outlines in it, drawn by hand for Cobalt.

@@ -260,12 +260,6 @@ fn profile_metrics() -> DisplayMetrics {
     )
 }
 
-/// The density an application is told to measure at: the one the simulator
-/// lays out with, which on a larger reader is above the panel's own.
-fn layout_density() -> u16 {
-    u16::try_from(profile_metrics().pixels_per_inch).unwrap_or(u16::MAX)
-}
-
 /// The facts about the selected reader that its panel profile does not hold.
 fn profile_facts() -> facts::Facts {
     facts::facts(PROFILE.id).expect("every supported profile states its hardware facts")
@@ -312,6 +306,8 @@ enum Scenario {
     MissingSecret,
     NetworkTimeout,
     StorageFull,
+    /// Lose the reply before an app install commits. Restart ends the request.
+    InstallPending,
     CachePressure,
 }
 
@@ -331,7 +327,7 @@ impl Scenario {
         }
     }
 
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Normal,
         Self::Offline,
         Self::HostDown,
@@ -340,6 +336,7 @@ impl Scenario {
         Self::MissingSecret,
         Self::NetworkTimeout,
         Self::StorageFull,
+        Self::InstallPending,
         Self::CachePressure,
     ];
 
@@ -353,6 +350,7 @@ impl Scenario {
             Self::MissingSecret => "missing-secret",
             Self::NetworkTimeout => "network-timeout",
             Self::StorageFull => "storage-full",
+            Self::InstallPending => "install-pending",
             Self::CachePressure => "cache-pressure",
         }
     }
@@ -877,9 +875,10 @@ impl AppServer {
                 message: Message::Welcome {
                     width: u16::try_from(PROFILE.width).unwrap_or(u16::MAX),
                     height: u16::try_from(PROFILE.height).unwrap_or(u16::MAX),
-                    pixels_per_inch: layout_density(),
+                    pixels_per_inch: PROFILE.pixels_per_inch,
                     text_scale: profile_metrics().text_scale,
                     colour_panel: PROFILE.colour_panel,
+                    plays_audio: std::env::var_os(NO_AUDIO).is_none(),
                 },
             },
         )?;
@@ -1232,9 +1231,9 @@ struct AppState {
     /// The application's first screen, kept until it is through the answers
     /// it asked for. The reader's own rules; see [`kobod::opening`].
     opening: kobod::opening::Opening<Screen>,
-    /// Whether the panel still holds the screen this application was opened
-    /// from, which is then what `screen` is too. True until it draws.
-    over: bool,
+    /// Diagnostics for the previous app's frame, retained until this app
+    /// first paints. Its picture handles belong to the previous cache.
+    held_diagnostics: Option<String>,
     /// Whether an auto-hiding top bar is currently showing.
     top_bar: kobo_ui::TopBarState,
     app_name: String,
@@ -1285,6 +1284,8 @@ struct AppState {
     /// The tap the application was last given. See [`kobod::navigation::Tap`].
     tap: kobod::navigation::Tap,
     hosted: Vec<String>,
+    selection: kobod::displays::Selection,
+    display_saved: bool,
     process_id: Option<u32>,
     protocol: u8,
     power_request: Option<runtime::power::Input>,
@@ -1399,7 +1400,7 @@ impl AppState {
             wash: None,
             drawn_screen: Screen::new(0, Vec::new()),
             opening: kobod::opening::Opening::default(),
-            over: false,
+            held_diagnostics: None,
             top_bar: kobo_ui::TopBarState::Hidden,
             app_name: "app".into(),
             capture_source: CaptureSource::default(),
@@ -1433,6 +1434,8 @@ impl AppState {
             leaving: false,
             tap: kobod::navigation::Tap::default(),
             hosted: Vec::new(),
+            selection: kobod::displays::Selection::default(),
+            display_saved: false,
             process_id: None,
             protocol: kobo_protocol::VERSION,
             power_request: None,
@@ -1801,8 +1804,11 @@ impl AppState {
             &metrics,
             &self.chrome,
             self.top_bar,
-            from,
-            to,
+            kobod::swipe::Way {
+                from,
+                to,
+                millis: travel.millis,
+            },
         );
         self.record(format!("swipe: {meaning:?}"));
         match meaning {
@@ -1815,6 +1821,10 @@ impl AppState {
             }
             kobod::swipe::Meaning::Pan(action) => Swept::Taken(Some(Message::Action { action })),
             kobod::swipe::Meaning::Turn { forward } => Swept::Taken(self.page_message(forward)),
+            // A page under a dialog neither turns nor moves.
+            kobod::swipe::Meaning::Scroll(action) => {
+                Swept::Taken(self.page_message(false).map(|_| Message::Action { action }))
+            }
             kobod::swipe::Meaning::Nothing => Swept::Taken(None),
         }
     }
@@ -2087,7 +2097,9 @@ impl AppState {
             .map(|(_, _, card)| card.clone());
         self.chrome = kobo_ui::Chrome::for_screen(
             &base,
-            listing || self.app_name == "launcher",
+            listing
+                || self.app_name == "launcher"
+                || kobod::navigation::root_page(&self.app_name, &base),
             Some(status),
         )
         .with_appearance(profile_appearance())
@@ -2431,7 +2443,7 @@ impl AppState {
         }
         self.drawn_screen = screen.clone();
         self.screen = screen;
-        self.over = false;
+        self.held_diagnostics = None;
         // The wash stays only if a finger is still drawing it and its words
         // are on the new screen; see [`kobod::sweep::Sweeper::redrawn`].
         self.wash = if self.sweeper.is_drawing() {
@@ -2457,7 +2469,7 @@ impl AppState {
             || (self.runtime_navigation && self.lifecycle == Lifecycle::Background)
             // An application that has drawn nothing leaves the panel as the
             // one before it left it.
-            || self.over
+            || self.held_diagnostics.is_some()
         {
             return;
         }
@@ -2506,6 +2518,17 @@ impl AppState {
         } else {
             &self.pictures
         }
+    }
+
+    fn panel_diagnostics(&self) -> String {
+        self.held_diagnostics.clone().unwrap_or_else(|| {
+            diagnostics_json_with_chrome(
+                &self.screen,
+                self.shown_pictures(),
+                self.orientation,
+                &self.chrome,
+            )
+        })
     }
 
     /// The pictures of whatever is on the panel: the application's own, or
@@ -2682,7 +2705,7 @@ impl AppState {
         target.input = self.input.clone();
         target.observe_hardware();
         if target.paints == 0 {
-            target.over = true;
+            target.held_diagnostics = Some(self.panel_diagnostics());
             target.drawn_screen = self.screen.clone();
             target.compose_chrome();
         }
@@ -3463,12 +3486,7 @@ impl AppSession {
                         .state
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    diagnostics_json_with_chrome(
-                        &state.screen,
-                        state.shown_pictures(),
-                        state.orientation,
-                        &state.chrome,
-                    )
+                    state.panel_diagnostics()
                 };
                 write_response(
                     &mut stream,
@@ -4169,10 +4187,35 @@ fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_prot
     let kobo_protocol::StoreRequest::Load { key } = request else {
         return None;
     };
+    let state = simulated_state_root("");
+    // A newer Cobalt is never found here, so one is said to be there by
+    // whoever wants to see Home with it: `ready 1.2.3`, or `published 1.2.3`.
+    if key == kobo_ui::on_home::UPDATE {
+        return Some(kobo_protocol::StoreResult::Loaded {
+            key: key.clone(),
+            value: std::env::var("KOBO_SIM_UPDATE")
+                .ok()
+                .map(String::into_bytes),
+        });
+    }
+    if key == kobo_policy::services::READER_ADDRESS {
+        return Some(kobo_protocol::StoreResult::Loaded {
+            key: key.clone(),
+            value: std::env::var("KOBO_READER_ADDRESS")
+                .ok()
+                .map(String::into_bytes),
+        });
+    }
+    // The same for what Books and Audiobooks leave for Home.
+    if let Some((app, kept)) = kobo_ui::on_home::answered_by(key) {
+        return Some(kobo_protocol::StoreResult::Loaded {
+            key: key.clone(),
+            value: kobod::desk::left_for_home(&state, app, &kept),
+        });
+    }
     if key != kobo_ui::OfferedWallpaper::KEY {
         return None;
     }
-    let state = simulated_state_root("");
     let now = clock::Time::configured().and_then(|time| time.now()).ok()?;
     let now = kobo_ui::SleepMoment {
         unix: i64::try_from(now.unix_millis / 1_000).ok()?,
@@ -4204,11 +4247,34 @@ fn answer_store(
     // other's request tags.
     let fault = scenario_refuses_store(current_scenario(state), request)
         .then_some(kobo_policy::WriteFault::NoRoom);
-    let result = offered_wallpapers(request).unwrap_or_else(|| {
-        shelf
-            .handle_with_write_fault(request, fault)
-            .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
+    let trusted = state.lock().is_ok_and(|app| match request {
+        kobo_protocol::StoreRequest::Load { key }
+            if matches!(
+                key.as_str(),
+                kobo_ui::OfferedWallpaper::KEY | kobo_policy::services::READER_ADDRESS
+            ) =>
+        {
+            app.app_name == "settings"
+        }
+        _ => app.app_name == "launcher",
     });
+    let result = trusted
+        .then(|| offered_wallpapers(request))
+        .flatten()
+        .unwrap_or_else(|| {
+            shelf
+                .handle_with_write_fault(request, fault)
+                .or_else(|| kobod::displays::already_saved(store, request))
+                .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
+        });
+    if let Ok(mut app) = state.lock() {
+        if app.app_name == "launcher" {
+            app.selection.observe(request, &result);
+        } else if matches!(&result,kobo_protocol::StoreResult::Saved{key} if key==kobo_ui::on_home::DISPLAY)
+        {
+            app.display_saved = true;
+        }
+    }
     let outcome = match &result {
         kobo_protocol::StoreResult::Denied(error) => format!("denied {error:?}"),
         _ => "answered".to_owned(),
@@ -4759,6 +4825,15 @@ fn read_app_messages(
             }
             Message::DeviceRequest(request) => {
                 let scenario = current_scenario(state);
+                // Keep the message loop running so the app can paint its
+                // in-flight controls and the driver can interrupt it. Never
+                // touch the catalog or send a late success to a new session.
+                if scenario == Scenario::InstallPending
+                    && matches!(name, "launcher" | "store")
+                    && matches!(request, kobo_protocol::DeviceRequest::InstallApp { .. })
+                {
+                    continue;
+                }
                 let result = if let Some(result) =
                     simulated_app_request(state, name, scenario, &request)?
                 {
@@ -5133,7 +5208,8 @@ fn simulated_app_request(
         | DeviceRequest::ReadAppCatalog
         | DeviceRequest::RefreshAppCatalog
         | DeviceRequest::InstallApp { .. } => matches!(caller, "launcher" | "store"),
-        DeviceRequest::UninstallApp { .. } => caller == "store",
+        DeviceRequest::ReadAppInstall => true,
+        DeviceRequest::UninstallApp { .. } | DeviceRequest::StopAppInstall => caller == "store",
         _ => return Ok(None),
     };
     if !authorized || scenario == Scenario::PermissionDenied {
@@ -5161,6 +5237,8 @@ fn simulated_app_request(
                 .cloned()
                 .collect(),
         },
+        DeviceRequest::ReadAppInstall => DeviceResult::AppInstall { done: 0, total: 0 },
+        DeviceRequest::StopAppInstall => DeviceResult::Done,
         DeviceRequest::ReadAppCatalog => DeviceResult::Apps {
             entries: apps.catalog.clone(),
         },
@@ -5329,6 +5407,10 @@ const SIM_SECRETS: &str = "cobalt-sim-secrets";
 /// how a developer runs it deliberately, instead of the simulator refusing
 /// everything all the time and teaching nothing.
 pub const OFFLINE: &str = "KOBO_SIM_OFFLINE";
+
+/// Set to anything, applications are told that this reader cannot play sound,
+/// as one without Bluetooth tells them.
+pub const NO_AUDIO: &str = "KOBO_SIM_NO_AUDIO";
 
 /// Routes requests the way the simulator does: to the local fixture named by
 /// `KOBO_SIM_HTTP_FIXTURE`, trusting the owner roots in `KOBO_SIM_TRUST_DIR`.
@@ -7965,9 +8047,10 @@ mod tests {
                 Message::Welcome {
                     width: u16::try_from(PROFILE.width).expect("profile width"),
                     height: u16::try_from(PROFILE.height).expect("profile height"),
-                    pixels_per_inch: layout_density(),
+                    pixels_per_inch: PROFILE.pixels_per_inch,
                     text_scale: kobo_ui::TextScale::Default,
                     colour_panel: PROFILE.colour_panel,
+                    plays_audio: true,
                 }
             );
             write_protocol_frame(

@@ -50,12 +50,22 @@ impl AppSession {
         }
         let is_back =
             matches!(message, Message::Action { action } if *action == kobo_ui::ActionId::BACK);
-        if state.over {
+        if state.held_diagnostics.is_some() {
             // Nothing of this application's is on the panel to be answered,
             // as on a reader. Only the way back is.
             if matches!(message, Message::Action { action } if kobod::opening::leaves(*action)) {
                 state.leave();
             }
+            return Ok(false);
+        }
+        if state.app_name != "launcher"
+            && state.screen.is_a_place()
+            && matches!(message,Message::Action{action} if *action==kobo_ui::PLACE_HOME)
+        {
+            state.navigation.clear();
+            state.leaving = false;
+            state.back_offer.clear();
+            state.navigation.push_back("launcher".into());
             return Ok(false);
         }
         match navigation::route(
@@ -179,6 +189,20 @@ fn switch(apps: &mut [Hosted], front: u64, wanted: u64) -> io::Result<u64> {
     }
     if let Some(previous) = apps.iter().position(|app| app.id == front) {
         if apps[previous].session.writer.connected() {
+            let request = apps
+                .iter()
+                .find(|app| app.name == "launcher")
+                .and_then(|home| {
+                    home.session
+                        .state
+                        .lock()
+                        .ok()?
+                        .selection
+                        .request(&apps[previous].name)
+                });
+            if let Some(request) = request {
+                send(apps, front, request)?;
+            }
             apps[previous]
                 .session
                 .send_lifecycle(Lifecycle::Background)?;
@@ -332,7 +356,12 @@ fn open_program(
 }
 
 fn make_room(apps: &mut Vec<Hosted>, front: u64) -> io::Result<()> {
-    if apps.len() < navigation::MAX_HOSTED {
+    let places: Vec<u64> = apps
+        .iter()
+        .filter(|app| app.id == 1 || navigation::is_place(&app.name))
+        .map(|app| app.id)
+        .collect();
+    if apps.len() - places.len() < navigation::MAX_OTHERS {
         return Ok(());
     }
     let seen = apps
@@ -350,7 +379,7 @@ fn make_room(apps: &mut Vec<Hosted>, front: u64) -> io::Result<()> {
             (app.id, app.used, busy)
         })
         .collect::<Vec<_>>();
-    let index = navigation::eviction(&seen, front, Some(1))
+    let index = navigation::eviction(&seen, front, &places)
         .ok_or_else(|| io::Error::other("all process slots are protected"))?;
     apps.remove(index);
     Ok(())
@@ -419,11 +448,30 @@ fn launch(
         Some(opened) => Ok(opened),
         None => open(apps, wanted),
     };
+    if !web && opened.is_err() && navigation::ask_here(&name, target, place.as_deref()) {
+        send(
+            apps,
+            front,
+            Message::OpenDocument {
+                id: "place:ask-browser".to_owned(),
+            },
+        )?;
+        return Ok(front);
+    }
+    let instead = (!web && opened.is_err())
+        .then(|| navigation::instead(target, place.as_deref()))
+        .flatten();
+    let (opened, target, place) = match instead {
+        Some((app, page)) => (open(apps, app), app, Some(page.to_owned())),
+        None => (opened, target, place),
+    };
     match opened {
         Ok(opened) => {
             let now = switch(apps, front, opened)?;
-            if web {
+            if web || navigation::comes_back(target, place.as_deref()) {
                 resume_visit(apps, now, visit.onward(front, now));
+            }
+            if web {
                 hand_link(apps, now, target.to_owned())?;
             } else if let Some(id) = place {
                 send(apps, now, Message::OpenDocument { id })?;
@@ -474,7 +522,11 @@ pub fn run(
         let Some(index) = apps.iter().position(|app| app.id == front) else {
             return Err(io::Error::other("foreground app lost"));
         };
-        server.try_serve_one(&apps[index].session)?;
+        // Back can close a detail app between ticks. Leave the next request
+        // queued for its caller instead of serving a disconnected screen.
+        if apps[index].session.writer.connected() {
+            server.try_serve_one(&apps[index].session)?;
+        }
         admit_power_fault(&apps[index].session, &mut power)?;
         power.step(&mut apps, front)?;
         if power.awake() {
@@ -544,6 +596,12 @@ fn tell_roster(server: &AppServer, apps: &[Hosted], front: u64) -> io::Result<()
         state.hosted.clone_from(&hosted);
         if app.id == front {
             state.running.clone_from(&running);
+        }
+        if std::mem::take(&mut state.display_saved)
+            && apps.iter().any(|a| a.id == front && a.name == "launcher")
+        {
+            drop(state);
+            send(apps, front, kobod::displays::changed(&app.name))?;
         }
     }
     Ok(())
@@ -694,6 +752,26 @@ mod tests {
             writer: crate::AppWriter::spawn_for(stream, kobo_protocol::VERSION),
         };
         (session, peer)
+    }
+
+    #[test]
+    fn a_held_page_uses_the_picture_cache_that_drew_it() {
+        let mut launcher = crate::AppState::default();
+        let mut books = crate::AppState::default();
+        let handle = kobo_ui::PictureHandle(50);
+        assert!(launcher.pictures.put(handle, 4, 4, vec![0; 16]));
+        let page = kobo_sdk::ScreenBuilder::new("home")
+            .picture(kobo_ui::TilePicture::new(handle, 4, 4), 48)
+            .build();
+        launcher.set_screen(page.clone());
+        let before = launcher.panel_diagnostics();
+        assert!(!before.contains("not in the runtime cache"));
+        launcher.hand_over(&mut books);
+        assert_eq!(books.panel_diagnostics(), before);
+        books.set_screen(page);
+        assert!(books
+            .panel_diagnostics()
+            .contains("not in the runtime cache"));
     }
 
     #[test]

@@ -1,43 +1,33 @@
-//! The page a reader restarts on: Cobalt's element, as large as the panel is
-//! wide. No status row or progress survives a restart, so nothing on it is
-//! something that would have to change.
+//! The page a reader restarts on: the White Rabbit, looking at his watch. No
+//! status row or progress survives a restart, so nothing on it is something
+//! that would have to change.
 //!
-//! It is made of flat squares, which every panel draws sharp, and it is the
-//! same page whether the owner reads on paper or on ink.
+//! It is ink on one flat ground, which every panel draws sharp, and it is the
+//! same page whether the owner reads on paper or on ink. The drawing is cut by
+//! `tools/restart-art/make.py`.
 use super::{
-    draw_text_in, logo, measure_text_in, tone, typesetter, Accent, Appearance, DisplayMetrics,
-    Drawing, Face, FontSize, Letters, Part, Rect, Room, Surface,
+    draw_text_in, measure_text_in, tone, typesetter, Appearance, Art, DisplayMetrics, Drawing,
+    Face, FontSize, Letters, Part, Rect, Room, Surface,
 };
 
-const TITLE: &str = "Restarting your Kobo";
-const WAIT: &str = "Ready in about a minute. You don\u{2019}t need to press anything.";
-const GREY: [u8; 3] = [34; 3];
-const LIGHT: [u8; 3] = [255; 3];
-/// The space under the words.
-const FOOT: i32 = 118;
+const TITLE: [&str; 2] = ["Restarting", "your Kobo"];
+const WAIT: [&str; 2] = ["You don\u{2019}t need to", "press anything."];
+/// The ground, as the drawing was cut to stand on it.
+const GREY: [u8; 3] = [170; 3];
+const TINT: [u8; 3] = [102, 153, 221];
+const BLACK: [u8; 3] = [0; 3];
+/// The page the words were set for, which grow with a larger one.
+const PAGE: i32 = 1072;
+/// How large the drawing is, in its own pixels.
+const DRAWN: (i32, i32) = (1440, 1588);
 
-/// The logo's squares that make the element, without the square they stand in.
-fn element() -> impl Iterator<Item = (i32, i32, i32, i32)> {
-    logo::SQUARES
-        .iter()
-        .filter(|square| !square.4)
-        .map(|&(x, y, width, height, _)| (x, y, width, height))
-}
-
-/// Where the element goes on a page `across` by `down` units, and how many
-/// units ten of the logo's own come to. As wide as the page with a margin
-/// round it, and never so deep it meets the words.
-fn stand(across: i32, down: i32) -> (Part, i32) {
-    let left = element().map(|part| part.0).min().unwrap_or(0);
-    let top = element().map(|part| part.1).min().unwrap_or(0);
-    let wide = element().map(|part| part.0 + part.2).max().unwrap_or(1) - left;
-    let deep = element().map(|part| part.1 + part.3).max().unwrap_or(1) - top;
-    let margin = across.min(down) * 8 / 100;
-    let words = FOOT + 210;
-    let tenths = ((across - 2 * margin) * 10 / wide).min((down - words - 2 * margin) * 10 / deep);
-    let tenths = tenths.max(1);
-    let part = Part::new(margin, margin, wide * tenths / 10, deep * tenths / 10);
-    (part, tenths)
+/// Where the rabbit stands on a page `across` by `down` units: the width of
+/// it, with his feet off the bottom. On one held sideways he is as tall as the
+/// page and to the right, where the words are not.
+fn stand(across: i32, down: i32) -> Part {
+    let wide = across.min(down * DRAWN.0 / DRAWN.1);
+    let tall = wide * DRAWN.1 / DRAWN.0;
+    Part::new(across - wide, down - tall, wide, tall + 1)
 }
 
 /// Draws the page over the whole of `surface`.
@@ -49,30 +39,26 @@ pub fn draw_restart(surface: &mut Surface, metrics: &DisplayMetrics, appearance:
     };
     let colour = appearance == Appearance::Colour;
     let mut on = Drawing::on(room, colour);
-    let ground = if colour {
-        Accent::Cobalt.shades().strong
-    } else {
-        GREY
-    };
+    let ground = if colour { TINT } else { GREY };
     on.fill(Part::new(0, 0, on.across(), on.height() + 1), ground);
-    let (part, tenths) = stand(on.across(), on.height());
-    let left = element().map(|part| part.0).min().unwrap_or(0);
-    let top = element().map(|part| part.1).min().unwrap_or(0);
-    for (x, y, width, height) in element() {
-        let at = |from: i32, units: i32| from + units * tenths / 10;
-        let (x, y) = (x - left, y - top);
-        let (from, above) = (at(part.x, x), at(part.y, y));
-        let square = Part::new(
-            from,
-            above,
-            at(part.x, x + width) - from,
-            at(part.y, y + height) - above,
-        );
-        on.fill(square, LIGHT);
+    let packed: &[u8] = if colour {
+        include_bytes!("../art/rabbit-colour.png")
+    } else {
+        include_bytes!("../art/rabbit-grey.png")
+    };
+    // A picture that would not open leaves the words, which are the message.
+    if let Ok(rabbit) = kobo_image::decode_for_panel(packed, colour) {
+        let art = Art {
+            width: rabbit.width(),
+            height: rabbit.height(),
+            grey: rabbit.grey(),
+            colour: rabbit.colour(),
+        };
+        on.art(stand(on.across(), on.height()), art);
     }
     let lettered = typesetter().is_some();
     if lettered {
-        words(&mut on, part.x);
+        words(&mut on);
     }
     *surface = on.into_surface();
     if !lettered {
@@ -80,29 +66,26 @@ pub fn draw_restart(surface: &mut Surface, metrics: &DisplayMetrics, appearance:
     }
 }
 
-/// Each line whole and on one line, as large as it can be up to `most`.
-fn fitting(on: &Drawing, words: &str, letters: Letters, most: i32, room: i32) -> i32 {
-    (24..=most)
-        .rev()
-        .find(|&size| on.width(words, letters, size) <= room)
-        .unwrap_or(24)
-}
-
-fn words(on: &mut Drawing, x: i32) {
-    let room = on.across() - 2 * x;
-    let large = 112.min(on.across() * 88 / 1072);
-    let title = fitting(on, TITLE, Letters::Title, large, room);
-    let small = fitting(on, WAIT, Letters::Plain, 40, room);
-    let wait = on.height() - FOOT - small * 12 / 10;
-    let above = wait - title * 13 / 10 - 20;
-    on.words((x, above), TITLE, Letters::Title, title, LIGHT);
-    on.words((x, wait), WAIT, Letters::Plain, small, LIGHT);
+fn words(on: &mut Drawing) {
+    let across = on.across().min(on.height());
+    let at = |units: i32| units * across / PAGE;
+    let mut y = at(36);
+    for line in TITLE {
+        on.words((at(52), y), line, Letters::Title, at(104), BLACK);
+        y += at(110);
+    }
+    y += at(46);
+    for line in WAIT {
+        on.words((at(56), y), line, Letters::Plain, at(40), BLACK);
+        y += at(52);
+    }
 }
 
 /// The same message where no typeface could be installed.
 fn plain(surface: &mut Surface) {
+    let title = TITLE.join(" ");
     let (across, down) = (surface.width as i32, surface.height as i32);
-    let (width, height) = measure_text_in(TITLE, FontSize::Body, Face::Text);
+    let (width, _) = measure_text_in(&title, FontSize::Body, Face::Text);
     let clip = Rect {
         x: 0,
         y: 0,
@@ -111,12 +94,12 @@ fn plain(surface: &mut Surface) {
     };
     draw_text_in(
         surface,
-        TITLE,
+        &title,
         (across - width) / 2,
-        down * 9 / 10 - height,
+        down / 10,
         FontSize::Body,
         Face::Text,
-        tone::PAPER,
+        tone::INK,
         clip,
     );
 }
@@ -136,29 +119,29 @@ mod tests {
     ];
 
     #[test]
-    fn the_element_is_whole_and_clear_of_the_words_on_every_panel() {
+    fn the_rabbit_reaches_the_bottom_and_the_right_of_every_panel() {
         for (across, down) in PAGES {
-            let (part, _) = stand(across, down);
-            assert!(part.x + part.width <= across - part.x, "{across}");
-            assert!(part.y + part.height < down - FOOT - 180, "{across}");
-            if down > across {
-                assert!(part.width > across * 4 / 5, "{across}: {}", part.width);
-            }
+            let part = stand(across, down);
+            assert_eq!(part.x + part.width, across);
+            assert!(part.y >= 0 && part.y + part.height > down, "{across}");
+            assert_eq!(part.x == 0, down > across, "{across}");
         }
     }
 
     #[test]
-    fn the_page_is_cobalt_blue_where_there_is_colour_and_dark_grey_where_not() {
+    fn the_drawing_stands_on_the_ground_the_page_is_filled_with() {
         let metrics = crate::CLARA_BW_METRICS;
         let mut surface = Surface::new(1072, 1448);
         draw_restart(&mut surface, &metrics, Appearance::Grey);
         assert!(surface.chroma.is_none());
-        assert_eq!(surface.pixels[0], GREY[0]);
-        assert!(surface.pixels.contains(&255));
+        // Beside the ears, above the drawing and in it.
+        for y in [2, 700] {
+            assert_eq!(surface.pixels[1072 * y + 1060], GREY[0], "{y}");
+        }
+        assert!(surface.pixels.contains(&0) && surface.pixels.contains(&255));
         draw_restart(&mut surface, &metrics, Appearance::Colour);
-        for corner in [0, 1071, 1072 * 1447, 1072 * 1448 - 1] {
-            let strong = Accent::Cobalt.shades().strong;
-            assert_eq!(surface.rgb_at(corner), Some(strong));
+        for y in [2, 700] {
+            assert_eq!(surface.rgb_at(1072 * y + 1060), Some(TINT), "{y}");
         }
     }
 }

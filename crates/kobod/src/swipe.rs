@@ -16,7 +16,7 @@
 
 use kobo_hal::gesture::{HOLD_MILLIS, HOLD_SLIP_PIXELS};
 use kobo_hal::TouchEvent;
-use kobo_ui::{ActionId, Chrome, DisplayMetrics, Layout, Screen, TopBarState};
+use kobo_ui::{ActionId, Chrome, DisplayMetrics, Layout, PageTurns, Screen, TopBarState};
 
 /// How far a tap may drift, in tenths of a millimetre.
 ///
@@ -33,6 +33,20 @@ const TAP_DRIFT_TENTH_MM: i32 = 50;
 /// of it is two and a half millimetres, several times what a fingertip rolls
 /// in a tap, and less than anybody means as a swipe but a hurried one.
 const FLICK: u32 = 2;
+
+/// Over a page that follows the finger, a finger that was off the glass again
+/// within this many milliseconds, and went at least [`THROWN_SPEED`], threw
+/// the page rather than drew it along.
+///
+/// Both are asked. A finger that covers most of the panel in half a second is
+/// fast and still puts the page where it wants it, and one that is there only
+/// for a moment and hardly moves wants a small step.
+const THROWN_MILLIS: u64 = 350;
+/// In tenths of a millimetre to a second. On a panel of six inches a finger
+/// that takes the page along by a seventh of it in 300 ms goes at three
+/// quarters of this, and one that crosses half of it in that time at more than
+/// twice as much.
+const THROWN_SPEED: u64 = 800;
 
 /// How many times as far along as across a finger must go for its direction to
 /// be clear. Twice is within 27 degrees of straight, which leaves a gap
@@ -54,6 +68,8 @@ pub struct Travel {
     pub owner: u64,
     pub from: (u32, u32),
     pub to: (u32, u32),
+    /// How long it was on the glass.
+    pub millis: u64,
     /// It was quick and went no further than a tap may drift. It is one,
     /// unless it was drawn over a page of tiles: see [`meaning`].
     pub flick: bool,
@@ -103,7 +119,8 @@ impl Swiper {
                 self.reached(x, y, drift);
                 let travelled = std::mem::take(&mut self.travelled);
                 let (owner, from_x, from_y) = self.landed.take()?;
-                let quick = millis.saturating_sub(self.since) < HOLD_MILLIS;
+                let millis = millis.saturating_sub(self.since);
+                let quick = millis < HOLD_MILLIS;
                 let flick = !travelled
                     && quick
                     && x.abs_diff(from_x).max(y.abs_diff(from_y)) > drift / FLICK;
@@ -111,6 +128,7 @@ impl Swiper {
                     owner,
                     from: (from_x, from_y),
                     to: (x, y),
+                    millis,
                     flick,
                 })
             }
@@ -150,6 +168,15 @@ impl Swiper {
     }
 }
 
+/// A finger that travelled, with its two ends in the screen's own coordinates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Way {
+    pub from: (i32, i32),
+    pub to: (i32, i32),
+    /// How long it was on the glass.
+    pub millis: u64,
+}
+
 /// What a finger that travelled asks for on the screen it was drawn over.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Meaning {
@@ -159,6 +186,8 @@ pub enum Meaning {
     Bar(TopBarState),
     /// The page is to be turned, forward or back.
     Turn { forward: bool },
+    /// The page is to move by as much as the finger went.
+    Scroll(ActionId),
     /// Drag the enlarged picture, including diagonally.
     Pan(ActionId),
     /// Nothing at all.
@@ -170,7 +199,10 @@ pub enum Meaning {
 /// Only a page of tiles is read this way. They cover it from edge to edge, so
 /// whatever a short swipe began on is something that would open, and that
 /// costs far more than a page turned by mistake. Anywhere else, and when it
-/// went no clear way, it is the tap it always was.
+/// went no clear way, it is the tap it always was. So it is over a page that
+/// follows the finger, which is a picture from edge to edge too: most of it is
+/// text, where a tap that slipped turned the page, and whoever wants a small
+/// step there can draw the finger a little further.
 #[must_use]
 pub fn flicked(
     screen: &Screen,
@@ -178,22 +210,27 @@ pub fn flicked(
     metrics: &DisplayMetrics,
     chrome: &Chrome,
     top_bar: TopBarState,
-    from: (i32, i32),
-    to: (i32, i32),
+    Way { from, to, .. }: Way,
 ) -> Meaning {
     let tiles = screen.page_turns.is_some()
+        && !screen.follows_a_drag()
         && chrome.notice.is_none()
-        && layout.on_picture(from.0, from.1)
+        && screen.overlay.is_none()
+        && (layout.on_picture(from.0, from.1) || layout.on_tile(from.0, from.1))
         && !layout.pans_picture()
         && kobo_ui::top_bar_touch_at(screen, metrics, chrome, top_bar, from).is_none();
     tiles
         .then(|| direction(from, to, tap_drift(metrics) / FLICK))
         .flatten()
-        .map_or(Meaning::Touch, |forward| Meaning::Turn { forward })
+        .map_or(Meaning::Touch, |(_, forward)| Meaning::Turn { forward })
 }
 
-/// Reads a swipe, its two ends given in the screen's own coordinates on the
-/// layout the panel is showing.
+/// Reads a swipe on the layout the panel is showing.
+///
+/// Over a page that [follows](Screen::follows_a_drag) the finger, one drawn up
+/// or down takes the page along by as much as it went. One that was thrown
+/// turns a whole screen there too, and so does one drawn across, where the
+/// page has nowhere to go.
 #[must_use]
 pub fn meaning(
     screen: &Screen,
@@ -201,9 +238,9 @@ pub fn meaning(
     metrics: &DisplayMetrics,
     chrome: &Chrome,
     top_bar: TopBarState,
-    from: (i32, i32),
-    to: (i32, i32),
+    way: Way,
 ) -> Meaning {
+    let Way { from, to, .. } = way;
     // The card lies over the page, so a finger that landed on it was not on
     // the page. It opens as it always did when the finger also lifted on it.
     if chrome.notice.is_some() {
@@ -232,8 +269,23 @@ pub fn meaning(
             .hit_pan(from, to)
             .map_or(Meaning::Nothing, Meaning::Pan);
     }
-    direction(from, to, tap_drift(metrics))
-        .map_or(Meaning::Nothing, |forward| Meaning::Turn { forward })
+    match direction(from, to, tap_drift(metrics)) {
+        Some((Axis::Upright, _)) if screen.follows_a_drag() && !is_thrown(way, metrics) => {
+            Meaning::Scroll(PageTurns::dragged(from.1 - to.1))
+        }
+        Some((_, forward)) => Meaning::Turn { forward },
+        None => Meaning::Nothing,
+    }
+}
+
+/// Whether a finger drawn up or down threw the page. See [`THROWN_MILLIS`].
+fn is_thrown(Way { from, to, millis }: Way, metrics: &DisplayMetrics) -> bool {
+    let pixels = u64::from(from.1.abs_diff(to.1));
+    // An inch is 254 tenths of a millimetre. Multiplied out, so that a lift in
+    // the same millisecond divides by nothing.
+    let went = pixels * 1000 * 254;
+    let least = THROWN_SPEED * millis * u64::try_from(metrics.pixels_per_inch).unwrap_or(1);
+    millis <= THROWN_MILLIS && went >= least
 }
 
 /// Whether what lies at this point is used by sliding along it: the scrollbar,
@@ -246,17 +298,24 @@ pub fn follows_the_finger(layout: &Layout, x: i32, y: i32) -> bool {
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Axis {
+    Across,
+    Upright,
+}
+
 /// Which way a finger turns the page: up or left goes forward, as if the page
 /// were being pushed out of the way, down or right goes back. `None` when it
-/// went no clear way, or came back to about where it began.
-fn direction(from: (i32, i32), to: (i32, i32), drift: u32) -> Option<bool> {
+/// went no clear way, or came back to about where it began. Says along which
+/// side of the page it went too.
+fn direction(from: (i32, i32), to: (i32, i32), drift: u32) -> Option<(Axis, bool)> {
     let (across, down) = (from.0.abs_diff(to.0), from.1.abs_diff(to.1));
     let clear =
         |along: u32, aside: u32| along > drift && u64::from(along) >= CLEARLY * u64::from(aside);
     if clear(across, down) {
-        Some(to.0 < from.0)
+        Some((Axis::Across, to.0 < from.0))
     } else if clear(down, across) {
-        Some(to.1 < from.1)
+        Some((Axis::Upright, to.1 < from.1))
     } else {
         None
     }
@@ -265,7 +324,7 @@ fn direction(from: (i32, i32), to: (i32, i32), drift: u32) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kobo_ui::{BarAction, BarStyle, Glyph, NavBar, Node, NodeId, PageTurns, CLARA_BW_METRICS};
+    use kobo_ui::{BarAction, BarStyle, Glyph, NavBar, Node, NodeId, CLARA_BW_METRICS};
 
     const PREVIOUS: ActionId = ActionId(11);
     const NEXT: ActionId = ActionId(12);
@@ -290,6 +349,16 @@ mod tests {
     }
 
     fn read(screen: &Screen, bar: TopBarState, from: (i32, i32), to: (i32, i32)) -> Meaning {
+        read_in(screen, bar, from, to, 0)
+    }
+
+    fn read_in(
+        screen: &Screen,
+        bar: TopBarState,
+        from: (i32, i32),
+        to: (i32, i32),
+        millis: u64,
+    ) -> Meaning {
         let chrome = Chrome::default();
         meaning(
             screen,
@@ -297,8 +366,7 @@ mod tests {
             &CLARA_BW_METRICS,
             &chrome,
             bar,
-            from,
-            to,
+            Way { from, to, millis },
         )
     }
 
@@ -329,6 +397,7 @@ mod tests {
             owner: 7,
             from: (900, 700),
             to: (200, 690),
+            millis: 0,
             flick: false,
         });
         assert_eq!(drawn(&[(900, 700), (500, 710), (200, 690)], 59), travel);
@@ -461,8 +530,11 @@ mod tests {
                 &CLARA_BW_METRICS,
                 &chrome,
                 TopBarState::Hidden,
-                from,
-                to,
+                Way {
+                    from,
+                    to,
+                    millis: 0,
+                },
             )
         };
         let middle = card.y + card.height / 2;
@@ -566,8 +638,11 @@ mod tests {
             &CLARA_BW_METRICS,
             &chrome,
             TopBarState::Hidden,
-            from,
-            to,
+            Way {
+                from,
+                to,
+                millis: 0,
+            },
         )
     }
 
@@ -583,6 +658,37 @@ mod tests {
         assert_eq!(lifts(550, HOLD_MILLIS), None);
         // Further than that it is a swipe, however long it takes.
         assert!(lifts(560, 5_000).is_some_and(|travel| !travel.flick));
+    }
+
+    #[test]
+    fn short_flicks_turn_an_ordinary_launcher_grid_but_taps_still_open_tiles() {
+        let action = ActionId(40);
+        let grid = Screen::new(
+            1,
+            vec![Node::TileGrid {
+                id: NodeId(1),
+                shape: kobo_ui::TileShape::Square,
+                tiles: vec![kobo_ui::Tile::new(
+                    action,
+                    "Todo",
+                    kobo_ui::Glyph::Checklist,
+                )],
+            }],
+        )
+        .with_page_turns(PREVIOUS, NEXT);
+        let layout = grid.layout_with(&CLARA_BW_METRICS, &Chrome::default());
+        let tile = layout.rect_of_action(action).unwrap();
+        let (x, y) = (tile.x + tile.width / 2, tile.y + tile.height / 2);
+        assert_eq!(layout.hit_test(x, y), Some(action));
+        for dx in [42, 46, -42, -46] {
+            assert_eq!(
+                flick(&grid, (x, y), (x + dx, y)),
+                Meaning::Turn { forward: dx < 0 }
+            );
+        }
+        for dx in [0, 12, 25] {
+            assert_eq!(flick(&grid, (x, y), (x + dx, y)), Meaning::Touch);
+        }
     }
 
     #[test]
@@ -609,5 +715,115 @@ mod tests {
     fn a_flick_is_a_tap_where_there_are_no_tiles_or_no_page_to_turn() {
         assert_eq!(flick(&tiles(), (500, 700), (460, 700)), Meaning::Touch);
         assert_eq!(flick(&page(), (500, 700), (460, 700)), Meaning::Touch);
+    }
+    /// A page of tiles that a compact browser shows, which moves by as much as
+    /// a finger draws it.
+    fn follows() -> Screen {
+        web(PageTurns::ZOOM_IN_AND_DRAG)
+    }
+    fn web(zoom_in: &str) -> Screen {
+        tiles()
+            .with_page_turns(
+                PageTurns::scroll_up(9),
+                ActionId::from_name(PageTurns::SCROLL_DOWN),
+            )
+            .with_pinch_zoom(ActionId::from_name(zoom_in), ActionId(41))
+    }
+    fn over(screen: &Screen, from: (i32, i32), to: (i32, i32), millis: u64) -> Meaning {
+        read_in(screen, TopBarState::Hidden, from, to, millis)
+    }
+
+    #[test]
+    fn a_page_that_follows_the_finger_moves_by_as_much_as_it_went() {
+        let page = follows();
+        // Fifteen in a hundred of the panel, slowly and at the pace of a
+        // developer's swipe.
+        for millis in [300, 1_000, 4_000] {
+            assert_eq!(
+                over(&page, (500, 900), (500, 683), millis),
+                Meaning::Scroll(PageTurns::dragged(217)),
+                "{millis}"
+            );
+            assert_eq!(
+                over(&page, (500, 683), (480, 900), millis),
+                Meaning::Scroll(PageTurns::dragged(-217)),
+                "{millis}"
+            );
+        }
+        // Most of the panel, but at leisure.
+        assert_eq!(
+            over(&page, (500, 1200), (500, 400), 700),
+            Meaning::Scroll(PageTurns::dragged(800))
+        );
+        assert_eq!(PageTurns::dragged(800).browser_drag(), Some(800));
+        assert_eq!(PageTurns::dragged(-800).browser_drag(), Some(-800));
+        assert_eq!(
+            PageTurns::dragged(99_999).browser_drag(),
+            Some(i32::from(i16::MAX))
+        );
+        assert_eq!(PageTurns::scroll_up(0).browser_drag(), None);
+    }
+
+    #[test]
+    fn a_page_that_follows_the_finger_is_turned_by_one_that_throws_it_or_goes_across() {
+        let page = follows();
+        for (to, millis) in [
+            // Half of the panel in a moment, and a short quick one.
+            ((500, 200), 300),
+            ((500, 760), 120),
+            // Across, at any pace.
+            ((200, 900), 300),
+            ((200, 900), 2_000),
+        ] {
+            assert_eq!(
+                over(&page, (500, 900), to, millis),
+                Meaning::Turn { forward: true },
+                "{to:?} {millis}"
+            );
+        }
+        assert_eq!(
+            over(&page, (500, 200), (500, 900), 250),
+            Meaning::Turn { forward: false }
+        );
+        assert_eq!(over(&page, (500, 900), (200, 600), 900), Meaning::Nothing);
+    }
+
+    #[test]
+    fn a_tap_that_slips_a_little_turns_no_page_that_follows_the_finger() {
+        // Fifty pixels in 300 ms is a flick anywhere else.
+        for to in [(500, 650), (500, 750), (450, 700)] {
+            assert_eq!(flick(&follows(), (500, 700), to), Meaning::Touch, "{to:?}");
+            assert_ne!(
+                flick(&web("zoom-more"), (500, 700), to),
+                Meaning::Touch,
+                "{to:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_that_does_not_say_so_turns_whole_screens_however_slowly_it_is_drawn() {
+        let not_a_browser = tiles().with_page_turns(PREVIOUS, NEXT).with_pinch_zoom(
+            ActionId::from_name(PageTurns::ZOOM_IN_AND_DRAG),
+            ActionId(41),
+        );
+        for screen in [page(), web("zoom-more"), not_a_browser] {
+            assert!(!screen.follows_a_drag());
+            for millis in [0, 300, 4_000] {
+                assert_eq!(
+                    over(&screen, (500, 900), (500, 683), millis),
+                    Meaning::Turn { forward: true }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn how_long_a_finger_was_on_the_glass_is_told_with_where_it_went() {
+        let mut swiper = Swiper::default();
+        swiper.observe(7, TouchEvent::Down { x: 500, y: 900 }, 59, 1_000);
+        swiper.observe(7, TouchEvent::Move { x: 500, y: 700 }, 59, 1_200);
+        let travel = swiper.observe(7, TouchEvent::Up { x: 500, y: 600 }, 59, 1_450);
+        assert_eq!(travel.map(|travel| travel.millis), Some(450));
     }
 }

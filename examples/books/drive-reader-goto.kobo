@@ -3,8 +3,8 @@
 # to change it. One screen names the page to go to: the stepper moves it a
 # tenth of the book at a tap, the digits under it press a page outright, and
 # Back, or the control that names the page that was left, returns to it.
-wait-for Lock Keeper
-tap The Lock Keeper
+wait-for-id book-1
+tap-id book-1
 wait-for Spring
 tap-id reader-controls
 wait-for Page 1 of 8
@@ -55,4 +55,4 @@ wait-for Winter
 # Back from the page returns to the one that was left.
 tap-id 4294967295
 wait-for Spring
-expect-missing Continue reading
+expect-missing Library

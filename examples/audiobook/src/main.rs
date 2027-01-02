@@ -1,11 +1,25 @@
 //! Audiobooks on the reader: every book the owner copied over USB, played
 //! with its chapters, at its own speed, with a sleep timer and a place that
-//! is kept; and the studio that makes a new one from a topic.
+//! is kept; and more of them to download, well-known ones and whatever else
+//! a search of `LibriVox` finds.
+//!
+//! There is also a studio that makes a book from a topic, on the owner's own
+//! paid accounts. It is a secondary action on Add audiobooks.
 
+mod adding;
+mod classics;
+mod held;
+mod home;
+mod librivox;
 mod pipeline;
+mod plan;
+mod playing;
+mod shelf;
 
+use classics::FREE;
 use kobo_sdk::audio::{span, AudioMetadata, AudioPlayer};
 use kobo_sdk::keyboard::{TextEntry, Typing};
+use kobo_sdk::places::LibraryTabs;
 use kobo_sdk::{
     action_id, typographic_cover, AudioEntry, BannerLevel, Context, DeviceError, DeviceRequest,
     DeviceResult, Failure, Glyph, Heartbeat, KoboApp, LogLevel, PictureHandle, RowLead, Screen,
@@ -17,7 +31,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const AGAIN: &str = "again";
 const CANCEL: &str = "cancel";
+/// The plus sign in the library: more audiobooks to have here.
 const NEW: &str = "new";
+/// Review an unfinished project before resuming any paid narration.
+const COMPOSE: &str = "compose";
 /// Asks the runtime again which keys are installed, after the owner has run
 /// the commands the keys screen named.
 const CHECK: &str = "check";
@@ -46,14 +63,6 @@ const PLAY_AGAIN: &str = "play-again";
 const SECRETS: &[&str] = &["exa", "openai", "elevenlabs"];
 const RESUME: &str = "resume";
 const SAMPLE: &str = "sample";
-/// The sample's place in the library once it is saved.
-const SAMPLE_NAME: &str = "the-quiet-shelf.mp3z";
-const SAMPLE_TITLE: &str = "The Quiet Shelf";
-/// The free sample: fifty-two seconds of original narration, made for this
-/// application and shipped inside it, so the player can be tried before any
-/// account exists. Encoded exactly as a narrated book is (MP3, 44.1 kHz,
-/// 128 kbps), because a sample that plays differently proves nothing.
-const SAMPLE_BYTES: &[u8] = include_bytes!("../assets/sample.mp3");
 
 /// Where the title of each finished audiobook is kept.
 ///
@@ -64,6 +73,14 @@ const SAMPLE_BYTES: &[u8] = include_bytes!("../assets/sample.mp3");
 /// does. The shelf remains the truth about what exists; this only says what
 /// each thing is called.
 const LIBRARY_KEY: &str = "library";
+const TABS_KEY: &str = "library-tabs";
+/// The tabs over the books until Library has said which others it has.
+const NO_TABS: LibraryTabs = LibraryTabs {
+    recent: false,
+    kobo_reader: false,
+    printed: false,
+    audiobooks: true,
+};
 
 /// Where the last interrupted creation is kept.
 ///
@@ -167,13 +184,40 @@ enum Stage {
     Package,
     Save,
     Player,
+    /// One of the classics to download, by its place among them.
+    Classic(usize),
+    /// Where there are more audiobooks to be had. See [`adding`].
+    Add,
+    /// What a search of `LibriVox` found.
+    Results,
+    /// One of those.
+    Found,
     Failed,
 }
 
 impl Stage {
     /// Whether Back from here shows the books rather than leaving.
     const fn goes_back_to_the_books(self) -> bool {
-        matches!(self, Self::Player | Self::Failed)
+        matches!(
+            self,
+            Self::Player | Self::Classic(_) | Self::Add | Self::Found | Self::Failed
+        )
+    }
+
+    /// Whether it says of any book if it is here or on its way.
+    const fn lists_books(self) -> bool {
+        matches!(
+            self,
+            Self::Library | Self::Classic(_) | Self::Add | Self::Found
+        )
+    }
+
+    /// Whether it is one of the pages for adding a book.
+    const fn adds(self) -> bool {
+        matches!(
+            self,
+            Self::Add | Self::Results | Self::Found | Self::Classic(_)
+        )
     }
 }
 
@@ -193,7 +237,10 @@ enum Keeping {
     reason = "independent facts about the library and the work in flight, not alternate states"
 )]
 struct Audiobook {
+    browse_prompt: kobo_sdk::places::BrowsePrompt,
     stage: Stage,
+    /// The tabs of Library, which these books are one of.
+    tabs: LibraryTabs,
     /// What the book is about, as last typed.
     topic: String,
     /// The topic, typed on the reader's own keyboard.
@@ -226,6 +273,10 @@ struct Audiobook {
     /// looking rather than claiming to be empty before it knows.
     library: Option<Vec<Book>>,
     pending_open: Option<String>,
+    /// Whether the player was opened from outside, by Home or by whoever
+    /// asked for the book. Back then goes to where that was, and not to a
+    /// library nobody came through.
+    sent: bool,
     /// Whether the listing stopped short of the whole collection.
     truncated: bool,
     /// Archive name to title, oldest first, as it was last saved.
@@ -235,6 +286,8 @@ struct Audiobook {
     /// Which library entries belong to which page. Nothing here scrolls.
     pages: Vec<Vec<usize>>,
     page: usize,
+    /// The book a finger is held on, and the menu that brings up.
+    held: held::Held,
     /// Ticks while a provider is thinking, so a stage that takes a hundred
     /// seconds does not sit on an unchanging panel looking crashed.
     clock: Heartbeat,
@@ -267,21 +320,109 @@ struct Audiobook {
     /// The player is put away for it: play, skip and volume can do nothing
     /// for a file that will not decode.
     unplayable: Option<DeviceError>,
+    /// The library as a drawn page. See [`shelf`].
+    shelf: shelf::Shelf,
+    /// The classic being downloaded, or stopped part way. See [`classics`].
+    getting: Option<classics::Getting>,
+    removal: Option<classics::Removal>,
+    /// What is being searched for, and the book of it that is open.
+    adding: adding::Adding,
+    /// What Home was last left to show. See [`home`].
+    left: home::Left,
 }
 
 impl Audiobook {
-    fn show(&self, context: &mut Context) {
+    fn removal_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
+        if let Some(removal) = self.removal.take() {
+            if action == action_id("discard-download") {
+                self.give_up(context);
+                if let classics::Removal::Replace(wanted) = removal {
+                    self.get(context, wanted);
+                }
+            }
+            self.show(context);
+            return true;
+        }
+        if action == action_id("remove-download")
+            && self.getting.as_ref().is_some_and(|g| !g.is_running())
+        {
+            self.removal = Some(classics::Removal::Discard);
+            self.show(context);
+            return true;
+        }
+        false
+    }
+    fn download_page(&self, mut screen: Screen) -> Screen {
+        if let Some(removal) = &self.removal {
+            let (title, text) = match removal {
+                classics::Removal::Discard => (
+                    "Remove download?",
+                    "This deletes the downloaded part of this audiobook.",
+                ),
+                classics::Removal::Replace(_) => (
+                    "Replace download?",
+                    "This deletes your unfinished download and starts the new audiobook.",
+                ),
+            };
+            screen.overlay = ScreenBuilder::new("remove-download")
+                .confirm(
+                    title,
+                    text,
+                    (
+                        "discard-download",
+                        if matches!(removal, classics::Removal::Discard) {
+                            "Remove"
+                        } else {
+                            "Replace"
+                        },
+                    ),
+                    ("keep-download", "Cancel"),
+                )
+                .build()
+                .overlay;
+        } else if let Some(getting) = self.getting.as_ref().filter(|g| !g.is_running()) {
+            let here = match self.stage {
+                Stage::Classic(n) => getting.is_for(classics::CLASSICS[n].file),
+                Stage::Found => self.found_download(),
+                _ => false,
+            };
+            if here {
+                screen.top_bar = screen
+                    .top_bar
+                    .map(|bar| bar.action(action_id("remove-download"), "Remove"));
+            }
+        }
+        self.browse_prompt.over(screen)
+    }
+
+    fn show(&mut self, context: &mut Context) {
+        if let Some(drawn) = self
+            .drawn_library(context)
+            .or_else(|| self.drawn_classic(context))
+            .or_else(|| self.drawn_adding(context))
+            .or_else(|| self.drawn_player(context))
+        {
+            context.set_screen(self.download_page(drawn));
+            return;
+        }
+        self.put_away_library(context);
         let screen = if self.stage == Stage::Library {
             self.library_screen(Some(context))
         } else {
             self.screen(context)
         };
-        context.set_screen(screen);
+        context.set_screen(self.download_page(if self.stage == Stage::Player {
+            screen.with_own_back(!self.sent)
+        } else {
+            screen
+        }));
     }
 
     fn screen(&self, context: &Context) -> Screen {
         match self.stage {
             Stage::Library => self.library_screen(None),
+            Stage::Classic(nth) => self.classic_screen(nth),
+            Stage::Add | Stage::Results | Stage::Found => self.adding_screen(context),
             Stage::Compose => {
                 let mut screen = ScreenBuilder::new("audiobook-compose")
                     .top_bar("Create an audiobook")
@@ -464,6 +605,19 @@ impl Audiobook {
             .build()
     }
 
+    /// A tap that is about one book: the player's Play again, the page of a
+    /// classic, or the menu of a book held.
+    fn on_this_book(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
+        self.on_place(context, action)
+            || self.on_adding(context, action)
+            || self.play_again(context, action)
+            || self.on_get(context, action)
+            || self.on_player_line(context, action)
+            || self.open_fetching(context, action)
+            || self.on_this_classic(context, action)
+            || self.held_action(context, action)
+    }
+
     /// Opens the book that would not play once more, as if from its row.
     /// Returns whether the tap was Try again.
     fn play_again(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
@@ -527,7 +681,11 @@ impl Audiobook {
     /// March plays in September on a reader that has been in aeroplane mode
     /// since.
     fn library_screen(&self, mut context: Option<&mut Context>) -> Screen {
-        let screen = ScreenBuilder::new("audiobook-library").top_bar("Audiobooks");
+        // One of the places on the bar, whether or not there is anything to
+        // hear, and the bar is the way out of it.
+        let screen = ScreenBuilder::new("audiobook-library")
+            .top_bar("Audiobooks")
+            .places(kobo_sdk::Place::Library);
         let Some(books) = self.library.as_ref() else {
             return screen.activity("Looking for audiobooks", None).build();
         };
@@ -535,19 +693,19 @@ impl Audiobook {
             let screen = if self.shelf_unreadable {
                 screen.error_state("The audiobooks on this reader could not be listed.")
             } else {
-                screen.empty_state(
-                    "No audiobooks yet. Send an audio file from your computer or copy MP3, M4B, OGG, FLAC or WAV files into \
-                     a folder called Audiobooks, one folder per book. Or make one here.",
-                )
+                screen.text(shelf::GUIDE)
             };
-            return screen
-                .primary_button(NEW, "Create an audiobook")
-                .button(SAMPLE, "Play the sample")
+            return self
+                .classic_rows(
+                    screen
+                        .top_bar_glyph(NEW, "Add audiobooks", Glyph::Plus)
+                        .primary_button(SAMPLE, format!("Play {}", FREE.title)),
+                )
                 .build();
         }
-        // The bottom of the panel is spent on page turns, so the way to the
-        // composer is the one action the top bar allows.
-        let placed = self.library_head(screen.top_bar_glyph(NEW, "Create", Glyph::Plus));
+        // The bottom of the panel is spent on page turns, so the way to more
+        // books is the one action the top bar allows.
+        let placed = self.library_head(screen.top_bar_glyph(NEW, "Add audiobooks", Glyph::Plus));
         let showing = self.pages.get(self.page).map_or(&[][..], Vec::as_slice);
         let playing = self.playing_shown();
         let tiles = showing.iter().enumerate().map(|(slot, &index)| {
@@ -573,7 +731,9 @@ impl Audiobook {
                 book_title,
                 Glyph::Headphones,
                 move |tile: kobo_sdk::Tile| {
-                    let tile = tile.with_subtitle(status);
+                    let tile = tile
+                        .with_subtitle(status)
+                        .with_menu(action_id(&held::holding(index)));
                     if let Some(cover) = cover {
                         tile.with_picture(cover)
                     } else {
@@ -591,7 +751,7 @@ impl Audiobook {
                 u16::try_from(self.pages.len()).unwrap_or(u16::MAX),
             );
         }
-        turning.build()
+        self.under_held(turning).build()
     }
 
     fn shelf_heading(screen: ScreenBuilder, count: usize) -> ScreenBuilder {
@@ -715,7 +875,16 @@ impl Audiobook {
         let author = place
             .map(|place| place.author.as_str())
             .filter(|author| !author.is_empty());
-        let state = match place {
+        let state = Self::state_of(book, place);
+        match author {
+            Some(author) => format!("{author} · {state}"),
+            None => state,
+        }
+    }
+
+    /// The same without who it is by, for a page that says so elsewhere.
+    fn state_of(book: &Book, place: Option<&Place>) -> String {
+        match place {
             Some(place) if place.finished => "Finished".to_owned(),
             Some(place) if place.position_ms > 0 && place.duration_ms > 0 => {
                 format!(
@@ -734,10 +903,6 @@ impl Audiobook {
                 state.push_str(&format!(" · {}", size_on_disk(book.bytes)));
                 state
             }
-        };
-        match author {
-            Some(author) => format!("{author} · {state}"),
-            None => state,
         }
     }
 
@@ -749,8 +914,12 @@ impl Audiobook {
         }
         self.place_of(&book.id)
             .map(|place| place.title.as_str())
-            .filter(|title| !title.is_empty())
-            .map_or_else(|| readable_file_title(&book.title), str::to_owned)
+            // A file with no tags says its own name, which is not a title.
+            .filter(|title| !title.is_empty() && *title != book.title)
+            .map_or_else(
+                || kobo_sdk::on_home::readable_title(&book.title),
+                str::to_owned,
+            )
     }
 
     /// The title a book made here was saved under, which its files do not
@@ -766,8 +935,24 @@ impl Audiobook {
             .map(|(_, title)| title.as_str())
     }
 
+    /// Who a book is by: as it said when it was opened, else as is known of
+    /// one of ours.
+    fn author_of(&self, id: &str) -> String {
+        self.place_of(id)
+            .map(|place| place.author.clone())
+            .filter(|author| !author.is_empty())
+            .or_else(|| classics::ours(id).map(|(author, _)| author.to_owned()))
+            .unwrap_or_default()
+    }
+
     fn place_of(&self, id: &str) -> Option<&Place> {
         self.places.iter().find(|place| same_book(&place.id, id))
+    }
+
+    fn is_playing(&self, id: &str) -> bool {
+        self.playing
+            .as_deref()
+            .is_some_and(|playing| same_book(id, playing))
     }
 
     fn has_books(&self) -> bool {
@@ -782,6 +967,9 @@ impl Audiobook {
     fn open_library(&mut self, context: &mut Context) {
         self.stage = Stage::Library;
         context.device().list_audio();
+        if self.draws_library(context) {
+            self.repage(context);
+        }
         self.show(context);
     }
 
@@ -801,6 +989,7 @@ impl Audiobook {
         );
         self.truncated = truncated;
         self.shelf_unreadable = false;
+        self.let_go_of_missing();
         self.repage(context);
     }
 
@@ -811,11 +1000,16 @@ impl Audiobook {
         let Some(books) = self.library.as_ref() else {
             return;
         };
+        let drawn = self.draws_library(context);
         let mut order = (0..books.len()).collect::<Vec<_>>();
         let rank = |index: usize| -> (u8, u64, String) {
             let book = &books[index];
             let place = self.place_of(&book.id);
             let title = self.title_of(book).to_lowercase();
+            // What is playing leads the drawn page whatever was heard last.
+            if drawn && self.player.is_some() && self.is_playing(&book.id) {
+                return (0, 0, title);
+            }
             match place {
                 Some(place) if place.finished => (2, 0, title),
                 Some(place) if place.position_ms > 0 => (0, u64::MAX - place.last_played, title),
@@ -823,13 +1017,21 @@ impl Audiobook {
             }
         };
         order.sort_by_key(|index| rank(*index));
+        if drawn {
+            // Those of our own that are not here yet come after the last.
+            order.extend(books.len()..books.len() + self.offered().len());
+            self.pages = self.stock().pages(shelf::room(context), &order);
+            self.page = self.page.min(self.pages.len().saturating_sub(1));
+            return;
+        }
         // Measured with the Now playing row whenever a book plays. Whether
         // a page shows it depends on whether that page lists the book, which
         // is not known until the pages exist, and a page measured without it
         // pushed its last row under the page turns and off the panel.
         let mut placed = ScreenBuilder::new("audiobook-library")
             .top_bar("Audiobooks")
-            .top_bar_glyph(NEW, "Create", Glyph::Plus);
+            .places(kobo_sdk::Place::Library)
+            .top_bar_glyph(NEW, "Add audiobooks", Glyph::Plus);
         if self.truncated {
             placed = placed.banner(BannerLevel::Info, TRUNCATED);
         }
@@ -845,9 +1047,13 @@ impl Audiobook {
 
     /// Records the title of a finished audiobook, so the library can name it.
     fn remember(&mut self, context: &mut Context) {
-        self.titles.retain(|(name, _)| name != &self.archive_name);
-        self.titles
-            .push((self.archive_name.clone(), self.title.clone()));
+        let (file, title) = (self.archive_name.clone(), self.title.clone());
+        self.name_file(context, &file, &title);
+    }
+
+    fn name_file(&mut self, context: &mut Context, file: &str, title: &str) {
+        self.titles.retain(|(name, _)| name != file);
+        self.titles.push((file.to_owned(), title.to_owned()));
         let index = self
             .titles
             .iter()
@@ -868,7 +1074,11 @@ impl Audiobook {
             return;
         };
         let title = self.title_of(&book);
-        let place = self.place_of(&book.id).cloned().unwrap_or_default();
+        let mut place = self.place_of(&book.id).cloned().unwrap_or_default();
+        let ours = classics::ours(&book.id);
+        if let Some((author, _)) = ours.filter(|_| place.author.is_empty()) {
+            author.clone_into(&mut place.author);
+        }
         let mut metadata = AudioMetadata::new(&title);
         if !place.author.is_empty() {
             metadata = metadata.author(place.author.clone());
@@ -899,6 +1109,9 @@ impl Audiobook {
             COVER_HEIGHT,
             typographic_cover(&title, author, COVER_WIDTH, COVER_HEIGHT),
         ));
+        if let Some((_, cover)) = ours {
+            Self::wear(context, &mut player, cover);
+        }
         self.open_player(context, player, book.id);
     }
 
@@ -909,25 +1122,19 @@ impl Audiobook {
     /// same player a created book uses, because a sample that took a
     /// shortcut would prove the shortcut, not the book.
     fn play_sample(&mut self, context: &mut Context) {
-        SAMPLE_TITLE.clone_into(&mut self.title);
-        SAMPLE_NAME.clone_into(&mut self.archive_name);
+        FREE.title.clone_into(&mut self.title);
+        FREE.file.clone_into(&mut self.archive_name);
         let already_saved = self.library.as_ref().is_some_and(|books| {
             books.iter().any(|book| {
-                book.id.ends_with(&format!("/{SAMPLE_NAME}"))
-                    || book.id == format!("shelf:{SAMPLE_NAME}")
+                book.id.ends_with(&format!("/{}", FREE.file))
+                    || book.id == format!("shelf:{}", FREE.file)
             })
         });
         if already_saved {
             self.open_shelf_player(context);
             return;
         }
-        let bytes = match kobo_doc::zip::stored(&[("001.mp3".to_owned(), SAMPLE_BYTES.to_vec())]) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.fail(format!("Could not package the sample: {error}"));
-                return;
-            }
-        };
+        let bytes = FREE.sound.to_vec();
         self.total = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         self.saved = 0;
         self.saving_sample = true;
@@ -944,8 +1151,11 @@ impl Audiobook {
         let title = self.title.clone();
         let mut player = AudioPlayer::shelf(&self.archive_name, &title)
             .metadata(
-                AudioMetadata::new(&title)
-                    .author("Researched, written and narrated on this reader"),
+                AudioMetadata::new(&title).author(if self.archive_name == FREE.file {
+                    FREE.author
+                } else {
+                    "Made on this Kobo"
+                }),
             )
             .owns_back(true)
             .keep_title();
@@ -958,6 +1168,9 @@ impl Audiobook {
             // "Made on this..." and no more.
             typographic_cover(&title, None, COVER_WIDTH, COVER_HEIGHT),
         ));
+        if let Some((_, cover)) = classics::ours(&self.archive_name) {
+            Self::wear(context, &mut player, cover);
+        }
         let id = format!("shelf:{}", self.archive_name);
         self.open_player(context, player, id);
     }
@@ -985,13 +1198,25 @@ impl Audiobook {
         let Some(bytes) = player.take_cover_bytes() else {
             return;
         };
-        let Some(picture) = cover_picture(&bytes, context.panel_shows_colour()) else {
+        if !Self::wear(context, player, &bytes) {
             return;
+        }
+        if let Some(id) = self.playing.clone() {
+            self.keep_art(context, &id, &bytes);
+            self.leave_for_home(context);
+        }
+    }
+
+    /// Gives the player a cover from its file, when it is one worth drawing.
+    fn wear(context: &mut Context, player: &mut AudioPlayer, bytes: &[u8]) -> bool {
+        let Some(picture) = cover_picture(bytes, context.panel_shows_colour()) else {
+            return false;
         };
         let (width, height) = (picture.width(), picture.height());
         let (grey, colour) = picture.into_planes();
         let cover = context.put_picture_shown(PictureHandle(2), width, height, grey, colour);
         player.set_cover(cover);
+        true
     }
 
     /// Writes where the playing book is, when it has moved enough to be
@@ -1039,6 +1264,24 @@ impl Audiobook {
         self.places.push(place);
         self.saved_position_ms = position_ms;
         context.store().save(PLACES_KEY, write_places(&self.places));
+        if force || finished {
+            self.leave_for_home(context);
+        }
+    }
+
+    /// Moves where a book that is not loaded will carry on from.
+    fn move_place(&mut self, context: &mut Context, id: &str, to: u32) {
+        let Some(place) = self
+            .places
+            .iter_mut()
+            .find(|place| same_book(&place.id, id))
+        else {
+            return;
+        };
+        place.position_ms = to;
+        place.finished = false;
+        context.store().save(PLACES_KEY, write_places(&self.places));
+        self.leave_for_home(context);
     }
 
     /// Back from the player to the library. The book keeps playing: the
@@ -1046,6 +1289,7 @@ impl Audiobook {
     /// as it did when leaving the player meant stopping the book: a finished
     /// creation is not a draft to come back to.
     fn leave_player(&mut self, context: &mut Context) {
+        self.sent = false;
         // A book that would not play is not playing, and is not listed as
         // the one Now playing either.
         if self.unplayable.take().is_some() {
@@ -1212,6 +1456,10 @@ impl Audiobook {
             | Stage::Compose
             | Stage::Keys
             | Stage::Confirm
+            | Stage::Classic(_)
+            | Stage::Add
+            | Stage::Results
+            | Stage::Found
             | Stage::Player
             | Stage::Failed => ("Preparing".to_owned(), 0),
         }
@@ -1279,7 +1527,7 @@ impl Audiobook {
         self.clock.start(context);
         self.task = context.spawn(pipeline::research(self.topic.trim()));
         if self.task.is_none() {
-            self.fail("The runtime is already busy.");
+            self.fail("Cobalt is busy. Try again in a moment.");
         }
         self.show(context);
     }
@@ -1290,7 +1538,7 @@ impl Audiobook {
                 self.stage = Stage::Write;
                 self.task = context.spawn(task);
                 if self.task.is_none() {
-                    self.fail("The runtime is already busy.");
+                    self.fail("Cobalt is busy. Try again in a moment.");
                 }
             }
             Err(error) => self.fail(error),
@@ -1332,7 +1580,7 @@ impl Audiobook {
         self.stage = Stage::Narrate;
         self.task = context.spawn(pipeline::speech(text, self.language));
         if self.task.is_none() {
-            self.fail("The runtime is already busy.");
+            self.fail("Cobalt is busy. Try again in a moment.");
         }
     }
 
@@ -1378,9 +1626,46 @@ impl Audiobook {
         }
     }
 
-    /// A tap on the library: the book playing, a book, the sample, a new
-    /// book or a page turn.
+    fn topic_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
+        if self.stage == Stage::Compose && self.entry.is_open() {
+            // Back from the keyboard puts it away and keeps the composer.
+            if action == kobo_sdk::ActionId::BACK {
+                self.entry.close();
+                self.show(context);
+                return true;
+            }
+            if let Some(typing) = self.entry.handle(action) {
+                if let Typing::Submitted(topic) = typing {
+                    self.topic = topic;
+                    self.begin(context);
+                } else {
+                    self.show(context);
+                }
+                return true;
+            }
+        }
+        if self.stage == Stage::Compose
+            && (action == kobo_sdk::ActionId::BACK || action == action_id(SHELF))
+        {
+            // Navigation does not discard an unsubmitted topic or language.
+            self.open_library(context);
+            return true;
+        }
+        false
+    }
+
+    /// A tap on the library: the book playing, a book, the sample, more books
+    /// or a page turn.
     fn on_library_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) {
+        if self.on_lead_action(context, action) {
+            return;
+        }
+        for nth in 0..classics::CLASSICS.len() {
+            if action == action_id(&classics::classic_action(nth)) {
+                self.open_classic(context, nth);
+                return;
+            }
+        }
         if action == action_id(NOW_PLAYING) && self.player.is_some() {
             self.stage = Stage::Player;
             self.show(context);
@@ -1392,6 +1677,10 @@ impl Audiobook {
             return;
         }
         if action == action_id(NEW) {
+            self.open_adding(context);
+            return;
+        }
+        if action == action_id(COMPOSE) {
             self.stage = Stage::Compose;
             self.show(context);
             return;
@@ -1537,6 +1826,10 @@ impl Audiobook {
         let player = self.player.take();
         let playing = self.playing.take();
         let saved_position_ms = self.saved_position_ms;
+        let drawn = std::mem::take(&mut self.shelf);
+        let getting = self.getting.take();
+        let left = std::mem::take(&mut self.left);
+        let tabs = self.tabs;
         *self = Self {
             language,
             player,
@@ -1549,6 +1842,10 @@ impl Audiobook {
             pages,
             shelf_unreadable,
             checkpoint,
+            shelf: drawn,
+            getting,
+            left,
+            tabs,
             ..Self::default()
         };
     }
@@ -1616,44 +1913,43 @@ impl Audiobook {
 
 impl KoboApp for Audiobook {
     fn on_open_document(&mut self, context: &mut Context, id: String) {
+        self.sent = true;
         self.pending_open = Some(id);
         self.open_library(context);
     }
 
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if self.browse_prompt.ask(place) {
+            self.show(context);
+            return;
+        }
+        self.go_to(context, place);
+    }
+
     fn on_start(&mut self, context: &mut Context) {
+        self.tabs = NO_TABS;
+        context.store().load(TABS_KEY);
         context.store().load(LIBRARY_KEY);
         context.store().load(PLACES_KEY);
         context.store().load(CHECKPOINT_KEY);
+        context.store().load(classics::GETTING_KEY);
+        Self::load_left(context);
         context.device().list_audio();
         self.show(context);
     }
 
     fn on_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) {
-        if self.stage == Stage::Compose && self.entry.is_open() {
-            // Back from the keyboard puts it away and keeps the composer.
-            if action == kobo_sdk::ActionId::BACK {
-                self.entry.close();
-                self.show(context);
-                return;
-            }
-            if let Some(typing) = self.entry.handle(action) {
-                if let Typing::Submitted(topic) = typing {
-                    self.topic = topic;
-                    self.begin(context);
-                } else {
-                    self.show(context);
-                }
-                return;
-            }
-        }
-        if self.stage == Stage::Compose
-            && (action == kobo_sdk::ActionId::BACK || action == action_id(SHELF))
-        {
-            // Navigation does not discard an unsubmitted topic or language.
-            self.open_library(context);
+        if self.removal_action(context, action) {
             return;
         }
-        if self.play_again(context, action) {
+        if let Some(get) = self.browse_prompt.answer(action) {
+            self.show(context);
+            if get {
+                context.launch_at("store", kobo_sdk::places::GET_BROWSER);
+            }
+            return;
+        }
+        if self.topic_action(context, action) || self.on_this_book(context, action) {
             return;
         }
         if self.stage == Stage::Player
@@ -1780,6 +2076,13 @@ impl KoboApp for Audiobook {
             }
             return;
         }
+        self.ask_what_waited(context);
+        let answered = self.piece_arrived(context, task, &outcome)
+            || self.adding_answered(context, task, &outcome);
+        self.look_for_what_waited(context);
+        if answered {
+            return;
+        }
         if self
             .player
             .as_mut()
@@ -1799,7 +2102,7 @@ impl KoboApp for Audiobook {
                 Stage::Research => self.start_writing(context, &bytes),
                 Stage::Write => self.start_narrating(context, &bytes),
                 Stage::Narrate => self.received_voice(context, bytes),
-                _ => self.fail("A provider answered at the wrong stage."),
+                _ => self.fail("A service sent an unexpected answer. Try again."),
             },
             TaskOutcome::Failed(error) => {
                 let secret = self.secret_wanted();
@@ -1840,8 +2143,21 @@ impl KoboApp for Audiobook {
         self.show(context);
     }
 
+    fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == classics::GETTING_KEY {
+            if let StoreResult::Denied(error) = result {
+                self.checkpoint_failed(context, error);
+            }
+        } else {
+            self.on_store(context, result);
+        }
+    }
+
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
-        if self.part_transfer(context, &result) {
+        if self.piece_written(context, &result)
+            || self.part_transfer(context, &result)
+            || self.left_loaded(context, &result)
+        {
             return;
         }
         if let Some(upload) = self.upload.as_mut() {
@@ -1893,21 +2209,30 @@ impl KoboApp for Audiobook {
             }
             StoreResult::Loaded { key, value } if key == PLACES_KEY => {
                 self.places = parse_places(value.as_deref().unwrap_or_default());
+                self.left.places_read();
+                self.load_art(context);
                 self.repage(context);
-                if self.stage == Stage::Library {
-                    self.show(context);
-                }
+                self.came_in(context);
+            }
+            StoreResult::Loaded { key, value }
+                if self.art_loaded(context, &key, value.as_deref()) =>
+            {
+                self.came_in(context);
             }
             StoreResult::Loaded { key, value } if key == CHECKPOINT_KEY => {
                 self.checkpoint = value.as_deref().and_then(read_checkpoint);
-                if self.stage == Stage::Compose {
+                if matches!(self.stage, Stage::Compose | Stage::Add) {
                     self.show(context);
                 }
             }
             StoreResult::Shelf(blobs) => {
                 let entries = blobs
                     .iter()
-                    .filter(|(name, _)| name.ends_with(ARCHIVE_SUFFIX))
+                    .filter(|(name, _)| {
+                        name.ends_with(ARCHIVE_SUFFIX)
+                            || classics::is_fetched(name)
+                            || classics::ours(name).is_some()
+                    })
                     .map(|(name, bytes)| AudioEntry {
                         id: format!("shelf:{name}"),
                         title: name
@@ -1920,8 +2245,8 @@ impl KoboApp for Audiobook {
                     })
                     .collect::<Vec<_>>();
                 self.listed(context, &entries, false);
-                if self.stage == Stage::Library {
-                    self.show(context);
+                if !self.open_pending(context) {
+                    self.came_in(context);
                 }
             }
             StoreResult::Denied(_) if self.library.is_none() => {
@@ -1954,10 +2279,8 @@ impl KoboApp for Audiobook {
             match &result {
                 DeviceResult::AudioLibrary { entries, truncated } => {
                     self.listed(context, entries, *truncated);
-                    if let Some(index) =
-                        pending.and_then(|id| entries.iter().position(|entry| entry.id == id))
-                    {
-                        self.play(context, index);
+                    self.leave_for_home(context);
+                    if pending.is_some_and(|id| self.open_asked(context, &id)) {
                         return;
                     }
                 }
@@ -1965,7 +2288,10 @@ impl KoboApp for Audiobook {
                 // simulator without an audio backend cannot, can still list
                 // this application's own shelf, where the books made here
                 // and the sample live.
-                DeviceResult::Denied(_) => context.shelf().list(),
+                DeviceResult::Denied(_) => {
+                    self.pending_open = pending;
+                    context.shelf().list();
+                }
                 DeviceResult::Failed(_) => {
                     if self.library.is_none() {
                         self.shelf_unreadable = true;
@@ -1974,7 +2300,7 @@ impl KoboApp for Audiobook {
                 }
                 _ => {}
             }
-            if self.stage == Stage::Library {
+            if self.stage.lists_books() {
                 self.show(context);
             }
             return;
@@ -1999,6 +2325,12 @@ impl KoboApp for Audiobook {
             .is_some_and(|player| player.on_device_result(context, &request, &result))
         {
             self.draw_cover(context);
+            if matches!(
+                request,
+                DeviceRequest::PauseAudio | DeviceRequest::SeekAudio { .. }
+            ) {
+                self.moved();
+            }
             // A pause, a seek and the end of the book are moments the place
             // must survive; a reading that only moved the clock is written
             // once a minute.
@@ -2144,7 +2476,7 @@ fn size_on_disk(bytes: u64) -> String {
 /// off the shelf as `shelf:name` and later listed by the runtime under a
 /// path ending in that name; the place is one place either way.
 fn same_book(left: &str, right: &str) -> bool {
-    if left == right {
+    if left == right || classics::same_found(left, right) {
         return true;
     }
     let shelf_name = |id: &str| id.strip_prefix("shelf:").map(str::to_owned);
@@ -2316,29 +2648,6 @@ fn read_checkpoint(saved: &[u8]) -> Option<Checkpoint> {
         parts,
         next_part: fields[6].parse().ok()?,
     })
-}
-
-/// A file name that reads as words, for a book with no title of its own.
-///
-/// A book the studio made is saved under a name built from its title, and
-/// one made before the title was kept beside it is listed by that name
-/// alone: `a-string-into-the-sky`. Its words are given back their spaces and
-/// the first its capital. A name that already has spaces, or no joins to
-/// undo, is somebody's own and is left as it is.
-fn readable_file_title(name: &str) -> String {
-    if name.contains(' ') || !name.contains(['-', '_']) {
-        return name.to_owned();
-    }
-    let words = name
-        .split(['-', '_'])
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut characters = words.chars();
-    match characters.next() {
-        Some(first) => first.to_uppercase().chain(characters).collect(),
-        None => name.to_owned(),
-    }
 }
 
 /// The file a studio book is saved as, from its title: lowercase words

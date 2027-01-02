@@ -1,0 +1,43 @@
+# sweep: --bare new-reader
+# The first start on a reader Cobalt was only just put on: from the opening
+# to a poem and back, then a few apps picked, looked through and installed.
+wait-for-id welcome-next
+shot opening
+tap-id welcome-next
+wait-for-id welcome-apps
+shot start
+# A poem to read, and the app it comes from.
+tap-id welcome-sample
+wait-for-id welcome-back
+shot poem
+tap-id welcome-next
+wait-for-id welcome-app-verses
+shot one-app
+tap-id welcome-back
+wait-for-id welcome-next
+tap-id welcome-back
+# What is picked stays picked on the way back from the list.
+wait-for-id welcome-apps
+tap-id welcome-apps
+wait-for-id welcome-bundle-puzzles
+shot interests
+tap-id welcome-bundle-puzzles
+wait-idle
+tap-id welcome-bundle-books
+wait-idle
+shot interests-picked
+tap-id welcome-next
+wait-for-id welcome-install
+shot review
+tap-id welcome-back
+wait-for-id welcome-bundle-puzzles
+tap-id welcome-next
+wait-for-id welcome-install
+tap-id welcome-install
+# Straight to the Apps page, with what was picked on it.
+wait-for-id place-store
+wait-for-id open-gutenbird
+shot apps
+# Not asked again.
+restart
+wait-for-id place-store

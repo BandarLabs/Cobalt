@@ -1,10 +1,11 @@
 //! The Articles shelf as a magazine: one article filling the page, or two,
 //! three or four sharing it, each set the way its own picture allows.
 //!
-//! The list is quicker to search and this is better to browse, so the bar of
-//! each leads to the other and Books keeps to the one last used. Here the bar
-//! stays out of the way until the top of the panel is tapped, as it does over
-//! a photograph.
+//! The shelf opens as this until the owner chooses the list. The list is
+//! quicker to search and this is better to browse, so the bar of each leads
+//! to the other and Books keeps to the one last used. Here the bar stays out
+//! of the way until the top of the panel is tapped, as it does over a
+//! photograph.
 //!
 //! Which articles go together is decided in [`spread`] from the size of each
 //! one's picture, a page at a time as the owner turns to it, and a page keeps
@@ -42,9 +43,9 @@ const HELD: usize = 3;
 const HELD_IN_COLOUR: usize = 2;
 /// How much of an article's beginning is kept: enough for the longest space
 /// given to one with no picture.
-const OPENING: usize = 700;
+const OPENING: usize = 1400;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct State {
     /// Whether the shelf is shown as pages.
     pub on: bool,
@@ -61,10 +62,26 @@ pub struct State {
     reading: Option<String>,
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            on: true,
+            chosen: false,
+            plan: Vec::new(),
+            pages: Vec::new(),
+            making: None,
+            reading: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Page {
     words: Words,
     drawn: Thumb,
+    /// Where its photographs and deep colours are, which stay as they are on
+    /// a dark screen.
+    photographs: Vec<StoryArea>,
 }
 
 /// Everything a page is drawn from but the files, so that a change of any of
@@ -117,7 +134,7 @@ fn size(context: &Context) -> (u32, u32) {
 /// How an article begins: its first paragraph of prose, with what follows
 /// while there is room. A byline or a date set as a paragraph says nothing
 /// the page does not already say.
-fn opening(document: &kobo_doc::Document) -> String {
+pub(crate) fn opening(document: &kobo_doc::Document) -> String {
     let mut words = String::new();
     for block in &document.blocks {
         let Block::Paragraph(text) = block else {
@@ -127,7 +144,8 @@ fn opening(document: &kobo_doc::Document) -> String {
             break;
         };
         let text = text.trim();
-        if words.is_empty() && text.chars().count() < 60 {
+        let sentence = text.ends_with(['.', '!', '?', '…', '"', '\u{201d}', '\u{2019}']);
+        if text.chars().count() < 60 && (words.is_empty() || !sentence) {
             continue;
         }
         if !words.is_empty() {
@@ -404,21 +422,22 @@ impl Books {
                     .words
                     .spread
                     .areas(page.words.size, foot(page.words.size));
-                (areas, key, (!sent).then(|| page.drawn.clone()))
+                let photographs = page.photographs.clone();
+                (areas, photographs, key, (!sent).then(|| page.drawn.clone()))
             })
-            .and_then(|(areas, key, drawn)| {
+            .and_then(|(areas, photographs, key, drawn)| {
                 let picture = match drawn {
                     Some(drawn) => self.place(context, PAGE.0, key, || drawn),
                     None => self.placed.get(&PAGE.0).map(|(_, picture)| *picture),
                 };
-                picture.map(|picture| (picture, areas))
+                picture.map(|picture| (picture, areas, photographs))
             });
-        let Some((picture, areas)) = picture else {
+        let Some((picture, areas, photographs)) = picture else {
             return screen.loading_page("Loading articles…", None).build();
         };
         let screen = screen
             .full_bleed_picture(picture, 500)
-            .picture_links(self.touches(picture.source, &ids, &areas))
+            .picture_links(self.touches(picture.source, &ids, &areas, &photographs))
             .page_turns(PREVIOUS, NEXT);
         // With the page to itself an article opens from the middle third, and
         // the sides turn, as they do in a book.
@@ -453,8 +472,31 @@ impl Books {
     /// The strip along the top is left alone too. It brings the bar back, and
     /// the runtime drops a link that reaches into it whole: the article at the
     /// head of a page could not be opened, and a tap on it turned the page.
-    fn touches(&self, page: (u32, u32), ids: &[String], areas: &[StoryArea]) -> Vec<PictureLink> {
-        let mut links = Vec::new();
+    ///
+    /// It also says that the page turns on a dark screen and its photographs
+    /// do not.
+    fn touches(
+        &self,
+        page: (u32, u32),
+        ids: &[String],
+        areas: &[StoryArea],
+        photographs: &[StoryArea],
+    ) -> Vec<PictureLink> {
+        let whole = |action| PictureLink {
+            action,
+            x: 0,
+            y: 0,
+            width: page.0,
+            height: page.1,
+        };
+        let mut links = vec![whole(ActionId::PICTURE_TURNS)];
+        links.extend(photographs.iter().map(|area| PictureLink {
+            action: ActionId::PICTURE_KEEPS,
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: area.height,
+        }));
         if ids.len() > 1 {
             let strip = page.1 / 16;
             for (id, area) in ids.iter().zip(areas) {
@@ -471,13 +513,7 @@ impl Books {
                 });
             }
         }
-        links.push(PictureLink {
-            action: ActionId::PICTURE_HOLD,
-            x: 0,
-            y: 0,
-            width: page.0,
-            height: page.1,
-        });
+        links.push(whole(ActionId::PICTURE_HOLD));
         links
     }
 
@@ -606,7 +642,10 @@ impl Books {
             });
         let begins = file
             .and_then(|bytes| kobo_doc::epub::parse(bytes).ok())
-            .map(|document| drawable(&opening(&document)))
+            .map(|document| {
+                self.count_words(id, &document);
+                drawable(&opening(&document))
+            })
             .unwrap_or_default();
         making.read.push((picture, begins));
         if making.read.len() < making.words.spread.ids.len() {
@@ -624,7 +663,16 @@ impl Books {
             .filter_map(|(picture, _)| picture.as_ref())
             .find_map(colour_of);
         let (pictures, openings): (Vec<_>, Vec<_>) = read.into_iter().unzip();
-        let cells = pictures
+        let page = words.size.0.min(words.size.1 * 76 / 100);
+        let mut stays: Vec<StoryArea> = pictures
+            .iter()
+            .enumerate()
+            .filter_map(|(nth, art)| {
+                let art: &Picture = art.as_ref()?;
+                areas[nth].art(words.spread.looks[nth], page, (art.width(), art.height()))
+            })
+            .collect();
+        let cells: Vec<StoryCell> = pictures
             .into_iter()
             .enumerate()
             .map(|(nth, art)| {
@@ -645,6 +693,14 @@ impl Books {
                 }
             })
             .collect();
+        // A deep colour with white letters suits a dark screen as it is.
+        let deep = |rgb: [u8; 3]| words.colour && kobo_ui::luma(rgb) < 128;
+        stays.extend(
+            cells
+                .iter()
+                .filter(|cell| cell.ground.is_some_and(deep))
+                .map(|cell| cell.area),
+        );
         let Some(drawn) = kobo_sdk::draw_stories(words.size, words.colour, cells, &words.place)
         else {
             // Asked for again it would fail again, so the list stands in.
@@ -669,6 +725,7 @@ impl Books {
         self.magazine.pages.push(Page {
             words,
             drawn: Thumb::from_picture(drawn),
+            photographs: stays,
         });
     }
 

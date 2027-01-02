@@ -17,6 +17,9 @@ use kobo_protocol::{
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+/// Read-only key answered by the runtime for Settings after a network change.
+pub const READER_ADDRESS: &str = "reader-address";
+
 /// How many settings the simulated warmth has: 0 to 10, which is what every
 /// reader with a warmth control publishes.
 pub const SIMULATED_WARMTH_STEPS: u8 = 11;
@@ -571,9 +574,10 @@ impl DeviceServices {
             DeviceRequest::ListInstalledApps
             | DeviceRequest::ReadAppCatalog
             | DeviceRequest::RefreshAppCatalog => Self::empty_apps(),
-            DeviceRequest::InstallApp { .. } | DeviceRequest::UninstallApp { .. } => {
-                DeviceResult::Done
-            }
+            DeviceRequest::InstallApp { .. }
+            | DeviceRequest::StopAppInstall
+            | DeviceRequest::UninstallApp { .. } => DeviceResult::Done,
+            DeviceRequest::ReadAppInstall => DeviceResult::AppInstall { done: 0, total: 0 },
             DeviceRequest::LookupWord { word, language } => {
                 self.dictionaries.answer(word, language.as_deref())
             }
@@ -1154,6 +1158,8 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
         | DeviceRequest::ReadAppCatalog
         | DeviceRequest::RefreshAppCatalog
         | DeviceRequest::InstallApp { .. }
+        | DeviceRequest::ReadAppInstall
+        | DeviceRequest::StopAppInstall
         | DeviceRequest::UninstallApp { .. }
         | DeviceRequest::LookupWord { .. }
         | DeviceRequest::ReadAppLink

@@ -28,6 +28,7 @@ use kobo_web_layout::{
 use sites::Sites;
 
 mod agent;
+mod ahead;
 mod archive;
 #[cfg(test)]
 mod arrival_observation;
@@ -510,6 +511,8 @@ struct Browser {
     /// The page whose scripts are not to run, as its reader has asked.
     without_scripts: Option<Url>,
     opening_home: bool,
+    /// Home asks for the start page unless a page is already open.
+    from_home: bool,
     zoom: u16,
     scroll_places: std::collections::BTreeMap<String, (u16, u32)>,
     loaded: Option<Loaded>,
@@ -525,6 +528,10 @@ struct Browser {
     filling: Option<filling::Filling>,
     /// Ends the time that the last letter of a password can be seen.
     peek: Option<TaskId>,
+    /// Calls Browse again once it has done all it was asked for.
+    later: Option<TaskId>,
+    /// The page was turned and has not been shown since.
+    owes_screen: bool,
     /// What a page has put aside to be pasted.
     copied: String,
     editing: Option<(usize, usize)>,
@@ -623,6 +630,7 @@ impl Default for Browser {
             under_window: 0.0,
             without_scripts: None,
             opening_home: !samples_enabled(),
+            from_home: false,
             zoom: 100,
             scroll_places: BTreeMap::default(),
             loaded: None,
@@ -634,6 +642,8 @@ impl Default for Browser {
             form_entry: InlineField::new(kobo_ui::FieldKind::Text),
             filling: None,
             peek: None,
+            later: None,
+            owes_screen: false,
             copied: String::new(),
             editing: None,
             pending: None,
@@ -864,6 +874,9 @@ impl Browser {
 
     fn load(&mut self, context: &mut Context, url: &Url) {
         if let Some(html) = sample(url) {
+            // Local history entries bypass fetch, but still replace the
+            // previous page's scripts, pending work and painted frame.
+            self.begin_navigation(context);
             self.show_document(context, url, html.as_bytes());
         } else {
             let from = self.stepped_from.take();
@@ -877,6 +890,7 @@ impl Browser {
                     .filter(|index| index.url == *url)
                     .and_then(|index| index.restore(context.metrics()))
                 {
+                    self.begin_navigation(context);
                     self.show_document_noted(context, url, &source, None, initial);
                     self.previous_index = None;
                     return;
@@ -1347,6 +1361,7 @@ impl Browser {
             {
                 self.bring_text_up(context);
             }
+            self.look_ahead(context);
             return true;
         }
         false
@@ -1403,7 +1418,7 @@ impl Browser {
             News::Look => {
                 self.paint_page(context);
                 if self.on_glass() {
-                    self.show(context);
+                    self.show_unless_wanted(context);
                 }
                 self.see_to_wishes(context);
             }
@@ -1570,7 +1585,7 @@ impl Browser {
                     self.under_window = glass.top();
                     glass.go_to(0.0);
                 }
-                (Some(_), None) => glass.go_to(self.under_window),
+                (Some(_), None) => glass.put_back(self.under_window),
                 _ => {}
             }
         }
@@ -1615,10 +1630,7 @@ impl Browser {
         let Some(glass) = self.glass.as_mut() else {
             return false;
         };
-        let forward = action == action_id("next-page")
-            || action == action_id(kobo_ui::PageTurns::SCROLL_DOWN);
-        let back = action == action_id("previous-page")
-            || kobo_ui::PageTurns::scroll_fraction(action).is_some();
+        let (forward, back) = (turns_on(action), turns_back(action));
         if forward || back {
             if glass.turn(forward) {
                 let top = glass.top();
@@ -1631,10 +1643,21 @@ impl Browser {
             return true;
         }
         if let Some(fraction) = action.browser_scroll() {
-            glass.go_to_part(f32::from(fraction) / f32::from(u16::MAX));
+            glass.slide_to(f32::from(fraction) / f32::from(u16::MAX));
             let top = glass.top();
             if let Some(page) = &mut self.scripted {
                 page.scrolled(context, top);
+            }
+            return true;
+        }
+        if let Some(dots) = action.browser_drag() {
+            // The page is shown dot for dot, so it moves by what the finger
+            // went. A page that did not move has nothing to be told.
+            if glass.draw_along(dots) {
+                let top = glass.top();
+                if let Some(page) = &mut self.scripted {
+                    page.scrolled(context, top);
+                }
             }
             return true;
         }
@@ -2132,7 +2155,9 @@ impl Browser {
                         .or_else(|| Url::parse(start_page::SITES[0].home).ok());
                 }
                 if std::mem::take(&mut self.opening_home) {
-                    if let Some(url) = self.home_page.clone() {
+                    if self.starts_on_its_own_page() {
+                        self.show(context);
+                    } else if let Some(url) = self.home_page.clone() {
                         self.open_by_hand(context, &url);
                     }
                 }
@@ -4058,6 +4083,7 @@ impl Browser {
     }
 
     fn show(&mut self, context: &mut Context) {
+        self.owes_screen = false;
         let filling = self.filling.as_ref();
         if !self.address.is_open() && filling.is_none_or(|f| f.keyboard().is_none()) {
             if let Some(page) = &mut self.scripted {
@@ -4112,6 +4138,7 @@ impl Browser {
                 .is_some_and(|glass| glass.publish(context, color, keyboard))
             {
                 context.set_screen(self.screen(&context.metrics()).build());
+                self.look_ahead(context);
                 return;
             }
             if let (Some(page), Some(glass)) = (&mut self.scripted, &self.glass) {
@@ -4556,7 +4583,10 @@ impl Browser {
             }
             self.zoom_panel = false;
             self.menu_open = false;
-            if let Some(url) = self.home_page.clone() {
+            if self.starts_on_its_own_page() {
+                self.view = View::Start;
+                self.show(context);
+            } else if let Some(url) = self.home_page.clone() {
                 self.open_by_hand(context, &url);
             } else {
                 self.view = View::Start;
@@ -5058,9 +5088,9 @@ impl Browser {
     }
 
     fn start_screen(samples: bool) -> ScreenBuilder {
-        let screen = ScreenBuilder::new("browser-start")
-            .top_bar("Browse")
-            .top_bar_glyph("browser-close", "Close browser", Glyph::Close)
+        let screen = ScreenBuilder::new("browser-start").top_bar("Browse");
+        let screen = screen.top_bar_glyph("browser-close", "Close browser", Glyph::Close);
+        let screen = screen
             .field("address", "", "Search the web or enter an address")
             .field_kind(kobo_sdk::FieldKind::Address)
             .divider()
@@ -5174,13 +5204,22 @@ impl Browser {
         let Some(loaded) = &self.loaded else {
             return builder;
         };
-        let glass = self.glass.as_ref().filter(|_| self.on_glass());
-        let (position, last) = if let Some(glass) = glass {
-            // The text underneath has pages of its own, which say nothing
-            // about how far down the painted page is.
-            let last = glass.screens().saturating_sub(1);
-            (glass.at() as u64, last as u64)
-        } else if let Some(painted) = &loaded.painted {
+        builder.browser_scrollbar(self.page_fraction(loaded))
+    }
+
+    fn page_fraction(&self, loaded: &Loaded) -> u16 {
+        // The text underneath has pages of its own, which say nothing about
+        // how far down the painted page is.
+        if let Some(glass) = self.glass.as_ref().filter(|_| self.on_glass()) {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a part of the most there can be"
+            )]
+            let fraction = (glass.fraction() * f32::from(u16::MAX)) as u16;
+            return fraction;
+        }
+        let (position, last) = if let Some(painted) = &loaded.painted {
             let max = painted.view.max_scroll();
             (
                 u64::from(painted.scroll_position().min(max)),
@@ -5198,7 +5237,7 @@ impl Browser {
             )
         };
         let fraction = position * u64::from(u16::MAX) / last.max(1);
-        builder.browser_scrollbar(u16::try_from(fraction).unwrap_or(u16::MAX))
+        u16::try_from(fraction).unwrap_or(u16::MAX)
     }
 
     fn seek_document(&mut self, context: &mut Context, fraction: u16) {
@@ -5362,6 +5401,8 @@ impl Browser {
                 builder.loading_browser_bar()
             } else if matches!(self.view, View::Failed(..) | View::Unsupported(..)) {
                 builder.recovery_browser_bar()
+            } else if self.on_glass() {
+                browser_chrome::toolbar_and_drag(self.scroll_bar(builder))
             } else {
                 browser_chrome::toolbar(self.scroll_bar(builder), self.zoom, false)
             };
@@ -5541,9 +5582,11 @@ impl Browser {
                     .field_kind(kobo_sdk::FieldKind::Address)
                     .secondary("Search the web or enter a website address")
             }
-            (View::Start, _) if self.opening_home => ScreenBuilder::new("browser-opening")
-                .top_bar("Browse")
-                .loading_page("Opening…", None),
+            (View::Start, _) if self.opening_home && !self.from_home => {
+                ScreenBuilder::new("browser-opening")
+                    .top_bar("Browse")
+                    .loading_page("Opening…", None)
+            }
             (View::Start, _) => Self::start_screen(samples_enabled()),
             (View::Loading(url), _) => ScreenBuilder::new("browser-loading")
                 .reading(true)
@@ -5762,7 +5805,30 @@ impl KoboApp for Browser {
         self.browser_key(context, press);
     }
 
+    /// Browse was opened from Home. A page that was left open is still
+    /// what is wanted, and only with none is it Browse's own page.
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if !matches!(place, kobo_sdk::places::BROWSER_START | "home-display") {
+            return;
+        }
+        self.from_home = true;
+        // The search site was on its way, from before it was known where
+        // Browse was opened from. Nobody asked for it.
+        let unasked = self.loaded.is_none()
+            && self.starts_on_its_own_page()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|page| Some(&page.url) == self.home_page.as_ref());
+        if unasked {
+            self.stop(context);
+            self.view = View::Start;
+        }
+        self.show(context);
+    }
+
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
+        self.from_home = false;
         if let Some((url, by)) = self.handoff.returned(context, target) {
             // fetch queues this visit, including its referrer, if every task is taken.
             self.led(by, |browser| browser.open(context, &url));
@@ -5811,6 +5877,12 @@ impl KoboApp for Browser {
         reason = "keep related view transitions together"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        // Two fingers drawn apart, by the name that lets one draw the page.
+        let action = if action == action_id(kobo_ui::PageTurns::ZOOM_IN_AND_DRAG) {
+            action_id("zoom-more")
+        } else {
+            action
+        };
         self.keep_cookies(context);
         if self.listening_action(context, action) {
             return;
@@ -6007,7 +6079,11 @@ impl KoboApp for Browser {
             return;
         }
         if self.glass_action(context, action) {
-            self.show(context);
+            if moves_a_page(action) {
+                self.show_unless_wanted(context);
+            } else {
+                self.show(context);
+            }
             return;
         }
         if let Some(fraction) = action.browser_scroll() {
@@ -6053,6 +6129,12 @@ impl KoboApp for Browser {
         }
         if action == action_id("browser-close") {
             context.exit();
+            return;
+        }
+        if let Some(place) = kobo_sdk::Place::tapped(action) {
+            if place != kobo_sdk::Place::Browse {
+                place.open(context);
+            }
             return;
         }
         if action == action_id("home") {
@@ -6307,6 +6389,9 @@ impl KoboApp for Browser {
                 });
                 self.show(context);
             }
+            return;
+        }
+        if self.has_come_back(context, task) {
             return;
         }
         self.keep_cookies(context);
@@ -6565,7 +6650,17 @@ impl KoboApp for Browser {
         }
     }
 
+    // The current page belongs to Browse. Only its position leaves the app.
+    // A live page can be resumed, but a snapshot outlives the process.
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        Some(
+            kobo_sdk::HomeDisplay::new("Search the web", self.searches.name, "")
+                .at(kobo_sdk::places::BROWSER_START),
+        )
+    }
+
     fn on_background(&mut self, context: &mut Context) {
+        self.from_home = false;
         if self.location_site.take().is_some() {
             self.cancel_estimate(context);
             self.form_entry.wipe();
@@ -6919,12 +7014,30 @@ fn plain_page(body: &[u8]) -> String {
     html
 }
 
+fn turns_on(action: ActionId) -> bool {
+    action == action_id("next-page") || action == action_id(kobo_ui::PageTurns::SCROLL_DOWN)
+}
+fn turns_back(action: ActionId) -> bool {
+    action == action_id("previous-page") || kobo_ui::PageTurns::scroll_fraction(action).is_some()
+}
+/// Whether this goes to another part of a painted page and does nothing else.
+fn moves_a_page(action: ActionId) -> bool {
+    turns_on(action)
+        || turns_back(action)
+        || action.browser_scroll().is_some()
+        || action.browser_drag().is_some()
+}
+
+#[cfg(test)]
+mod ahead_tests;
 #[cfg(test)]
 mod cookie_tests;
 #[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]
 mod css_stage_tests;
+#[cfg(test)]
+mod drag_tests;
 #[cfg(all(test, debug_assertions))]
 mod fixture_tests;
 #[cfg(test)]

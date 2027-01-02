@@ -166,8 +166,9 @@ pub fn screen(
             .splash(
                 Some(Glyph::Bell),
                 "Nothing new",
-                "Articles you send from your computer show up here.",
+                "Files and articles you send will appear here.",
             )
+            .button(kobo_sdk::places::SEND_GUIDE, "How to send and print")
             .build();
     }
     let lines = lines(list, fresh, now());

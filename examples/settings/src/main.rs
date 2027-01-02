@@ -7,8 +7,8 @@ use kobo_sdk::keyboard::{Keyboard, Pressed};
 use kobo_sdk::{
     action_id, ActionId, BandAlign, BannerLevel, BatteryDetail, BluetoothDevice, Context,
     DenyReason, DeviceError, DeviceIdentity, DeviceRequest, DeviceResult, FieldKind, Glyph,
-    Heartbeat, KoboApp, RowLead, Screen, ScreenBuilder, SlotWidth, StoreResult, Task, TaskError,
-    TaskId, TaskOutcome, UpdateChannel, WifiNetwork,
+    Heartbeat, KoboApp, Place, RowLead, Screen, ScreenBuilder, SlotWidth, StoreResult, Task,
+    TaskError, TaskId, TaskOutcome, UpdateChannel, WifiNetwork,
 };
 use std::process::ExitCode;
 
@@ -16,11 +16,13 @@ mod awake_apps;
 mod release_notes;
 mod sleep_picture;
 mod storage;
+mod transfer;
 
 use release_notes::Note;
 
 const BLUETOOTH: &str = "bluetooth";
 const WIFI: &str = "wifi";
+use kobo_sdk::places::{LIBRARY_SEND_GUIDE, SEND_GUIDE};
 const BATTERY: &str = "battery";
 const LIGHT: &str = "light";
 /// The two ends of the brightness control.
@@ -31,6 +33,8 @@ const COOLER: &str = "light-cooler";
 const WARMER: &str = "light-warmer";
 const ABOUT: &str = "about";
 const UPDATE: &str = "update";
+/// The way out of Cobalt, which is nowhere else on the bar.
+const LEAVE: &str = "return-to-reader";
 const CHECK: &str = "check";
 const INSTALL: &str = "install";
 const CLOSE: &str = "close";
@@ -184,12 +188,12 @@ const CHANGE: kobo_sdk::ParagraphPresentation = kobo_sdk::ParagraphPresentation 
 const fn auto_update_summaries(cobalt: bool, apps: bool) -> (&'static str, &'static str) {
     (
         if cobalt {
-            "Installs new versions itself"
+            "New versions install automatically"
         } else {
-            "Installs only when you ask"
+            "New versions install when you ask"
         },
         if apps {
-            "Apps update themselves"
+            "Apps update automatically"
         } else {
             "Apps update when you ask"
         },
@@ -204,7 +208,7 @@ const PRINTER: &str = kobo_sdk::printed::SWITCH;
 /// The printer switch's name, the one the owner gave the feature.
 const PRINTER_LABEL: &str = "Print to Kobo";
 /// What the printer switch says under its name.
-const PRINTER_SUMMARY: &str = "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.";
+const PRINTER_SUMMARY: &str = "Use a trusted Wi-Fi network. Pages arrive in Library under Printed.";
 
 const fn sleep_summary(on: bool) -> &'static str {
     if on {
@@ -267,6 +271,7 @@ enum View {
     Storage,
     Bluetooth,
     Wifi,
+    Transfer,
     WifiPassword,
     Battery,
     Light,
@@ -283,6 +288,8 @@ enum View {
     SleepPicture,
     /// The applications let keep the reader awake, under Battery.
     AwakeApps,
+    /// Going back to the Kobo reader.
+    Leaving,
 }
 
 /// What the owner's kept word for sleeping in place says.
@@ -728,8 +735,11 @@ enum Detail {
     Appearance,
 }
 
+// Each says one thing about one page, and none of them rule each other out.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct Settings {
+    browse_prompt: kobo_sdk::places::BrowsePrompt,
     storage: storage::Storage,
     view: View,
     sleep_picture: sleep_picture::Picker,
@@ -833,6 +843,8 @@ struct Settings {
     detail: Detail,
     identity: Option<DeviceIdentity>,
     about_page: usize,
+    transfer_page: usize,
+    transfer_icons: [bool; 3],
     /// Whether developer mode is on. `None` until the saved state has
     /// answered, so the switch is drawn from what is kept, as the sleep
     /// switch is.
@@ -852,6 +864,10 @@ struct Settings {
     /// rather than a guess that a tap would then contradict.
     auto_update: Option<(bool, bool)>,
     update_channel: Option<UpdateChannel>,
+    /// Where Back leads after a direct link to an update or transfer help.
+    return_to: Option<Place>,
+    /// The update is to be looked for once the channel is known.
+    check_when_known: bool,
     /// Why the runtime would not read or keep a standing update choice,
     /// shown over the choices. The update screen hears it too, as it always
     /// has.
@@ -929,6 +945,7 @@ impl Settings {
             View::Storage => self.storage.screen(context),
             View::Bluetooth => self.bluetooth_for(context),
             View::Wifi => self.wifi_for(context),
+            View::Transfer => self.transfer(context),
             View::WifiPassword => self.wifi_password(),
             View::Battery => self.battery_for(context),
             View::Light => self.light_for(context),
@@ -940,8 +957,26 @@ impl Settings {
             View::TimeZoneCities(region) => self.region_screen(context, region),
             View::SleepPicture => self.sleep_picture.screen(),
             View::AwakeApps => self.awake_apps.screen(context),
+            View::Leaving => Self::leaving(),
         };
-        context.set_screen(screen);
+        let passing = self.return_to == Some(Place::Home)
+            && matches!(self.view, View::Update | View::Transfer);
+        context.set_screen(self.browse_prompt.over(if passing {
+            screen.with_own_back(false)
+        } else {
+            screen
+        }));
+    }
+
+    fn leaving() -> Screen {
+        ScreenBuilder::new("settings-leaving")
+            .top_bar("Returning")
+            .splash(
+                Some(Glyph::Reader),
+                "Returning to the Kobo reader",
+                "The reader takes about a minute to start and rescan.",
+            )
+            .build()
     }
 
     fn clamp_page(&mut self, context: &Context) {
@@ -1075,6 +1110,13 @@ impl Settings {
                 "Storage",
                 self.storage.summary(),
                 Glyph::Folder,
+            ),
+            SettingsRow::new(
+                Some("System"),
+                LEAVE,
+                "Return to the Kobo reader",
+                "",
+                Glyph::Reader,
             ),
         ];
         // After Battery & sleep, once the runtime has said it keeps a zone.
@@ -1273,7 +1315,8 @@ impl Settings {
                 }
             }
             _ if setting => {
-                self.zone_trouble = Some("That time zone could not be kept. Try again.".to_owned());
+                self.zone_trouble =
+                    Some("That time zone could not be saved. Try again.".to_owned());
             }
             _ => {}
         }
@@ -1307,22 +1350,29 @@ impl Settings {
             && context.metrics().height > context.metrics().width
         {
             let indices = (0..rows.len()).collect::<Vec<_>>();
-            let page = self.home_list(context, &rows, &indices, true).build();
-            if !page
-                .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
-                .has_errors()
-            {
-                return vec![indices];
+            // Without the names of the groups before a second page: what is
+            // overleaf is found by few, and the way out is the last row.
+            for groups in [true, false] {
+                let page = self.home_list(context, &rows, &indices, groups).build();
+                if !page
+                    .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
+                    .has_errors()
+                {
+                    return vec![indices];
+                }
             }
         }
         let measured: Vec<_> = rows
             .iter()
             .map(|row| (None, row.title.as_str(), row.measure.as_str()))
             .collect();
-        let around = ScreenBuilder::new("settings").top_bar("Settings").build();
+        let around = ScreenBuilder::new("settings")
+            .top_bar("Settings")
+            .places(Place::Settings)
+            .build();
         context.paginate_rows_in_sections_under(
             &measured,
-            false,
+            true,
             kobo_sdk::Position::AtTheFoot,
             &around,
         )
@@ -1353,7 +1403,8 @@ impl Settings {
     ) -> ScreenBuilder {
         let mut screen = ScreenBuilder::new("settings")
             .top_bar("Settings")
-            .top_bar_action(ABOUT, "About");
+            .top_bar_action(ABOUT, "About")
+            .places(Place::Settings);
         let mut pending = indices;
         while let Some(&first) = pending.first() {
             let group = rows[first].section;
@@ -1577,8 +1628,8 @@ impl Settings {
         };
         let automatic = match (cobalt, apps) {
             (true, true) => "Automatic updates for Cobalt and apps",
-            (true, false) => "Cobalt updates on its own",
-            (false, true) => "Apps update on their own",
+            (true, false) => "Cobalt updates automatically",
+            (false, true) => "Apps update automatically",
             (false, false) => "Updates only when you ask",
         };
         Some(format!("{} · {automatic}", channel_name(channel)))
@@ -1637,7 +1688,7 @@ impl Settings {
         }
         let (Some((cobalt, apps)), Some(channel)) = (self.auto_update, self.update_channel) else {
             return screen
-                .splash(Some(Glyph::Settings), "Reading the update choices.", "")
+                .splash(Some(Glyph::Settings), "Loading update options.", "")
                 .build();
         };
         let summary = |words: &'static str| if summaries { words } else { "" };
@@ -1712,10 +1763,10 @@ impl Settings {
         let chosen = opposite_channel(current);
         let explanation = match chosen {
             UpdateChannel::Beta => {
-                "Cobalt and the App Store will offer Beta versions, which come sooner and may have more problems. Your apps, their data and your saved keys are kept."
+                "Cobalt and its Store will offer Beta versions, which come sooner and may have more problems. Your apps, their data and your saved keys are kept."
             }
             UpdateChannel::Stable => {
-                "Cobalt and the App Store will offer Stable versions from now on. Nothing is downgraded, and your apps, their data and your saved keys are kept."
+                "Cobalt and its Store will offer Stable versions from now on. Nothing is downgraded, and your apps, their data and your saved keys are kept."
             }
         };
         let confirm = format!("Use {} updates", channel_name(chosen));
@@ -1921,6 +1972,9 @@ impl Settings {
                     format!("Could not join {ssid}. Move closer to it, then try again.")
                 },
             );
+        }
+        if self.wifi_back != View::Transfer {
+            screen = screen.top_bar_action(SEND_GUIDE, "Send & print");
         }
         // Under the Wi-Fi switch because it is the network the printer is
         // on, and above the list so it does not move as networks come and
@@ -2135,7 +2189,7 @@ impl Settings {
             return reading_status(
                 screen,
                 Glyph::Battery,
-                "Reading the battery.",
+                "Checking the battery.",
                 "Battery details unavailable",
                 trouble,
             )
@@ -2152,7 +2206,7 @@ impl Settings {
                 return self.sleep_switch(screen, sleep_header).build();
             }
             return self
-                .sleep_switch(screen.text("Reading the battery."), sleep_header)
+                .sleep_switch(screen.text("Checking the battery."), sleep_header)
                 .build();
         };
         if let Some(percent) = detail.percent {
@@ -2423,7 +2477,7 @@ impl Settings {
             return reading_status(
                 screen,
                 Glyph::Light,
-                "Reading the light.",
+                "Checking the front light.",
                 "Front light unavailable",
                 trouble,
             )
@@ -2792,14 +2846,30 @@ impl Settings {
     /// to the next page rather than running off the foot of this one, so the
     /// owner who needs big type turns a page instead of losing a fact.
     fn about_pages(&self, context: &Context) -> Vec<Vec<usize>> {
-        let count = self.about_parts().len();
+        Self::fitting_parts(context, self.about_parts().len(), |parts, page, pages| {
+            self.about_page_screen(parts, page, pages)
+        })
+    }
+
+    fn can_print(&self) -> bool {
+        self.printer.is_some()
+            && !matches!(
+                self.wifi_state,
+                RadioState::Unsupported | RadioState::Unavailable
+            )
+    }
+
+    fn fitting_parts(
+        context: &Context,
+        count: usize,
+        build: impl Fn(&[usize], usize, usize) -> Screen,
+    ) -> Vec<Vec<usize>> {
         let all = (0..count).collect::<Vec<_>>();
         let metrics = context.metrics();
         // Measured as the last page, the one that also carries Read again,
         // so a page that fits here fits wherever it lands.
         let fits = |parts: &[usize], pages: usize| {
-            !self
-                .about_page_screen(parts, pages - 1, pages)
+            !build(parts, pages - 1, pages)
                 .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
                 .has_errors()
         };
@@ -2854,7 +2924,7 @@ impl Settings {
             return reading_status(
                 screen,
                 Glyph::Reader,
-                "Reading this reader's details.",
+                "Loading reader details.",
                 "Reader details unavailable",
                 trouble,
             );
@@ -3276,6 +3346,31 @@ impl Settings {
             .map(|address| address.to_string())
     }
 
+    fn reader_answer(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == kobo_policy::services::READER_ADDRESS {
+            let address = match result {
+                StoreResult::Loaded {
+                    value: Some(bytes), ..
+                } => std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+                    .map(|ip| ip.to_string()),
+                _ => None,
+            };
+            if self.address != address {
+                self.address = address;
+                if self.view == View::About {
+                    self.show(context);
+                }
+            }
+        } else {
+            self.storage.receive(result);
+            if self.view == View::Storage || self.view == View::Home {
+                self.show(context);
+            }
+        }
+    }
+
     /// Clears a failure once the same row answers successfully. A Wi-Fi
     /// success must not silence a Bluetooth failure.
     fn settled(&mut self, topic: Topic) {
@@ -3295,6 +3390,7 @@ impl Settings {
             View::Bluetooth => self.bluetooth_pages(context).len(),
             View::Wifi => self.wifi_pages(context).len(),
             View::About => self.about_pages(context).len(),
+            View::Transfer => self.transfer_pages(context).len(),
             View::Light => self.light_pages(context),
             _ => return,
         };
@@ -3303,6 +3399,7 @@ impl Settings {
             View::Bluetooth => &mut self.bluetooth_page,
             View::Wifi => &mut self.wifi_page,
             View::About => &mut self.about_page,
+            View::Transfer => &mut self.transfer_page,
             View::Light => &mut self.light_page,
             _ => return,
         };
@@ -3549,7 +3646,53 @@ impl KoboApp for Settings {
     /// The light page does the same, for both of its settings. Books has a
     /// light control of its own and the Kobo reader is still running
     /// underneath, so either may have moved while Settings was away.
+    /// A direct link should not change where the Settings tab opens.
+    fn on_background(&mut self, context: &mut Context) {
+        if self.return_to.take().is_some()
+            && (matches!(self.view, View::Update | View::Transfer)
+                || (self.view == View::Wifi && self.wifi_back == View::Transfer))
+        {
+            self.view = View::Home;
+            self.show(context);
+        }
+    }
+
+    /// Open the requested settings page without changing any switches.
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if self.browse_prompt.ask(place) {
+            self.show(context);
+            return;
+        }
+        if matches!(place, SEND_GUIDE | LIBRARY_SEND_GUIDE) && self.preview.is_none() {
+            self.view = View::Transfer;
+            self.return_to = Some(if place == LIBRARY_SEND_GUIDE {
+                Place::Library
+            } else {
+                Place::Home
+            });
+            self.transfer_page = 0;
+            context.store().load(PRINTER);
+            self.show(context);
+            return;
+        }
+        if place != UPDATE || self.preview.is_some() {
+            return;
+        }
+        self.view = View::Update;
+        self.return_to = Some(Place::Home);
+        if self.update_channel.is_some() {
+            self.check_for_update(context);
+        } else {
+            self.check_when_known = true;
+        }
+        self.show(context);
+    }
+
     fn on_foreground(&mut self, context: &mut Context) {
+        // The launch environment cannot change while Settings is retained.
+        context.store().load(kobo_policy::services::READER_ADDRESS);
+        context.device().read_wifi();
+        context.device().read_bluetooth();
         match self.view {
             View::Storage => self.storage.open(context),
             View::Battery => {
@@ -3586,7 +3729,10 @@ impl KoboApp for Settings {
             self.storage
                 .action(context, action_id(if forward { MORE } else { PREVIOUS }));
             self.show(context);
-        } else if matches!(self.view, View::Home | View::Bluetooth | View::Wifi) {
+        } else if matches!(
+            self.view,
+            View::Home | View::Bluetooth | View::Wifi | View::Transfer
+        ) {
             self.turn_page(context, forward);
             self.show(context);
         }
@@ -3597,12 +3743,19 @@ impl KoboApp for Settings {
         reason = "one explicit dispatch table for every screen"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(get) = self.browse_prompt.answer(action) {
+            self.show(context);
+            if get {
+                context.launch_at("store", kobo_sdk::places::GET_BROWSER);
+            }
+            return;
+        }
         if let Some(welcome) = &mut self.preview {
             use kobo_bundles::welcome::Outcome;
             match welcome.act(context, action) {
                 Outcome::Stay => return,
                 Outcome::Show => {}
-                Outcome::Finished(_) | Outcome::Books | Outcome::Settings => self.preview = None,
+                Outcome::Finished(_) | Outcome::Settings => self.preview = None,
             }
             self.show(context);
             return;
@@ -3616,6 +3769,25 @@ impl KoboApp for Settings {
             self.preview = Some(Box::new(kobo_bundles::welcome::Welcome::preview()));
             self.show(context);
             return;
+        }
+        if self.view == View::Home {
+            if let Some(place) = Place::tapped(action) {
+                if place == Place::Settings {
+                    self.home_page = 0;
+                    self.show(context);
+                } else {
+                    place.open(context);
+                }
+                return;
+            }
+            if action == action_id(LEAVE) {
+                self.view = View::Leaving;
+                // Shown before the session ends, so the panel explains the
+                // wait: it holds this until the Kobo reader has started.
+                self.show(context);
+                context.device().return_to_reader();
+                return;
+            }
         }
         if self.view == View::Storage {
             if !self.storage.action(context, action) {
@@ -3663,6 +3835,11 @@ impl KoboApp for Settings {
                 View::UpdateChannelConfirm => View::UpdateOptions,
                 View::UpdateOptions => View::Update,
                 View::Wifi => self.wifi_back,
+                View::Transfer if self.return_to == Some(Place::Library) => {
+                    Place::Library.open(context);
+                    return;
+                }
+                View::Transfer => View::Wifi,
                 View::SleepPicture | View::AwakeApps => View::Battery,
                 _ => View::Home,
             };
@@ -3671,9 +3848,17 @@ impl KoboApp for Settings {
             self.view = View::Bluetooth;
             context.device().read_bluetooth();
             self.show(context);
+        } else if action == action_id(SEND_GUIDE) && self.view == View::Wifi {
+            self.transfer_page = 0;
+            self.view = View::Transfer;
+            self.show(context);
         } else if action == action_id(WIFI) {
+            if self.view != View::Transfer {
+                self.wifi_back = View::Home;
+            } else if self.return_to.is_some() {
+                self.wifi_back = View::Transfer;
+            }
             self.view = View::Wifi;
-            self.wifi_back = View::Home;
             context.device().read_wifi();
             context.store().load(PRINTER);
             self.show(context);
@@ -3806,6 +3991,7 @@ impl KoboApp for Settings {
                 View::Bluetooth
                 | View::Wifi
                 | View::Home
+                | View::Transfer
                 | View::WifiPassword
                 | View::Battery
                 | View::Light
@@ -3817,7 +4003,8 @@ impl KoboApp for Settings {
                 | View::TimeZoneCities(_)
                 | View::Storage
                 | View::SleepPicture
-                | View::AwakeApps => {}
+                | View::AwakeApps
+                | View::Leaving => {}
             }
         } else if action == action_id(RESCAN) {
             match self.view {
@@ -3839,6 +4026,7 @@ impl KoboApp for Settings {
                     context.device().read_update_channel();
                 }
                 View::Home
+                | View::Transfer
                 | View::WifiPassword
                 | View::UpdateOptions
                 | View::UpdateChannelConfirm
@@ -3846,7 +4034,8 @@ impl KoboApp for Settings {
                 | View::TimeZoneCities(_)
                 | View::Storage
                 | View::SleepPicture
-                | View::AwakeApps => {}
+                | View::AwakeApps
+                | View::Leaving => {}
             }
             self.show(context);
         } else if action == action_id(MORE) {
@@ -3963,6 +4152,9 @@ impl KoboApp for Settings {
             }
             DeviceResult::UpdateChannel(channel) => {
                 self.took_update_channel(&request, channel);
+                if std::mem::take(&mut self.check_when_known) {
+                    self.check_for_update(context);
+                }
                 self.choice_trouble = None;
             }
             DeviceResult::Identity(identity) => {
@@ -4003,6 +4195,7 @@ impl KoboApp for Settings {
             | DeviceResult::Audio { .. }
             | DeviceResult::Dictionary { .. }
             | DeviceResult::Apps { .. }
+            | DeviceResult::AppInstall { .. }
             | DeviceResult::AppLink(_)
             | DeviceResult::RemoteInstall(_)
             | DeviceResult::Library { .. }
@@ -4025,11 +4218,11 @@ impl KoboApp for Settings {
     /// have answered, so a reader that sleeps in place by default never
     /// shows off for a moment and then on.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
-        if key == kobo_policy::storage::KEY {
-            self.storage.receive(result);
-            if self.view == View::Storage || self.view == View::Home {
-                self.show(context);
-            }
+        if matches!(
+            key,
+            kobo_policy::services::READER_ADDRESS | kobo_policy::storage::KEY
+        ) {
+            self.reader_answer(context, key, result);
             return;
         }
         if self.sleep_picture.on_load(key, &result) || self.awake_apps.on_load(key, &result) {
@@ -4051,7 +4244,7 @@ impl KoboApp for Settings {
                 if self.printer_save == SleepSave::Refused {
                     self.printer_save = SleepSave::Settled;
                 }
-                if self.view == View::Wifi {
+                if matches!(self.view, View::Wifi | View::Transfer) {
                     self.show(context);
                 }
                 return;
@@ -4334,7 +4527,7 @@ const fn failure_words(error: DeviceError) -> &'static str {
         }
         DeviceError::TimedOut => "That took too long. Try again.",
         DeviceError::Unreachable => "That could not be reached. Check Wi-Fi, then try again.",
-        DeviceError::InvalidInput => "What came back could not be used. Try again later.",
+        DeviceError::InvalidInput => "The answer could not be read. Try again later.",
         DeviceError::Backend => "The reader could not finish that. Try again.",
         DeviceError::Integrity => {
             "The download did not match what was published, so it was not used. Try again later."
@@ -4919,7 +5112,7 @@ mod tests {
         let screen = runner.app().region_screen(&kobo_sdk::Context::default(), 0);
         assert!(screen.nodes.iter().any(|node| matches!(
             node,
-            Node::Banner { level: BannerLevel::Error, text, .. } if text.contains("could not be kept")
+            Node::Banner { level: BannerLevel::Error, text, .. } if text.contains("could not be saved")
         )));
     }
 
@@ -4951,7 +5144,7 @@ mod tests {
         assert!(row.is_some());
         assert_eq!(
             settings.update_options_summary().as_deref(),
-            Some("Beta · Cobalt updates on its own")
+            Some("Beta · Cobalt updates automatically")
         );
         let screen = settings.update_options();
         let issues = screen.validate(&CLARA_BW_METRICS);
@@ -5351,7 +5544,7 @@ mod tests {
     #[test]
     fn the_about_page_names_the_reader_it_is_drawn_on() {
         let mut settings = Settings::default();
-        assert!(drawn_words(&settings.about()).contains("Reading this reader's details."));
+        assert!(drawn_words(&settings.about()).contains("Loading reader details."));
         settings.identity = Some(DeviceIdentity {
             profile_id: "CLARA_BW_391".to_owned(),
             model: "Kobo Clara BW".to_owned(),
@@ -5462,7 +5655,11 @@ mod tests {
         )));
         settings.view = super::View::Home;
         settings.on_foreground(&mut context);
-        assert!(context.take_commands().is_empty());
+        assert!(
+            !context.take_commands().contains(&kobo_sdk::Command::Device(
+                kobo_sdk::DeviceRequest::ReadBatteryDetail
+            ))
+        );
     }
 
     #[test]
@@ -6727,9 +6924,7 @@ mod tests {
 
     #[test]
     fn preview_requires_developer_mode_and_can_only_draw() {
-        use kobo_bundles::welcome::{
-            APPS, BACK, BOOKS, DONE, INSTALL, INTERESTS, NEXT, SAMPLE, SKIP,
-        };
+        use kobo_bundles::welcome::{APPS, BACK, BOOKS, DONE, INSTALL, NEXT, SAMPLE, SKIP};
         use kobo_sdk::{Command, KoboApp};
         for kept in [None, Some("off")] {
             let (mut settings, mut context) = about_with_developer_mode(kept);
@@ -6739,19 +6934,17 @@ mod tests {
         let (mut settings, mut context) = about_with_developer_mode(Some("on"));
         for path in [
             &[SKIP][..],
-            &[NEXT, BOOKS],
-            &[NEXT, SAMPLE, NEXT, NEXT, INSTALL],
-            &[NEXT, APPS, "set-puzzles", "welcome-app-sudoku", DONE],
+            &[NEXT, BOOKS, SKIP],
+            &[NEXT, SAMPLE, NEXT, INSTALL],
             &[
                 NEXT,
                 APPS,
-                INTERESTS,
-                "welcome-bundle-news",
+                "welcome-bundle-puzzles",
                 NEXT,
-                BACK,
-                BACK,
-                SKIP,
+                "welcome-app-sudoku",
+                DONE,
             ],
+            &[NEXT, APPS, "welcome-bundle-news", NEXT, BACK, BACK, SKIP],
         ] {
             for name in std::iter::once(super::PREVIEW_WELCOME).chain(path.iter().copied()) {
                 settings.on_action(&mut context, action_id(name));
@@ -8370,7 +8563,7 @@ mod tests {
         let mut settings = Settings::default();
         let mut context = kobo_sdk::Context::default();
         settings.on_action(&mut context, action_id(super::LIGHT));
-        assert!(drawn_words(&settings.light()).contains("Reading the light."));
+        assert!(drawn_words(&settings.light()).contains("Checking the front light."));
         settings.on_device_result(
             &mut context,
             DeviceRequest::ReadFrontlight,
@@ -8381,7 +8574,7 @@ mod tests {
         assert_eq!(settings.light, LightState::Unread);
         let screen = settings.light();
         assert_eq!(brightness(&screen), None);
-        assert!(!drawn_words(&screen).contains("Reading the light."));
+        assert!(!drawn_words(&screen).contains("Checking the front light."));
         assert!(drawn_words(&screen).contains("Cobalt did not allow Settings to do that."));
         centred_status(&screen, CLARA_BW_METRICS);
         assert!(matches!(screen.nodes.last(), Some(Node::Button {
@@ -9920,7 +10113,7 @@ mod tests {
             printer_switch(&settings.wifi()),
             Some((
                 "Print to Kobo".to_owned(),
-                "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.".to_owned(),
+                "Use a trusted Wi-Fi network. Pages arrive in Library under Printed.".to_owned(),
                 false
             ))
         );
@@ -10006,6 +10199,100 @@ mod tests {
             kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
         );
         assert_eq!(printer_switch(&settings.wifi()), None);
+    }
+
+    #[test]
+    fn transfer_help_is_read_only_and_leads_back_from_wifi() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_open_place(&mut context, super::SEND_GUIDE);
+        load_sleep(&mut settings, &mut context, super::PRINTER, None);
+        assert_eq!(settings.view, View::Transfer);
+        assert!(settings.can_print());
+        settings.on_action(&mut context, action_id(super::WIFI));
+        assert_eq!(settings.view, View::Wifi);
+        assert_eq!(settings.printer, Some(false));
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        assert_eq!(settings.view, View::Transfer);
+        assert!(saved(&mut context).is_empty());
+        settings.on_background(&mut context);
+        assert_eq!(settings.view, View::Home);
+        settings.wifi_state = RadioState::Unavailable;
+        assert!(!settings.can_print());
+        let words = drawn_words(&settings.transfer(&mut context));
+        assert!(!words.contains(super::PRINTER_LABEL));
+        assert!(words.contains("Using a cable"));
+    }
+
+    #[test]
+    fn transfer_guide_explains_the_printer_and_follows_the_current_switch() {
+        let mut context = kobo_sdk::Context::default();
+        for enabled in [false, true] {
+            let mut settings = Settings {
+                printer: Some(enabled),
+                ..Settings::default()
+            };
+            let screen = settings.transfer(&mut context);
+            let words = drawn_words(&screen);
+            assert!(words.contains("virtual printer"));
+            assert!(words.contains("Library → Printed"));
+            assert!(words.contains("phone or laptop"));
+            assert!(words.contains("recognise the sender"));
+            assert_eq!(words.contains("Turn on Print to Kobo"), !enabled);
+            assert_eq!(words.contains("Print to Kobo is on"), enabled);
+            let icons = context
+                .take_commands()
+                .into_iter()
+                .filter(|c| {
+                    matches!(
+                        c, kobo_sdk::Command::PutPicture { pixels, .. } if pixels.iter().any(|&pixel| pixel < 255)
+                    )
+                })
+                .count();
+            assert_eq!(icons, 2);
+            let _ = settings.transfer(&mut context);
+            assert!(context.take_commands().is_empty(), "icons sent twice");
+        }
+    }
+
+    #[test]
+    fn library_transfer_help_returns_to_the_library_after_visiting_wifi() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_open_place(&mut context, super::LIBRARY_SEND_GUIDE);
+        load_sleep(&mut settings, &mut context, super::PRINTER, None);
+        settings.on_action(&mut context, action_id(super::WIFI));
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        assert_eq!(settings.view, View::Transfer);
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        assert!(context
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, kobo_sdk::Command::Launch(id) if id == "books#shelf-library")));
+    }
+
+    #[test]
+    fn send_and_print_fits_every_panel_and_type_size() {
+        for printer in [None, Some(false), Some(true)] {
+            let settings = Settings {
+                printer,
+                ..Settings::default()
+            };
+            for metrics in every_panel_the_light_page_is_drawn_on() {
+                let context =
+                    kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+                let pages = settings.transfer_pages(&context);
+                for (n, parts) in pages.iter().enumerate() {
+                    fits(
+                        &settings.transfer_screen(parts, n, pages.len()),
+                        metrics,
+                        "Send & print",
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -10337,3 +10624,33 @@ mod awake_apps_tests;
 mod list_tests;
 #[cfg(test)]
 mod sleep_tests;
+
+#[test]
+fn returning_to_settings_refreshes_both_radios_and_address() {
+    let mut settings = Settings {
+        address: Some("old".into()),
+        ..Settings::default()
+    };
+    let mut cx = Context::default();
+    settings.on_foreground(&mut cx);
+    let commands = cx.take_commands();
+    let key = kobo_policy::services::READER_ADDRESS;
+    assert!(
+        commands.contains(&kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Load {
+            key: key.into()
+        }))
+    );
+    for value in [Some("192.0.2.42"), None] {
+        settings.on_load(
+            &mut cx,
+            key,
+            StoreResult::Loaded {
+                key: key.into(),
+                value: value.map(|s| s.as_bytes().to_vec()),
+            },
+        );
+        assert_eq!(settings.address.as_deref(), value);
+    }
+    assert!(commands.contains(&kobo_sdk::Command::Device(DeviceRequest::ReadWifi)));
+    assert!(commands.contains(&kobo_sdk::Command::Device(DeviceRequest::ReadBluetooth)));
+}

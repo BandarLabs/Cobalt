@@ -3,15 +3,18 @@
 //! A bundle is a list of apps the Store already carries, a drawing and a
 //! sentence. It is not a package: nothing here is signed, downloaded or
 //! installed as one thing, and the catalog knows nothing of it. The welcome a
-//! new owner sees and the top of App Store both read this one list, so what
+//! new owner sees and the top of the Store both read this one list, so what
 //! somebody is offered on the first day is what they find again later.
 
 mod art;
+mod figure;
+pub mod groups;
+mod pages;
 pub mod welcome;
 
 pub use art::{Art, Picture};
 
-use kobo_sdk::Capability;
+use kobo_sdk::{AppInfo, Capability};
 
 /// One app in a bundle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,7 +90,7 @@ pub const BUNDLES: &[Bundle] = &[
             ticked(
                 "crossword",
                 "Crossword",
-                "61 crosswords, each kept where you left it.",
+                "61 crosswords. Your progress is saved.",
             ),
             ticked("inkling", "Inkling", "A new five-letter word each day."),
             ticked(
@@ -122,13 +125,9 @@ pub const BUNDLES: &[Bundle] = &[
             ticked(
                 "rss",
                 "Feeds",
-                "Follows websites and keeps new articles to read offline.",
+                "Follows websites and saves new articles to read offline.",
             ),
-            ticked(
-                "browser",
-                "Browse",
-                "Web pages, turned like the pages of a book.",
-            ),
+            ticked("browser", "Browse", "Browse the web a page at a time."),
             listed(
                 "hn",
                 "Hacker News",
@@ -155,7 +154,7 @@ pub const BUNDLES: &[Bundle] = &[
             listed(
                 "flashcards",
                 "Flashcards",
-                "Cards to learn from, reviewed as they fall due.",
+                "Study cards when they are due for review.",
             ),
         ],
     },
@@ -194,6 +193,18 @@ pub const BUNDLES: &[Bundle] = &[
 #[must_use]
 pub fn bundle(id: &str) -> Option<&'static Bundle> {
     BUNDLES.iter().find(|bundle| bundle.id == id)
+}
+
+/// Whether an app is of no use on a reader that cannot play sound. The
+/// browser asks to play it as well, for the pages that have some, and is a
+/// browser without it.
+#[must_use]
+pub fn plays_only_sound(app: &AppInfo) -> bool {
+    app.id != kobo_sdk::places::BROWSER
+        && app
+            .capabilities
+            .iter()
+            .any(|name| Capability::parse(name) == Some(Capability::BluetoothAudio))
 }
 
 /// What some apps may do, as the end of a sentence that begins "Can", or

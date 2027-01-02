@@ -22,7 +22,7 @@
 <meta name="twitter:description" content="Keep your favorite Home Assistant controls on a simple, low-power panel. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/homepanel.png">
 <meta name="twitter:image:alt" content="Home Panel tile grid on a Kobo showing eight Home Assistant tiles with the last refresh time.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-oVKIsLaOXTnS3WQkP1B53RfiEKXsL2PPs1EsWOUAP8Y='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-bEvqBpv8ZMDPu/L2VxxAFDQrju05Gh1ZPqYJKXcIJS0='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -41,7 +41,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "0.2.15",
+      "softwareVersion": "0.2.16",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -92,7 +92,7 @@
     </nav>
   </div>
 </header>
-<main data-app-id="homepanel" data-minimum-cobalt-version="0.3.94">
+<main data-app-id="homepanel" data-minimum-cobalt-version="0.3.100">
   <div class="app-head wrap">
     <div>
       <p class="crumb"><a href="../../#apps">Apps</a> / <a href="../../#home-and-computer">Home and computer</a></p>
@@ -103,8 +103,8 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/homepanel">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>0.2.15</dd></div>
-        <div><dt>Needs</dt><dd>Cobalt 0.3.94 or newer</dd></div>
+        <div><dt>Version</dt><dd>0.2.16</dd></div>
+        <div><dt>Needs</dt><dd>Cobalt 0.3.100 or newer</dd></div>
         <div><dt>May use</dt><dd>The network, keeping the screen on</dd></div>
       </dl>
     </div>
@@ -151,7 +151,7 @@
   </section>
   <section class="section" id="pair-panel">
     <h2>Already have Cobalt? Link your Kobo.</h2>
-    <p>On your Kobo, open <strong>App Store</strong> and tap <strong>Link a browser</strong> in the top bar, then <strong>Link a browser</strong> again. Scan the QR code, or enter the pairing code and verification key it shows.</p>
+    <p>On your Kobo, open <strong>Store</strong> and tap <strong>Link a browser</strong> in the top bar, then <strong>Link a browser</strong> again. Scan the QR code, or enter the pairing code and verification key it shows.</p>
     <form id="pair-form">
       <div class="field">
         <label for="pair-code">Pairing code</label>
@@ -175,8 +175,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 0.2.15</h2>
-    <p>Connects to Home Assistant again. Dim lights, control speakers, and see what is on and what needs attention, such as a leak or an open door. Opening a garage or unlocking a door asks first. A wall panel can stay awake.</p>
+    <h2>New in 0.2.16</h2>
+    <p>Show a sensor reading and its age on Home. Reconnect to Home Assistant, dim lights, control speakers and check alerts. Doors and garages ask for confirmation. Wall panels can stay awake.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>

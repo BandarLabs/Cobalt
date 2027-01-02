@@ -61,6 +61,7 @@ mod publish;
 mod queue;
 mod reader_keys;
 mod readers;
+mod reading_stats;
 mod readlater;
 mod receipts;
 mod release_notes;
@@ -1711,6 +1712,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "sidekick" => sidekick::command(&arguments[1..]),
         "draft" => draft::command(&arguments[1..]),
         "export" => exports::command(&arguments[1..]),
+        "stats" => reading_stats::command(&arguments[1..]),
         "feeds" => feeds::command(&arguments[1..]),
         "convert" => pdf::command(&arguments[1..]),
         "send" => send_file(&arguments[1..]),
@@ -10398,6 +10400,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
   draft sync --out DIR [--watch]  Copy saved books and drafts from a reader
   export --app APP --out DIR  Receive a copy an app prepared for you
+  stats --out FILE.png [--json]  Save the picture of your reading stats from Books
   mirror on | off | show FILE|URL  Show what is open on this computer on the reader
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
   live midi              Play USB MIDI from the reader on Linux or Windows
@@ -10515,6 +10518,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "appearance",
     "sleep",
     "stash",
+    "stats",
     "stream",
     "sync",
     "trust",

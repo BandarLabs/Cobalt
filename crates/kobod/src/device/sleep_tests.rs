@@ -24,7 +24,7 @@ fn looking_for_input_spends_touches_and_keeps_everything_else_for_the_loop() {
         "a finished update is not the owner"
     );
     sender
-        .send(Event::Touch(TouchEvent::Cancel))
+        .send(Event::Touch(TouchEvent::Cancel, Instant::now()))
         .expect("an open queue");
     assert!(input_waiting(&events, &sender));
     // The touch is gone and the update is still there for the loop.
@@ -50,8 +50,8 @@ fn only_the_button_the_cover_or_a_stop_calls_off_a_sleep_that_has_begun() {
     // A thumb on the glass, the touch controller letting go of it as it is
     // told to sleep, a page button, and the release of the press that asked.
     for ignored in [
-        Event::Touch(TouchEvent::Down { x: 40, y: 900 }),
-        Event::Touch(TouchEvent::Cancel),
+        Event::Touch(TouchEvent::Down { x: 40, y: 900 }, Instant::now()),
+        Event::Touch(TouchEvent::Cancel, Instant::now()),
         press(Button::Page193, true),
         press(Button::Power, false),
     ] {
@@ -108,7 +108,9 @@ fn reading_the_card_is_done_beside_the_loop_and_is_not_counted_as_waiting_on_the
     };
     for request in [DeviceRequest::ListLibrary, lookup] {
         assert_eq!(Beside::of(&request), Beside::Card);
-        let work = super::answered_later(&request, UpdateChannel::Stable).expect("work");
+        let work =
+            super::answered_later(&request, UpdateChannel::Stable, &mut std::sync::Weak::new())
+                .expect("work");
         // This computer has no card and no dictionaries, and is told so in
         // the same words the services would use.
         let (answer, refreshed, stop) = work();
@@ -126,9 +128,19 @@ fn reading_the_card_is_done_beside_the_loop_and_is_not_counted_as_waiting_on_the
     }
     assert_eq!(Beside::of(&DeviceRequest::ReadAppLink), Beside::Network);
     assert_eq!(Beside::of(&DeviceRequest::ReadAppCatalog), Beside::Card);
-    assert!(super::answered_later(&DeviceRequest::ReadAppCatalog, UpdateChannel::Stable).is_some());
+    assert!(super::answered_later(
+        &DeviceRequest::ReadAppCatalog,
+        UpdateChannel::Stable,
+        &mut std::sync::Weak::new()
+    )
+    .is_some());
     // Its answers have to be the state as it is when they are asked for.
-    assert!(super::answered_later(&DeviceRequest::ListAudio, UpdateChannel::Stable).is_none());
+    assert!(super::answered_later(
+        &DeviceRequest::ListAudio,
+        UpdateChannel::Stable,
+        &mut std::sync::Weak::new()
+    )
+    .is_none());
 }
 
 #[test]

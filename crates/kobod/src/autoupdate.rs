@@ -258,6 +258,16 @@ impl Schedule {
     }
 }
 
+/// The version of a newer Cobalt, where the owner has it not update itself.
+/// A feed that cannot be read says nothing, and is read again another day.
+#[must_use]
+pub fn published_since(installed: &str, channel: UpdateChannel) -> Option<String> {
+    platform_update(installed, channel)
+        .ok()
+        .flatten()
+        .map(|update| update.version)
+}
+
 /// Asks the catalog and the release feed what is newer than what is running,
 /// and says whether both could be read.
 ///

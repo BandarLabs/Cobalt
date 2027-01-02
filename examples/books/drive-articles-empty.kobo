@@ -3,12 +3,12 @@
 # the Articles shelf, so Sync is in reach, and the empty shelf says where
 # articles come from. The computer is not running its helper, so Sync says
 # that plainly instead of spinning.
-wait-for Articles
+wait-for-id shelf-articles
 expect No articles
 expect-missing No books yet
 clean
 shot books-articles-home-empty
-tap Articles
+tap-id shelf-articles
 wait-for No articles yet
 expect-missing Checking your computer
 clean

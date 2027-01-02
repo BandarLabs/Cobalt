@@ -61,6 +61,9 @@ enum Scenarios {
                 if asked.path == "/api/reader/read" {
                     return reads[asked.query["what"] ?? ""] ?? .json(404, #"{"error": "There is no such question.", "kind": "not_found"}"#)
                 }
+                if asked.path == "/api/reader/stats.png" {
+                    return .bytes(200, Scenarios.statsPicture, type: "image/png")
+                }
                 if asked.path == "/api/reader/picture" {
                     return .bytes(200, Scenarios.sleepPicture(named: asked.query["name"] ?? ""), type: "image/jpeg")
                 }
@@ -603,6 +606,16 @@ enum Scenarios {
         return (try? Data(contentsOf: asset)) ?? picture(named: name)
     }
 
+    /// The picture `kobo stats --out` drew, from the folder of pictures the
+    /// render was given, and a stand-in without one.
+    nonisolated static var statsPicture: Data {
+        pictures.flatMap { try? Data(contentsOf: $0.appendingPathComponent("reading-stats.png")) } ?? picture(named: "stats")
+    }
+
+    private static func stats(kept: Bool) -> StandIn.Reply {
+        ok(["received": 1_798_700_000, "kept": kept, "books": 212, "finished": 12, "pages": 4310, "articles_read": 86, "words": 214_903, "year": 2026, "days_read": 289, "days_in_a_row": 7])
+    }
+
     // The app panels and the Reader settings pane. Every answer is what the
     // kobo command printed with --json against the simulator.
 
@@ -675,7 +688,7 @@ enum Scenarios {
 
     private static func tool(_ name: String, _ app: PanelApp) -> Scenario {
         var apps = ["sidekick", "deck", "draft"]
-        if app != .receive && app != .access && !apps.contains(app.rawValue) { apps.append(app.rawValue) }
+        if ![.receive, .access, .stats].contains(app) && !apps.contains(app.rawValue) { apps.append(app.rawValue) }
         return panel("tool-" + name, app, reads: ["apps": ok(["cobalt_version": "0.3.74", "apps": apps])])
     }
 
@@ -734,6 +747,7 @@ enum Scenarios {
                     await store.loadNotes()
                 case .flashcards: break
                 case .birds: await store.loadBirds()
+                case .stats: await store.loadStats()
                 case .paperterm: await store.loadPaperterm()
                 case .syncthing: await store.loadSync()
                 default: break
@@ -882,6 +896,9 @@ enum Scenarios {
             tool("readlater", .readlater),
             tool("access", .access),
             tool("receive", .receive),
+            panel("panel-stats", .stats, reads: ["stats": stats(kept: false)]),
+            panel("panel-stats-kept", .stats, reads: ["stats": stats(kept: true)]),
+            panel("panel-stats-none", .stats, reads: ["stats": refuse(500, "failed", "There are no reading stats on the reader yet. Open Books on it once, then try again. If that does not help, update Cobalt on the reader.")]),
             panel("panel-sync-unset", .syncthing),
             panel("panel-sync-running", .syncthing, reads: ["sync": syncRunning]),
             Scenario(

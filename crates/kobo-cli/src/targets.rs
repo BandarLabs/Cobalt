@@ -712,6 +712,12 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
         )
     },
     ReaderCommand::receives("export", &[]).help_when_bare(),
+    // By name, so that a reader that does not answer is still known, and the
+    // last numbers received from it can be used.
+    ReaderCommand {
+        flags: Flags::Reader,
+        ..ReaderCommand::receives("stats", &[]).help_when_bare()
+    },
     ReaderCommand {
         flags: Flags::Reader,
         settled: SEND_ELSEWHERE,
@@ -1493,6 +1499,8 @@ mod tests {
             "frame push --help",
             "export --help",
             "export",
+            "stats",
+            "stats --help",
             "fieldbook export -h",
             "logs --help",
             "shell -h",

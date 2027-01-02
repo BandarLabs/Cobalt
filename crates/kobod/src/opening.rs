@@ -51,6 +51,16 @@ impl<S> Default for Opening<S> {
 }
 
 impl<S> Opening<S> {
+    /// Home and Books already wait for their saved state before drawing.
+    /// Waiting for another quiet period holds a complete page off the panel.
+    #[must_use]
+    pub fn for_app(name: &str) -> Self {
+        match name {
+            "launcher" | "books" => Self::at_once(),
+            _ => Self::default(),
+        }
+    }
+
     /// An application whose first screen is never kept, because it waits for
     /// what it needs by itself.
     #[must_use]
@@ -216,9 +226,19 @@ mod tests {
         assert_eq!(opening.drew("first", now), Some("first"));
         opening.asked();
         assert_eq!(opening.drew("second", now), Some("second"));
-        let mut launcher = Opening::at_once();
-        launcher.asked();
-        assert_eq!(launcher.drew("grid", now), Some("grid"));
+    }
+
+    #[test]
+    fn only_apps_that_wait_for_their_own_state_skip_the_quiet_period() {
+        let now = Instant::now();
+        for name in ["launcher", "books"] {
+            let mut app = Opening::for_app(name);
+            app.asked();
+            assert_eq!(app.drew("grid", now), Some("grid"));
+        }
+        let mut browse = Opening::for_app("browser");
+        browse.asked();
+        assert_eq!(browse.drew("empty", now), None);
     }
 
     #[test]

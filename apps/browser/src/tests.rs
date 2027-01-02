@@ -19,18 +19,22 @@ fn browse_picture_matches_the_installed_pdf_runtime() {
     let frame = Frame {
         version: Browser::protocol_version(),
         request_id: 1,
-        message: Message::SetScreen(Screen::new(
-            1,
-            vec![Node::Picture {
-                id: NodeId(1),
-                handle: PictureHandle(1),
-                source: (100, 100),
-                max_height_tenths_mm: 400,
-                framed: false,
-                bleed: false,
-                links: vec![],
-            }],
-        )),
+        message: Message::SetScreen(
+            Screen::new(
+                1,
+                vec![Node::Picture {
+                    id: NodeId(1),
+                    handle: PictureHandle(1),
+                    source: (100, 100),
+                    max_height_tenths_mm: 400,
+                    framed: false,
+                    bleed: false,
+                    links: vec![],
+                }],
+            )
+            // What a runtime of that version has a page set in.
+            .with_typography(kobo_ui::Typography::Fine),
+        ),
     };
     assert_eq!(encode(&frame).expect("send picture"), installed);
     assert_eq!(decode(&installed).expect("read installed picture"), frame);
@@ -239,6 +243,35 @@ fn samples_action_opens_the_sample_index() {
     let runner = runner(TextScale::Default);
     assert_eq!(title(&runner), "Browse: sample pages");
     assert_eq!(runner.app().view, View::Page);
+}
+
+#[test]
+fn the_home_display_resumes_the_open_page_without_publishing_its_identity() {
+    let mut runner = runner(TextScale::Default);
+    let article = link_to(&runner, "Notes on reading");
+    follow(&mut runner, article);
+    let first = runner.app().home_display().unwrap();
+    runner.page_turn(true);
+    let display = runner.app().home_display().unwrap();
+    assert_eq!(display.title, "Search the web");
+    assert_eq!(display.value, first.value);
+    assert!(display.detail.is_empty());
+    assert_eq!(display.place(), "start");
+    runner.lifecycle(kobo_sdk::Lifecycle::Background);
+    runner.lifecycle(kobo_sdk::Lifecycle::Foreground);
+    runner.open_document(format!("place:{}", display.place()));
+    assert_eq!(title(&runner), "Notes on reading from paper screens");
+    assert_eq!(runner.app().loaded.as_ref().unwrap().page, 1);
+
+    let mut fresh = AppRunner::new(Browser::default());
+    fresh.start();
+    fresh.open_document(format!("place:{}", display.place()));
+    assert_eq!(fresh.app().view, View::Start);
+    assert_eq!(fresh.app().home_display().unwrap().title, "Search the web");
+    assert!(!Browser::start_screen(false).build().is_a_place());
+    assert!(fresh.app().from_home);
+    fresh.lifecycle(kobo_sdk::Lifecycle::Background);
+    assert!(!fresh.app().from_home);
 }
 
 #[test]
@@ -461,6 +494,22 @@ fn a_failed_fetch_explains_offers_retry_and_leaves_history_alone() {
     runner.action(action_id("return"));
     assert_eq!(runner.app().view, View::Page);
     assert_eq!(title(&runner), "Browse: sample pages");
+}
+
+#[test]
+fn back_to_a_local_page_retires_the_previous_painted_frame() {
+    let site = "https://example.com/";
+    let mut reader =
+        scripted_tests::Reader::new(&[(site, "<title>Web</title><p>A different page</p>")]);
+    reader.runner.app_mut().plain = false;
+    reader.act("samples");
+    reader.open(site);
+    assert!(reader.runner.app().on_glass());
+    reader.act("back");
+    assert_eq!(reader.runner.app().displayed_address(), SAMPLES);
+    assert_eq!(title(&reader.runner), "Browse: sample pages");
+    assert!(reader.runner.app().scripted.is_none());
+    assert!(!reader.runner.app().on_glass());
 }
 
 #[test]
@@ -8171,6 +8220,50 @@ fn launch_opens_the_saved_home_or_duckduckgo_unless_a_link_arrives_first() {
             runner.app().pending.as_ref().unwrap().url.to_string(),
             expected
         );
+    }
+}
+
+/// From the bar Browse begins on a page of its own, whichever of the saved
+/// home and the place comes first, and a page the owner chose still wins.
+#[test]
+fn its_place_on_the_bar_opens_browses_own_page_unless_the_owner_chose_one() {
+    for (saved, expected) in [
+        (None, None),
+        (Some("https://www.bing.com/"), None),
+        (
+            Some("https://example.org/home"),
+            Some("https://example.org/home"),
+        ),
+    ] {
+        for place_first in [true, false] {
+            let mut runner = AppRunner::with_metrics(
+                Browser {
+                    opening_home: true,
+                    ..Browser::default()
+                },
+                kobo_ui::CLARA_BW_METRICS,
+            );
+            runner.start();
+            let place = "place:start".to_owned();
+            if place_first {
+                runner.open_document(place.clone());
+            }
+            runner.store_result(StoreResult::Loaded {
+                key: "browser-home".into(),
+                value: saved.map(|url| url.as_bytes().to_vec()),
+            });
+            if !place_first {
+                runner.open_document(place);
+            }
+            let app = runner.app();
+            let opening = app.pending.as_ref().map(|page| page.url.to_string());
+            assert_eq!(opening.as_deref(), expected, "{saved:?} {place_first}");
+            if expected.is_none() {
+                assert_eq!(app.view, View::Start);
+                let commands = runner.action(action_id("place-library"));
+                assert!(commands.contains(&kobo_sdk::Command::Launch("books#shelf-library".into())));
+            }
+        }
     }
 }
 

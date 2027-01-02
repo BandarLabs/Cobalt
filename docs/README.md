@@ -3,7 +3,7 @@
 ## Using Cobalt
 
 <p>
-  <img src="media/site/apps/store.png" width="31%" alt="Books and audiobooks in the App Store">
+  <img src="media/site/apps/store.png" width="31%" alt="Books and audiobooks in the Cobalt Store">
   <img src="media/site/apps/settings/update.png" width="31%" alt="Software update and update options">
   <img src="media/site/apps/settings/app-storage.png" width="31%" alt="Space used by Audiobooks and its downloads">
 </p>
@@ -23,7 +23,7 @@ data take up. These Clara BW simulator screens use sample data.
 
 - [SDK guide](../SDK.md): the full application SDK reference.
 - [Contributing an app](CONTRIBUTING_APPS.md): layout, metadata, tests and review.
-- [App Store publishing](APP_STORE.md): signed packages, the catalog and updates.
+- [Cobalt Store publishing](APP_STORE.md): signed packages, the catalog and updates.
 - [Simulator checks](SIMULATOR_CHECKS.md): scripted runs across the catalog.
 - [OPDS in Cobalt](OPDS.md): the shared book-catalog client.
 

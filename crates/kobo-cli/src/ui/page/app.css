@@ -1297,6 +1297,7 @@ h3 { margin-bottom: 12px; font-size: 17px; color: var(--ink); }
 .pictures button { background: none; color: var(--ink); padding: 4px; border: 2px solid transparent; border-radius: 8px; font: 500 13px/1.4 var(--sans); cursor: pointer; align-self: start; }
 .pictures button:is(:hover, [aria-pressed="true"]) { border-color: var(--accent); }
 .pictures img { width: 100%; display: block; border-radius: 4px; margin-bottom: 6px; }
+.stats-picture { display: block; width: min(100%, 432px); height: auto; margin: 20px 0; border: 1px solid var(--rule); }
 .service-note { margin-top: 24px; }
 @media (max-width: 760px) {
   .masthead { padding: 18px 16px 10px; gap: 12px; }

@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
-  "version": "0.1.45",
-  "release_notes": "Pages that visibly change, such as countdowns, keep updating while you watch. Work off screen still pauses to save battery. Large pages with hidden charts can finish showing their results.",
+  "release_notes": "Browse comes first on Home by default. The optional Home display opens your current page if Browse is still running, or starts a new search. Page titles and addresses stay in Browse.",
+  "version": "0.1.47",
   "glyph": "reader",
   "capabilities": [
     "network",

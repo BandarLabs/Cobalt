@@ -1,7 +1,7 @@
 # Audiobooks
 
 Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your
-place kept. Or make one from a topic with your own accounts.
+place kept. Search LibriVox for free ones to download.
 
 <table>
 <tr>
@@ -16,6 +16,10 @@ place kept. Or make one from a topic with your own accounts.
 <td width="50%" valign="top"><img width="300" src="screenshots/sleep.png" alt="The sleep timer"><br>The sleep timer</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/headphones.png" alt="Choosing headphones"><br>Play asks for headphones when none are connected</td>
 </tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/classics.png" alt="A short story ready to play and free classics to download"><br>A reader with no audiobooks yet</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/add.png" alt="Search LibriVox, download a classic or create a book"><br>Add audiobooks</td>
+</tr>
 </table>
 
 The book shown is *A Christmas Carol* by Charles Dickens, read by Jeff Robinson
@@ -24,7 +28,7 @@ public domain.
 
 ## Features
 
-- Plays what you copy onto the reader over USB: MP3, M4B and M4A (AAC), Ogg
+- Plays what you send or copy onto the reader: MP3, M4B and M4A (AAC), Ogg
   Vorbis, Ogg Opus, FLAC and WAV, and the `.mp3z` archives the reader's own
   store uses. A folder of numbered files is one book with a part per file,
   which is how a ripped set of discs arrives.
@@ -42,16 +46,34 @@ public domain.
   library lists the books on the go first with how much is left in each.
 - Losing the headphones keeps your place. Play carries on from where the
   sound stopped once they are back.
-- Backing out of the player keeps the book playing; the library's first row
-  leads back to it. The page keys skip half a minute either way.
+- Backing out of the player keeps the book playing; the book at the top of the
+  library leads back to it. The page keys skip half a minute either way, and a
+  tap on the line goes to that part of the book.
 - Plays through Bluetooth headphones or speakers on the MediaTek readers:
   Clara BW, Clara Colour, Libra Colour and Elipsa 2E. If none is connected,
   tapping a book opens a device picker, and the book starts once one
   connects.
-- A free sample plays without any accounts.
-- Everything plays offline. Nothing on the reader is uploaded anywhere.
+- *The Gift of the Magi* by O. Henry comes with the app, ready to play with no
+  account, computer or Wi-Fi.
+- Eight well-known books to download, 13 to 96 MB each, with **Get** beside
+  each one.
+- **+** searches everything LibriVox has recorded, by title or author. Each
+  book has a page with its cover, who reads it, how long it is and how large
+  the file is. A long book comes in parts, each downloaded by itself.
+- A download carries on where it stopped after losing Wi-Fi or closing the
+  app. There is one at a time.
+- The book you are listening to leads the library with its cover, and plays,
+  pauses, skips half a minute and moves along its line from there.
+- Playback works offline. Searching LibriVox and using Studio require Wi-Fi.
+
+The recordings and their covers are from [LibriVox](https://librivox.org),
+whose volunteers give them to the public domain. The files come from the
+[Internet Archive](https://archive.org).
 
 ### Making a book
+
+Open **Library → Audiobooks → + → Create from a topic** to make a book with your own
+paid accounts. If a book is unfinished, **Resume creation** opens the unfinished project. Review the saved topic and progress before continuing.
 
 - Type a topic. Exa researches it, OpenAI writes an original script and
   ElevenLabs narrates it. Before anything is spent, it shows what a book
@@ -66,21 +88,17 @@ public domain.
 
 ## Setup
 
-1. Set up the reader once over USB, if you have not already:
-
-   ```sh
-   kobo setup
-   ```
-
-2. Send an audio file with `kobo send story.m4b` and tap its arrival notification,
-   or open Books → Library → Audio. For USB, copy audiobooks into a folder
-   called `Audiobooks`. One file is one book; a folder of numbered files is
-   one book with a part per file. The folder can be anywhere the reader's
-   own books go, including the SD card.
+1. Open Audiobooks. *The Gift of the Magi* is ready to play, and there are
+   free classics under it to download. Tap **+** to search for others.
+2. To add your own, send a file over Wi-Fi with `kobo send story.m4b` or from
+   the Mac app, and tap its notification when it arrives. Files already on the
+   reader are found by themselves, wherever its own books go, including an SD
+   card. One file is one book; a folder of numbered files is one book with a
+   part per file.
 3. Open Audiobooks and tap a book. Connect headphones or a speaker when
    asked.
 
-To make a book from a topic, create an API key with Exa (research), OpenAI
+To work on making a book from a topic, create an API key with Exa (research), OpenAI
 (writing) and ElevenLabs (narration), save them in `~/.exa`, `~/.openai` and
 `~/.elevenlabs`, and install the three keys:
 
@@ -114,7 +132,9 @@ come back.
 
 ## Permissions
 
-- `network`: calls Exa, OpenAI and ElevenLabs when making a book.
+- `network`: searches and downloads from the Internet Archive, which is where
+  LibriVox keeps its recordings. Making a book also calls Exa, OpenAI and
+  ElevenLabs.
 - `audio`: lists and plays the audiobooks on the reader.
 - `bluetooth-audio`, `bluetooth-control`: finds and connects headphones or
   speakers.

@@ -62,7 +62,7 @@ import {
   withoutReader,
 } from "/path.mjs";
 
-import { panels, availableTasks, appTool, accountsPanel, selectionUpload, renderTasks, deckPanel, isAnki, ankiLink, ankiSummary } from "/panels.mjs";
+import { panels, availableTasks, appTool, accountsPanel, selectionUpload, renderTasks, deckPanel, isAnki, ankiLink, ankiSummary, statsSummary } from "/panels.mjs";
 
 const token = document.querySelector('meta[name="kobo-token"]').content;
 
@@ -451,6 +451,7 @@ const symbols = {
   mirror:"M6 16H2V3h16v4M6 7h16v14H6zM9 10h.1M12 10h.1",
   paperterm:"M2 4h20v16H2zM6 9l3 3-3 3m6 0h5",
   tools:"M4 7h16M4 17h16M8 4v6m8 4v6",
+  stats:"M4 20V11M10 20V4M16 20v-7M22 20V8",
 };
 function symbol(id) {
   const alias = { sync: "scan", sidekick: "accounts", nonograms: "apps" };
@@ -530,7 +531,7 @@ function drawSidebar() {
   }, symbol(id), title);
   // Keep every tool accessible in the picker, even with no catalog or an older Kobo.
   const visible = panels.filter(tool => tool.id === active || !installed ||
-    ["accounts", "access", "receive", "files"].includes(tool.id) ||
+    ["accounts", "access", "receive", "files", "stats"].includes(tool.id) ||
     installed.some(app => app.id === (tool.app || tool.id)));
   const content = visible.filter(tool => !connections.includes(tool.id))
     .sort((a, b) => a.title.localeCompare(b.title));
@@ -1008,6 +1009,16 @@ function openPanel() {
     if (what === "lastbackup") return backupPanel(data);
     if (what === "timezone") return [generalSettings()];
     if (what === "flashcards") return ankiPanel(reader);
+    if (what === "stats") {
+      // Drawn on this computer from the numbers just received. The time in
+      // the address keeps the browser from showing an older picture.
+      const picture = "/api/reader/stats.png?" + new URLSearchParams({ reader, received: data.received });
+      const from = new Date(data.received * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+      return [group(row(data.kept ? `${reader} is not answering` : reader, "From " + from, button("Refresh", openPanel),
+          h("a", { class: "button primary", href: picture, download: "My reading.png" }, "Download PNG"))),
+        h("img", { class: "stats-picture", src: picture, alt: statsSummary(data), width: 1080, height: 1350,
+          onerror: event => event.target.replaceWith(note("The picture could not be drawn.", true)) })];
+    }
     if (what === "birds") {
       if (ui.computer.os === "windows") {
         return [note("Live listening requires macOS or Linux. Send a saved sighting with its picture below.")];

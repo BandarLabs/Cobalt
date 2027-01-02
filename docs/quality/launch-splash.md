@@ -1,30 +1,34 @@
-# Full-screen launch feedback
+# Launch screen
 
-The 9 September 2026 device report described a 7–8 second blank interval after
-selecting Cobalt in NickelMenu. The older logo splash existed on
-`feature/crisp-beta-ux` (`fddb5bb`) but was absent from current beta (`c22c946`).
+As soon as the stock reader releases the display, Cobalt shows the same
+wordmark as Home. It uses the shared pixel shapes, so the first frame can
+appear before the fonts load. The visible letters are centred without the
+SVG’s trailing margin. Their size follows the panel density.
 
-The launch path now paints a full white screen with the centered Cobalt mark
-immediately after Nickel stops and releases the screen. It precedes font loading,
-Wi-Fi restoration and app startup. The first frame shows only the logo.
-If startup takes longer, dots appear after 400 ms and the version follows
-one second later. Monochrome readers use solid ink. Colour readers use
-[deep cobalt for the white lettering](../reviews/colour-accents/current.md). The logo geometry
-comes from Cobalt's own earlier implementation and SVG, not a reference project.
+| Clara BW · first frame | Clara Colour · 400 ms | Libra Colour · 1.4 s |
+| --- | --- | --- |
+| ![Black wordmark](../../examples/launcher/screenshots/launch-clara-bw.png) | ![Blue wordmark and dots](../../examples/launcher/screenshots/launch-clara-colour.png) | ![Dots with the installed version below](../../examples/launcher/screenshots/launch-libra-colour.png) |
 
-![Clara BW splash rendered by the device code](evidence/launch-splash/clara-bw.png)
+The device renderer produced these frames. The colour previews use the
+simulator’s Kaleido model. The cobalt strokes align to two-pixel boundaries
+so the filter can keep the white lettering clear. Panel appearance still
+depends on lighting and hardware.
 
-This preview is rendered by the actual device splash function at 1072×1448;
-it is not a hardware capture. The tests check four panel geometries and colour
-versus monochrome rendering. The preview export test and launch-chain regression
-pass, along with strict runtime Clippy. Device compilation is checked separately.
+If startup takes more than 400 ms, [three dots appear under the mark](../../examples/launcher/screenshots/launch-clara-colour.gif). One
+turns black every 500 ms. Only the strip around them refreshes. After a
+further second the installed version appears once at the foot. The session
+uses the original frame for both updates and stops them when another screen
+takes over. A fast launch goes straight to Home.
 
-The existing takeover safeguards remain in place. Cobalt must validate the
-hardware, capture the old display and prepare recovery before stopping Nickel;
-it cannot safely draw over a still-running stock reader. The splash does not
-hide time before that takeover. Trace lines now record elapsed time to takeover,
-splash paint and completion of network recovery. A Clara BW timing capture is
-still required before claiming that the whole reported blank interval is fixed.
+To export the full-size frames, follow the [handoff preview instructions](../reviews/colour-accents/current.md#simulator-checks).
+The launch tests check the visible bounds, colour alignment, dot progression
+and the area each update sends to the panel.
 
-The menu definition is unchanged. Updating the runtime delivers this splash;
-there is no new NickelMenu action, copied plugin code or menu toast to install.
+## Measuring startup
+
+The September 2026 report described a blank interval of seven to eight seconds
+after choosing Cobalt in NickelMenu. Before painting, Cobalt must validate the
+hardware, capture the old display, prepare recovery and stop the stock reader.
+The launch trace records the times of panel takeover, the first paint and
+network recovery. Use a hardware timing capture to measure the interval before
+takeover. The previews above only illustrate the sequence after that point.

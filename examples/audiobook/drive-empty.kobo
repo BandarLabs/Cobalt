@@ -1,19 +1,40 @@
 # sweep: --bare
-# A reader with no audiobooks on it says what to copy where, and offers the
-# sample, which is saved to the reader and then plays like any book.
-wait-for Audiobooks
-expect No audiobooks yet
-expect folder called Audiobooks
+# A reader with no audiobooks on it has one ready to play, classics to
+# download and how to send its own. Nothing is downloaded here.
+wait-for-id sample
+wait-idle
 clean
 shot audiobook-empty
+page next
+wait-idle
+clean
+shot audiobook-more-classics
+page back
+wait-idle
+tap-id classic-0
+wait-for Free classics
+wait-for-id classic-get
+wait-idle
+clean
+shot audiobook-classic
+tap back
+wait-for-id sample
+wait-idle
 tap-id sample
 wait-for Now playing
-expect The Quiet Shelf
+wait-for-id audio-play
+wait-idle
 clean
 shot audiobook-sample
 tap back
-wait-for Audiobooks
-expect The Quiet Shelf
-expect-missing No audiobooks yet
+# It is on the shelf now as a book, the one playing, and is kept there.
+wait-for-id now-playing
+wait-idle
 clean
 shot audiobook-shelf
+restart
+wait-for-id play-0
+wait-idle
+tap-id play-0
+wait-for Now playing
+wait-for-id audio-play

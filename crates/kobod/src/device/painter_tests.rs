@@ -277,6 +277,47 @@ fn a_panel_that_fails_is_drawn_whole_the_next_time() {
     assert_eq!(*glass.pixels.borrow(), surface.pixels);
 }
 
+#[test]
+fn launch_feedback_cycles_three_dots_and_writes_the_version_once() {
+    let whole = Rect {
+        x: 0,
+        y: 0,
+        width: 1072,
+        height: 1448,
+    };
+    for colour in [false, true] {
+        let glass = Glass::default();
+        let (frame, dots) = launch_surface(whole, 300, colour);
+        let mut painter = Painter::new(frame.width, frame.height);
+        painter.paint(&glass, whole, &frame).unwrap();
+        glass.shown();
+        let shown = Instant::now();
+        let mut loading = Loading::new(frame, dots, shown);
+        assert_eq!(loading.next, shown + Duration::from_millis(400));
+        assert_eq!(
+            loading.version_due,
+            Some(shown + Duration::from_millis(1400))
+        );
+        for (step, elapsed) in [400, 900, 1400, 1900].into_iter().enumerate() {
+            let now = shown + Duration::from_millis(elapsed);
+            assert_eq!(loading.current, step % 3);
+            loading.step(&mut painter, &glass, whole, now).unwrap();
+            let updates = glass.shown();
+            assert_eq!(updates.len(), if step == 2 { 2 } else { 1 });
+            // The frame planner rounds the damaged strip out to eight-pixel edges.
+            let (area, waveform) = updates[0];
+            assert!(area.contains(dots.width / 2, dots.y + dots.height / 2));
+            assert!(area.height < dots.height + 16 && area.width <= 96);
+            assert_eq!(waveform, PanelWaveform::Gl16);
+            if step == 2 {
+                assert!(updates[1].0.y > 1300);
+                assert!(loading.version_due.is_none());
+            }
+            assert_eq!(*glass.pixels.borrow(), loading.frame.pixels);
+        }
+    }
+}
+
 /// A panel showing the splash, and the home screen that comes after it: a
 /// logo in the middle gives way to icons in four corners.
 fn splash_then_home(colour: bool) -> (Glass, Painter, Surface) {
@@ -329,4 +370,37 @@ fn a_grey_panel_goes_from_the_splash_to_the_home_screen_without_a_flash() {
         shown.iter().all(|(area, _)| *area != at(0, 0, 320, 240)),
         "{shown:?}"
     );
+}
+
+#[test]
+fn a_home_tap_reaps_the_previous_page_before_lift_without_marking_a_flick() {
+    let (glass, mut painter, mut surface, events) = page();
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let mark = tap_feedback(at(48, 24, 226, 183), &metrics, true);
+    glass.busy.borrow_mut().push(WHOLE);
+
+    // Until lift this could be a swipe. Only the completion watch may start.
+    painter.prepare_tap(&glass, mark).unwrap();
+    assert!(glass.shown().is_empty());
+    assert!(painter.held.is_empty());
+    glass.done();
+    assert!(matches!(events.try_recv(), Ok(Event::PanelFree)));
+    painter.catch_up(&glass, WHOLE, &surface).unwrap();
+    assert!(glass.shown().is_empty());
+
+    // A tap submits the line immediately, before the app answers. The
+    // session restores its own copy at once and clears the panel later.
+    surface.invert_press(mark, &metrics);
+    painter
+        .paint_feedback(&glass, WHOLE, &surface, mark)
+        .unwrap();
+    assert_eq!(*glass.pixels.borrow(), surface.pixels);
+    surface.invert_press(mark, &metrics);
+    assert_ne!(*glass.pixels.borrow(), surface.pixels);
+    glass.done();
+    painter
+        .paint_feedback(&glass, WHOLE, &surface, mark)
+        .unwrap();
+    assert_eq!(*glass.pixels.borrow(), surface.pixels);
+    assert_eq!(*glass.stops.borrow(), 0);
 }

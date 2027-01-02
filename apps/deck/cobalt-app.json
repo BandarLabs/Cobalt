@@ -4,8 +4,8 @@
   "short_label": "Deck",
   "summary": "Turn your Kobo into a remote control for your computer. Needs your computer.",
   "page_description": "Pair with your computer and run favorite actions from large, clear controls.",
-  "version": "0.2.20",
-  "release_notes": "Choose a page from the toolbar. Keys grow to fit smaller layouts and display the icons you choose on your computer.",
+  "version": "0.2.21",
+  "release_notes": "Show the number of control pages on Home.",
   "glyph": "remote",
   "capabilities": [
     "network"

@@ -16,7 +16,7 @@ const systemApps = [
   },
   {
     id: "store",
-    display_name: "App Store",
+    display_name: "Cobalt Store",
     summary: "Installs, updates, removes and reinstalls signed apps over Wi-Fi."
   },
   {
@@ -57,7 +57,7 @@ const screenshots = {
   kitchencard: ["kitchencard.png", "Kitchen Card showing a large cooking instruction with Steps and Ingredients tabs."],
   lichess: ["lichess.png", "Lichess on Kobo with Play the computer first, then Play online, Your games, Puzzles and How to play."],
   logicpack: ["logicpack.png", "A solved Hashi puzzle in Logic Pack, with sixteen islands joined by single and double bridges."],
-  launcher: ["launcher.png", "The Cobalt launcher with three updates beside the App Store icon"],
+  launcher: ["launcher.png", "The Cobalt launcher with three updates beside the Cobalt Store icon"],
   magnet: ["magnet.png", "The Kobo hall sensor responding to a magnet"],
   mirror: ["mirror.png", "A NASA Science story from a web page on the computer, set as a page on a Kobo."],
   morse: ["morse.png", "A letter filling the Kobo screen while the front light sends Morse code"],
@@ -77,7 +77,7 @@ const screenshots = {
   "rss-miniflux": ["rss-miniflux.png", "An essay from Walden open in Digest on a Kobo, under an engraving of Thoreau's house."],
   settings: ["settings.png", "Cobalt Settings with display, sleep, software update and storage controls"],
   sidekick: ["sidekick.png", "Sidekick showing several coding-agent sessions and their pending approvals."],
-  store: ["store.png", "The App Store with the Books and audiobooks bundle and two app updates"],
+  store: ["store.png", "The Cobalt Store with the Books and audiobooks bundle and two app updates"],
   sudoku: ["sudoku.png", "An original Sudoku puzzle with pencil notes, an answer entered in grey and the selected square's row, column and box shaded"],
   syncthing: ["syncthing.png", "Sync folders: notes for Vault, photos for Frame and books come from the computer, and out goes back to it."],
   tailscale: ["tailscale.png", "Tailscale connected on a Kobo, with the reader's tailnet name and address"],
@@ -552,7 +552,7 @@ ${masthead("../../")}
   </section>
   <section class="section" id="pair-panel">
     <h2>Already have Cobalt? Link your Kobo.</h2>
-    <p>On your Kobo, open <strong>App Store</strong> and tap <strong>Link a browser</strong> in the top bar, then <strong>Link a browser</strong> again. Scan the QR code, or enter the pairing code and verification key it shows.</p>
+    <p>On your Kobo, open <strong>Store</strong> and tap <strong>Link a browser</strong> in the top bar, then <strong>Link a browser</strong> again. Scan the QR code, or enter the pairing code and verification key it shows.</p>
     <form id="pair-form">
       <div class="field">
         <label for="pair-code">Pairing code</label>

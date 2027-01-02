@@ -1208,7 +1208,8 @@ impl ScreenBuilder {
     }
 
     /// A modal whose button named `dismiss` is its way out, with no cross in
-    /// its frame.
+    /// its frame. The runtime shades the page behind a dialog. For frequent
+    /// controls that should leave the page untouched, use [`Self::popover`].
     ///
     /// Build the button inside `build` as usual. If none of the buttons is
     /// named `dismiss`, the runtime draws the cross after all, so a dialogue
@@ -1446,6 +1447,11 @@ impl ScreenBuilder {
     /// scrollbar. The thumb follows the given fraction of the document.
     /// Handle the release via `ActionId::browser_scroll`, and keep accepting
     /// the turn actions for hardware keys and older hosts.
+    ///
+    /// A page that can begin anywhere may name
+    /// [`kobo_ui::PageTurns::ZOOM_IN_AND_DRAG`] as the first action of
+    /// [`Self::pinch_zoom`]. It is told how far a finger drew it then, see
+    /// `ActionId::browser_drag`, where it would be turned by a whole screen.
     #[must_use]
     pub fn browser_scrollbar(mut self, fraction: u16) -> Self {
         if let Some(turns) = &mut self.page_turns {
@@ -3569,6 +3575,7 @@ impl ScreenBuilder {
             sweep_tint: self.sweep_tint,
             pinch: self.pinch,
             owns_back: self.owns_back,
+            caret: None,
             text_scale: self.text_scale,
             overlay: self.overlay,
             reading: self.reading,

@@ -14,7 +14,8 @@ struct AppPanel: View {
 
     var body: some View {
         Page {
-            ToolHeader(app: app)
+            // The window's own title says the rest of what this one is.
+            if app != .stats { ToolHeader(app: app) }
             let target = ToolTarget(app: app, reader: store.panelReader ?? "")
             ToolFeedback(target: target)
             Group {
@@ -26,6 +27,7 @@ struct AppPanel: View {
                 case .birds: BirdsPanel()
                 case .paperterm: PapertermPanel()
                 case .syncthing: SyncPanel()
+                case .stats: ReadingStatsPanel()
                 default: ReaderTool(app: app)
                 }
             }
@@ -84,6 +86,7 @@ private struct ToolHeader: View {
         case .readlater: return ("Sign in to Wallabag", "Find your client ID and secret in Wallabag under Settings → API clients.")
         case .access: return ("App access", "Manage the keys and trusted certificates stored on your Kobo.")
         case .receive: return ("Save a copy on this Mac", "Sync your Draft library or receive a copy prepared on your Kobo. Originals stay on your reader.")
+        case .stats: return (app.title, "")
         }
     }
 

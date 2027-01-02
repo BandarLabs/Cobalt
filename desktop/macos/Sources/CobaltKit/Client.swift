@@ -416,7 +416,17 @@ public final class Client: Sendable {
     public func sleepPicture(named name: String, reader: String?) async throws -> Data {
         var query = ["name": name]
         if let reader, !reader.isEmpty { query["reader"] = reader }
-        let request = try request("/api/reader/picture", query, method: "GET", within: patience.overWifi)
+        return try await picture("/api/reader/picture", query)
+    }
+
+    /// The picture of what has been read, as a PNG, drawn from the numbers
+    /// the last question about it brought over.
+    public func statsPicture(reader: String) async throws -> Data {
+        try await picture("/api/reader/stats.png", ["reader": reader])
+    }
+
+    private func picture(_ path: String, _ query: [String: String]) async throws -> Data {
+        let request = try request(path, query, method: "GET", within: patience.overWifi)
         do {
             let (data, response) = try await transport.data(for: request)
             return try Self.accepted(data, response)

@@ -77,7 +77,7 @@ struct Reader {
 }
 
 impl Reader {
-    /// App Store as it opens when it is the `turn`th bundle's time to lead.
+    /// Store as it opens when it is the `turn`th bundle's time to lead.
     fn open(metrics: DisplayMetrics, entries: &[AppInfo], turn: u64) -> Self {
         let store = Store {
             turn,
@@ -158,7 +158,7 @@ impl Reader {
         } else {
             kobo_ui::Scheme::Light
         });
-        let screen = kobo_ui::ensure_way_back(screen, &chrome, "App Store");
+        let screen = kobo_ui::ensure_way_back(screen, &chrome, "Store");
         let w = u32::try_from(self.metrics.width).expect("a width");
         let h = u32::try_from(self.metrics.height).expect("a height");
         let mut surface = Surface::new(w as usize, h as usize);
@@ -513,14 +513,14 @@ fn an_app_opened_from_a_bundle_goes_back_to_the_bundle_and_then_to_the_list() {
     reader.tap(&app_action("rss"));
     assert_eq!(reader.runner.app().view, View::Detail("rss".to_owned()));
     for expected in [View::Bundle("news"), View::Catalog] {
-        // The reader leaves App Store on Back unless the screen claims it,
+        // The reader leaves the Store on Back unless the screen claims it,
         // whatever the application would have done with one.
         assert!(
             reader
                 .screen
                 .as_ref()
                 .is_some_and(|screen| screen.owns_back),
-            "Back leaves App Store instead of reaching {expected:?}"
+            "Back leaves the Store instead of reaching {expected:?}"
         );
         let commands = reader.runner.action(ActionId::BACK);
         reader.take(commands);
@@ -550,7 +550,7 @@ fn a_catalog_with_none_of_the_bundled_apps_is_the_plain_list() {
     assert_eq!(turns.position.map(|(page, _)| page), Some(1));
 }
 
-/// Draws App Store for a person to look at, when `WELCOME_OUT` says where.
+/// Draws Store for a person to look at, when `WELCOME_OUT` says where.
 #[test]
 fn capture_the_bundles_when_requested() {
     if std::env::var("WELCOME_OUT").is_err() {

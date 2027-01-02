@@ -2,8 +2,8 @@
   "id": "audiobook",
   "display_name": "Audiobooks",
   "short_label": "Audiobooks",
-  "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic.",
-  "version": "2.0.7",
+  "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Search LibriVox for free ones to download.",
+  "version": "2.2.0",
   "glyph": "headphones",
   "capabilities": [
     "network",
@@ -11,7 +11,7 @@
     "bluetooth-audio",
     "bluetooth-control"
   ],
-  "release_notes": "Back from a book that could not be created now goes to your audiobooks instead of closing the app.",
+  "release_notes": "The plus sign searches LibriVox for free audiobooks by title or author and downloads them. The library and the player have a new, plainer look, and a tap on the player's line moves through the book.",
   "setup": {
     "steps": [
       {
@@ -19,14 +19,10 @@
         "command": "kobo setup"
       },
       {
-        "text": "Use Send on a computer with audio support, or copy files over USB into Audiobooks. For example, an .m4b, .m4a, .mp3, .ogg, .opus, .flac or .wav file is one book, and a folder of numbered files is one book with a part per file."
+        "text": "Tap a free classic to download it, or tap + to search LibriVox for another. To add your own, open Send to Kobo in the Cobalt app on your computer and drop in an .m4b, .m4a, .mp3, .ogg, .opus, .flac or .wav file. It arrives over Wi-Fi."
       },
       {
         "text": "Open Audiobooks, tap a book, and connect headphones or a speaker when asked. Tapping a book later carries on where you left it."
-      },
-      {
-        "text": "To make a book from a topic instead, create an API key with Exa, OpenAI and ElevenLabs, save them in ~/.exa, ~/.openai and ~/.elevenlabs, and install each with its command. It shows the time and cost before anything is spent.",
-        "command": "kobo secret set exa"
       }
     ]
   }

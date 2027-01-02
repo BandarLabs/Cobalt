@@ -12,6 +12,7 @@ import {
   ankiLink,
   ankiSummary,
   isAnki,
+  statsSummary,
 } from "../crates/kobo-cli/src/ui/page/panels.mjs";
 
 test("every app action has one fixed operation and the Swift panel ids have a browser destination", () => {
@@ -31,6 +32,13 @@ test("every app action has one fixed operation and the Swift panel ids have a br
   assert.equal(appTool("syncthing", []), "sync");
   assert.equal(appTool("readlater", [{ id: "readlater" }]), "accounts");
   assert.equal(appTool("unknown", []), null);
+});
+
+test("The reading stats picture is described by its numbers and never by a title", () => {
+  const data = { year: 2026, days_read: 1, days_in_a_row: 1, books: 1204, finished: 1, pages: 4310, articles_read: 86, words: 214903 };
+  assert.equal(statsSummary(data), "1 day read in 2026. 1 of 1,204 books finished. 4,310 pages. 86 articles read. 214,903 words.");
+  assert.match(statsSummary({ ...data, days_in_a_row: 6 }), /6 days in a row/);
+  assert.doesNotMatch(statsSummary({ ...data, year: null }), /2026|null/);
 });
 
 test("account fields follow the CLI and mask both Wallabag secrets", () => {

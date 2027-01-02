@@ -25,6 +25,7 @@
 #[cfg(feature = "device-write")]
 use crate::blackbox::trace;
 use kobo_protocol::DeviceError;
+use kobo_ui::on_home::Newer;
 use std::sync::OnceLock;
 
 /// Where the trace goes when there is no device to write one on.
@@ -217,7 +218,39 @@ pub fn apply(url: &str, sha256: &str) -> Result<(), DeviceError> {
     ));
     install(&archive, sha256, Path::new(ADDS)).inspect_err(|error| {
         trace(&format!("platform update: install failed: {error}"));
-    })
+    })?;
+    if let Some(version) = version_of(url) {
+        note_newer(Newer::Ready(version.to_owned()));
+    }
+    Ok(())
+}
+
+/// A newer Cobalt, for Home to say. Kept for as long as this process runs:
+/// one that is staged takes over at the next start, and one that is only
+/// published is found again by the next check.
+static NEWER: std::sync::Mutex<Option<Newer>> = std::sync::Mutex::new(None);
+
+pub fn newer() -> Option<Newer> {
+    NEWER.lock().ok()?.clone()
+}
+
+pub fn note_newer(found: Newer) {
+    if let Ok(mut newer) = NEWER.lock() {
+        // What is already here is further along than what is published.
+        if !matches!(
+            (&*newer, &found),
+            (Some(Newer::Ready(_)), Newer::Published(_))
+        ) {
+            *newer = Some(found);
+        }
+    }
+}
+
+/// The version a release's address names, which is the folder it is in.
+fn version_of(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("/releases/download/")?;
+    let (tag, _) = rest.split_once('/')?;
+    tag.trim_start_matches("beta-").strip_prefix('v')
 }
 
 /// Verifies `archive` against `sha256` and stages it under `adds`.

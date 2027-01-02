@@ -1,58 +1,92 @@
-# Settings and Books are tabs on the bar, not also tiles, so at the default
-# text size the first page of the grid reaches Daily Brief; at the largest it
-# is a page further on. The pages turn both ways.
-wait-for Cobalt
-expect App Store
-expect Terminal
+# Home is drawn whole, so an app on it is found by what tapping it does and
+# not by its name. The bar at its foot leads to the other four places.
+# The pages turn both ways.
+wait-for-id place-store
+expect Home
+expect Library
 expect Apps
-expect Books
+expect Store
 expect Settings
-expect Exit
-wait-for 1 of
+expect-missing Exit
+wait-for-id place-apps
+wait-for-id open-browser
 shot launcher-home
-tap-id next
-wait-for 2 of
+tap-id home-menu
+wait-for Add display
+expect Arrange apps
+shot launcher-menu
+# Tapping outside must dismiss the menu without opening Browse.
+tap-at 167,290
+wait-for-id home-menu
+expect-missing Arrange apps
+tap-id home-menu
+wait-for-id edit-home
+tap-id edit-home
+wait-for Edit Home
+tap Done
+wait-for-id home-menu
+tap-id place-apps
+wait-for-id apps-pinned
+wait-for-id open-crossword
 shot launcher-page-two
-tap-id previous
-wait-for 1 of
+tap-id place-home
+wait-for-id place-store
+# Four millimetres of a quick finger, given in the panel's own touch
+# records, turn the page and do not open the app it began on.
+input touch 3 47 0;3 57 9;3 53 900;3 54 271;0 0 0
+input touch 3 53 905;3 54 313;0 0 0
+input touch 3 57 -1;0 0 0
+wait-for-id open-crossword
+expect-missing Starting
+input touch 3 47 0;3 57 9;3 53 900;3 54 313;0 0 0
+input touch 3 53 905;3 54 267;0 0 0
+input touch 3 57 -1;0 0 0
+wait-for-id place-store
+expect-missing Starting
 # A Store app's starting screen says what it reaches for in words.
-tap-paged Daily Brief
+tap-id place-apps
+wait-for-id open-brief
+tap-id open-brief
 wait-for Starting
 expect Connects to online services
 expect-missing Uses network
 shot launcher-starting-brief
 tap Back
-wait-for Cobalt
+wait-for-id place-store
 expect-missing Starting
-# The Settings tab starts Settings and says what it changes, with the same
-# way back if it never takes the panel.
-tap-id settings
-wait-for Starting
-expect Manages Wi-Fi and Bluetooth.
-shot launcher-starting-settings
-tap Back
-wait-for Cobalt
-# The Apps tab is the grid itself, on the page it was left at.
-tap-id home
-wait-for Cobalt
-maybe-tap-id previous
-wait-for 1 of
-expect App Store
+# Settings on the bar leaves the page up until Settings has the panel.
+tap-id place-settings
+wait-idle
+expect-missing Starting
+wait-for-id place-store
 # Opening an app and coming back: the simulator runs only the launcher, so
-# going behind and returning stands in for the app taking the panel. The
-# list is back at once, and the app left open is marked Resume.
-tap Terminal
+# going behind and returning stands in for the app taking the panel. Home is
+# back at once, and on the page it was left at.
+tap-id place-apps
+wait-for-id apps-pinned
+tap-id open-crossword
 wait-for Starting
-expect Runs commands on this device.
 lifecycle background
 lifecycle foreground
-wait-for Resume
+wait-for-id home-menu
 expect-missing Starting
-expect App Store
-shot launcher-resume
-# Every page turns forward to the last app in the catalogue.
-tap-paged Verses
-wait-for Starting
-tap Back
-wait-for Cobalt
-expect Verses
+shot launcher-back
+# Home shows recent apps without moving pinned apps.
+tap-id place-home
+wait-for-id open-crossword
+wait-for-id place-store
+shot launcher-lead
+tap-id home-menu
+wait-for-id choose-display
+tap-id choose-display
+wait-for Home display
+shot launcher-displays
+tap Done
+wait-for-id home-menu
+tap-id place-apps
+tap-id apps-pinned
+wait-for-id apps-all
+tap-id apps-recent
+wait-for-id open-crossword
+tap-id place-home
+wait-for-id home-menu

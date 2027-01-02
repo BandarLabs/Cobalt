@@ -1,11 +1,22 @@
 # The sweep seeds River.epub into the simulator's library. Books opens it,
 # turns two pages, sets the text larger, closes it and opens it again: the
 # book has to come back on the same page at the same size.
-wait-for River
+#
+# The page Books opens on is one drawn picture with no words to look for. The
+# book on it is reached by its place in the listing, and a finger held on it
+# brings up a sheet that says in words what it is. A hold is replayed as the
+# panel's own touch records: down, most of a second, then up.
+wait-for-id book-0
 expect-missing No books yet
 expect-missing could not be read
 shot books-shelf
-tap River
+input touch 3 47 0;3 57 9;3 53 470;3 54 892;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for A Walk by the River
+expect Not started
+shot books-held
+tap Open
 wait-for Marker 1
 tap-id reader-forward
 wait-idle
@@ -21,15 +32,21 @@ wait-for 110%
 shot books-larger
 # Back first puts the open panel away, as a tap off it does, and leaves the
 # book open on the same page. Back again closes the book, and the home screen
-# offers it again with Continue reading.
+# offers it again, saying how far in it was left.
 tap-id 4294967295
 wait-idle
 expect-missing 110%
-expect reading marker
+expect marker
 tap-id 4294967295
-wait-for Continue reading
+wait-for-id book-0
 shot books-closed
-tap Continue reading
+input touch 3 47 0;3 57 9;3 53 470;3 54 892;0 0 0
+wait 700
+input touch 3 57 -1;0 0 0
+wait-for A Walk by the River
+expect-missing Not started
+expect Page 3 of
+tap Open
 wait-idle 1500
 expect-missing reading marker 1.
 tap-id reader-controls

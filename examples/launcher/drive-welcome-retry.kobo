@@ -1,0 +1,21 @@
+# sweep: --bare new-reader
+# Freeing space and trying again must keep the apps the reader picked.
+wait-for-id welcome-next
+tap-id welcome-next
+wait-for-id welcome-apps
+tap-id welcome-apps
+wait-for-id welcome-bundle-puzzles
+tap-id welcome-bundle-puzzles
+wait-for-id welcome-next
+tap-id welcome-next
+wait-for-id welcome-install
+scenario storage-full
+tap-id welcome-install
+wait-for-id welcome-again
+wait-for-id welcome-done
+shot no-space
+scenario normal
+tap-id welcome-again
+wait-for-id open-sudoku
+restart
+wait-for-id open-sudoku

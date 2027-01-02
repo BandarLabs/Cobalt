@@ -178,14 +178,14 @@ fn a_page_that_keeps_its_bar_ends_above_the_place_and_the_place_never_moves() {
 }
 
 #[test]
-fn a_page_given_the_whole_panel_carries_no_place_and_holds_at_least_as_much() {
+fn a_page_given_the_whole_panel_has_one_quiet_line_under_it_and_holds_at_least_as_much() {
     let _ = kobo_text::install(kobo_ui::CLARA_BW_METRICS);
     for reading in TextScale::STEPS {
         let (mut whole, metrics) = opened(reading, TextScale::Default, true);
         let (kept, _) = opened(reading, TextScale::Default, false);
         assert!(
             whole.page_count() <= kept.page_count(),
-            "a page with a bar and a place held more than one with neither"
+            "a page under a bar held more than one that has the whole panel"
         );
         for page in 1..=whole.page_count() {
             let screen = whole.screen("A Novel");
@@ -193,14 +193,29 @@ fn a_page_given_the_whole_panel_carries_no_place_and_holds_at_least_as_much() {
                 panic!("page {page} of the whole page lost {lost}");
             }
             let layout = screen.layout_with(&metrics, &Chrome::with_back(true));
-            assert!(place(&layout).is_none(), "a whole page said its place");
+            let (line, said) = place(&layout).expect("a whole page says where it is");
+            assert_eq!(said.len(), 1, "the line wrapped on page {page}");
+            assert!(
+                said[0].contains(&format!("{page} of ")),
+                "page {page} is called {:?}",
+                said[0]
+            );
+            assert!(
+                words_end(&layout) <= line.y,
+                "the words of page {page} run into the line under them"
+            );
+            let beside = (line.x, metrics.width - line.x - line.width);
+            assert!(
+                (beside.0 - beside.1).abs() <= 2,
+                "the line on page {page} is not in the middle: {beside:?}"
+            );
             in_a_callback(&metrics, || whole.act(action::FORWARD, &metrics));
         }
     }
 }
 
 #[test]
-fn pinning_the_bar_from_the_controls_brings_the_place_and_giving_it_up_takes_it_away() {
+fn pinning_the_bar_from_the_controls_counts_down_the_chapter_and_giving_it_up_goes_back() {
     let _ = kobo_text::install(kobo_ui::CLARA_BW_METRICS);
     let (mut reader, metrics) = opened(TextScale::Default, TextScale::Default, true);
     let said = |reader: &Reader| {
@@ -211,7 +226,11 @@ fn pinning_the_bar_from_the_controls_brings_the_place_and_giving_it_up_takes_it_
         )
         .map(|(_, said)| said.join(" "))
     };
-    assert_eq!(said(&reader), None);
+    let whole = said(&reader).expect("the whole page has its line");
+    assert!(
+        whole.contains("1 of ") && !whole.starts_with("Page"),
+        "{whole}"
+    );
     reader.act(action::CONTROLS, &metrics);
     reader.act(action::FULL_PAGE, &metrics);
     let line = said(&reader).expect("the page that keeps its bar says its place");
@@ -221,5 +240,5 @@ fn pinning_the_bar_from_the_controls_brings_the_place_and_giving_it_up_takes_it_
     );
     reader.act(action::CONTROLS, &metrics);
     reader.act(action::FULL_PAGE, &metrics);
-    assert_eq!(said(&reader), None);
+    assert_eq!(said(&reader), Some(whole));
 }

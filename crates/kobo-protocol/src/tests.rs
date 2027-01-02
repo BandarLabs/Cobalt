@@ -162,6 +162,8 @@ fn every_device_request_round_trips() {
         DeviceRequest::UninstallApp {
             id: "word-count".to_owned(),
         },
+        DeviceRequest::ReadAppInstall,
+        DeviceRequest::StopAppInstall,
         DeviceRequest::ReadAppLink,
         DeviceRequest::BeginAppLink,
         DeviceRequest::PollAppLink,
@@ -265,6 +267,11 @@ fn every_device_result_round_trips() {
             charging: false,
         },
         DeviceResult::Frontlight { percent: 42 },
+        DeviceResult::AppInstall { done: 0, total: 0 },
+        DeviceResult::AppInstall {
+            done: 70_000,
+            total: 900_000,
+        },
         DeviceResult::Warmth {
             percent: 40,
             steps: 11,
@@ -1558,7 +1565,26 @@ fn version_12_folio_fields_round_trip() {
         panic!("expected screen");
     };
     assert_eq!(decoded, screen);
-    assert_eq!(decoded.typography, kobo_ui::Typography::Fine);
+    assert_eq!(decoded.typography, kobo_ui::Typography::Bound);
+}
+
+#[test]
+fn a_book_from_an_app_at_the_previous_protocol_keeps_the_margins_it_was_measured_at() {
+    let mut screen = Screen::new(1, Vec::new()).with_reading(true);
+    screen.book_margins = true;
+    let read = |version| {
+        let frame = Frame {
+            version,
+            request_id: 1,
+            message: Message::SetScreen(screen.clone()),
+        };
+        match decode(&encode(&frame).unwrap()).unwrap().message {
+            Message::SetScreen(decoded) => decoded.typography,
+            other => panic!("expected a screen, got {other:?}"),
+        }
+    };
+    assert_eq!(read(BOOK_MARGIN_VERSION - 1), kobo_ui::Typography::Fine);
+    assert_eq!(read(BOOK_MARGIN_VERSION), kobo_ui::Typography::Bound);
 }
 
 #[test]
@@ -2207,7 +2233,9 @@ fn compact_actions_keep_their_emphasis_on_the_wire() {
 
 #[test]
 fn pinch_actions_round_trip_with_or_without_a_hold() {
-    let plain = Screen::new(1, Vec::new()).with_pinch_zoom(ActionId(41), ActionId(42));
+    let plain = Screen::new(1, Vec::new())
+        .with_pinch_zoom(ActionId(41), ActionId(42))
+        .with_typography(kobo_ui::Typography::Fine);
     for screen in [plain.clone(), plain.clone().with_hold(ActionId(43))] {
         let mut frame = Frame {
             version: PINCH_VERSION,
@@ -2225,4 +2253,29 @@ fn pinch_actions_round_trip_with_or_without_a_hold() {
         message: Message::SetScreen(plain.with_pinch_zoom(ActionId::BACK, ActionId(42))),
     };
     assert!(encode(&frame).is_err());
+}
+
+#[test]
+fn how_far_an_install_is_never_passes_its_size_or_travels_at_an_earlier_protocol() {
+    let frame = |version, message| Frame {
+        version,
+        request_id: 3,
+        message,
+    };
+    let more_than_all = DeviceResult::AppInstall { done: 2, total: 1 };
+    assert!(encode(&frame(VERSION, Message::DeviceResult(more_than_all))).is_err());
+    let mut whole = encode(&frame(
+        VERSION,
+        Message::DeviceResult(DeviceResult::AppInstall { done: 9, total: 9 }),
+    ))
+    .expect("encode");
+    *whole.last_mut().expect("a size") = 8;
+    assert!(decode(&whole).is_err());
+    for message in [
+        Message::DeviceRequest(DeviceRequest::ReadAppInstall),
+        Message::DeviceRequest(DeviceRequest::StopAppInstall),
+        Message::DeviceResult(DeviceResult::AppInstall { done: 1, total: 2 }),
+    ] {
+        assert!(encode(&frame(APP_PROGRESS_VERSION - 1, message)).is_err());
+    }
 }

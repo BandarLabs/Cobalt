@@ -7,7 +7,7 @@ use kobo_web_layout::Look;
 /// A reader with Browse open, whose requests are answered from a list.
 pub(super) struct Reader {
     pub(super) runner: AppRunner<Browser>,
-    files: Vec<(&'static str, Vec<u8>)>,
+    pub(super) files: Vec<(&'static str, Vec<u8>)>,
     pub(super) asked: Vec<String>,
     /// Where Browse keeps things, for tests that open it with one.
     pub(super) store: Option<tests::Store>,
@@ -238,7 +238,7 @@ impl Reader {
         self.wait();
     }
     /// The late file comes.
-    fn come(&mut self) {
+    pub(super) fn come(&mut self) {
         let url = self.late.take().expect("a late file");
         let bytes = self.files.iter().find(|f| f.0 == url).expect("a file");
         let bytes = bytes.1.clone();

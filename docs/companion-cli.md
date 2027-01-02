@@ -335,6 +335,7 @@ own update channel is separate.
 **Reader Tools** lists the apps on your selected Kobo that work with files
 on this Mac. Choose **Receive Files** after exporting from a reader app.
 For a Fieldbook checklist, choose **Fieldbook → Save Checklist**.
+**Reading Stats** shows the picture of what you have read and saves it as a PNG.
 
 Under **Connections**, open **Sidekick** to pair the reader, start the Mac
 helper and send a test question. Pairing also updates Deck, Books and
@@ -384,6 +385,7 @@ run the selected command. Control-C cancels the prompt.
 | Sign in to Wallabag | `kobo connect readlater` |
 | Manage API keys and trusted certificates | `kobo secret set NAME --stdin`, `kobo trust set NAME --from FILE`, `list` and `remove NAME` |
 | Receive Files | `kobo export --app APP --out FOLDER` |
+| Reading Stats | `kobo stats --out FILE.png` |
 | Preview photo or score transfers and restore photos | `kobo frame plan`, `preview`, `restore`, `kobo musicstand plan` |
 | Manage notes and offline study collections | `kobo vault preview`, `ingest`, `rm`, `kobo flashcards import`, `verify`, `preview`, `push`, `stage`, `export-review-log` |
 | Send a saved bird sighting or prepare a sync folder | `kobo birds push SNAPSHOT.json IMAGE.png`, `kobo sync plan`, `publish --folder vault` or `frame` |
@@ -645,7 +647,7 @@ the card refuses, such as `?` or `:`, is saved without them.
 
 ## Printing pages from another app
 
-For a book, use `kobo send` and look in **Books → Recent**. For page images
+For a book, use `kobo send` and look in **Library → Recent**. For page images
 from another app, expand **Print to Kobo** in **Send to Kobo**. On a Kobo
 that supports printing, turn on **Settings → Wi-Fi → Print to Kobo**. Keep
 Cobalt awake on the same trusted Wi-Fi network. Add the printer in **Printers
@@ -653,7 +655,7 @@ Cobalt awake on the same trusted Wi-Fi network. Add the printer in **Printers
 or Linux computer with CUPS, use `lp -d PRINTER -o fit-to-page FILE.pdf`.
 
 Approve the first print on the Kobo only if you recognize the sender.
-Open **Books → Printed** to read it. Printing uses the system print queue
+Open **Library → Printed** to read it. Printing uses the system print queue
 and requires Wi-Fi even when the USB cable is connected.
 
 ## Sending a web article
@@ -851,6 +853,13 @@ Commands every app can use:
   because their `init` commands save the certificate where `trust set` looks.
 - `kobo export --app APP --out FOLDER` receives a copy an app has
   prepared with its export or **Save a copy** button.
+- `kobo stats --out FILE.png` saves the picture of your reading stats from
+  Books: the days you read on this year, and totals for books and articles. It
+  is the picture **Export PNG** makes in Books, and nothing has to be tapped on
+  the reader. It names nothing you read. The last numbers received from a saved
+  reader are kept in `~/.config/kobo/reading-stats`, so there is a picture while
+  the reader is asleep too, and the command says which day it is from. `--json`
+  prints the numbers.
 - `kobo apps setup APP` shows an app's setup steps. APP can be the name the
   Store shows (`Music Stand`, `Feeds`), its id, or the command that serves it
   (`sync`, `stream`).

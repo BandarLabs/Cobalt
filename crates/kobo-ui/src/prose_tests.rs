@@ -2567,11 +2567,74 @@ fn a_modal_still_takes_the_room_a_dialogue_needs() {
 }
 
 #[test]
-fn an_overlay_leaves_the_screen_it_covers_alone() {
-    // Dimming the backdrop is the usual way to focus attention on a
-    // dialogue and the one thing this panel cannot afford: shading every
-    // pixel forces a full refresh to put it up and a second one to take it
-    // down. The overlay has to earn its separation with a border instead.
+fn dialogs_shade_only_the_background_and_restore_the_page_when_closed() {
+    let dialog = with_an_overlay(OverlayKind::Dialog {
+        dismiss: ActionId(6),
+    });
+    let mut bare = dialog.clone();
+    bare.overlay = None;
+    let panel = &CLARA_BW_METRICS;
+    for (scheme, grey) in [(Scheme::Light, 204), (Scheme::Dark, 51)] {
+        let chrome = Chrome {
+            scheme,
+            ..Chrome::default()
+        };
+        let mut surface = Surface::new(panel.width as usize, panel.height as usize);
+        render_with(&bare, panel, &chrome, &mut surface, None);
+        let before = surface.pixels.clone();
+        render_with(&dialog, panel, &chrome, &mut surface, None);
+        assert_eq!(surface.pixels[0], grey);
+        let card = dialog
+            .layout_with(panel, &chrome)
+            .nodes
+            .into_iter()
+            .find(|node| node.kind == LayoutKind::Overlay)
+            .unwrap()
+            .rect;
+        let corner = (card.y * panel.width + card.x) as usize;
+        assert_eq!(
+            surface.pixels[corner], grey,
+            "square corner on the backdrop"
+        );
+        assert!(surface.pixels.contains(&tone::INK));
+        assert!(surface.pixels.contains(&tone::PAPER));
+        let covered = surface.pixels.clone();
+        let strip = Rect {
+            x: 0,
+            y: 0,
+            width: panel.width / 2,
+            height: panel.height,
+        };
+        render_with(&dialog, panel, &chrome, &mut surface, Some(strip));
+        assert!(
+            surface.pixels == covered,
+            "a partial repaint changed the shade"
+        );
+        render_with(&bare, panel, &chrome, &mut surface, None);
+        assert!(
+            surface.pixels == before,
+            "the backdrop remained after dismissal"
+        );
+    }
+}
+
+#[test]
+fn dialog_shading_tracks_colour_and_leaves_the_rest_of_the_row_alone() {
+    let mut surface = Surface::new(2, 1);
+    surface.blend_colour(0, 0, [0, 255, 0], 255);
+    surface.shade_dialog_background(Rect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    });
+    assert_eq!(surface.rgb_at(0), Some([17, 204, 17]));
+    assert_eq!(surface.rgb_at(1), Some([255; 3]));
+    assert_eq!(surface.pixels[1], tone::PAPER);
+}
+
+#[test]
+fn a_plain_modal_leaves_the_screen_it_covers_alone() {
     let screen = with_an_overlay(OverlayKind::Modal);
     let layout = screen.layout_with(&CLARA_BW_METRICS, &Chrome::default());
     let card = layout

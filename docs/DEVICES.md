@@ -154,12 +154,12 @@ Every family:
    turn the page the way the key points.
 5. Close and open the sleep cover, if you have one, and check the session
    notices.
-6. Change the brightness from Cobalt. The light should change visibly. Exit,
-   and check the brightness and the warmth are exactly what the Kobo had
+6. Change the brightness from Cobalt. The light should change visibly. Go
+   back to the Kobo reader from Settings, and check the brightness and the warmth are exactly what the Kobo had
    before.
-7. With Wi-Fi on before launch, exit and check Wi-Fi is still connected in the
-   Kobo reader.
-8. Launch and exit three times in a row. The reader should come back each
+7. With Wi-Fi on before launch, go back to the Kobo reader and check Wi-Fi is
+   still connected.
+8. Launch and go back three times in a row. The reader should come back each
    time without a restart.
 
 i.MX readers (Clara HD, Forma, Libra H2O, Libra 2, Clara 2E, Nia):

@@ -18,7 +18,7 @@ or computer for banking and payments.
 
 ## Reading and navigation
 
-Browse opens DuckDuckGo by default, on its plain page without scripts. Choose Bing, Google or Kagi under **Settings → Start page**, or **Set as home** on any other page. Words typed in the address bar are searched on the site chosen in Settings. Open **More → Page tools** for Bookmarks, History and Downloads.
+From the bar at the foot of Cobalt, Browse opens on a page of its own with a search field, bookmarks, history and downloads. **Set as home** on any page opens that page instead. Words typed in the field are searched on DuckDuckGo, on its plain page without scripts; choose Bing, Google or Kagi under **Settings → Search with**. Open **More → Page tools** for Bookmarks, History and Downloads.
 
 Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
 from Cobalt or follow an HTTP or HTTPS link from an app that
@@ -30,6 +30,8 @@ Use **More → Page tools** for Reader, Page view, sections and links.
 Reader paginates text and uses native controls. Page view preserves supported
 styles and images. Tap a link on the page or choose it from Links. Tap or
 drag the thin scrollbar at the right edge to jump within a document.
+Drag a web page up or down to move it by as much as your finger went, or flick
+it to turn a whole screen.
 The display refreshes when you lift your finger. On older runtimes, the page
 arrows still work. Use Zoom to increase, decrease or reset the size.
 Browse uses the page’s own form actions, links and submit buttons.

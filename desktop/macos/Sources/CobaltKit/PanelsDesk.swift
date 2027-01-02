@@ -42,6 +42,19 @@ public struct PanelsDesk: Equatable, Sendable {
     public var notes = Reading<NoteShelf>()
     public var vaults: [FoundVault] = []
     public var birds = Reading<BirdsListener>()
+    public var stats = Reading<ReadingStats>() {
+        didSet {
+            if stats.value != oldValue.value { statsPicture = nil }
+        }
+    }
+    /// The picture and its cache identity change together, even on two
+    /// refreshes within the same second.
+    public var statsPicture: Data? {
+        didSet {
+            if statsPicture != oldValue { statsPictureID = UUID() }
+        }
+    }
+    public private(set) var statsPictureID = UUID()
     public var sync = Reading<SyncState>()
     public var paperterm = Reading<PapertermState>()
     /// Set when the owner asked for a terminal while a stream was already
@@ -185,7 +198,8 @@ extension Companion {
         let installed = panelApps
         let content = installed.filter { !connections.contains($0) }.sorted { $0.title < $1.title }
         return [
-            ToolGroup(id: "Reader Tools", tools: [.receive] + content),
+            // Books is part of Cobalt, so every reader has reading stats.
+            ToolGroup(id: "Reader Tools", tools: [.stats, .receive] + content),
             ToolGroup(id: "Connections", tools: connections.filter(installed.contains) + [.access])
         ]
     }
@@ -371,6 +385,22 @@ extension Companion {
             guard panels.reader == reader, let small = ThumbnailShelf.shrink(data) else { continue }
             panels.thumbnails[next.id] = small
             ThumbnailShelf.keep(small, for: next, of: reader)
+        }
+    }
+    /// Asks the reader what has been read, then has the picture drawn from
+    /// the answer. A reader that does not answer is shown by its last
+    /// numbers, which the command keeps on this Mac.
+    public func loadStats() async {
+        settlePanels()
+        let name = panels.reader
+        guard let client, let stats = await ask(\.stats, "stats", keep: { (answer: ReadingStats) in answer }) else { return }
+        do {
+            let picture = try await client.statsPicture(reader: name)
+            guard panels.reader == name, panels.stats.value == stats else { return }
+            panels.statsPicture = picture
+        } catch {
+            guard panels.reader == name, !Task.isCancelled else { return }
+            panels.stats.problem = heard(error).sentence
         }
     }
     public func loadScores() async { await ask(\.scores, "musicstand") { (answer: ScoreShelf) in answer } }

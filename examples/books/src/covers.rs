@@ -48,18 +48,7 @@ impl Thumb {
 /// Bind a cover to the library ID, so loading metadata, sorting the shelf
 /// or moving the book to the front of a pile never changes its paper.
 pub fn paper(id: &str) -> [u8; 3] {
-    const PAPERS: [[u8; 3]; 8] = [
-        [0x88, 0xBB, 0xEE], // cornflower
-        [0xEE, 0x99, 0x77], // terracotta
-        [0x88, 0xCC, 0xAA], // sage
-        [0xEE, 0xBB, 0x66], // ochre
-        [0xBB, 0xAA, 0xDD], // lilac
-        [0x77, 0xCC, 0xCC], // teal
-        [0xEE, 0xAA, 0xBB], // rose
-        [0xCC, 0xCC, 0x88], // olive
-    ];
-    let hash = kobo_sdk::action_id(id).0;
-    PAPERS[hash as usize % PAPERS.len()]
+    kobo_ui::cover_ground(id, true)
 }
 
 /// A single swatch fills the exposed part of a book behind the front one.

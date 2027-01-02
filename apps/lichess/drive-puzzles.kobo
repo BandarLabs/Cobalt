@@ -69,7 +69,7 @@ clean
 shot puzzle-black
 tap-id square-b8
 expect Black · b8 →
-tap Skip puzzle
+tap-id skip-puzzle
 wait-for Not solved
 expect The first move was R
 expect-missing b8b1

@@ -233,6 +233,7 @@ struct Draft {
     behind: View,
     settings: Settings,
     shelf: Shelf,
+    linked_id: Option<u32>,
     books: Books,
     books_read: bool,
     books_damaged: bool,
@@ -278,6 +279,7 @@ impl Default for Draft {
             behind: View::Drafts,
             settings: Settings::default(),
             shelf: Shelf::default(),
+            linked_id: None,
             books: Books::default(),
             books_read: false,
             books_damaged: false,
@@ -738,11 +740,18 @@ impl Draft {
             context.set_orientation(Orientation::Landscape);
         }
         match self
-            .settings
-            .open
+            .linked_id
+            .take()
             .filter(|id| self.shelf.get(*id).is_some())
-        {
-            Some(id) => self.open(context, id, false),
+            .or_else(|| {
+                self.settings
+                    .open
+                    .filter(|id| self.shelf.get(*id).is_some())
+            }) {
+            Some(id) => {
+                self.book = self.books.containing(id);
+                self.open(context, id, false);
+            }
             // Nothing written yet, so the first thing shown is a page.
             None if self.shelf.is_empty() && !self.books_damaged => self.new_draft(context),
             None => {
@@ -1307,6 +1316,57 @@ impl Draft {
 }
 
 impl KoboApp for Draft {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        if matches!(self.view, View::Starting | View::Opening | View::Unreadable) {
+            return None;
+        }
+        let entries = self.shelf.newest_first();
+        let entry = self
+            .writing
+            .as_ref()
+            .and_then(|w| self.shelf.get(w.id))
+            .filter(|entry| entry.words > 0)
+            .or_else(|| entries.iter().copied().find(|e| e.words > 0));
+        let Some(entry) = entry else {
+            return Some(kobo_sdk::HomeDisplay::new("Writing", "Start a draft", ""));
+        };
+        // The title often comes from the first sentence. Keep it private.
+        let total = entries
+            .iter()
+            .map(|item| item.words)
+            .fold(0, usize::saturating_add);
+        let detail = if total > entry.words {
+            format!("{} across all drafts", word_count(total))
+        } else {
+            String::new()
+        };
+        Some(
+            kobo_sdk::HomeDisplay::new("Continue writing", word_count(entry.words), detail)
+                .at(format!("draft-{}", entry.id)),
+        )
+    }
+
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        let Some(id) = place
+            .strip_prefix("draft-")
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            return;
+        };
+        if self.view == View::Starting {
+            self.linked_id = Some(id);
+        } else if self.view == View::Drafts
+            && self.menu == Menu::Closed
+            && self.renaming.is_none()
+            && self.deleting.is_none()
+            && self.moving.is_none()
+            && self.shelf.get(id).is_some()
+        {
+            self.book = self.books.containing(id);
+            self.open(context, id, false);
+        }
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.listen_for_keys(true);
         context.watch_orientation(true);

@@ -96,11 +96,13 @@ impl Sudoku {
             context.store().save(saved::KEY, write.bytes);
         }
     }
-    fn progress_label(&self) -> String {
-        let left = (0..CELLS)
+    fn squares_left(&self) -> usize {
+        (0..CELLS)
             .filter(|&cell| self.game.position.board[cell] == 0)
-            .count();
-        format!("{left} left")
+            .count()
+    }
+    fn progress_label(&self) -> String {
+        format!("{} left", self.squares_left())
     }
     fn save_failed(&self) -> bool {
         matches!(self.draft.status(), Status::Failed(_))
@@ -562,6 +564,61 @@ There are {each} original puzzles at each difficulty, and New game moves on to t
     }
 }
 impl KoboApp for Sudoku {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        if !self.loaded {
+            return None;
+        }
+        let remaining = self.squares_left();
+        let caption = match remaining {
+            0 => "Grid filled".into(),
+            1 => "1 square left".into(),
+            n => format!("{n} squares left"),
+        };
+        let spec = &self.puzzles[self.game.puzzle];
+        Some(
+            kobo_sdk::HomeDisplay::new(
+                format!("{} puzzle {}", spec.level.name(), spec.number),
+                caption,
+                "",
+            )
+            .at(format!("grid-{}", self.game.puzzle))
+            .illustrated(|page| {
+                for line in 0..=9 {
+                    let weight = if line % 3 == 0 { 3 } else { 1 };
+                    let at = 2 + line * 35;
+                    page.fill(kobo_sdk::Part::new(at, 2, weight, 318), [0; 3]);
+                    page.fill(kobo_sdk::Part::new(2, at, 318, weight), [0; 3]);
+                }
+                for (index, &digit) in self.game.position.board.iter().enumerate() {
+                    if digit == 0 {
+                        continue;
+                    }
+                    let cell = i32::try_from(index).unwrap_or_default();
+                    let n = digit.to_string();
+                    let w = page.width(&n, kobo_sdk::Letters::Plain, 27);
+                    let ink = if spec.clues[index] != 0 { 0 } else { 80 };
+                    page.words(
+                        (21 + cell % 9 * 35 - w / 2, 4 + cell / 9 * 35),
+                        &n,
+                        kobo_sdk::Letters::Plain,
+                        27,
+                        [ink; 3],
+                    );
+                }
+            }),
+        )
+    }
+
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        // Cold starts already restore the saved game in Play. Never replace
+        // a newer game with a freshly created copy of an old one.
+        if self.loaded && place == format!("grid-{}", self.game.puzzle) {
+            self.menu = Menu::default();
+            self.view = View::Play;
+            self.show(context);
+        }
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(saved::KEY);
         self.show(context);

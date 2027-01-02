@@ -1,9 +1,9 @@
-//! The bundles at the top of App Store, and the page each one opens.
+//! The bundles at the top of the Store, and the page each one opens.
 //!
 //! A bundle is a way into the list and not a thing of its own: its page
 //! lists the same apps with the same buttons, and installing all of them is
 //! the same installs one after another. One of them at a time stands over the
-//! first page of the All list, and a different one the next time App Store is
+//! first page of the All list, and a different one the next time the Store is
 //! opened. The list under it, its filters and its other pages are what they
 //! were.
 
@@ -131,7 +131,7 @@ impl Store {
             .collect()
     }
 
-    /// The bundle over the list. It stays the same until App Store is opened
+    /// The bundle over the list. It stays the same until the Store is opened
     /// again or it has been installed, so nothing moves while somebody is
     /// reading. One with something left to install is chosen first.
     fn leading(&mut self) -> Option<&'static Bundle> {
@@ -163,11 +163,7 @@ impl Store {
             .picks
             .iter()
             .filter_map(|pick| self.app(pick))
-            .filter(|entry| {
-                !entry.is_installed()
-                    && !is_system_app(&entry.id)
-                    && entry.is_compatible_with(env!("CARGO_PKG_VERSION"))
-            })
+            .filter(|entry| !entry.is_installed() && !is_system_app(&entry.id) && self.runs(entry))
             .collect()
     }
 
@@ -388,7 +384,7 @@ impl Store {
             .skip(rows.0)
             .take(rows.1 - rows.0)
             .map(|(pick, entry)| {
-                let mut shape = RowShape::of(entry, self.updates_quietly(entry), metrics);
+                let mut shape = self.shape(entry, metrics);
                 shape.summary = described(pick, &entry.capabilities);
                 (entry, shape)
             })

@@ -18,7 +18,7 @@
 use super::lettering::{Cut, Style};
 use super::wallpaper::{ground, put};
 use super::{
-    luma, typesetter, vector, ActionId, DisplayMetrics, Face, Glyph, PictureLink, Surface,
+    luma, typesetter, vector, Accent, ActionId, DisplayMetrics, Face, Glyph, PictureLink, Surface,
 };
 use kobo_image::Picture;
 
@@ -31,8 +31,7 @@ pub struct Room {
     /// In pixels.
     pub width: u32,
     pub height: u32,
-    /// In units, which are three hundred to the inch and a little larger on a
-    /// panel that is held further away.
+    /// In layout units, 300 per inch on a reader.
     pub across: i32,
 }
 
@@ -172,6 +171,30 @@ pub enum Jacket<'a> {
     Lettered([u8; 3]),
 }
 
+/// The ground of the cover of a book that has none of its own. It goes by
+/// what the book is called where it is kept, so it is the same book wherever
+/// it is shown.
+#[must_use]
+pub fn cover_ground(id: &str, colour: bool) -> [u8; 3] {
+    const GREYS: [[u8; 3]; 4] = [[68; 3], [204; 3], [238; 3], [34; 3]];
+    const PAPERS: [[u8; 3]; 8] = [
+        [0x88, 0xBB, 0xEE], // cornflower
+        [0xEE, 0x99, 0x77], // terracotta
+        [0x88, 0xCC, 0xAA], // sage
+        [0xEE, 0xBB, 0x66], // ochre
+        [0xBB, 0xAA, 0xDD], // lilac
+        [0x77, 0xCC, 0xCC], // teal
+        [0xEE, 0xAA, 0xBB], // rose
+        [0xCC, 0xCC, 0x88], // olive
+    ];
+    let hash = ActionId::from_name(id).0 as usize;
+    if colour {
+        PAPERS[hash % PAPERS.len()]
+    } else {
+        GREYS[hash % GREYS.len()]
+    }
+}
+
 /// A book as a page shows it.
 #[derive(Clone, Copy, Debug)]
 pub struct BookCell<'a> {
@@ -215,6 +238,25 @@ impl Inks {
                 rest: [170; 3],
             }
         }
+    }
+}
+
+/// The line around a card and the one between its rows. The first is a tone
+/// darker, so a card is seen before what divides it.
+const CARD_LINE: [u8; 3] = [136; 3];
+const RULE_LINE: [u8; 3] = [187; 3];
+
+/// How far a point is outside `part` with its corners rounded off, and how
+/// far inside when that is less than nothing.
+fn rounded(part: Part) -> impl Fn(f32, f32) -> f32 + Copy {
+    const ROUND: f32 = 16.0;
+    let across = part.x as f32 + part.width as f32 / 2.0;
+    let down = part.y as f32 + part.height as f32 / 2.0;
+    let (wide, tall) = (part.width as f32 / 2.0, part.height as f32 / 2.0);
+    move |x, y| {
+        let x = (x - across).abs() - wide + ROUND;
+        let y = (y - down).abs() - tall + ROUND;
+        x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - ROUND
     }
 }
 
@@ -282,7 +324,9 @@ impl Drawing {
         self.across
     }
 
-    const fn room(&self) -> Room {
+    /// How large the page is.
+    #[must_use]
+    pub const fn room(&self) -> Room {
         Room {
             width: self.size.0,
             height: self.size.1,
@@ -432,23 +476,48 @@ impl Drawing {
         });
     }
 
+    /// `part` with its corners rounded off, filled.
+    pub fn plate(&mut self, part: Part, rgb: [u8; 3]) {
+        self.shape(part, rgb, rounded(part));
+    }
+
+    /// The thin line around things that belong together, just inside `part`.
+    /// What stands in it is drawn after, and is not cut by the corners.
+    pub fn card(&mut self, part: Part) {
+        let edge = rounded(part);
+        self.shape(part, CARD_LINE, |x, y| edge(x, y).max(-edge(x, y) - 2.5));
+    }
+
+    /// The line between two rows of a list or of a card.
+    pub fn rule(&mut self, (x, y): (i32, i32), width: i32) {
+        self.fill(Part::new(x, y, width, 2), RULE_LINE);
+    }
+
+    /// One of a few ways to see a page, and whether it is the one in use.
+    /// Gives back the part it takes, which is as wide as its words.
+    pub fn chip(&mut self, (x, y): (i32, i32), words: &str, chosen: bool) -> Part {
+        let width = self.width(words, Letters::Plain, 29) + 48;
+        let part = Part::new(x, y, width, 66);
+        let ink = if chosen {
+            self.plate(part, [34; 3]);
+            [255; 3]
+        } else {
+            self.card(part);
+            [0; 3]
+        };
+        self.words((x + 24, y + 16), words, Letters::Plain, 29, ink);
+        part
+    }
+
     /// A button that says what it does: on `ground` when it is the one thing
     /// to do here, and an outline on the page without.
     pub fn button(&mut self, part: Part, words: &str, size: i32, ground: Option<[u8; 3]>) {
-        const ROUND: f32 = 14.0;
-        let across = part.x as f32 + part.width as f32 / 2.0;
-        let down = part.y as f32 + part.height as f32 / 2.0;
-        let (wide, tall) = (part.width as f32 / 2.0, part.height as f32 / 2.0);
-        let edge = move |x: f32, y: f32| {
-            let x = (x - across).abs() - wide + ROUND;
-            let y = (y - down).abs() - tall + ROUND;
-            x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - ROUND
-        };
+        let edge = rounded(part);
         let ink = if let Some(ground) = ground {
             self.shape(part, ground, edge);
             Inks::on(ground).title
         } else {
-            self.shape(part, [0; 3], |x, y| edge(x, y).max(-edge(x, y) - 4.0));
+            self.shape(part, [0; 3], |x, y| edge(x, y).max(-edge(x, y) - 3.0));
             [0; 3]
         };
         let words = self.shortened(words, Letters::Plain, size, part.width - 32);
@@ -481,6 +550,18 @@ impl Drawing {
         }
     }
 
+    /// The mark of a word that opens a list under it, `size` across.
+    pub fn fold(&mut self, (x, y): (i32, i32), size: i32, rgb: [u8; 3]) {
+        let part = Part::new(x, y, size, size);
+        let (middle, top, half) = (x as f32 + size as f32 / 2.0, y as f32, size as f32 / 2.0);
+        self.shape(part, rgb, |x, y| {
+            let across = (x - middle).abs();
+            // Two strokes at forty-five degrees that meet at the bottom.
+            let from = (across + (y - top) - half - 1.5).abs() * std::f32::consts::FRAC_1_SQRT_2;
+            (from - 1.5).max(across - half)
+        });
+    }
+
     /// A magnifying glass, `part` from the rim to the end of its handle.
     pub fn glass(&mut self, part: Part, thick: i32, rgb: [u8; 3]) {
         let (x0, y0) = (part.x as f32, part.y as f32);
@@ -500,13 +581,181 @@ impl Drawing {
         });
     }
 
+    /// How tall the part [`Self::turn`] is given has to be.
+    pub const TURN: i32 = 100;
+
+    /// Where the line under [`Self::headed`] is.
+    pub const UNDER_TITLE: i32 = 168;
+
+    /// Match the standard pager. A small chevron marks each available
+    /// direction, but the whole outer third still accepts a tap.
+    pub fn turn(&mut self, part: Part, at: usize, of: usize) -> (Option<Part>, Option<Part>) {
+        let ways = Self::ways(part, at, of);
+        if of < 2 {
+            return ways;
+        }
+        let words = format!("{} of {of}", at + 1);
+        let x = part.x + (part.width - self.width(&words, Letters::Plain, 30)) / 2;
+        let middle = part.y + part.height / 2;
+        self.words((x, middle - 18), &words, Letters::Plain, 30, [85; 3]);
+        let size = 50.min(part.height).min(part.width / 6);
+        let inset = 106.min(part.width / 6);
+        for (target, glyph, center) in [
+            (ways.0, Glyph::Previous, part.x + inset),
+            (ways.1, Glyph::Next, part.x + part.width - inset),
+        ] {
+            if target.is_some() {
+                self.glyph((center - size / 2, middle - size / 2), glyph, size, [0; 3]);
+            }
+        }
+        ways
+    }
+
+    /// Where a tap means the page before and the page after on what
+    /// [`Self::turn`] draws at `part`, for a page that was drawn earlier.
+    #[must_use]
+    pub fn ways(part: Part, at: usize, of: usize) -> (Option<Part>, Option<Part>) {
+        let third = part.width / 3;
+        let there = |x| Part::new(x, part.y, third, part.height);
+        (
+            (at > 0).then(|| there(part.x)),
+            (at + 1 < of).then(|| there(part.x + part.width - third)),
+        )
+    }
+
+    /// The foot of a page `size` large, where [`Self::listed`] puts the way to
+    /// the others.
+    #[must_use]
+    pub fn turned(size: Room) -> Part {
+        Part::new(0, size.down() - Self::TURN, size.across, Self::TURN)
+    }
+
+    /// The title of one of Cobalt's own pages, what can be done to it from the
+    /// right, and the line under it with a tab for each of its parts. Returns
+    /// what of it can be tapped, by the names given.
+    ///
+    /// Library is drawn by two applications, and somebody going from the
+    /// books to the audiobooks should see nothing of it move.
+    pub fn headed<T: Copy>(
+        &mut self,
+        title: &str,
+        marks: &[(T, Glyph)],
+        tabs: &[(T, &str)],
+        at: usize,
+    ) -> Vec<(Part, T)> {
+        const EDGE: i32 = 48;
+        let mut links = Vec::new();
+        let mut right = self.across() - EDGE;
+        for (action, glyph) in marks {
+            self.glyph((right - 52, 24), *glyph, 52, [0; 3]);
+            links.push((Part::new(right - 74, 0, 96, 100), *action));
+            right -= 100;
+        }
+        let title = self.shortened(title, Letters::Title, 56, right - 20 - EDGE);
+        self.words((EDGE, 12), &title, Letters::Title, 56, [0; 3]);
+        let line = Self::UNDER_TITLE;
+        self.rule((EDGE, line), self.across() - 2 * EDGE);
+        let mut x = EDGE;
+        for (nth, (action, label)) in tabs.iter().enumerate() {
+            let width = self.width(label, Letters::Plain, 31);
+            let ink = if nth == at { [0; 3] } else { [85; 3] };
+            self.words((x, line - 54), label, Letters::Plain, 31, ink);
+            if nth == at {
+                self.fill(Part::new(x, line - 4, width, 6), [0; 3]);
+            }
+            links.push((Part::new(x - 22, line - 70, width + 44, 82), *action));
+            x += width + 48;
+        }
+        links
+    }
+
+    /// The pager supplies both progress and navigation. Keep the old top
+    /// argument for apps built against the version that also drew a rail.
+    pub fn listed(&mut self, _top: i32, at: usize, of: usize) {
+        if of > 1 {
+            self.turn(Self::turned(self.room()), at, of);
+        }
+    }
+
+    /// The links of a page of `size` pixels that [`Self::listed`] drew on.
+    #[must_use]
+    pub fn listed_links(
+        size: Room,
+        (at, of): (usize, usize),
+        (back, more): (ActionId, ActionId),
+    ) -> Vec<PictureLink> {
+        let ways = Self::ways(Self::turned(size), at, of);
+        [(ways.0, back), (ways.1, more)]
+            .into_iter()
+            .filter_map(|(part, action)| Some(Self::link(size, part?, action)))
+            .collect()
+    }
+
+    /// A fine line down the right margin beside the list at `part`, with the
+    /// part of the list that is up marked on it: as much of it as the page is
+    /// of the whole, and moved by a page at a time, as the list is.
+    pub fn how_far(&mut self, part: Part, at: usize, of: usize) {
+        const LEAST: i32 = 24;
+        let whole = |count: usize| i32::try_from(count).unwrap_or(1);
+        let (at, of) = (whole(at), whole(of).max(1));
+        let (top, tall) = (part.y + 16, part.height - 32);
+        let x = part.x + part.width - 28;
+        self.fill(Part::new(x + 3, top, 2, tall), [170; 3]);
+        let (mut from, to) = (tall * at / of, tall * (at + 1) / of);
+        // Of hundreds of pages, one is too small a piece to be seen.
+        let long = (to - from).max(LEAST.min(tall));
+        if long > to - from {
+            from = (tall - long) * at / (of - 1).max(1);
+        }
+        let mark = if self.shows_colour() {
+            Accent::Cobalt.shades().strong
+        } else {
+            [34; 3]
+        };
+        self.fill(Part::new(x, top + from, 8, long), mark);
+    }
+
+    /// A tick, from one end of `part` to the other.
+    pub fn tick(&mut self, part: Part, thick: i32, rgb: [u8; 3]) {
+        let (x0, y0) = (part.x as f32, part.y as f32);
+        let across = part.width as f32;
+        let half = thick as f32 / 2.0;
+        let near = |(x, y): (f32, f32), from: (f32, f32), to: (f32, f32)| {
+            let (wide, tall) = (to.0 - from.0, to.1 - from.1);
+            let along = ((x - from.0) * wide + (y - from.1) * tall) / wide.hypot(tall).powi(2);
+            let along = along.clamp(0.0, 1.0);
+            (x - from.0 - along * wide).hypot(y - from.1 - along * tall)
+        };
+        let at = |x: f32, y: f32| (x * across, y * across);
+        let (start, turn, end) = (at(0.1, 0.52), at(0.4, 0.8), at(0.92, 0.2));
+        self.shape(part, rgb, |x, y| {
+            let here = (x - x0, y - y0);
+            near(here, start, turn).min(near(here, turn, end)) - half
+        });
+    }
+
     /// An icon, as wide as it is tall, with its top left corner at `x`, `y`.
-    pub fn glyph(&mut self, (x, y): (i32, i32), glyph: Glyph, size: i32, rgb: [u8; 3]) {
+    pub fn glyph(&mut self, at: (i32, i32), glyph: Glyph, size: i32, rgb: [u8; 3]) {
+        self.draw_mark(at, &vector::shapes(glyph), size, rgb);
+    }
+
+    /// A large app mark, with the ordinary glyph as fallback.
+    pub fn app_icon(&mut self, at: (i32, i32), glyph: Glyph, size: i32, rgb: [u8; 3]) {
+        self.draw_mark(at, &vector::icon(glyph), size, rgb);
+    }
+
+    /// The same app identity in the launcher, recent activity and Store.
+    /// Unrecognised applications get the glyph from their manifest.
+    pub fn app_mark(&mut self, at: (i32, i32), id: &str, glyph: Glyph, size: i32, rgb: [u8; 3]) {
+        self.draw_mark(at, &vector::app_mark(id, glyph), size, rgb);
+    }
+
+    fn draw_mark(&mut self, (x, y): (i32, i32), paths: &[vector::Shape], size: i32, rgb: [u8; 3]) {
         let across = self.pixels(size);
         if across <= 0 {
             return;
         }
-        let coverage = vector::render(&vector::shapes(glyph), across);
+        let coverage = vector::render(paths, across);
         let (left, top) = (self.pixels(x), self.pixels(y));
         for row in 0..across {
             for column in 0..across {

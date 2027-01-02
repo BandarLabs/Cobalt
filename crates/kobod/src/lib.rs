@@ -7,6 +7,7 @@ pub mod callers;
 pub mod desk;
 pub mod developer;
 pub mod discovery;
+pub mod displays;
 pub mod fonts;
 pub mod memory;
 pub mod navigation;

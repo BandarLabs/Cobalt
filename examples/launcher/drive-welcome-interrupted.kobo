@@ -1,0 +1,30 @@
+# sweep: --bare new-reader
+# Lose the connection after reviewing a valid catalog. Restart from the
+# interrupted batch, then retry a timed-out install in the new session.
+wait-for-id welcome-next
+tap-id welcome-next
+tap-id welcome-apps
+tap-id welcome-bundle-puzzles
+tap-id welcome-next
+wait-for-id welcome-install
+scenario offline
+tap-id welcome-install
+wait-for-id welcome-again
+wait-for-id welcome-done
+shot lost-connection
+scenario normal
+restart
+wait-for-id welcome-next
+tap-id welcome-next
+tap-id welcome-apps
+tap-id welcome-bundle-puzzles
+tap-id welcome-next
+wait-for-id welcome-install
+scenario network-timeout
+tap-id welcome-install
+wait-for-id welcome-again
+scenario normal
+tap-id welcome-again
+wait-for-id open-sudoku
+restart
+wait-for-id open-sudoku

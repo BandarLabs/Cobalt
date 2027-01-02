@@ -1,7 +1,7 @@
 # Back to the book, from the list of paragraphs to mark, goes back to the
 # book: the controls are put away and the page key turns the page.
-wait-for River
-tap River
+wait-for-id book-0
+tap-id book-0
 wait-for Marker 1
 tap-id reader-controls
 wait-for Page 1 of

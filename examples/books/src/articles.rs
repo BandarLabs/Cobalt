@@ -119,6 +119,9 @@ pub struct Kept {
     /// `None` until its package has been read for it. A page of the magazine
     /// is arranged by this without opening any of the articles on it.
     pub picture: Option<(u32, u32)>,
+    /// How many words are in it, once it has been read all through by
+    /// something that needed to.
+    pub words: Option<u32>,
 }
 
 /// The record as store values of at most `most` bytes each, a line an
@@ -146,7 +149,7 @@ pub fn encode(articles: &BTreeMap<String, Kept>, most: usize) -> Option<Vec<Vec<
             .collect();
         let _ = writeln!(
             line,
-            "{id}\t{}\t{site}\t{}\t{}{}{}\t{}",
+            "{id}\t{}\t{site}\t{}\t{}{}{}\t{}\t{}",
             kept.bytes,
             kept.saved
                 .map(|saved| saved.to_string())
@@ -156,6 +159,9 @@ pub fn encode(articles: &BTreeMap<String, Kept>, most: usize) -> Option<Vec<Vec<
             if kept.archived { "a" } else { "" },
             kept.picture
                 .map(|(width, height)| format!("{width}x{height}"))
+                .unwrap_or_default(),
+            kept.words
+                .map(|words| words.to_string())
                 .unwrap_or_default(),
         );
         let full = parts
@@ -188,6 +194,7 @@ pub fn decode(bytes: &[u8]) -> BTreeMap<String, Kept> {
                 .next()
                 .and_then(|size| size.split_once('x'))
                 .and_then(|(width, height)| Some((width.parse().ok()?, height.parse().ok()?)));
+            let words = fields.next().and_then(|words| words.parse().ok());
             Some((
                 id,
                 Kept {
@@ -198,6 +205,7 @@ pub fn decode(bytes: &[u8]) -> BTreeMap<String, Kept> {
                     read: marks.contains('r'),
                     archived: marks.contains('a'),
                     picture,
+                    words,
                 },
             ))
         })
@@ -479,6 +487,7 @@ mod tests {
                 read: true,
                 archived: false,
                 picture: Some((1200, 800)),
+                words: None,
             },
         );
         articles.insert(
@@ -673,6 +682,7 @@ mod tests {
                         read: n % 2 == 0,
                         archived: n % 3 == 0,
                         picture: Some((4032, 3024)),
+                        words: None,
                     },
                 )
             })

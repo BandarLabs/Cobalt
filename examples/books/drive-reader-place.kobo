@@ -4,8 +4,8 @@
 # nothing. With the bar kept, every page says which it is and how many are
 # left in its chapter, and the line keeps its own size when the type of the
 # book is made larger.
-wait-for Lock Keeper
-tap The Lock Keeper
+wait-for-id book-1
+tap-id book-1
 wait-for Spring
 expect-missing Page 1 of
 shot books-place-whole-page

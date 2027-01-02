@@ -187,7 +187,7 @@ fn justified_words_and_links_follow_the_same_expanded_spaces() {
 #[test]
 fn a_continued_line_shares_space_across_highlights_and_keeps_the_last_word_tappable() {
     let handle = kerning();
-    let text = "word ".repeat(18) + "word";
+    let text = "word ".repeat(17) + "word";
     let line = |continues| {
         let mut screen = Screen::new(
             1,
@@ -204,8 +204,8 @@ fn a_continued_line_shares_space_across_highlights_and_keeps_the_last_word_tappa
                 }],
                 links: vec![TextLink {
                     action: ActionId(11),
-                    start: 90,
-                    end: 94,
+                    start: 85,
+                    end: 89,
                 }],
                 presentation: ParagraphPresentation {
                     alignment: ParagraphAlignment::Justify,
@@ -238,12 +238,12 @@ fn a_continued_line_shares_space_across_highlights_and_keeps_the_last_word_tappa
         let hit = layout
             .text_hits
             .iter()
-            .find(|(_, hit)| hit.start == 90)
+            .find(|(_, hit)| hit.start == 85)
             .unwrap();
         assert_eq!(link.rect, hit.0);
         link.rect.x + link.rect.width
     };
-    assert_eq!(line(false), 53 + 940);
-    assert_eq!(line(true), 1072 - 53);
+    assert_eq!(line(false), 77 + 890);
+    assert_eq!(line(true), 1072 - 77);
     drop_book_typesetter(handle);
 }

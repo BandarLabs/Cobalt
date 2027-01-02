@@ -142,7 +142,7 @@ pub(super) fn layout(
     let columns = i32::from(board.columns);
     let rows = board.cells.len() as i32 / columns;
     let cell = metrics.tenth_mm(i32::from(board.cell_tenth_mm));
-    let gap = metrics.rule_thickness().max(1);
+    let gap = metrics.board_rule().max(1);
     let (left, top) = BoardSurface::gutters(
         metrics,
         !board.row_clues.is_empty(),
@@ -333,7 +333,7 @@ pub(super) fn draw_mark(
     let Some(clip) = clip.intersection(rect) else {
         return;
     };
-    let inset = (rect.width / 5).max(metrics.rule_thickness() * 3);
+    let inset = (rect.width / 5).max(metrics.board_rule() * 3);
     let inner = Rect {
         x: rect.x + inset,
         y: rect.y + inset,
@@ -389,7 +389,7 @@ pub(super) fn draw_mark(
         ),
     }
     if given {
-        let line = metrics.rule_thickness().max(1);
+        let line = metrics.board_rule().max(1);
         fill_clipped(
             surface,
             Rect {

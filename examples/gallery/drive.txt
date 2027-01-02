@@ -69,7 +69,7 @@ wait-for Request failed
 wait 900
 tap Folio
 wait-for COBALT
-tap-paged App Store
+tap-paged Store
 wait-for Downloading a book
 tap Download it
 wait-for Download Mrs Dalloway?

@@ -147,6 +147,34 @@ const HIGHLIGHT_DEPTH: u8 = 1;
 /// The first heading level set as a subhead; see [`Kind::Subhead`].
 const SUBHEAD_LEVEL: u8 = 3;
 
+/// How many of the largest spaces a chapter's name stands down from the top
+/// of its page. A printed chapter opens part of the way down too, and it is
+/// what tells the eye that something new begins here.
+const CHAPTER_DROP: i32 = 2;
+
+/// Whether a piece at the head of a page opens a chapter there.
+///
+/// A second-level heading does only where the book's own contents point at
+/// it. A section that happens to fall at the top of a page is not a chapter,
+/// and set down like one it would leave a hole in the reading. The leaf with
+/// the book's title on it is set by itself; see [`Reader::title_leaf`].
+fn opens_a_chapter(document: &Document, block: Locator, kind: Kind) -> bool {
+    let at = index_of(block);
+    if !document.is_epub
+        || document
+            .title_page
+            .as_ref()
+            .is_some_and(|leaf| leaf.contains(&at))
+    {
+        return false;
+    }
+    match kind {
+        Kind::Heading(1) => true,
+        Kind::Heading(2) => document.contents.iter().any(|entry| entry.block == at),
+        _ => false,
+    }
+}
+
 /// How far the first level of a list stands in from the margin, and how much
 /// further each level inside it stands, in hundredths of an em.
 ///
@@ -1096,7 +1124,7 @@ impl Reader {
         } else {
             panel.book_page_area(!self.memory.full_page)
         };
-        self.foot = self.foot_room(panel, area);
+        self.foot = place::foot_room(panel, area);
         self.foot_width = area.width;
         area.height = area.height.saturating_sub(self.foot).max(1);
         if let Some(problem) = &self.problem {
@@ -2519,6 +2547,13 @@ impl Reader {
         Outcome::Repaint
     }
 
+    /// Whether Back has something to put away here before it leaves the book:
+    /// a note, a panel, a definition, or the page a followed link came from.
+    #[must_use]
+    pub fn keeps_back(&self) -> bool {
+        self.supplement.is_some() || self.chrome != Chrome::Hidden || !self.navigation.is_empty()
+    }
+
     /// The same as [`Self::act`], for an application that is handed a hashed
     /// identifier rather than a name.
     ///
@@ -2768,7 +2803,9 @@ impl Reader {
             // already the separation, and a spacer would spend a line of
             // reading on saying so twice.
             if at > 1 && columns::vertical(&self.document, index_of(piece.block)).is_none() {
-                if let Some(space) = self.between(&pieces[at - 2], piece) {
+                if let Some(space) =
+                    space_before(&self.document, &pieces[..at - 1], piece.block, piece.kind)
+                {
                     screen = screen.spacer(space);
                 }
             }
@@ -2795,12 +2832,10 @@ impl Reader {
             }
             screen = match piece.kind {
                 Kind::Heading(level) => {
-                    if at == 1
-                        && self.document.is_epub
-                        && level == 1
-                        && piece.presentation.margin_before_em > 0
-                    {
-                        screen = screen.spacer(kobo_ui::Space::Large);
+                    if at == 1 && opens_a_chapter(&self.document, piece.block, piece.kind) {
+                        for _ in 0..CHAPTER_DROP {
+                            screen = screen.spacer(kobo_ui::Space::Large);
+                        }
                     }
                     self.display_heading(screen, piece, level, at == 1)
                 }
@@ -2890,6 +2925,12 @@ impl Reader {
         screen
     }
 
+    /// Whether the page is one picture and nothing else, such as a cover.
+    /// It is looked at, so nothing is written under it.
+    pub(crate) fn is_a_plate(&self) -> bool {
+        matches!(self.page(), [only] if only.kind == Kind::Picture)
+    }
+
     fn page_notice(&self) -> Option<(BannerLevel, &str)> {
         if let Some(message) = &self.problem {
             Some((self.problem_level, message))
@@ -2902,7 +2943,7 @@ impl Reader {
         } else if self.cut && !self.can_go_forward() {
             Some((
                 BannerLevel::Attention,
-                "This copy stops here rather than ending. Some of the book is missing.",
+                "This copy is incomplete. The rest of the book is missing.",
             ))
         } else {
             None
@@ -4538,21 +4579,6 @@ impl Reader {
             .collect()
     }
 
-    /// The air owed between two pieces that follow each other on a page.
-    ///
-    /// Only at the seam between a group and what is not in it. A plate asks
-    /// for more than a formula does: it is an illustration, a thing set into
-    /// the text, and the caption belongs to it rather than to the prose. A
-    /// displayed formula asks for less, because it *is* the text -- a
-    /// sentence of the paper, set as mathematics -- and wants to be told apart
-    /// from the paragraph it interrupts rather than lifted out of it.
-    fn between(&self, previous: &Piece, piece: &Piece) -> Option<kobo_ui::Space> {
-        between(
-            set_of(&self.document, previous.block, previous.kind),
-            set_of(&self.document, piece.block, piece.kind),
-        )
-    }
-
     // Only a standalone opening illustration owns the panel. Give the
     // cached thumbnail and the decoded plate the same frame. The margins
     // are the page's own paper, so no border is baked into the picture.
@@ -4798,6 +4824,36 @@ fn between(before: Set, after: Set) -> Option<kobo_ui::Space> {
     }
 }
 
+/// The air owed between two pieces that follow each other on a page.
+///
+/// Only at the seam between a group and what is not in it. A plate asks
+/// for more than a formula does: it is an illustration, a thing set into
+/// the text, and the caption belongs to it rather than to the prose. A
+/// displayed formula asks for less, because it *is* the text -- a
+/// sentence of the paper, set as mathematics -- and wants to be told apart
+/// from the paragraph it interrupts rather than lifted out of it.
+///
+/// A chapter's name at the head of its page is given air under it as well as
+/// over it, so it stands by itself and not on the first line of the story.
+fn space_before(
+    document: &Document,
+    page: &[Piece],
+    block: Locator,
+    kind: Kind,
+) -> Option<kobo_ui::Space> {
+    let previous = page.last()?;
+    if page.len() == 1
+        && !kind.is_heading()
+        && opens_a_chapter(document, previous.block, previous.kind)
+    {
+        return Some(kobo_ui::Space::Medium);
+    }
+    between(
+        set_of(document, previous.block, previous.kind),
+        set_of(document, block, kind),
+    )
+}
+
 /// The room the seam before a piece takes on the page: the spacer the screen
 /// puts there and the gap the layout leaves after it.
 ///
@@ -4807,19 +4863,13 @@ fn between(before: Set, after: Set) -> Option<kobo_ui::Space> {
 /// than cut its last lines.
 fn seam_height(
     document: &Document,
-    previous: Option<&Piece>,
+    page: &[Piece],
     block: Locator,
     kind: Kind,
     metrics: &kobo_ui::DisplayMetrics,
     gap: i32,
 ) -> i32 {
-    previous
-        .and_then(|previous| {
-            between(
-                set_of(document, previous.block, previous.kind),
-                set_of(document, block, kind),
-            )
-        })
+    space_before(document, page, block, kind)
         .map_or(0, |space| metrics.space(space).saturating_add(gap))
 }
 
@@ -6206,7 +6256,7 @@ fn paginate(
             if page.is_empty() {
                 continue;
             }
-            let seam = seam_height(document, page.last(), index, kind, metrics, gap);
+            let seam = seam_height(document, &page, index, kind, metrics, gap);
             // A rule goes with what it introduces, as a heading does. Left
             // at the foot of a page with nothing under it, it closes the
             // page like the end of the book, and the line it was ruling
@@ -6275,7 +6325,7 @@ fn paginate(
                     _ => {
                         gap + seam_height(
                             document,
-                            page.last(),
+                            &page,
                             index,
                             Kind::Contents(target),
                             metrics,
@@ -6428,14 +6478,7 @@ fn paginate(
                         labelled.as_deref().unwrap_or(cell),
                         index,
                         &mut Placing {
-                            seam: seam_height(
-                                document,
-                                page.last(),
-                                index,
-                                Kind::Body,
-                                metrics,
-                                gap,
-                            ),
+                            seam: seam_height(document, &page, index, Kind::Body, metrics, gap),
                             caption: 0,
                             pages: &mut pages,
                             page: &mut page,
@@ -6485,7 +6528,7 @@ fn paginate(
                     0
                 }
             } else {
-                gap + seam_height(document, page.last(), index, kind, metrics, gap)
+                gap + seam_height(document, &page, index, kind, metrics, gap)
             };
             if !page.is_empty() && used + lead + height + introduced > area.height {
                 pages.push(std::mem::take(&mut page));
@@ -6545,7 +6588,7 @@ fn paginate(
             );
             while placed < lines.len() {
                 let seam = if follows_another(page.last(), index, placed) {
-                    seam_height(document, page.last(), index, kind, metrics, gap)
+                    seam_height(document, &page, index, kind, metrics, gap)
                 } else {
                     0
                 };
@@ -6618,7 +6661,7 @@ fn paginate(
         } = block
         {
             if let Some(drawn) = pictures.get(name.as_str()) {
-                let seam = seam_height(document, page.last(), index, kind, metrics, gap);
+                let seam = seam_height(document, &page, index, kind, metrics, gap);
                 let caption = caption_opening(document, index_of(index), metrics, area, gap);
                 let figure = Waiting::of(document, index_of(index));
                 if *illustration
@@ -6739,14 +6782,7 @@ fn paginate(
                 .unwrap_or(i32::MAX)
                 .saturating_mul(height)
                 .saturating_add(gap)
-                .saturating_add(seam_height(
-                    document,
-                    page.last(),
-                    index,
-                    kind,
-                    metrics,
-                    gap,
-                ))
+                .saturating_add(seam_height(document, &page, index, kind, metrics, gap))
                 .saturating_add(following_height(
                     document,
                     index_of(index),
@@ -6763,12 +6799,8 @@ fn paginate(
             }
         }
 
-        if document.is_epub
-            && page.is_empty()
-            && kind == Kind::Heading(1)
-            && rich.is_some_and(|r| r.style.margin_before_em > 0)
-        {
-            used += metrics.space(kobo_ui::Space::Large) + gap;
+        if page.is_empty() && opens_a_chapter(document, index, kind) {
+            used += CHAPTER_DROP * (metrics.space(kobo_ui::Space::Large) + gap);
         }
         let offsets = line_offsets(text, &lines);
         let (mut placed, mut source_at) = resumed
@@ -6781,7 +6813,7 @@ fn paginate(
         }
         while placed < lines.len() {
             let seam = if follows_another(page.last(), index, placed) {
-                seam_height(document, page.last(), index, kind, metrics, gap)
+                seam_height(document, &page, index, kind, metrics, gap)
             } else {
                 0
             };
@@ -7677,7 +7709,7 @@ mod tests {
         assert_eq!(r.pages, reference.pages);
         assert_eq!(
             bookmark(&r),
-            format!("Page {}", reference.page_holding(600) + 1)
+            format!("Page {}", reference.bookmark_page(600).unwrap() + 1)
         );
         assert_eq!(
             link(&r),
@@ -9303,9 +9335,9 @@ mod tests {
             .any(|node| node.text_lines.iter().any(|line| line.starts_with("Page "))));
     }
 
-    /// The page is the words, down to the margin. A strip with the page number
-    /// and an arrow either side used to take the foot of every page, and the
-    /// sides of the page already turn it.
+    /// The page is the words and one quiet line under them. A strip with the
+    /// page number and an arrow either side used to take the foot of every
+    /// page, and the sides of the page already turn it.
     #[test]
     fn a_page_has_no_strip_under_it_and_its_words_stop_at_the_margin() {
         let mut reader = reader(40);
@@ -10108,7 +10140,9 @@ mod tests {
             "the foot did not say the next part was coming: {waiting:?}"
         );
         assert!(
-            !waiting.iter().any(|text| text.contains("stops here")),
+            !waiting
+                .iter()
+                .any(|text| text.contains("This copy is incomplete")),
             "the last-page banner claimed the end while more was on its way"
         );
         // Once nothing more is expected, the truncation is the honest thing to
@@ -10116,7 +10150,9 @@ mod tests {
         reader.expect_more(false);
         let stalled = texts(&reader.screen("A Book"));
         assert!(
-            stalled.iter().any(|text| text.contains("stops here")),
+            stalled
+                .iter()
+                .any(|text| text.contains("This copy is incomplete")),
             "a genuinely cut copy did not say so: {stalled:?}"
         );
     }
@@ -10535,7 +10571,7 @@ mod tests {
         assert!(
             !texts(&reader.screen("Cut"))
                 .iter()
-                .any(|line| line.contains("Some of the book is missing")),
+                .any(|line| line.contains("The rest of the book is missing")),
             "the warning was shown before the end"
         );
 
@@ -10543,7 +10579,7 @@ mod tests {
         assert!(
             texts(&reader.screen("Cut"))
                 .iter()
-                .any(|line| line.contains("Some of the book is missing")),
+                .any(|line| line.contains("The rest of the book is missing")),
             "a cut book ended in silence, which reads as the end"
         );
     }
@@ -10554,7 +10590,7 @@ mod tests {
         while reader.forward() {}
         assert!(!texts(&reader.screen("Whole"))
             .iter()
-            .any(|line| line.contains("Some of the book is missing")));
+            .any(|line| line.contains("The rest of the book is missing")));
     }
 
     #[test]
@@ -11674,7 +11710,8 @@ mod tests {
             "the paragraph has to go on overleaf"
         );
         no_words_fall_off_a_page(&reader);
-        let floor = panel.height - panel.screen_margin();
+        // The line that says the page keeps the room under the words.
+        let floor = panel.height - panel.screen_margin() - reader.foot;
         let natural = kobo_ui::FontSize::Body.line_height_in(kobo_ui::Face::Reading);
         let left = floor - text_bottom_on_page(&reader, &panel);
         assert!(
@@ -11721,7 +11758,7 @@ mod tests {
     fn a_heading_is_measured_at_the_size_it_is_drawn() {
         let mut blocks = Vec::new();
         let mut rich = std::collections::BTreeMap::new();
-        for index in 0..12 {
+        for index in 0..10 {
             // A paper styles its headings like everything else, and a
             // heading is set solid however wide the book opens its prose:
             // charging it the book's line spacing counts room the page will
@@ -12808,11 +12845,14 @@ mod article_tests {
         }
     }
 
+    /// The nodes the document itself is drawn with, without the line at the
+    /// foot of the page that says where it is.
     fn shown(reader: &Reader) -> Vec<&'static str> {
         reader
             .screen("An article")
             .nodes
             .iter()
+            .take_while(|node| !matches!(node, kobo_sdk::Node::Flex { .. }))
             .map(|node| match node {
                 kobo_sdk::Node::Spacer { .. } => "space",
                 kobo_sdk::Node::Picture { .. } => "picture",

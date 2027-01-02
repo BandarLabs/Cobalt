@@ -1841,6 +1841,28 @@ impl HomePanel {
 }
 
 impl KoboApp for HomePanel {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        if matches!(self.view, View::Opening) {
+            return None;
+        }
+        let Some(id) = self
+            .tiles
+            .iter()
+            .find(|id| id.starts_with("sensor.") || is_climate(id))
+        else {
+            return Some(kobo_sdk::HomeDisplay::new(
+                "Home Panel",
+                "No sensor",
+                "Add a sensor to your panel",
+            ));
+        };
+        Some(kobo_sdk::HomeDisplay::new(
+            self.name_of(id),
+            self.tile_state(id),
+            self.freshness().unwrap_or_default(),
+        ))
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         self.checking = false;
         context.store().load(BASE);
@@ -2273,6 +2295,22 @@ mod tests {
             ..Default::default()
         };
         assert!(!app.grid(&test_context()).layout().nodes.is_empty());
+    }
+
+    #[test]
+    fn home_keeps_the_sensor_name_separate_from_its_reading() {
+        let mut app = panel();
+        app.labels.push((
+            "climate.bedroom".into(),
+            ha::Label {
+                name: "Upstairs · Bedroom".into(),
+                unit: String::new(),
+            },
+        ));
+        let display = app.home_display().unwrap();
+        assert_eq!(display.title, "Upstairs · Bedroom");
+        assert_eq!(display.value, "19.5°");
+        assert_eq!(display.detail, app.freshness().unwrap());
     }
 
     #[test]

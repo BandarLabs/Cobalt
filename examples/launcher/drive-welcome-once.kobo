@@ -1,0 +1,15 @@
+# sweep: --bare new-reader
+# Skip while the card is full. Continuing without saving is explicit.
+wait-for-id welcome-skip
+scenario storage-full
+tap-id welcome-skip
+wait-for-id setup-once
+tap-id setup-once
+wait-for-id place-store
+scenario normal
+restart
+wait-for-id welcome-skip
+tap-id welcome-skip
+wait-for-id place-store
+restart
+wait-for-id place-store

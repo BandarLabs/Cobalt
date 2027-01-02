@@ -134,7 +134,7 @@ fn shows_pdf(installed: Option<&str>) -> Result<(), String> {
     match installed {
         Some(version) if numbers(version) < numbers(SHOWS_PDF) => Err(format!(
             "Needles on this Kobo is {version}, which cannot show a PDF, so nothing was sent. \
-             Update Needles from the App Store on your Kobo, or with kobo apps update needles, \
+             Update Needles from the Cobalt Store on your Kobo, or with kobo apps update needles, \
              then send the pattern again."
         )),
         _ => Ok(()),

@@ -74,7 +74,8 @@ pub const MAGIC: [u8; 4] = *b"KOBO";
 /// Version 21 lets a held word be drawn out across more words, reports the
 /// run on a new message tag, and gives a highlighted run one more byte for
 /// the colour of its wash; see [`SWEEP_VERSION`]. Version 20 remains readable
-/// and is written exactly as it was.
+/// and is written exactly as it was. Version 23 changes no byte: a book page
+/// is set with wider margins; see [`BOOK_MARGIN_VERSION`].
 ///
 /// A colour picture travels the same way: a grey picture still uses the tags it
 /// always did, byte for byte, and a colour one uses tags of its own that an
@@ -424,7 +425,20 @@ pub const SWEEP_VERSION: u8 = 21;
 pub const PDF_REGION_VERSION: u8 = 22;
 /// Rich runs can select an embedded face, small capitals and fixed pitch.
 pub const BOOK_TYPE_VERSION: u8 = 22;
-pub const VERSION: u8 = 22;
+/// The protocol whose screens are laid out in [`kobo_ui::Typography::Bound`],
+/// with wider margins beside a page of a book.
+///
+/// Like [`FINE_TYPE_VERSION`], a promise about measurement and not a byte on
+/// the wire. An application at an earlier version broke its books into pages
+/// at the narrower margin, and set wider they would lose their last lines.
+pub const BOOK_MARGIN_VERSION: u8 = 23;
+/// First protocol that can say how much of an application has arrived and
+/// stop it: [`DeviceRequest::ReadAppInstall`],
+/// [`DeviceRequest::StopAppInstall`] and [`DeviceResult::AppInstall`].
+pub const APP_PROGRESS_VERSION: u8 = 23;
+/// First protocol whose [`Message::Welcome`] says whether sound can be played.
+pub const PLAYS_AUDIO_VERSION: u8 = 23;
+pub const VERSION: u8 = 23;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -479,7 +493,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 13] = [
+pub const ACCEPTED_VERSIONS: [u8; 14] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -495,6 +509,7 @@ pub const ACCEPTED_VERSIONS: [u8; 13] = [
     PINCH_VERSION,
     PDF_VERSION,
     SWEEP_VERSION,
+    BOOK_TYPE_VERSION,
     VERSION,
 ];
 
@@ -1307,6 +1322,11 @@ pub enum Message {
         /// for three times the bytes. Carried from protocol 17; an older
         /// application never reads it and is told nothing.
         colour_panel: bool,
+        /// Whether sound can be played here at all. Many readers have no
+        /// Bluetooth, and an application that only plays sound is of no use on
+        /// one. Carried from protocol 23; an older application, and one
+        /// talking to an older runtime, takes it that sound can be played.
+        plays_audio: bool,
     },
     SetScreen(Screen),
     /// Selects the application's logical viewport for subsequent screens.
@@ -1999,6 +2019,15 @@ pub enum DeviceRequest {
     RefreshAppCatalog,
     /// Install or update one catalog application by stable identity.
     InstallApp { id: String },
+    /// Report how much of the application being installed has arrived.
+    /// Answered with [`DeviceResult::AppInstall`]. Requires
+    /// [`APP_PROGRESS_VERSION`].
+    ReadAppInstall,
+    /// Give up the download of the application being installed. What asked
+    /// for it is answered as for any download that broke off, and what was
+    /// installed before stays. Once all of it has arrived there is nothing
+    /// left to stop. Requires [`APP_PROGRESS_VERSION`].
+    StopAppInstall,
     /// Remove one app-store application by stable identity.
     UninstallApp { id: String },
     /// Look up one selected word using only runtime-installed dictionaries.
@@ -2501,6 +2530,10 @@ pub enum DeviceResult {
     /// it, and each request then moves the lamp exactly once. Requires
     /// [`WARMTH_VERSION`].
     Warmth { percent: u8, steps: u8 },
+    /// How many bytes of the application being installed are here, of how
+    /// many. Both are zero while none is on its way, and before the first of
+    /// one has arrived. Requires [`APP_PROGRESS_VERSION`].
+    AppInstall { done: u32, total: u32 },
     /// Bluetooth controller state and the bounded set currently known.
     Bluetooth {
         available: bool,
@@ -3125,6 +3158,7 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
             pixels_per_inch,
             text_scale,
             colour_panel,
+            plays_audio,
         } => {
             push_u16(&mut payload, *width);
             push_u16(&mut payload, *height);
@@ -3134,6 +3168,9 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
             // one that reads further.
             if frame.version >= ACCENT_VERSION {
                 payload.push(u8::from(*colour_panel));
+            }
+            if frame.version >= PLAYS_AUDIO_VERSION {
+                payload.push(u8::from(*plays_audio));
             }
         }
         Message::SetScreen(screen) => {
@@ -3843,7 +3880,11 @@ fn task_layout(work: &Task, version: u8) -> Result<(u8, usize), ProtocolError> {
 fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
     match message {
         Message::Hello { name } => Ok((1, encoded_string_len(name)?)),
-        Message::Welcome { .. } => Ok((2, if version >= ACCENT_VERSION { 8 } else { 7 })),
+        Message::Welcome { .. } => Ok((
+            2,
+            7 + usize::from(version >= ACCENT_VERSION)
+                + usize::from(version >= PLAYS_AUDIO_VERSION),
+        )),
         Message::SetScreen(screen) => {
             let mut count = 0;
             Ok((3, encoded_screen_len(screen, 0, &mut count, version)?))
@@ -4197,6 +4238,13 @@ fn encode_device_request(
             push_string(output, word)?;
             push_optional_string(output, language.as_deref())?;
         }
+        DeviceRequest::ReadAppInstall | DeviceRequest::StopAppInstall
+            if version < APP_PROGRESS_VERSION =>
+        {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceRequest::ReadAppInstall => output.push(67),
+        DeviceRequest::StopAppInstall => output.push(68),
         DeviceRequest::ReadAppLink => output.push(38),
         DeviceRequest::BeginAppLink => output.push(39),
         DeviceRequest::PollAppLink => output.push(40),
@@ -4410,7 +4458,12 @@ pub fn place_in(target: String) -> (String, Option<String>) {
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     };
+    // Trying a display opens exactly the same place, with a one-visit
+    // request for a snapshot. Both names still have the usual bounds.
     match target.split_once('#') {
+        Some((app, page)) if named(app) && page.strip_prefix("preview:").is_some_and(named) => {
+            (app.to_owned(), Some(format!("{PLACE}{page}")))
+        }
         Some((app, page)) if named(app) && named(page) => {
             (app.to_owned(), Some(format!("{PLACE}{page}")))
         }
@@ -4706,6 +4759,8 @@ fn decode_device_request(
             validate_lookup(&word, language.as_deref())?;
             Ok(DeviceRequest::LookupWord { word, language })
         }
+        67 if version >= APP_PROGRESS_VERSION => Ok(DeviceRequest::ReadAppInstall),
+        68 if version >= APP_PROGRESS_VERSION => Ok(DeviceRequest::StopAppInstall),
         38 => Ok(DeviceRequest::ReadAppLink),
         39 => Ok(DeviceRequest::BeginAppLink),
         40 => Ok(DeviceRequest::PollAppLink),
@@ -5199,6 +5254,17 @@ fn encode_device_result(
         DeviceResult::Secrets { .. } => {
             return Err(ProtocolError::InvalidValue("secret names"));
         }
+        DeviceResult::AppInstall { .. } if version < APP_PROGRESS_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceResult::AppInstall { done, total } if done <= total => {
+            output.push(28);
+            output.extend_from_slice(&done.to_be_bytes());
+            output.extend_from_slice(&total.to_be_bytes());
+        }
+        DeviceResult::AppInstall { .. } => {
+            return Err(ProtocolError::InvalidValue("application download"));
+        }
         DeviceResult::Text(_) if version < TEXT_ENTRY_VERSION => {
             return Err(ProtocolError::UnsupportedVersion(version));
         }
@@ -5460,8 +5526,17 @@ fn decode_device_result(
         }
         26 if version >= LIBRARY_RANGE_VERSION => decode_library_range(reader),
         27 if version >= WARMTH_VERSION => decode_warmth(reader),
+        28 if version >= APP_PROGRESS_VERSION => decode_app_install(reader),
         _ => Err(ProtocolError::InvalidValue("device result")),
     }
+}
+
+fn decode_app_install(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
+    let (done, total) = (reader.u32()?, reader.u32()?);
+    if done > total {
+        return Err(ProtocolError::InvalidValue("application download"));
+    }
+    Ok(DeviceResult::AppInstall { done, total })
 }
 
 fn decode_warmth(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
@@ -6659,6 +6734,15 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                 }
             } else {
                 false
+            },
+            plays_audio: if version >= PLAYS_AUDIO_VERSION {
+                match reader.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(ProtocolError::InvalidValue("audio flag")),
+                }
+            } else {
+                true
             },
         },
         3 => {
@@ -9404,8 +9488,10 @@ fn decode_screen(
         kobo_ui::Typography::Folio
     } else if version < FINE_TYPE_VERSION {
         kobo_ui::Typography::Quiet
-    } else {
+    } else if version < BOOK_MARGIN_VERSION {
         kobo_ui::Typography::Fine
+    } else {
+        kobo_ui::Typography::Bound
     };
     Ok(screen)
 }

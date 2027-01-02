@@ -18,6 +18,8 @@ static VERIFIED_DEVICE_METRICS: OnceLock<kobo_ui::DisplayMetrics> = OnceLock::ne
 /// its metrics for the same reason: an application is told once, at the
 /// handshake, and the answer must not change under it.
 static VERIFIED_COLOUR_PANEL: OnceLock<bool> = OnceLock::new();
+/// Whether the session found a way to play sound when it opened its backends.
+static PLAYS_AUDIO: OnceLock<bool> = OnceLock::new();
 
 fn metrics_for_profile(
     profile: &kobo_profile::DeviceProfile,
@@ -85,6 +87,18 @@ pub fn device_colour_panel() -> bool {
         .get()
         .copied()
         .unwrap_or_else(|| simulated_appearance() == kobo_ui::Appearance::Colour)
+}
+
+/// Keeps what the session found, for the applications it starts.
+#[cfg(feature = "device-write")]
+fn remember_audio(plays: bool) {
+    let _ = PLAYS_AUDIO.set(plays);
+}
+
+/// Whether an application is told that sound can be played. Yes until a
+/// session on a reader has looked: a host has nothing to look at.
+pub fn device_plays_audio() -> bool {
+    PLAYS_AUDIO.get().copied().unwrap_or(true)
 }
 
 use std::process::ExitCode;
@@ -966,6 +980,7 @@ fn serve_simulation(socket_path: &Path, frame_path: &Path) -> Result<(), Box<dyn
             request_id: hello.request_id,
             message: Message::Welcome {
                 colour_panel: simulated_appearance() == kobo_ui::Appearance::Colour,
+                plays_audio: true,
                 width: u16::try_from(metrics.width)?,
                 height: u16::try_from(metrics.height)?,
                 pixels_per_inch: u16::try_from(metrics.pixels_per_inch)?,
@@ -1373,9 +1388,13 @@ fn deliver_outcomes(
 /// layout fault that put the first row of the launcher's grid underneath the
 /// title on real hardware while every frame rendered here looked right.
 fn simulated_chrome(name: &str, screen: &Screen) -> kobo_ui::Chrome {
-    kobo_ui::Chrome::for_screen(screen, name == HOME_APPLICATION, Some(simulated_status()))
-        .with_appearance(simulated_appearance())
-        .with_scheme(simulated_scheme())
+    kobo_ui::Chrome::for_screen(
+        screen,
+        name == HOME_APPLICATION || kobod::navigation::root_page(name, screen),
+        Some(simulated_status()),
+    )
+    .with_appearance(simulated_appearance())
+    .with_scheme(simulated_scheme())
 }
 
 /// Light on dark when the simulation was asked for it, by the same variable
@@ -1849,9 +1868,7 @@ mod tests {
             .expect("the supported profile fits layout coordinates");
         assert_eq!(metrics.width, 1404);
         assert_eq!(metrics.height, 1872);
-        // The panel is 227 pixels to the inch; a ten inch reader is laid out
-        // a quarter larger than life.
-        assert_eq!(metrics.pixels_per_inch, 284);
+        assert_eq!(metrics.pixels_per_inch, 227);
         assert_eq!(metrics.text_scale, kobo_ui::TextScale::Large);
     }
 

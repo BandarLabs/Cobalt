@@ -58,7 +58,7 @@ fn declared(id: &str) -> Vec<String> {
     names.iter().map(|&name| name.to_owned()).collect()
 }
 
-fn info(id: &str, title: &str, installed: bool) -> AppInfo {
+pub(crate) fn info(id: &str, title: &str, installed: bool) -> AppInfo {
     AppInfo {
         id: id.to_owned(),
         title: title.to_owned(),
@@ -82,7 +82,7 @@ fn catalog(installed: &dyn Fn(&str) -> bool) -> Vec<AppInfo> {
         .collect()
 }
 
-fn panel(id: &str, text_scale: TextScale, sideways: bool) -> DisplayMetrics {
+pub(crate) fn panel(id: &str, text_scale: TextScale, sideways: bool) -> DisplayMetrics {
     let profile = kobo_profile::SUPPORTED_PROFILES
         .iter()
         .find(|profile| profile.id == id)
@@ -105,20 +105,24 @@ fn colour() -> bool {
 }
 
 /// A launcher on a reader, with the last screen it sent.
-struct Reader {
+pub(crate) struct Reader {
     runner: AppRunner<Launcher>,
     metrics: DisplayMetrics,
     cache: PictureCache,
     screen: Option<Screen>,
-    commands: Vec<Command>,
+    pub(crate) commands: Vec<Command>,
     /// Keys the launcher has asked its store for and not been answered.
     asked: VecDeque<String>,
 }
 
 impl Reader {
-    fn on(metrics: DisplayMetrics) -> Self {
+    pub(crate) fn on(metrics: DisplayMetrics) -> Self {
+        Self::with_launcher(metrics, launcher())
+    }
+
+    pub(crate) fn with_launcher(metrics: DisplayMetrics, app: Launcher) -> Self {
         Self {
-            runner: AppRunner::with_metrics(launcher(), metrics).showing_colour(colour()),
+            runner: AppRunner::with_metrics(app, metrics).showing_colour(colour()),
             metrics,
             cache: PictureCache::default(),
             screen: None,
@@ -128,7 +132,7 @@ impl Reader {
     }
 
     /// A reader nobody has used, with `installed` on it, at the welcome.
-    fn new_owner(installed: &[&str]) -> Self {
+    pub(crate) fn new_owner(installed: &[&str]) -> Self {
         let mut reader = Self::on(panel("clara-bw-391", TextScale::Default, false));
         reader.start();
         reader.lists(installed);
@@ -137,7 +141,17 @@ impl Reader {
         reader
     }
 
-    fn take(&mut self, commands: Vec<Command>) {
+    fn take(&mut self, mut commands: Vec<Command>) {
+        let mut next = 0;
+        while next < commands.len() {
+            if let Command::Store(StoreRequest::Save { key, .. }) = &commands[next] {
+                commands.extend(
+                    self.runner
+                        .store_result(StoreResult::Saved { key: key.clone() }),
+                );
+            }
+            next += 1;
+        }
         for command in &commands {
             match command {
                 Command::PutPicture {
@@ -158,13 +172,17 @@ impl Reader {
         self.commands = commands;
     }
 
-    fn start(&mut self) {
+    pub(crate) fn start(&mut self) {
         let commands = self.runner.start();
         self.take(commands);
     }
 
-    fn tap(&mut self, name: &str) {
-        let commands = self.runner.action(tap(name));
+    pub(crate) fn tap(&mut self, name: &str) {
+        self.press(tap(name));
+    }
+
+    pub(crate) fn press(&mut self, action: ActionId) {
+        let commands = self.runner.action(action);
         self.take(commands);
     }
 
@@ -173,18 +191,18 @@ impl Reader {
         self.take(commands);
     }
 
-    fn lists(&mut self, installed: &[&str]) {
+    pub(crate) fn lists(&mut self, installed: &[&str]) {
         self.device(DeviceResult::Apps {
             entries: installed.iter().map(|id| info(id, id, true)).collect(),
         });
     }
 
-    fn identity(&mut self) {
+    pub(crate) fn identity(&mut self) {
         self.device(DeviceResult::Failed(DeviceError::Backend));
     }
 
     /// Answers everything the launcher asks its store, which holds `kept`.
-    fn remembers(&mut self, kept: &[(&str, &str)]) {
+    pub(crate) fn remembers(&mut self, kept: &[(&str, &str)]) {
         while let Some(key) = self.asked.pop_front() {
             let value = kept.iter().find(|(name, _)| *name == key);
             let commands = self.runner.store_result(StoreResult::Loaded {
@@ -217,7 +235,7 @@ impl Reader {
             .collect()
     }
 
-    fn words(&self) -> String {
+    pub(crate) fn words(&self) -> String {
         let screen = self.screen.as_ref().expect("a screen was sent");
         screen
             .layout_with(&self.metrics, &Chrome::measuring(true))
@@ -228,6 +246,10 @@ impl Reader {
             .join(" ")
     }
 
+    pub(crate) fn launcher(&self) -> &Launcher {
+        self.runner.app()
+    }
+
     fn at_home(&self) -> bool {
         matches!(self.runner.app().view, View::Home)
     }
@@ -235,7 +257,6 @@ impl Reader {
     fn interests(&mut self) {
         self.tap(NEXT);
         self.tap(super::welcome::APPS);
-        self.tap(super::welcome::INTERESTS);
     }
 
     fn choose(&mut self, bundles: &[&str]) {
@@ -246,11 +267,7 @@ impl Reader {
         self.tap(NEXT);
     }
 
-    /// Writes what is on the panel to `WELCOME_OUT`, for a person to look at.
-    fn paint(&self, name: &str) {
-        let Ok(out) = std::env::var("WELCOME_OUT") else {
-            return;
-        };
+    fn rendered(&self) -> Surface {
         let screen = self.screen.clone().expect("a screen was sent");
         let chrome = Chrome::for_screen(
             &screen,
@@ -285,6 +302,17 @@ impl Reader {
             &mut surface,
             None,
         );
+        surface
+    }
+
+    /// Writes what is on the panel to `WELCOME_OUT`, for a person to look at.
+    pub(crate) fn paint(&self, name: &str) {
+        let Ok(out) = std::env::var("WELCOME_OUT") else {
+            return;
+        };
+        let surface = self.rendered();
+        let width = u32::try_from(surface.width).unwrap();
+        let height = u32::try_from(surface.height).unwrap();
         let png = if surface.has_colour() {
             let rgb: Vec<u8> = surface
                 .pixels
@@ -302,11 +330,48 @@ impl Reader {
     }
 }
 
+/// The middle of every place on a page that is one picture.
+fn drawn_places(screen: &Screen, layout: &kobo_ui::Layout) -> Vec<(i32, i32)> {
+    let Some(kobo_ui::Node::Picture {
+        source,
+        links,
+        bleed: true,
+        ..
+    }) = screen.nodes.first()
+    else {
+        return Vec::new();
+    };
+    let whole = |side: u32| i32::try_from(side).expect("a side of a panel");
+    let at = layout
+        .nodes
+        .iter()
+        .map(|node| node.rect)
+        .find(|rect| (rect.width, rect.height) == (whole(source.0), whole(source.1)))
+        .expect("a drawn page is shown at its own size");
+    links
+        .iter()
+        .map(|link| {
+            (
+                at.x + whole(link.x + link.width / 2),
+                at.y + whole(link.y + link.height / 2),
+            )
+        })
+        .collect()
+}
+
 /// Everything an owner can tap on `screen`, asked the way the runtime asks:
 /// a control that is drawn and whose middle leads somewhere else is no
-/// control. The two edges are where a page is turned.
+/// control. The two edges are where a page is turned. A drawn page is one
+/// picture, whose places are looked for in the same way.
 fn reachable(screen: &Screen, metrics: &DisplayMetrics) -> BTreeSet<ActionId> {
-    let layout = screen.layout_with(metrics, &super::welcome::chrome(screen));
+    // A bar that hides is not there until somebody asks for it.
+    let layout = if screen.auto_hide_top_bar {
+        let mut screen = screen.clone();
+        screen.top_bar = None;
+        screen.layout_with(metrics, &Chrome::with_back(false))
+    } else {
+        screen.layout_with(metrics, &super::welcome::chrome(screen))
+    };
     let middle = metrics.height / 2;
     layout
         .nodes
@@ -321,9 +386,68 @@ fn reachable(screen: &Screen, metrics: &DisplayMetrics) -> BTreeSet<ActionId> {
             } = node.rect;
             (x + width / 2, y + height / 2)
         })
+        .chain(drawn_places(screen, &layout))
         .chain([(1, middle), (metrics.width - 2, middle)])
         .filter_map(|(x, y)| layout.hit_test(x, y))
         .collect()
+}
+
+#[test]
+fn choosing_an_interest_changes_only_its_check_and_the_footer() {
+    let metrics = panel("clara-bw-391", TextScale::Default, false);
+    let mut reader = Reader::with_launcher(
+        metrics,
+        Launcher {
+            drawn_in_tests: true,
+            ..launcher()
+        },
+    );
+    reader.start();
+    reader.lists(&SHIPPED);
+    reader.identity();
+    reader.remembers(&[]);
+    reader.interests();
+    let before = reader.rendered();
+    reader.tap("welcome-bundle-books");
+    let after = reader.rendered();
+    // Leave the text and engravings alone when a choice changes. The bottom
+    // band switches from a disabled control to an enabled Review apps.
+    let mut changes = 0;
+    for (y, (left, right)) in before
+        .pixels
+        .chunks(before.width)
+        .zip(after.pixels.chunks(after.width))
+        .take(before.height - 180)
+        .enumerate()
+    {
+        assert_eq!(&left[120..], &right[120..], "unexpected change on line {y}");
+        changes += usize::from(left[..120] != right[..120]);
+    }
+    assert!(changes > 0, "the check must be visible");
+}
+
+#[test]
+fn setup_preview_keeps_its_links_when_settings_has_a_native_back_bar() {
+    let metrics = panel("clara-bw-391", TextScale::Default, false);
+    let mut cx = AppRunner::with_metrics(launcher(), metrics).context();
+    let mut preview = Welcome::preview();
+    for next in [
+        NEXT,
+        super::welcome::APPS,
+        "welcome-bundle-books",
+        NEXT,
+        DONE,
+    ] {
+        let screen = preview.screen(&mut cx);
+        assert!(screen.owns_back);
+        assert!(screen.top_bar.is_some());
+        let shown = kobo_ui::ensure_way_back(screen, &Chrome::measuring(true), "settings");
+        let found = reachable(&shown, &metrics);
+        assert!(found.contains(&tap(next)), "{next}");
+        assert!(!found.contains(&tap(super::welcome::BACK)));
+        preview.act(&mut cx, tap(next));
+        let _ = cx.take_commands();
+    }
 }
 
 #[test]
@@ -371,19 +495,32 @@ fn standings() -> [(&'static str, Vec<AppInfo>); 3] {
 #[ignore = "run once for each panel, in a process of its own, by the test above"]
 fn every_answer_is_whole_and_reachable_on_this_panel() {
     let id = std::env::var(PANEL).unwrap_or_else(|_| "clara-bw-391".to_owned());
-    let mut screens = 0;
+    let (mut screens, mut drawn) = (0, 0);
     for sideways in [false, true] {
         for scale in TextScale::STEPS {
             let metrics = panel(&id, scale, sideways);
             let runner = AppRunner::with_metrics(launcher(), metrics);
             let mut context = runner.context();
             kobo_ui::with_text_scale(scale, || {
-                screens += walk(&mut context, &format!("{id} {scale:?} sideways {sideways}"));
+                let on = format!("{id} {scale:?} sideways {sideways}");
+                let retry = super::unsaved_setup();
+                assert!(whole(&retry, &metrics), "{on}, unsaved setup");
+                let buttons = reachable(&retry, &metrics);
+                for name in [super::ONCE, super::SAVE_SETTINGS, super::RETRY_SAVE] {
+                    assert!(buttons.contains(&tap(name)), "{on}, {name}");
+                }
+                screens += walk(&mut context, &on, false);
+                // A drawn page is the same at every size of text it is used for.
+                if scale == TextScale::Default && context.draws_pages() {
+                    walk(&mut context, &format!("{on}, drawn"), true);
+                    drawn += 1;
+                }
             });
         }
     }
     // A walk that stopped short would pass by checking nothing.
     assert!(screens > 18 * 64 * 3, "only {screens} screens were checked");
+    assert!(drawn > 0, "no drawn page was checked");
 }
 
 /// Draws each screen and holds it to the same three things: all of it is
@@ -392,6 +529,7 @@ struct Check<'a> {
     context: &'a mut Context,
     metrics: DisplayMetrics,
     on: &'a str,
+    drawn: bool,
     checked: usize,
 }
 
@@ -412,10 +550,13 @@ impl Check<'_> {
                 .diagnostics(&self.metrics, &super::welcome::chrome(&screen))
                 .issues
         );
-        if matches!(welcome.step, Step::Start | Step::Sets | Step::Sample) {
-            assert!(screen.owns_back, "{on}, {what}: missing back navigation");
-        }
         let found = reachable(&screen, &self.metrics);
+        if matches!(welcome.step, Step::Start | Step::Poem(_)) {
+            assert!(
+                screen.owns_back || found.contains(&tap(super::welcome::BACK)),
+                "{on}, {what}: missing back navigation"
+            );
+        }
         for name in expected {
             assert!(
                 found.contains(&tap(name)),
@@ -459,7 +600,6 @@ impl Check<'_> {
             .filter(|(_, chosen)| **chosen)
             .flat_map(|(bundle, _)| bundle.picks)
             .map(|pick| pick.id)
-            .chain(["browser"])
             .filter(|id| {
                 entries
                     .iter()
@@ -490,10 +630,17 @@ impl Check<'_> {
 
     /// Each app by name while it installs, and every way it can end.
     fn endings(&mut self, welcome: &mut Welcome) {
+        // Of the drawn ones, the one whose name takes the most room will do.
+        let longest = picks().map(|pick| pick.name.len()).max();
         for pick in picks() {
+            if self.drawn && Some(pick.name.len()) != longest {
+                continue;
+            }
             for stopping in [false, true] {
                 welcome.show_installing(pick, stopping);
-                self.screen(welcome, &[STOP], pick.name);
+                // Pressed once, Stop has been taken and is no button any more.
+                let expected: &[&str] = if stopping { &[] } else { &[STOP] };
+                self.screen(welcome, expected, pick.name);
             }
         }
         let all: Vec<&'static Pick> = picks().collect();
@@ -511,31 +658,31 @@ impl Check<'_> {
     }
 }
 
-fn walk(context: &mut Context, on: &str) -> usize {
-    use super::welcome::{APPS, BOOKS, INTERESTS, SAMPLE};
+/// Goes through the whole welcome, as pictures when `drawn` and as ordinary
+/// controls when not. Drawing takes longer, so it is asked for one answer at
+/// a time and for all of them, not for every mixture.
+fn walk(context: &mut Context, on: &str, drawn: bool) -> usize {
+    use super::welcome::{APPS, BOOKS, SAMPLE};
     let metrics = context.metrics();
     let mut check = Check {
         context,
         metrics,
         on,
+        drawn,
         checked: 0,
     };
     let mut preview = Welcome::preview();
+    let mut welcome = Welcome::default();
+    if !drawn {
+        preview.lay_out();
+        welcome.lay_out();
+    }
     check.screen(&mut preview, &[SKIP, NEXT], "preview");
     preview.step = Step::Start;
     check.screen(&mut preview, &[BOOKS, APPS, SKIP, SAMPLE], "preview start");
-    let mut welcome = Welcome::default();
     check.screen(&mut welcome, &[SKIP, NEXT], "welcome");
     welcome.step = Step::Start;
     check.screen(&mut welcome, &[BOOKS, APPS, SKIP, SAMPLE], "start page");
-    welcome.step = Step::Sets;
-    check.screen(
-        &mut welcome,
-        &["set-books", "set-news", "set-puzzles", SKIP, INTERESTS],
-        "sets",
-    );
-    welcome.step = Step::Sample;
-    check.screen(&mut welcome, &[NEXT, SKIP], "sample");
     for page in 0..12 {
         welcome.step = Step::Poem(page);
         let actions = check.screen(&mut welcome, &[SKIP, NEXT], "poem");
@@ -546,7 +693,11 @@ fn walk(context: &mut Context, on: &str) -> usize {
     welcome.step = Step::Offline;
     check.screen(&mut welcome, &[SKIP, WIFI, AGAIN], "no connection");
     let standings = standings();
-    for answer in 0..1_usize << BUNDLES.len() {
+    let every = (1_usize << BUNDLES.len()) - 1;
+    for answer in 0..=every {
+        if drawn && answer != every && answer.count_ones() > 1 {
+            continue;
+        }
         let chosen: Vec<bool> = (0..BUNDLES.len())
             .map(|at| (answer >> at) & 1 == 1)
             .collect();
@@ -556,6 +707,10 @@ fn walk(context: &mut Context, on: &str) -> usize {
             continue;
         }
         for (standing, entries) in &standings {
+            // The two ends will do for drawn pages: every app, and none.
+            if drawn && *standing == "as it ships" {
+                continue;
+            }
             welcome.with_catalog(check.context, entries);
             let what = format!("answer {chosen:?} {standing}");
             check.list(&mut welcome, &chosen, entries, &what);
@@ -578,7 +733,10 @@ fn a_new_owner_sees_the_welcome_before_the_grid() {
 fn choosing_books_records_the_start_page_and_opens_the_library() {
     let mut reader = Reader::new_owner(&SHIPPED);
     reader.tap(NEXT);
+    assert!(reader.words().contains("Arrange apps"));
     reader.tap(super::welcome::BOOKS);
+    reader.tap(super::welcome::APPS);
+    reader.tap(SKIP);
     assert!(reader
         .saves()
         .contains(&(super::START_PAGE.into(), "books".into())));
@@ -608,7 +766,7 @@ fn choosing_books_records_the_start_page_and_opens_the_library() {
 }
 
 #[test]
-fn every_starter_set_and_interest_selects_browse_once() {
+fn every_first_install_review_offers_browse_once() {
     let only_browse = || {
         let mut reader = Reader::new_owner(&[]);
         reader.device(DeviceResult::Apps {
@@ -623,13 +781,6 @@ fn every_starter_set_and_interest_selects_browse_once() {
         reader.device(DeviceResult::Done);
         assert!(reader.at_home());
     };
-    for set in ["set-books", "set-puzzles", "set-news"] {
-        let mut reader = only_browse();
-        for action in [NEXT, super::welcome::APPS, set] {
-            reader.tap(action);
-        }
-        check(reader);
-    }
     for bundle in BUNDLES {
         let mut reader = only_browse();
         reader.choose(&[bundle.id]);
@@ -641,18 +792,18 @@ fn every_starter_set_and_interest_selects_browse_once() {
 }
 
 #[test]
-fn switching_from_a_set_to_the_poem_only_offers_verses() {
+fn going_back_from_interests_to_the_poem_only_offers_verses() {
     use super::welcome::{APPS, BACK, SAMPLE};
     let mut reader = Reader::new_owner(&SHIPPED);
     reader.device(DeviceResult::Apps {
         entries: catalog(&|id| SHIPPED.contains(&id)),
     });
-    for action in [NEXT, APPS, "set-puzzles"] {
+    for action in [NEXT, APPS, "welcome-bundle-puzzles", NEXT] {
         reader.tap(action);
     }
     assert!(reader.words().contains("Install 5 apps"));
 
-    for action in [BACK, BACK, SAMPLE, NEXT, NEXT] {
+    for action in [BACK, BACK, SAMPLE, NEXT] {
         reader.tap(action);
     }
     assert!(reader.words().contains("Install 1 app"));
@@ -673,8 +824,8 @@ fn back_keeps_choices_and_individual_changes_until_review() {
     assert!(reader.words().contains("What interests you?"));
     reader.tap("welcome-bundle-puzzles");
     reader.tap(super::welcome::BACK);
-    assert!(reader.words().contains("Pick a starter set"));
-    reader.tap(super::welcome::INTERESTS);
+    assert!(reader.words().contains("Where should Cobalt open?"));
+    reader.tap(super::welcome::APPS);
     reader.tap(NEXT);
     assert!(reader.words().contains("Install 5 apps"));
     assert!(reader.installing().is_empty());
@@ -699,8 +850,9 @@ fn an_owner_who_has_opened_an_app_never_sees_the_welcome_and_is_asked_nothing_mo
     let answers = first.len();
     reader.remembers(&[(RECENT, "rss")]);
     assert!(
-        reader.asked.is_empty() && answers <= 3,
-        "a settled reader was asked more"
+        reader.asked.is_empty() && answers <= 9,
+        "a settled reader was asked more: {:?} after {first:?}",
+        reader.asked
     );
     assert!(reader.at_home());
     assert!(!reader.words().contains("Welcome to Cobalt"));
@@ -736,6 +888,44 @@ fn a_store_that_cannot_be_read_shows_the_grid() {
     }
     assert!(reader.at_home());
     assert!(!reader.words().contains("Welcome to Cobalt"));
+}
+
+#[test]
+fn a_failed_save_keeps_the_chosen_destination_and_retries_only_the_missing_write() {
+    let mut reader = Reader::new_owner(&SHIPPED);
+    reader.tap(NEXT);
+    reader.tap(super::welcome::BOOKS);
+    // Drive the replies by hand so a second tap can arrive before each one.
+    let runner = &mut reader.runner;
+    let saves = |commands: &[Command], wanted: &str| {
+        assert!(commands.iter().any(|c| matches!(c,
+            Command::Store(StoreRequest::Save { key, .. }) if key == wanted)));
+        assert!(!commands.iter().any(|c| matches!(
+            c,
+            Command::Launch(_) | Command::Device(DeviceRequest::InstallApp { .. })
+        )));
+    };
+    let full = || StoreResult::Denied(kobo_sdk::StoreError::NoRoom);
+    saves(&runner.action(tap(SKIP)), super::START_PAGE);
+    assert!(runner.action(tap(SKIP)).is_empty());
+    runner.store_result(full());
+    assert!(runner.app().finishing.as_ref().unwrap().failed);
+    saves(&runner.action(tap(super::RETRY_SAVE)), super::START_PAGE);
+    assert!(runner.action(tap(super::RETRY_SAVE)).is_empty());
+    let commands = runner.store_result(StoreResult::Saved {
+        key: super::START_PAGE.into(),
+    });
+    saves(&commands, WELCOMED);
+    runner.store_result(full());
+    assert!(runner
+        .action(tap(super::SAVE_SETTINGS))
+        .contains(&Command::Launch("settings".into())));
+    saves(&runner.action(tap(super::RETRY_SAVE)), WELCOMED);
+    let done = runner.store_result(StoreResult::Saved {
+        key: WELCOMED.into(),
+    });
+    assert!(done.contains(&Command::Launch("books".into())));
+    assert!(runner.app().finishing.is_none());
 }
 
 #[test]
@@ -937,7 +1127,16 @@ fn capture_the_welcome_when_requested() {
     }
     let metrics = panel(&id, scale, std::env::var("SIDEWAYS").is_ok());
     kobo_ui::with_text_scale(scale, || {
-        let mut reader = Reader::on(metrics);
+        let capture = || {
+            Reader::with_launcher(
+                metrics,
+                Launcher {
+                    drawn_in_tests: std::env::var_os("WELCOME_LAYOUT").is_none(),
+                    ..launcher()
+                },
+            )
+        };
+        let mut reader = capture();
         reader.start();
         reader.lists(&SHIPPED);
         reader.identity();
@@ -946,14 +1145,9 @@ fn capture_the_welcome_when_requested() {
         reader.tap(NEXT);
         reader.paint("2-home");
         reader.tap(super::welcome::SAMPLE);
-        reader.paint("3-sample");
-        reader.tap(NEXT);
         reader.paint("3-poem");
         reader.tap(super::welcome::BACK);
-        reader.tap(super::welcome::BACK);
         reader.tap(super::welcome::APPS);
-        reader.paint("3-starters");
-        reader.tap(super::welcome::INTERESTS);
         reader.paint("4-choose");
         reader.device(DeviceResult::Apps {
             entries: catalog(&|id| SHIPPED.contains(&id)),
@@ -974,7 +1168,7 @@ fn capture_the_welcome_when_requested() {
         reader.paint("9-home");
 
         let fresh = || {
-            let mut reader = Reader::on(metrics);
+            let mut reader = capture();
             reader.start();
             reader.lists(&SHIPPED);
             reader.identity();

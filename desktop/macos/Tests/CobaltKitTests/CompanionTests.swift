@@ -279,6 +279,52 @@ struct ReaderPlaceTests {
         #expect(!stage.asked.contains { $0.method == "POST" })
     }
 
+    @Test("Reading stats are asked of the reader once and the picture is drawn from that answer")
+    func readingStats() async throws {
+        func answer(_ received: Int, kept: Bool) -> StandIn.Reply {
+            .json(200, #"{"articles_read":86,"articles_unread":14,"bookmarks":9,"books":212,"days_in_a_row":7,"days_read":289,"file":null,"finished":12,"highlights":48,"kept":\#(kept),"notes":7,"opened":31,"pages":4310,"received":\#(received),"words":214903,"year":2026}"#)
+        }
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: #""saved":[{"name":"Clara","volume":null}]"#)),
+            "GET /api/reader/read": answer(1_798_700_000, kept: false),
+            "GET /api/reader/stats.png": .bytes(200, Data("a picture".utf8), type: "image/png"),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        #expect(store.readerTools.contains(.stats))
+        await store.loadStats()
+        let stats = try #require(store.panels.stats.value)
+        #expect(stats.summary == "289 days read in 2026. 7 days in a row. 12 of 212 books finished. 4,310 pages. 86 articles read. 214,903 words.")
+        #expect(store.panels.statsPicture == Data("a picture".utf8))
+        let asked = stage.asked.filter { $0.path.hasPrefix("/api/reader/") }
+        #expect(asked.map(\.path) == ["/api/reader/read", "/api/reader/stats.png"])
+        #expect(asked.allSatisfy { $0.query["reader"] == "Clara" })
+
+        let original = store.panels.statsPictureID
+        board["GET /api/reader/stats.png"] = .bytes(200, Data("another picture".utf8), type: "image/png")
+        await store.loadStats()
+        #expect(store.panels.statsPictureID != original)
+        #expect(store.panels.statsPicture == Data("another picture".utf8))
+        board["GET /api/reader/read"] = answer(1_798_700_001, kept: false)
+        board["GET /api/reader/stats.png"] = .json(500, #"{"error":"Unavailable","kind":"failed"}"#)
+        await store.loadStats()
+        #expect(store.panels.statsPicture == nil)
+        board["GET /api/reader/stats.png"] = .bytes(200, Data("kept".utf8), type: "image/png")
+
+        // Away: the last numbers, said to be so.
+        board["GET /api/reader/read"] = answer(1_798_600_000, kept: true)
+        await store.loadStats()
+        #expect(store.panels.stats.value?.kept == true)
+
+        // Nothing to show at all leaves the reason, and what was there.
+        board["GET /api/reader/read"] = .json(500, #"{"error":"There are no reading stats on the reader yet.","kind":"failed"}"#)
+        await store.loadStats()
+        #expect(store.panels.stats.problem.contains("no reading stats"))
+        #expect(store.panels.statsPicture != nil)
+    }
+
     @Test("Reader settings use the device answer, including external changes and unconfirmed writes")
     func readerSettingsSync() async {
         let stable = #"{"cobalt":true,"apps":false,"channel":"stable"}"#

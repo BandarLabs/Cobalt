@@ -5,4 +5,4 @@ tap-paged About
 wait-for Cobalt did not allow Settings to do that.
 expect Read again
 shot settings-about-refused-first
-expect-missing Reading this reader's details.
+expect-missing Loading reader details.

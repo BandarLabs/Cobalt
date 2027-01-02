@@ -25,15 +25,13 @@ expect-missing What's new in Cobalt
 expect-missing Updates:
 expect-missing Needles:
 expect-missing Done
-expect Cobalt
-expect App Store
+wait-for-id place-store
 shot whats-new-put-away
 # Putting it away was written down, so a new start does not show it again.
 restart
-wait-for Cobalt
+wait-for-id place-store
 wait-idle
 expect-missing What's new in Cobalt
 expect-missing Done
-expect App Store
-tap-id next
-wait-for 2 of
+tap-id place-apps
+wait-for-id apps-all

@@ -1,4 +1,4 @@
-# App Store publishing
+# Cobalt Store publishing
 
 Cobalt platform releases and Store app releases are separate:
 
@@ -40,7 +40,7 @@ Each catalog app also has a shareable page at
 `https://bandarlabs.github.io/Cobalt/apps/<app-id>/`. A reader can link a
 browser without creating an account:
 
-1. Open **App Store** on the Kobo and tap **Link a browser** in the top bar.
+1. Open **Store** on the Kobo and tap **Link a browser** in the top bar.
 2. Scan the QR code, or open the displayed address and enter its pairing code
    and verification key.
 3. Choose **Install** on an app page.
@@ -60,8 +60,8 @@ request is signed by the pinned browser key and seals a unique request
 identifier and timestamp inside the encrypted envelope, so the relay cannot
 mint, alter, or replay install commands.
 
-Install requests wait for up to 72 hours. If the Kobo is offline, open Cobalt
-App Store after reconnecting to process the queue. The result distinguishes a
+Install requests wait for up to 72 hours. If the Kobo is offline, open
+the Store after reconnecting to process the queue. The result distinguishes a
 new install, an update, an app already at the current version, an app included
 with Cobalt, an app unavailable from the current catalog, and an app that
 requires a newer Cobalt release. In the last case the device reports the exact
@@ -171,7 +171,7 @@ A local Clara BW can run the complete flow without a tagged Cobalt release:
 2. Build signed app assets with `kobo app-release`.
 3. Upload those assets to the fixed `app-catalog` release with
    `gh release upload app-catalog dist/apps/* --clobber`.
-4. On the reader, refresh App Store and test install, update, uninstall, and
+4. On the reader, refresh the Store and test install, update, uninstall, and
    reinstall.
 
 This does not create a `v*` platform tag. Updating `app-catalog` affects every

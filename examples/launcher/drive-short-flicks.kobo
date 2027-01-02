@@ -1,0 +1,23 @@
+# sweep: skip
+# Clara BW, KOBO_TEXT_SCALE=170. Run the single-app launcher with the default seed.
+# At this size the native grid spans two pages. Start on the Deck tile.
+wait-for-id open-deck
+wait-idle
+shot tiles
+input touch 3 47 0;3 57 9;3 53 900;3 54 271;0 0 0
+input touch 3 53 905;3 54 313;0 0 0
+input touch 3 57 -1;0 0 0
+wait-for-id open-todo
+expect-missing Starting
+shot next-tiles
+input touch 3 47 0;3 57 10;3 53 402;3 54 850;0 0 0
+input touch 3 53 407;3 54 804;0 0 0
+input touch 3 57 -1;0 0 0
+wait-for-id open-deck
+expect-missing Starting
+shot back-tiles
+# A tap on the original tile must still open it.
+input touch 3 47 0;3 57 11;3 53 900;3 54 271;0 0 0
+input touch 3 57 -1;0 0 0
+wait-for Starting
+expect Deck

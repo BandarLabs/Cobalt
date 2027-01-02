@@ -27,7 +27,7 @@ wait-for Charge
 expect 72%
 expect Status
 expect Discharging
-expect-missing Reading the battery.
+expect-missing Checking the battery.
 expect Stay in Cobalt when asleep
 expect Goes back to the Kobo reader to sleep
 shot settings-battery
@@ -47,7 +47,7 @@ expect For support
 expect 1072 × 1448 pixels
 expect by USB
 expect-missing SIMULATOR:
-expect-missing Reading this reader's details.
+expect-missing Loading reader details.
 shot settings-about
 # About turns a page rather than run off the panel where its facts do not
 # fit; the simulator's reader has few enough that one page holds them.

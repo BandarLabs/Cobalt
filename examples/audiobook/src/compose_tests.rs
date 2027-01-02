@@ -107,18 +107,19 @@ fn back_and_shelf_keep_an_unsubmitted_topic_and_language() {
         ..Audiobook::default()
     });
     runner.app_mut().pages = vec![vec![0]];
-    tap(&mut runner, NEW);
+    // Nothing on the panel leads here for now. See `COMPOSE`.
+    runner.action(action_id(COMPOSE));
     runner.app_mut().topic = "The Moon and its future".into();
     tap(&mut runner, &language_action(pipeline::LANGUAGES[1]));
     let language = runner.app().language;
     runner.action(kobo_sdk::ActionId::BACK);
     assert_eq!(runner.app().stage, Stage::Library);
-    tap(&mut runner, NEW);
+    runner.action(action_id(COMPOSE));
     assert_eq!(runner.app().topic, "The Moon and its future");
     assert_eq!(runner.app().language, language);
     tap(&mut runner, SHELF);
     assert_eq!(runner.app().stage, Stage::Library);
-    tap(&mut runner, NEW);
+    runner.action(action_id(COMPOSE));
     assert_eq!(runner.app().topic, "The Moon and its future");
 }
 

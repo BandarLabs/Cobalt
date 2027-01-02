@@ -1,0 +1,39 @@
+# sweep: skip
+# Needs both apps and Browse's offline sample pages. From the repository root
+#   export TMPDIR="$(mktemp -d)"
+#   python3 scripts/sim-notes-read.py "$TMPDIR"
+#   KOBO_BROWSER_SAMPLES=1 kobo dev --runtime 127.0.0.1:8989 --apps launcher,browser
+# In another terminal
+#   kobo drive --address 127.0.0.1:8989 --ideal --shots target/home-browse --script examples/launcher/drive-browse-display.kobo
+wait-for-id open-browser
+tap-id home-menu
+wait-for-id choose-display
+tap-id choose-display
+wait-for-id display-browser
+tap-id display-browser
+wait-for-id knows-new
+tap-id knows-new
+wait-for-id samples
+tap-id samples
+wait-for-id link-0
+tap-id link-0
+wait-for Notes on reading from paper screens
+tap-at 1000,800
+wait-for 2 of
+expect Pages instead of scrolling
+key cmd+h
+wait-for-id pin-display
+expect-missing Notes on reading from paper screens
+expect-missing Continue browsing
+# The preview title is drawn into a picture. Its action is exposed to the driver.
+wait-for-id try-display
+shot browse-preview
+tap-id pin-display
+wait-for-id open-display
+wait-idle
+shot continue-browsing
+tap-id open-display
+expect-state /simulation#/navigation/app "browser"
+wait-for Pages instead of scrolling
+expect 2 of
+shot resumed

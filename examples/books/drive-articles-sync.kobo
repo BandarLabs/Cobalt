@@ -3,14 +3,20 @@
 # Opening Books asks it quietly, and with nothing waiting nothing is said.
 # Two articles are then clipped for later on the computer, and Sync brings
 # them over: the shelf says how many arrived and lists them.
-wait-for Articles
-tap Articles
+wait-for-id shelf-articles
+tap-id shelf-articles
 wait-for No articles yet
 expect-missing Checking your computer
 expect-missing Nothing new
 companion clip crates/kobo-article/fixtures/synthetic-news.html --url https://news.example.org/harbour --no-pictures --later
 companion clip crates/kobo-article/fixtures/synthetic-blog.html --url https://blog.example.org/rivers --no-pictures --later
 tap-id sync
+# With articles on it the shelf is the magazine. The list says how many came.
+wait 2500
+wait-idle
+tap-at 536,20
+wait-for-id articles-list
+tap-id articles-list
 wait-for 2 articles arrived
 wait-for Harbour wall to be rebuilt after winter storms
 expect Measuring tide heights with a pressure sensor

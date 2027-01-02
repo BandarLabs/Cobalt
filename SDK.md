@@ -452,15 +452,12 @@ the actual E Ink renderer and is the quickest visual reference.
 | `text_scale(scale)` / `reading(reading)` / `reading_font(font)` | Reader-only typography configuration; ordinary app UI follows the user's scale. |
 | `build_checked()` | Builds only when screen diagnostics contain no errors. |
 
-There is no free-form drawing, no colour of your own, no font choice and no
-pixel positioning. Every size comes from the panel's *physical* dimensions, so a
-control that is comfortable under a thumb on a six inch panel is comfortable on
-a ten inch one, and a line of text holds roughly the same number of words on
-both. A larger reader is held further away, so the runtime draws the whole
-interface a little over life size on one: six per cent on a seven inch panel,
-a quarter on a ten inch one, nothing on six inches. It does this through the
-density it hands the application in `context.metrics()`, so measure with those
-metrics rather than with a figure from a specification sheet.
+Use `context.metrics()` to measure the space available to your app. The
+runtime and simulator report the panel's actual pixel density. At the same
+text setting, type, icons and touch targets keep their physical size across
+readers. A wider screen can fit more words per line or more columns in a grid.
+Use the same column count for drawing, pagination and touch targets, and
+recalculate it when the viewport changes.
 
 Wrapping uses the installed face's measured glyph advances, Unicode line-break
 opportunities and grapheme boundaries. It does not estimate from character
@@ -1564,6 +1561,45 @@ are atomic, so the worst a power loss can cost is the change that was in
 flight. The application names a key and never a path: where the bytes live, and
 that they cannot be another application's bytes, is the runtime's problem.
 
+### A display on Home
+
+An app can offer a snapshot without running in the background. Implement
+`home_display` in your `KoboApp` implementation. No manifest flag is required.
+
+```rust
+fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+    let left = self.items.iter().filter(|task| !task.done).count();
+    Some(kobo_sdk::HomeDisplay::new("Tasks", format!("{left} open"),
+        format!("{} completed", self.items.len() - left)))
+}
+```
+
+The SDK asks when your app leaves the foreground during a preview or while
+its display is pinned. Apps outside the built-in suggestions can also publish
+once per launch so people can discover them. It saves a changed snapshot
+under the reserved key `home-display-v1` in your app's store. The launcher can
+read this record for an installed app. Treat it as public even before someone
+pins it. Leave out private text and credentials. Each of the three lines holds
+up to 96 characters. Return `None` while loading to keep the previous display.
+When data is removed, publish an empty state such as “No tasks”.
+
+For a diagram or position, call `.illustrated(|page| { ... })` on the display
+and draw into a 320 × 320 greyscale square with `Drawing`. Include the time of
+a sensor reading in the detail. Home does not poll, run timers or wake Wi-Fi.
+A tap opens the publishing app through `on_open_place` with `"home-display"`
+by default. Use `.at("grid-42")` to link to an existing screen for a specific
+item. A place contains 1–32 lowercase ASCII letters, digits or hyphens. The
+place is public too. Use an opaque identifier and leave private content out.
+
+On cold start, keep the requested place until saved state arrives. On a warm
+launch, check that it still matches. Lichess uses the puzzle ID and move
+number to resume the same position, opens the puzzle list for a stale link
+and leaves an active game alone.
+
+Run the app, return to **Home → ••• → Add display**, choose the app and preview
+the snapshot. Only **Add to Home** pins it. **••• → Change display → Remove display**
+restores the full launcher. The app keeps its own data.
+
 ### A wallpaper of your own
 
 An application can add a page to the sleep wallpapers the owner chooses from in
@@ -2067,6 +2103,10 @@ Failure handling is still code that has to run. Select a deterministic scenario
 in the inspector, or with a `scenario` step in a drive script, to exercise the
 `offline`, `host-down`, `low-battery`, `permission-denied`, `missing-secret`,
 `network-timeout`, `storage-full` and `cache-pressure` paths.
+For a restart during an install, use \`scenario install-pending\` before tapping
+Install in setup or Store. The simulator leaves that request unanswered without
+changing the catalog. Wait for the Stop control, then use \`scenario normal\`
+and \`restart\`. Changing scenarios alone does not finish the pending request.
 The foreground and background buttons deliver real SDK lifecycle messages.
 `KOBO_SIM_OFFLINE=1` remains available for headless or scripted development.
 `KOBO_SIM_NEW_READER=1` starts with no app from the Store installed, and

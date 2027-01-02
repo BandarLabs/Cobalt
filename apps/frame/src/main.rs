@@ -98,6 +98,7 @@ struct Photo {
 /// panel lives in the runtime, and two whole-panel pictures are the most
 /// Frame holds on a reader with half a gigabyte and one core.
 struct Prepared {
+    thumbnail: Vec<u8>,
     id: String,
     /// The fit and the digest it was prepared under. A push that changes
     /// either makes this a different picture, and it is read again.
@@ -196,6 +197,9 @@ struct Frame {
     /// Which photo [`Frame::picture`] is. After a change it is still the
     /// last one until the next is ready.
     shown_id: Option<String>,
+    thumbnail: Vec<u8>,
+    home_photo: Option<kobo_sdk::HomeDisplay>,
+    linked_photo: Option<String>,
     /// The read of the photo after the one on the panel, and its result.
     ahead_load: Option<ShelfDownload>,
     ahead_id: Option<String>,
@@ -444,7 +448,25 @@ impl Frame {
                         Some(notice) => overlay.secondary(notice),
                         None => overlay,
                     };
-                    overlay.buttons([(SETTINGS, "Settings")])
+                    if self.shown_id.as_ref() == Some(&selected.id) && !self.thumbnail.is_empty() {
+                        let chosen = self
+                            .home_photo
+                            .as_ref()
+                            .is_some_and(|d| d.place() == photo_place(&selected.id));
+                        overlay.buttons([
+                            (SETTINGS, "Settings"),
+                            (
+                                "home-photo",
+                                if chosen {
+                                    "Clear preview"
+                                } else {
+                                    "Use on Home"
+                                },
+                            ),
+                        ])
+                    } else {
+                        overlay.buttons([(SETTINGS, "Settings")])
+                    }
                 });
             }
         }
@@ -693,6 +715,7 @@ impl Frame {
         if self.startup.state_loaded && self.startup.manifest_loaded && !self.startup.started {
             self.startup.started = true;
             self.settings.position %= self.photos.len().max(1);
+            self.select_linked_photo();
             self.apply_power_policy(context);
             self.start_current(context);
             self.pump_verify(context);
@@ -817,6 +840,13 @@ impl Frame {
         } else {
             kobo_image::decode(bytes)
         };
+        let side = kobo_sdk::HomeDisplay::SIDE;
+        let thumbnail = decoded
+            .as_ref()
+            .ok()
+            .and_then(|image| image.cover(side, side).ok())
+            .map(kobo_image::Picture::into_grey)
+            .unwrap_or_default();
         let picture = decoded
             .and_then(|picture| {
                 matted(
@@ -830,6 +860,7 @@ impl Frame {
         let (width, height) = (picture.width(), picture.height());
         let (grey, colour) = picture.into_planes();
         Ok(Prepared {
+            thumbnail,
             id: id.to_owned(),
             fit,
             digest,
@@ -844,6 +875,7 @@ impl Frame {
     /// take it.
     fn show_prepared(&mut self, context: &mut Context, prepared: Prepared) -> bool {
         let Prepared {
+            thumbnail,
             id,
             width,
             height,
@@ -857,6 +889,7 @@ impl Frame {
         self.picture = Some(picture);
         self.unreadable.remove(&id);
         self.shown_id = Some(id);
+        self.thumbnail = thumbnail;
         self.notice = None;
         true
     }
@@ -1194,19 +1227,104 @@ impl Frame {
     }
 }
 
+fn photo_place(id: &str) -> String {
+    format!("photo-{:016x}", stable_hash(id))
+}
+
+impl Frame {
+    fn select_linked_photo(&mut self) -> bool {
+        let Some(place) = self.linked_photo.take() else {
+            return false;
+        };
+        let Some(position) = self
+            .ordered_indices()
+            .iter()
+            .position(|&i| photo_place(&self.photos[i].id) == place)
+        else {
+            return false;
+        };
+        self.settings.position = position;
+        self.view = View::Home;
+        self.overlay = false;
+        true
+    }
+
+    fn toggle_preview(&mut self) {
+        let Some(photo) = self.selected() else {
+            return;
+        };
+        if !self.overlay || self.shown_id.as_ref() != Some(&photo.id) || self.thumbnail.is_empty() {
+            return;
+        }
+        let place = photo_place(&photo.id);
+        if self.home_photo.as_ref().is_some_and(|d| d.place() == place) {
+            self.home_photo = None;
+            self.notice = Some("Photo removed from Home.".into());
+        } else {
+            let mut display =
+                kobo_sdk::HomeDisplay::new("Favourite photo", "View full screen", "").at(place);
+            display.grey.clone_from(&self.thumbnail);
+            self.home_photo = Some(display);
+            self.notice = Some("Choose Frame under Add display on Home.".into());
+        }
+    }
+}
+
 impl KoboApp for Frame {
+    fn on_open_place(&mut self, context: &mut Context, place: &str) {
+        if place.starts_with("photo-") {
+            self.linked_photo = Some(place.into());
+            if self.startup.started && self.select_linked_photo() {
+                self.start_current(context);
+                self.show(context);
+            }
+        }
+    }
+
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        if self.view == View::Opening {
+            return None;
+        }
+        if let Some(selected) = &self.home_photo {
+            if self
+                .photos
+                .iter()
+                .any(|p| photo_place(&p.id) == selected.place())
+            {
+                return Some(selected.clone());
+            }
+        }
+        Some(if self.photos.is_empty() {
+            kobo_sdk::HomeDisplay::new("Photo frame", "Send photos from your computer", "")
+        } else {
+            kobo_sdk::HomeDisplay::new(
+                "Choose a photo",
+                "Tap its centre in Frame",
+                "Then select Use on Home",
+            )
+        })
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         self.panel_width = u32::try_from(context.metrics().width).unwrap_or_default();
         self.panel_height = u32::try_from(context.metrics().height).unwrap_or_default();
         self.mat = u32::try_from(context.metrics().screen_margin()).unwrap_or_default();
         self.view = View::Opening;
         context.store().load(STATE);
+        context.store().load(kobo_sdk::on_home::DISPLAY);
         self.start_shelf_reads(context);
         self.show(context);
     }
 
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
         if let StoreResult::Loaded { key, value } = result {
+            if key == kobo_sdk::on_home::DISPLAY {
+                self.home_photo = value
+                    .as_deref()
+                    .and_then(kobo_sdk::HomeDisplay::decode)
+                    .filter(|d| !d.grey.is_empty() && d.place().starts_with("photo-"));
+                return;
+            }
             if key == STATE {
                 self.settings = value
                     .as_deref()
@@ -1277,6 +1395,8 @@ impl KoboApp for Frame {
             self.reload_shelf(context);
         } else if action == action_id(MENU) {
             self.overlay = self.picture.is_some();
+        } else if action == action_id("home-photo") {
+            self.toggle_preview();
         } else if action == action_id(SETTINGS) {
             self.overlay = false;
             self.view = View::Settings;
@@ -1767,6 +1887,25 @@ mod tests {
         runner
     }
 
+    #[test]
+    fn only_the_photo_chosen_in_details_can_appear_on_home() {
+        let mut runner = showing_first_of(&["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"]);
+        assert!(runner.app().home_display().unwrap().grey.is_empty());
+        runner.action(action_id(MENU));
+        runner.action(action_id("home-photo"));
+        let pinned = runner.app().home_display().unwrap();
+        assert_eq!(pinned.grey.len(), 320 * 320);
+        runner.app_mut().settings.position = 1;
+        assert_eq!(runner.app().home_display(), Some(pinned.clone()));
+        runner
+            .app_mut()
+            .on_open_place(&mut Context::default(), pinned.place());
+        assert_eq!(runner.app().settings.position, 0);
+        runner.action(action_id(MENU));
+        runner.action(action_id("home-photo"));
+        assert!(runner.app().home_display().unwrap().grey.is_empty());
+    }
+
     fn small_png() -> Vec<u8> {
         kobo_image::encode_png_grey(16, 16, &vec![200_u8; 16 * 16]).expect("png")
     }
@@ -2143,6 +2282,10 @@ mod tests {
             key: STATE.into(),
             value: None,
         });
+        runner.store_result(StoreResult::Loaded {
+            key: kobo_sdk::on_home::DISPLAY.into(),
+            value: None,
+        });
         runner.store_result(StoreResult::ShelfRead {
             name: MANIFEST.into(),
             offset: 0,
@@ -2227,6 +2370,10 @@ mod tests {
         runner.start();
         runner.store_result(StoreResult::Loaded {
             key: STATE.into(),
+            value: None,
+        });
+        runner.store_result(StoreResult::Loaded {
+            key: kobo_sdk::on_home::DISPLAY.into(),
             value: None,
         });
         runner.store_result(shelf_read(MANIFEST, &manifest_of(ids)));

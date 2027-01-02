@@ -3,8 +3,8 @@
 # notes offer no copy. After a paragraph is marked and a page bookmarked they
 # do: the copy is saved on the reader, says when it is ready, and the paired
 # computer receives it as a Markdown file.
-wait-for Lock Keeper
-tap The Lock Keeper
+wait-for-id book-1
+tap-id book-1
 wait-for Spring
 tap-id reader-controls
 wait-for Page 1 of

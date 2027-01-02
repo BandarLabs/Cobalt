@@ -157,6 +157,41 @@ public struct TimeZoneList: Decodable, Equatable, Sendable {
     public init(zones: [TimeZoneChoice]) { self.zones = zones }
 }
 
+/// What has been read, as `kobo stats --json` gives it. The picture of it is
+/// drawn by the same command; these say when it is from, and are what the
+/// picture says to an owner who listens to the window.
+public struct ReadingStats: Decodable, Equatable, Sendable {
+    /// When the reader gave the numbers, in seconds since 1970.
+    public var received: Int
+    /// True when the reader did not answer and these are the last ones.
+    public var kept: Bool
+    public var books: Int
+    public var finished: Int
+    public var pages: Int
+    public var articlesRead: Int
+    public var words: Int
+    public var year: Int?
+    public var daysRead: Int?
+    public var daysInARow: Int
+
+    public var date: Date { Date(timeIntervalSince1970: TimeInterval(received)) }
+
+    /// The numbers in the picture, for VoiceOver.
+    public var summary: String {
+        func count(_ number: Int, _ one: String) -> String {
+            "\(number.formatted(.number.locale(Locale(identifier: "en")))) \(one)\(number == 1 ? "" : "s")"
+        }
+        var parts: [String] = []
+        if let year, let daysRead { parts.append("\(count(daysRead, "day")) read in \(String(year))") }
+        if daysInARow > 1 { parts.append("\(daysInARow) days in a row") }
+        parts += [
+            "\(finished) of \(count(books, "book")) finished", count(pages, "page"),
+            "\(count(articlesRead, "article")) read", count(words, "word"),
+        ]
+        return parts.joined(separator: ". ") + "."
+    }
+}
+
 /// One photo in Frame.
 public struct FramePhoto: Codable, Equatable, Sendable, Identifiable {
     public var id: String
@@ -484,6 +519,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
     case readlater
     case access
     case receive
+    case stats
 
     public var id: String { rawValue }
 
@@ -509,6 +545,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
         case .readlater: return "Read Later"
         case .access: return "Keys & Certificates"
         case .receive: return "Receive Files"
+        case .stats: return "Reading Stats"
         }
     }
 
@@ -534,12 +571,13 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
         case .readlater: return "bookmark"
         case .access: return "key"
         case .receive: return "square.and.arrow.down"
+        case .stats: return "chart.bar"
         }
     }
 
     /// The panels for the apps a reader has, in sidebar order.
     public static func shown(for installed: [String]) -> [PanelApp] {
-        allCases.filter { $0 != .access && $0 != .receive && installed.contains($0.rawValue) }
+        allCases.filter { ![.access, .receive, .stats].contains($0) && installed.contains($0.rawValue) }
     }
 
     /// Books is built into Cobalt, so it isn't in apps installed. Inkling

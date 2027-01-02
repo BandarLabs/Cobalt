@@ -16,7 +16,7 @@ wait-for Update Cobalt automatically
 tap-id auto-cobalt
 wait-idle
 tap-id 4294967295
-wait-for Stable · Apps update on their own
+wait-for Stable · Apps update automatically
 tap-id 4294967295
 wait-for Settings
 maybe-tap-id previous
@@ -147,7 +147,7 @@ tap-id auto-apps
 wait-idle
 expect-missing Cobalt did not allow Settings to do that.
 tap-id 4294967295
-wait-for Beta · Cobalt updates on its own
+wait-for Beta · Cobalt updates automatically
 shot settings-update-after-refusal
 expect-missing Cobalt did not allow Settings to do that.
 expect Check now

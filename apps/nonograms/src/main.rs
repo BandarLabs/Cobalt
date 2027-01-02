@@ -158,6 +158,7 @@ struct Game {
     guided: bool,
     done: bool,
     solved: BTreeSet<String>,
+    solved_loaded: bool,
     /// Puzzles with a saved board, so the shelf can say a puzzle is under
     /// way rather than not started. Read from the store's list of records
     /// at start and added to as boards are saved.
@@ -196,6 +197,7 @@ impl Default for Game {
             guided: false,
             done: false,
             solved: BTreeSet::new(),
+            solved_loaded: false,
             started: BTreeSet::new(),
             page: 0,
             notice: None,
@@ -945,6 +947,17 @@ fn decode_solved(bytes: &[u8], puzzles: &[Puzzle]) -> BTreeSet<String> {
 }
 
 impl KoboApp for Game {
+    fn home_display(&self) -> Option<kobo_sdk::HomeDisplay> {
+        if !self.solved_loaded {
+            return None;
+        }
+        Some(kobo_sdk::HomeDisplay::new(
+            "Nonograms",
+            self.solved.len().to_string(),
+            "Puzzles solved",
+        ))
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(SOLVED);
         context.store().list();
@@ -973,6 +986,7 @@ impl KoboApp for Game {
         }
         if let StoreResult::Loaded { key, value } = result {
             if key == SOLVED {
+                self.solved_loaded = true;
                 // Do not let a late index read overwrite a completed puzzle
                 // whose index replacement is already in flight.
                 if matches!(self.solved_draft.status(), Status::Saved) {

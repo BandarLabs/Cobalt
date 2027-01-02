@@ -1,26 +1,28 @@
 # sweep: --seed-root examples/books/fixtures/formats
-wait-for Library
+# The shelves and the numbers are drawn pictures, so a page is known by what
+# can be tapped on it and by the bar it keeps.
+wait-for-id book-0
 wait-idle
 shot home
 tap Library
 wait-idle
-tap-paged A Letter Home
+tap-id book-0
 wait-for hill behind the house
 tap-id 4294967295
-wait-idle
-tap-id 4294967295
-wait-for Open book
+wait-for-id book-0
 shot resumed
 tap-id stats
-wait-for Recent books
+wait-for Export PNG
+wait-idle
 clean
 shot stats
 tap-id share-stats
-wait-for Save copy
+wait-for My reading
+expect Save copy
 tap Save copy
 wait-for Ready for your computer
 shot exported
 tap-id 4294967295
-wait-for Recent books
+wait-for Export PNG
 tap-id 4294967295
-wait-for Open book
+wait-for-id book-0
