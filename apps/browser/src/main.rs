@@ -4217,7 +4217,8 @@ impl Browser {
             return;
         }
         if !self.downloads.previewing_pdf {
-            if let Some(screen) = self.downloads.screen(self.pdf_source().is_some()) {
+            let preview = self.pdf_source().is_some();
+            if let Some(screen) = self.downloads.screen(&context.metrics(), preview) {
                 self.forget_glass();
                 context.set_screen(screen);
                 return;

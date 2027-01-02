@@ -15,7 +15,7 @@ static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const CHUNK: usize = 256 * 1024;
-const LIST_ROWS: usize = 2;
+const DELETING: &str = "Deleting…";
 const MAX_WAITING: usize = 8;
 /// How much of what pages made may wait its turn: it is held in memory.
 const MAX_HELD: usize = 8 * 1024 * 1024;
@@ -1254,7 +1254,10 @@ pub struct Downloads {
     pub preview_failed: bool,
     pub listing: bool,
     pub files: Vec<(String, u32)>,
-    list_page: usize,
+    /// The first file on the page of the list, and where the pages before it
+    /// began. How many go on one depends on the panel and the text size.
+    list_from: usize,
+    list_back: Vec<usize>,
     delete: Option<Deletion>,
     opening: bool,
     retry_wait: bool,
@@ -1854,15 +1857,11 @@ impl Downloads {
             }
             return true;
         }
-        if let Some((_, (key, _))) = self
-            .files
-            .iter()
-            .enumerate()
-            .skip(self.list_page * LIST_ROWS)
-            .take(LIST_ROWS)
-            .find(|(i, _)| a == action_id(&format!("delete-file-{i}")))
-        {
-            self.delete = Some(Deletion::Confirm(key.clone()));
+        let asked = self
+            .listed(&c.metrics())
+            .find(|i| a == action_id(&format!("delete-file-{i}")));
+        if let Some(i) = asked {
+            self.delete = Some(Deletion::Confirm(self.files[i].0.clone()));
             return true;
         }
         false
@@ -1899,7 +1898,8 @@ impl Downloads {
         }
         self.visible = true;
         self.listing = true;
-        self.list_page = 0;
+        self.list_from = 0;
+        self.list_back.clear();
         c.shelf().list();
     }
     /// Hears what is on the shelf. A file that waited for its name is begun
@@ -2259,24 +2259,21 @@ impl Downloads {
                 return true;
             }
             if a == action_id("download-list-next") {
-                self.list_page = self
-                    .list_page
-                    .saturating_add(1)
-                    .min(self.files.len().saturating_sub(1) / LIST_ROWS);
+                let next = self.listed(&c.metrics()).end;
+                if next < self.files.len() {
+                    self.list_back.push(self.list_from);
+                    self.list_from = next;
+                }
                 return true;
             }
             if a == action_id("download-list-prev") {
-                self.list_page = self.list_page.saturating_sub(1);
+                self.list_from = self.list_back.pop().unwrap_or(0);
                 return true;
             }
             let chosen = self
-                .files
-                .iter()
-                .enumerate()
-                .skip(self.list_page * LIST_ROWS)
-                .take(LIST_ROWS)
-                .find(|(i, _)| a == action_id(&format!("download-file-{i}")))
-                .map(|(_, f)| f.clone());
+                .listed(&c.metrics())
+                .find(|i| a == action_id(&format!("download-file-{i}")))
+                .map(|i| self.files[i].clone());
             if let Some((key, size)) = chosen {
                 let mut t = Transfer::new(Url::parse("https://downloads.invalid/local").unwrap());
                 t.key = key;
@@ -2426,9 +2423,9 @@ impl Downloads {
             match result {
                 kobo_sdk::StoreResult::ShelfRemoved { name: removed } if removed == name => {
                     self.files.retain(|(key, _)| key != name);
-                    self.list_page = self
-                        .list_page
-                        .min(self.files.len().saturating_sub(1) / LIST_ROWS);
+                    if self.list_from >= self.files.len() {
+                        self.list_from = self.list_back.pop().unwrap_or(0);
+                    }
                     self.delete = None;
                     c.shelf().list();
                 }
@@ -2568,55 +2565,81 @@ impl Downloads {
         .then_some(&t.url)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm for each state of a download"
-    )]
-    pub fn screen(&self, preview_available: bool) -> Option<kobo_sdk::Screen> {
+    /// The files on the page of the list being looked at: as many as the panel
+    /// holds at this text size, and never fewer than one.
+    fn listed(&self, metrics: &kobo_sdk::DisplayMetrics) -> std::ops::Range<usize> {
+        let from = self.list_from.min(self.files.len());
+        let most = (self.files.len() - from).min(kobo_sdk::MAX_ROWS);
+        // Measured with the line a deletion adds, so that deleting a file
+        // does not push the last one off the panel.
+        let fits = |count: usize| {
+            let page = self.list_screen(from..from + count).secondary(DELETING);
+            kobo_web_layout::fits(&page.build(), metrics)
+        };
+        // The last page has no button for a next one, so what is left may fit
+        // where one file fewer and the button would not.
+        if most <= 1 || fits(most) {
+            return from..from + most;
+        }
+        let (mut good, mut bad) = (1, most);
+        while bad - good > 1 {
+            let middle = good + (bad - good) / 2;
+            if fits(middle) {
+                good = middle;
+            } else {
+                bad = middle;
+            }
+        }
+        from..from + good
+    }
+
+    fn list_screen(&self, shown: std::ops::Range<usize>) -> ScreenBuilder {
+        let mut s = ScreenBuilder::new("browser-downloads")
+            .top_bar("Downloads")
+            .owns_back(true)
+            .top_bar_action("download-done", "Done")
+            .secondary("Open Books to find your downloads.");
+        if self.files.is_empty() {
+            return s.text("No downloads saved yet.");
+        }
+        s = s.rows_with_trailing(shown.clone().map(|i| {
+            let (name, size) = &self.files[i];
+            (
+                format!("download-file-{i}"),
+                download_label(name),
+                "",
+                kobo_sdk::Glyph::Reader,
+                format!("{} KiB", size.div_ceil(1024)),
+            )
+        }));
+        // Before the buttons under the list: these go on the rows just added.
+        for i in shown.clone() {
+            s = s.row_button(
+                format!("download-file-{i}"),
+                format!("delete-file-{i}"),
+                "Delete",
+            );
+        }
+        if shown.start > 0 {
+            s = s.button("download-list-prev", "Previous");
+        }
+        if shown.end < self.files.len() {
+            s = s.button("download-list-next", "Next");
+        }
+        s
+    }
+
+    pub fn screen(
+        &self,
+        metrics: &kobo_sdk::DisplayMetrics,
+        preview_available: bool,
+    ) -> Option<kobo_sdk::Screen> {
         if !self.visible {
             return None;
         }
         if self.listing {
-            let mut s = ScreenBuilder::new("browser-downloads")
-                .top_bar("Downloads")
-                .owns_back(true)
-                .top_bar_action("download-done", "Done")
-                .secondary("Open Books to find your downloads.");
-            if self.files.is_empty() {
-                s = s.text("No downloads saved yet.");
-            }
-            if !self.files.is_empty() {
-                s = s.rows_with_trailing(
-                    self.files
-                        .iter()
-                        .enumerate()
-                        .skip(self.list_page * LIST_ROWS)
-                        .take(LIST_ROWS)
-                        .map(|(i, (name, size))| {
-                            (
-                                format!("download-file-{i}"),
-                                download_label(name),
-                                "",
-                                kobo_sdk::Glyph::Reader,
-                                format!("{} KiB", size.div_ceil(1024)),
-                            )
-                        }),
-                );
-            }
-            if self.list_page > 0 {
-                s = s.button("download-list-prev", "Previous");
-            }
-            if (self.list_page + 1) * LIST_ROWS < self.files.len() {
-                s = s.button("download-list-next", "Next");
-            }
-            for i in (self.list_page * LIST_ROWS..self.files.len()).take(LIST_ROWS) {
-                s = s.row_button(
-                    format!("download-file-{i}"),
-                    format!("delete-file-{i}"),
-                    "Delete",
-                );
-            }
-            s = match &self.delete {
+            let s = self.list_screen(self.listed(metrics));
+            let s = match &self.delete {
                 Some(Deletion::Confirm(key)) => {
                     s.dialog("Delete download?", "keep-file", |panel| {
                         panel
@@ -2627,7 +2650,7 @@ impl Downloads {
                             .buttons([("keep-file", "Cancel"), ("delete-file", "Delete")])
                     })
                 }
-                Some(Deletion::Pending(_)) => s.secondary("Deleting…"),
+                Some(Deletion::Pending(_)) => s.secondary(DELETING),
                 Some(Deletion::Failed) => s.dialog("Could not delete file", "keep-file", |panel| {
                     panel.button("keep-file", "Dismiss")
                 }),

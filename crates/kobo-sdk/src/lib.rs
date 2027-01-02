@@ -3718,10 +3718,11 @@ pub trait KoboApp {
     }
 
     /// Receives the answer to a record save together with its requested key.
-    /// Store replies arrive in request order, including failures that carry no
-    /// key on the wire. Override this to acknowledge a particular draft without
-    /// attributing another record or shelf's failure to it. Existing apps keep
-    /// receiving these answers through `on_store` by default.
+    /// An answer is matched to its request by that key. A failure carries no
+    /// key on the wire, so it goes to the oldest request still unanswered.
+    /// Override this to acknowledge a particular draft without attributing
+    /// another record or shelf's failure to it. Existing apps keep receiving
+    /// these answers through `on_store` by default.
     fn on_save(&mut self, context: &mut Context, _key: &str, result: StoreResult) {
         self.on_store(context, result);
     }
@@ -3824,9 +3825,10 @@ pub struct AppRunner<A> {
     /// out of `pending` because their answers do not arrive in turn: see
     /// [`Self::device_result`].
     pending_text: usize,
-    /// Store requests sent but not yet answered. Every request is answered
-    /// exactly once, in request order. Save keys are retained because denied
-    /// results carry no key. Payloads are never copied into this queue.
+    /// Store requests sent but not yet answered, oldest first. Every request
+    /// is answered exactly once, nearly always in this order. Save keys are
+    /// retained because denied results carry no key. Payloads are never copied
+    /// into this queue.
     pending_stores: VecDeque<StoreReplyTarget>,
     /// Task counters live here rather than in `Context`, because a fresh
     /// context is built for every callback. Left in the context they would
@@ -3871,7 +3873,42 @@ enum StoreReplyTarget {
     Load(String),
     Save(String),
     Shelf(String),
-    Other,
+    Forget(String),
+    Keys,
+    ShelfList,
+}
+
+impl StoreReplyTarget {
+    fn of(request: &StoreRequest) -> Self {
+        match request {
+            StoreRequest::Load { key } => Self::Load(key.clone()),
+            StoreRequest::Save { key, .. } => Self::Save(key.clone()),
+            StoreRequest::Forget { key } => Self::Forget(key.clone()),
+            StoreRequest::List => Self::Keys,
+            StoreRequest::ShelfWrite { name, .. }
+            | StoreRequest::ShelfRead { name, .. }
+            | StoreRequest::ShelfRemove { name } => Self::Shelf(name.clone()),
+            StoreRequest::ShelfList => Self::ShelfList,
+        }
+    }
+
+    /// Whether this is the question `result` answers. A refusal does not say
+    /// what was refused, so it could answer any of them.
+    fn is_answered_by(&self, result: &StoreResult) -> bool {
+        match result {
+            StoreResult::Loaded { key, .. } => matches!(self, Self::Load(asked) if asked == key),
+            StoreResult::Saved { key } => matches!(self, Self::Save(asked) if asked == key),
+            StoreResult::Forgotten { key } => matches!(self, Self::Forget(asked) if asked == key),
+            StoreResult::Keys(_) => matches!(self, Self::Keys),
+            StoreResult::ShelfWritten { name, .. }
+            | StoreResult::ShelfRead { name, .. }
+            | StoreResult::ShelfRemoved { name } => {
+                matches!(self, Self::Shelf(asked) if asked == name)
+            }
+            StoreResult::Shelf(_) => matches!(self, Self::ShelfList),
+            StoreResult::Denied(_) => true,
+        }
+    }
 }
 
 impl<A: KoboApp> AppRunner<A> {
@@ -4286,15 +4323,24 @@ impl<A: KoboApp> AppRunner<A> {
                 barrier.failed = true;
             }
         }
-        let target = self
+        // Most answers come back in the order they were asked for, but the
+        // runtime looks some things up on the side and answers those when it
+        // has them. Taking the oldest question whatever came back would then
+        // give every later answer to the question before it, so an answer
+        // that says what it is about goes to the question that asked for it.
+        // One that fits none still uses up the oldest, so that no question is
+        // left waiting once every answer is in.
+        let at = self
             .pending_stores
-            .pop_front()
-            .unwrap_or(StoreReplyTarget::Other);
+            .iter()
+            .position(|asked| asked.is_answered_by(&result))
+            .unwrap_or(0);
+        let target = self.pending_stores.remove(at);
         self.dispatch(|app, context| match target {
-            StoreReplyTarget::Load(key) => app.on_load(context, &key, result),
-            StoreReplyTarget::Save(key) => app.on_save(context, &key, result),
-            StoreReplyTarget::Shelf(name) => app.on_shelf(context, &name, result),
-            StoreReplyTarget::Other => app.on_store(context, result),
+            Some(StoreReplyTarget::Load(key)) => app.on_load(context, &key, result),
+            Some(StoreReplyTarget::Save(key)) => app.on_save(context, &key, result),
+            Some(StoreReplyTarget::Shelf(name)) => app.on_shelf(context, &name, result),
+            _ => app.on_store(context, result),
         })
     }
 
@@ -4397,16 +4443,7 @@ impl<A: KoboApp> AppRunner<A> {
                 Command::Device(DeviceRequest::TypeText { .. }) => self.pending_text += 1,
                 Command::Device(request) => self.pending.push_back(request.clone()),
                 Command::Store(request) => {
-                    self.pending_stores.push_back(match request {
-                        StoreRequest::Load { key } => StoreReplyTarget::Load(key.clone()),
-                        StoreRequest::Save { key, .. } => StoreReplyTarget::Save(key.clone()),
-                        StoreRequest::ShelfWrite { name, .. }
-                        | StoreRequest::ShelfRead { name, .. }
-                        | StoreRequest::ShelfRemove { name } => {
-                            StoreReplyTarget::Shelf(name.clone())
-                        }
-                        _ => StoreReplyTarget::Other,
-                    });
+                    self.pending_stores.push_back(StoreReplyTarget::of(request));
                 }
                 _ => {}
             }
@@ -4890,6 +4927,50 @@ mod tests {
         // And a heading or quote built without runs records nothing, so it
         // renders exactly as it did before the map existed.
         assert_eq!(screen.runs.len(), 2);
+    }
+
+    #[test]
+    fn a_late_answer_does_not_shift_the_answers_after_it() {
+        #[derive(Default)]
+        struct App {
+            heard: Vec<String>,
+        }
+        impl super::KoboApp for App {
+            fn on_action(&mut self, _: &mut super::Context, _: super::ActionId) {}
+            fn on_start(&mut self, context: &mut super::Context) {
+                context.store().load("slow");
+                context.store().load("quick");
+                context.store().save("draft", b"letter".to_vec());
+                context.shelf().list();
+            }
+            fn on_load(&mut self, _: &mut super::Context, key: &str, _: super::StoreResult) {
+                self.heard.push(format!("load {key}"));
+            }
+            fn on_save(&mut self, _: &mut super::Context, key: &str, _: super::StoreResult) {
+                self.heard.push(format!("save {key}"));
+            }
+            fn on_store(&mut self, _: &mut super::Context, result: super::StoreResult) {
+                self.heard.push(format!("{result:?}"));
+            }
+        }
+        let loaded = |key: &str| super::StoreResult::Loaded {
+            key: key.into(),
+            value: None,
+        };
+        let mut runner = super::AppRunner::new(App::default());
+        runner.start();
+        runner.store_result(loaded("quick"));
+        runner.store_result(super::StoreResult::Saved {
+            key: "draft".into(),
+        });
+        runner.store_result(super::StoreResult::Shelf(Vec::new()));
+        assert_eq!(runner.outstanding_answers(), 1);
+        runner.store_result(loaded("slow"));
+        assert_eq!(
+            runner.app_mut().heard,
+            ["load quick", "save draft", "Shelf([])", "load slow"]
+        );
+        assert_eq!(runner.outstanding_answers(), 0);
     }
 
     #[test]
