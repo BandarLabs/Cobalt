@@ -20,6 +20,8 @@ mod miniflux;
 mod post;
 #[path = "readeck_credentials.rs"]
 mod readeck;
+#[path = "readwise_credentials.rs"]
+mod readwise;
 #[path = "credential_servers.rs"]
 pub mod servers;
 use std::path::{Path, PathBuf};
@@ -271,6 +273,9 @@ pub fn may_set(app: &str, name: &str) -> bool {
         "chat" => matches!(name, "openai" | "anthropic" | "gemini"),
         "lichess" => name == "lichess",
         "zotero-reader" => name == "zotero",
+        // The read-later queue's own key, for the one service whose token is
+        // made on its public site rather than on an owner-hosted server.
+        "readlater" => name == "readwise",
         _ => false,
     }
 }
@@ -305,7 +310,7 @@ pub fn allowed_request_with_server(
             } else if app == "linkwarden" {
                 linkwarden::allowed(credential, server, url, usage, body, content_type)
             } else if app == "readlater" {
-                readlater_server_allowed(credential, server, url, usage, body)
+                readlater_server_allowed(credential, server, url, usage, body, content_type)
             } else if app == "rss-miniflux" {
                 miniflux::allowed(credential, server, url, usage, body, content_type)
             } else if app == "post" {
@@ -339,6 +344,11 @@ pub fn allowed_request(
     }
     if app == "rss-miniflux" {
         return miniflux::allowed_unbound(credential, url, usage, body, content_type);
+    }
+    // The read-later queue's one public-origin key, decided with the body and
+    // content type its single write needs.
+    if app == "readlater" && credential.secret == "readwise" {
+        return readwise::allowed(credential, url, usage, body, content_type);
     }
     if let Some(allowed) = store_app_credential_allowed(app, credential, url, usage, body) {
         return allowed;
@@ -645,7 +655,19 @@ fn readlater_server_allowed(
     url: &str,
     usage: CredentialUse,
     body: Option<&str>,
+    content_type: Option<&str>,
 ) -> bool {
+    // One queue reads three owner-hosted services; each keeps the reviewed
+    // routes its own app already had, and each is decided with the body and
+    // the content type its own writes carry. Deciding a PATCH without the
+    // content type it was sent with would refuse every change the queue
+    // sends, which is what this parameter is here to prevent.
+    if credential.secret == "readeck" {
+        return readeck::allowed(credential, server, url, usage, body, content_type);
+    }
+    if credential.secret == "linkwarden" {
+        return linkwarden::allowed(credential, server, url, usage, body, content_type);
+    }
     credential.secret == "wallabag"
         && credential.header == SecretHeader::Bearer
         && servers::contains(server, url)
@@ -1630,6 +1652,192 @@ mod update_method_tests {
                     "inherited {usage:?} grant for {app}"
                 );
             }
+        }
+    }
+}
+
+/// Every request the read-later queue sends, run through the decision the
+/// runtime makes.
+///
+/// `apps/readlater/src` builds each address and body below; they are written
+/// out here rather than called because the policy crate cannot depend on an
+/// application. The app's own tests pin the same strings from the other side,
+/// so a request the app grows without the policy, or a policy that refuses a
+/// request the app sends, fails a test on one side or the other.
+#[cfg(test)]
+mod readlater_queue_routes {
+    use super::*;
+
+    const BAG: &str = "https://bag.example";
+    const LINKS: &str = "https://links.example";
+    const READ: &str = "https://read.example:8443/library";
+    const BOOKMARK: &str = "0123456789ABCDEFGH";
+    const DOCUMENT: &str = "01a1b2c3-d4e5-6f70-8192-a3b4c5d6e7f8";
+
+    fn read(app: &str, credential: &Credential, url: &str, server: Option<&str>) -> bool {
+        allowed_request_with_server(
+            app,
+            credential,
+            url,
+            CredentialUse::Fetch,
+            None,
+            None,
+            server,
+        )
+    }
+
+    fn write(
+        app: &str,
+        credential: &Credential,
+        url: &str,
+        body: &str,
+        server: Option<&str>,
+    ) -> bool {
+        allowed_request_with_server(
+            app,
+            credential,
+            url,
+            CredentialUse::Patch,
+            Some(body),
+            Some("application/json"),
+            server,
+        )
+    }
+
+    #[test]
+    fn every_list_and_article_the_queue_reads_is_allowed() {
+        let wallabag = Credential::bearer("wallabag");
+        for (starred, archived) in [(0, 0), (1, 0), (0, 1)] {
+            let url = format!(
+                "{BAG}/api/entries.json?detail=metadata&perPage=50&page=1&archive={archived}&starred={starred}"
+            );
+            assert!(read("readlater", &wallabag, &url, Some(BAG)), "{url}");
+        }
+        let entry = format!("{BAG}/api/entries/7.json");
+        assert!(read("readlater", &wallabag, &entry, Some(BAG)));
+
+        let linkwarden = Credential::bearer("linkwarden");
+        for url in [
+            format!("{LINKS}/api/v1/search?sort=0"),
+            format!("{LINKS}/api/v1/archives/7?format=3"),
+        ] {
+            assert!(read("readlater", &linkwarden, &url, Some(LINKS)), "{url}");
+        }
+
+        let readeck = Credential::bearer("readeck");
+        for filter in [
+            "is_archived=false&read_status=unread&read_status=reading",
+            "is_archived=false&is_marked=true",
+            "is_archived=true",
+        ] {
+            let url = format!(
+                "{READ}/api/bookmarks?limit=50&offset=0&{filter}&type=article&type=photo&sort=-created"
+            );
+            assert!(read("readlater", &readeck, &url, Some(READ)), "{url}");
+        }
+        let article = format!("{READ}/api/bookmarks/{BOOKMARK}/article");
+        assert!(read("readlater", &readeck, &article, Some(READ)));
+
+        let readwise = Credential::in_header("readwise", "Authorization");
+        for place in ["new", "later", "shortlist", "archive"] {
+            let url = format!("https://readwise.io/api/v3/list/?location={place}&limit=50");
+            assert!(read("readlater", &readwise, &url, None), "{url}");
+        }
+        for url in [
+            format!("https://readwise.io/api/v3/list/?id={DOCUMENT}&withHtmlContent=true"),
+            "https://readwise.io/api/v2/highlights/?page_size=30".to_owned(),
+        ] {
+            assert!(read("readlater", &readwise, &url, None), "{url}");
+        }
+    }
+
+    #[test]
+    fn every_change_the_outbox_sends_is_allowed_with_the_body_it_carries() {
+        let wallabag = Credential::bearer("wallabag");
+        let entry = format!("{BAG}/api/entries/7.json");
+        for body in [r#"{"archive":1}"#, r#"{"starred":1}"#, r#"{"starred":0}"#] {
+            assert!(
+                write("readlater", &wallabag, &entry, body, Some(BAG)),
+                "{body}"
+            );
+        }
+
+        let readeck = Credential::bearer("readeck");
+        let bookmark = format!("{READ}/api/bookmarks/{BOOKMARK}");
+        for body in [
+            r#"{"is_archived":true}"#,
+            r#"{"is_marked":true}"#,
+            r#"{"is_marked":false}"#,
+        ] {
+            assert!(
+                write("readlater", &readeck, &bookmark, body, Some(READ)),
+                "{body}"
+            );
+        }
+
+        let readwise = Credential::in_header("readwise", "Authorization");
+        let update = format!("https://readwise.io/api/v3/update/{DOCUMENT}/");
+        assert!(write(
+            "readlater",
+            &readwise,
+            &update,
+            r#"{"location":"archive"}"#,
+            None
+        ));
+    }
+
+    #[test]
+    fn the_queue_reaches_nothing_else() {
+        let readeck = Credential::bearer("readeck");
+        // The content type is part of the decision, not a detail of the
+        // request: a PATCH without it is refused even on a reviewed route.
+        assert!(!allowed_request_with_server(
+            "readlater",
+            &readeck,
+            &format!("{READ}/api/bookmarks/{BOOKMARK}"),
+            CredentialUse::Patch,
+            Some(r#"{"is_marked":true}"#),
+            None,
+            Some(READ),
+        ));
+        // Another server is another account, whichever service asked.
+        for (credential, server) in [
+            (Credential::bearer("readeck"), "https://other.example"),
+            (Credential::bearer("linkwarden"), "https://other.example"),
+            (Credential::bearer("wallabag"), "https://other.example"),
+        ] {
+            let url = format!("{server}/api/bookmarks/{BOOKMARK}");
+            assert!(!read("readlater", &credential, &url, Some(READ)), "{url}");
+        }
+        // Readwise is one origin, and its token is one header.
+        let readwise = Credential::in_header("readwise", "Authorization");
+        for url in [
+            "https://readwise.io/api/v3/list/?location=later&limit=50&withHtmlContent=true",
+            "https://readwise.io/api/v3/update/abc/",
+            "https://readwise.io.evil.example/api/v3/list/?location=later&limit=50",
+        ] {
+            assert!(!read("readlater", &readwise, url, None), "{url}");
+        }
+        assert!(!read(
+            "readlater",
+            &Credential::bearer("readwise"),
+            "https://readwise.io/api/v3/list/?location=later&limit=50",
+            None
+        ));
+        // Every one of them is refused to another application.
+        for (credential, url, server) in [
+            (
+                Credential::bearer("readeck"),
+                format!("{READ}/api/bookmarks?limit=50&offset=0&is_archived=true&type=article&type=photo&sort=-created"),
+                Some(READ),
+            ),
+            (
+                Credential::bearer("wallabag"),
+                format!("{BAG}/api/entries.json?detail=metadata&perPage=50&page=1&archive=0&starred=0"),
+                Some(BAG),
+            ),
+        ] {
+            assert!(!read("other", &credential, &url, server), "{url}");
         }
     }
 }
