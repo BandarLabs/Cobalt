@@ -473,7 +473,7 @@ impl Filling {
         return_key(&self.control).0
     }
     /// The screen of what is not typed.
-    pub(crate) fn picker(&self) -> ScreenBuilder {
+    pub(crate) fn picker(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
         let builder = |name: &str| {
             ScreenBuilder::new(name)
                 .top_bar(self.title())
@@ -481,7 +481,7 @@ impl Filling {
         };
         match &self.what {
             What::Days(d) => d.screen(builder("browser-day"), &self.control),
-            What::Clock(c) => c.screen(builder("browser-time"), &self.control),
+            What::Clock(c) => c.screen(builder("browser-time"), &self.control, metrics),
             What::Months(year) => {
                 let builder = builder("browser-month")
                     .stepper(
@@ -1074,14 +1074,21 @@ impl Clock {
         }
         Did::Nothing
     }
-    fn screen(&self, builder: ScreenBuilder, control: &Control) -> ScreenBuilder {
+    fn screen(
+        &self,
+        builder: ScreenBuilder,
+        control: &Control,
+        metrics: &DisplayMetrics,
+    ) -> ScreenBuilder {
         let format = kobo_sdk::clock::reader_time_format();
         let written = |part: u32| u8::try_from(part).unwrap_or(0);
         // Six across in 12-hour time, so a half of the day is two whole rows
-        // and "12 AM" has room.
+        // and "12 AM" has room. A panel on its side has that room with eight,
+        // but no height for a fourth row: Done went off the foot of it.
+        let is_wide = metrics.width > metrics.height;
         let across = match format {
-            TimeFormat::Hours24 => 8,
-            TimeFormat::Hours12 => 6,
+            TimeFormat::Hours12 if !is_wide => 6,
+            _ => 8,
         };
         let builder = builder
             .section("Hour")
@@ -1108,9 +1115,13 @@ impl Clock {
                 Glyph::Minus,
                 "fill-more",
                 Glyph::Plus,
-            )
-            .primary_button("fill-set", "Done");
-        clearable(builder, control)
+            );
+        if control.value.is_empty() {
+            return builder.primary_button("fill-set", "Done");
+        }
+        // Side by side, as the four rows of hours leave no height for a second
+        // button below the first.
+        builder.buttons([("fill-set", "Done"), ("fill-clear", "Clear")])
     }
 }
 fn first_year(year: i32) -> i32 {

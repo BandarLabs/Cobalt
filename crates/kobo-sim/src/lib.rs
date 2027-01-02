@@ -1244,8 +1244,6 @@ struct AppState {
     input: input::Replay,
     services: DeviceServices,
     clock_snapshot: kobo_policy::clock::Snapshot,
-    /// How the band writes the time, as Settings last kept it.
-    time_format: kobo_policy::clock::TimeFormat,
     tasks: Option<Arc<Mutex<TaskRunner>>>,
     secret_directory: PathBuf,
     chrome: kobo_ui::Chrome,
@@ -1414,7 +1412,6 @@ impl AppState {
                 kobo_policy::Backends::none(),
             ),
             clock_snapshot,
-            time_format: kobo_policy::clock::reader_time_format(),
             tasks: None,
             secret_directory: simulated_secrets_root(),
             chrome: kobo_ui::Chrome::default(),
@@ -2059,7 +2056,7 @@ impl AppState {
         let status = kobo_ui::Status::standard(
             self.clock_snapshot.hour_minute().map_or_else(
                 || "--:--".into(),
-                |(hour, minute)| self.time_format.time(hour, minute),
+                |(hour, minute)| owner_time_format().time(hour, minute),
             ),
             Some(kobo_ui::Percent::new(
                 self.effective_hardware().battery_percent,
@@ -4180,7 +4177,7 @@ fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_prot
     let now = kobo_ui::SleepMoment {
         unix: i64::try_from(now.unix_millis / 1_000).ok()?,
         offset_minutes: now.utc_offset_minutes,
-        time_format: kobo_policy::clock::reader_time_format(),
+        time_format: owner_time_format(),
     };
     let offers: Vec<_> = kobod::desk::offering(&state)
         .into_iter()
@@ -4195,31 +4192,37 @@ fn offered_wallpapers(request: &kobo_protocol::StoreRequest) -> Option<kobo_prot
     })
 }
 
-/// Turns the band to 12-hour or 24-hour time when Settings keeps the choice,
-/// as the runtime does on a reader.
-fn take_up_time_format(
-    state: &Arc<Mutex<AppState>>,
-    request: &kobo_protocol::StoreRequest,
-    result: &kobo_protocol::StoreResult,
-) {
-    let (
-        kobo_protocol::StoreRequest::Save { key, value },
-        kobo_protocol::StoreResult::Saved { .. },
-    ) = (request, result)
-    else {
-        return;
-    };
-    if key != kobo_policy::clock::TIME_FORMAT_KEY {
-        return;
-    }
-    let format = std::str::from_utf8(value)
+/// The owner's choice of 24-hour or 12-hour time, read afresh from where
+/// Settings keeps it, as the runtime does on a reader. Every application, the
+/// band and a later start of the simulator then agree. Until it is chosen
+/// there, the variable the simulator was started with decides.
+pub(crate) fn owner_time_format() -> kobo_policy::clock::TimeFormat {
+    time_format_in(&simulated_state_root("settings"))
+}
+
+fn time_format_in(settings: &std::path::Path) -> kobo_policy::clock::TimeFormat {
+    std::fs::read_to_string(settings.join(kobo_policy::clock::TIME_FORMAT_KEY))
         .ok()
-        .and_then(kobo_policy::clock::TimeFormat::from_word);
-    if let (Some(format), Ok(mut state)) = (format, state.lock()) {
-        if state.app_name == "settings" {
-            state.time_format = format;
+        .and_then(|word| kobo_policy::clock::TimeFormat::from_word(&word))
+        .unwrap_or_else(kobo_policy::clock::reader_time_format)
+}
+
+/// Home's question of how its owner has times written, which Settings keeps
+/// and the runtime answers on a reader.
+fn time_format_for_home(
+    app: &str,
+    request: &kobo_protocol::StoreRequest,
+    chosen: impl FnOnce() -> kobo_policy::clock::TimeFormat,
+) -> Option<kobo_protocol::StoreResult> {
+    let kobo_protocol::StoreRequest::Load { key } = request else {
+        return None;
+    };
+    (app == "launcher" && key == kobo_policy::clock::TIME_FORMAT_KEY).then(|| {
+        kobo_protocol::StoreResult::Loaded {
+            key: key.clone(),
+            value: Some(chosen().word().into()),
         }
-    }
+    })
 }
 
 fn answer_store(
@@ -4235,12 +4238,16 @@ fn answer_store(
     // other's request tags.
     let fault = scenario_refuses_store(current_scenario(state), request)
         .then_some(kobo_policy::WriteFault::NoRoom);
-    let result = offered_wallpapers(request).unwrap_or_else(|| {
-        shelf
-            .handle_with_write_fault(request, fault)
-            .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
-    });
-    take_up_time_format(state, request, &result);
+    let app = state
+        .lock()
+        .map_or_else(|_| String::new(), |state| state.app_name.clone());
+    let result = offered_wallpapers(request)
+        .or_else(|| time_format_for_home(&app, request, owner_time_format))
+        .unwrap_or_else(|| {
+            shelf
+                .handle_with_write_fault(request, fault)
+                .unwrap_or_else(|| store.handle_with_write_fault(request, fault))
+        });
     let outcome = match &result {
         kobo_protocol::StoreResult::Denied(error) => format!("denied {error:?}"),
         _ => "answered".to_owned(),
@@ -7166,6 +7173,37 @@ mod tests {
             "rejected writes must not create directories"
         );
         writer.close();
+    }
+
+    #[test]
+    fn a_time_format_settings_kept_is_every_apps_and_homes_after_a_restart_too() {
+        use kobo_policy::clock::{TimeFormat, TIME_FORMAT_KEY};
+        use kobo_protocol::{StoreRequest, StoreResult};
+        let settings =
+            std::env::temp_dir().join(format!("kobo-sim-time-format-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&settings);
+        let before = super::time_format_in(&settings);
+        assert_eq!(before, kobo_policy::clock::reader_time_format());
+        for format in [TimeFormat::Hours12, TimeFormat::Hours24] {
+            let saved = Store::new(&settings).handle(&StoreRequest::Save {
+                key: TIME_FORMAT_KEY.into(),
+                value: format.word().into(),
+            });
+            assert!(matches!(saved, StoreResult::Saved { .. }));
+            assert_eq!(super::time_format_in(&settings), format);
+            let asked = StoreRequest::Load {
+                key: TIME_FORMAT_KEY.into(),
+            };
+            assert_eq!(
+                super::time_format_for_home("launcher", &asked, || format),
+                Some(StoreResult::Loaded {
+                    key: TIME_FORMAT_KEY.into(),
+                    value: Some(format.word().into()),
+                })
+            );
+            assert!(super::time_format_for_home("settings", &asked, || format).is_none());
+        }
+        let _ = std::fs::remove_dir_all(&settings);
     }
 
     #[test]

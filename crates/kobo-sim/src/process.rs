@@ -79,7 +79,7 @@ impl AppProcess {
         }
         command.env(
             kobo_policy::clock::TIME_FORMAT_VARIABLE,
-            kobo_policy::clock::reader_time_format().word(),
+            crate::owner_time_format().word(),
         );
         let child = command.spawn()?;
         let watch = Arc::new(Watch::default());

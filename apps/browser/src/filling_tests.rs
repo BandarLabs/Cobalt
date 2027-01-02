@@ -177,7 +177,7 @@ fn a_time_is_picked_on_a_12_hour_clock_and_still_sent_as_pages_want_it() {
             panic!("not a clock")
         };
         let screen = clock
-            .screen(ScreenBuilder::new("time"), &control(Kind::Time))
+            .screen(ScreenBuilder::new("time"), &control(Kind::Time), &metrics)
             .build();
         let issues = screen.validate(&metrics);
         assert!(issues.is_empty(), "{issues:?}");
@@ -192,6 +192,25 @@ fn a_time_is_picked_on_a_12_hour_clock_and_still_sent_as_pages_want_it() {
         assert!(shown.contains(part), "{part} in {shown}");
     }
     assert_eq!(over(press(&mut f, "fill-set")), "19:30");
+}
+
+#[test]
+fn done_is_on_the_panel_however_it_is_held_and_times_are_written() {
+    use kobo_sdk::clock::{learn_time_format, TimeFormat};
+    let upright = kobo_ui::CLARA_BW_METRICS;
+    let mut sideways = upright;
+    (sideways.width, sideways.height) = (upright.height, upright.width);
+    // With a value there is a Clear button to find room for too.
+    let mut filled = control(Kind::Time);
+    filled.value = "19:30".into();
+    let f = open(filled);
+    for metrics in [upright, sideways] {
+        for format in [TimeFormat::Hours24, TimeFormat::Hours12] {
+            learn_time_format(format);
+            let issues = f.picker(&metrics).build().validate(&metrics);
+            assert!(issues.is_empty(), "{format:?} {metrics:?}: {issues:?}");
+        }
+    }
 }
 
 #[test]
@@ -258,7 +277,7 @@ fn every_picker_fits_on_the_glass() {
         let files = (0..40).map(|n| (format!("key-{n}"), format!("book-{n}.epub"), n << 17));
         f.offer(files, 2 << 20, &metrics);
         assert!(
-            kobo_web_layout::fits(&f.picker().build(), &metrics),
+            kobo_web_layout::fits(&f.picker(&metrics).build(), &metrics),
             "{kind:?}"
         );
     }
