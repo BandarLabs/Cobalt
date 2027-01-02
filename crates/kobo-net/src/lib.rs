@@ -4501,8 +4501,22 @@ pub(crate) mod tests {
             let (mut socket, _) = listener.accept().unwrap();
             let mut asked = Vec::new();
             let mut piece = [0; 1024];
-            while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+            // The whole request is read, its body too: Windows throws away an
+            // answer that is followed by closing on something left unread.
+            loop {
+                let head = asked.windows(4).position(|end| end == b"\r\n\r\n");
+                if let Some(head) = head {
+                    let body = String::from_utf8_lossy(&asked[..head])
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+                        .unwrap_or(0);
+                    if asked.len() >= head + 4 + body {
+                        break;
+                    }
+                }
                 let read = socket.read(&mut piece).unwrap();
+                assert_ne!(read, 0, "the request ended early");
                 asked.extend_from_slice(&piece[..read]);
             }
             socket.write_all(answer).unwrap();
