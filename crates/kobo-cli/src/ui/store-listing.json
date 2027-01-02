@@ -237,25 +237,25 @@
     "calibre-web": [
       {
         "name": "calibre-web.png",
-        "caption": "The first page of Pride and Prejudice from a calibre-web library on a Kobo.",
+        "caption": "A home library's books, by cover",
         "width": 1072,
         "height": 1448
       },
       {
-        "name": "calibre-web/catalog.png",
-        "caption": "Catalog",
+        "name": "calibre-web/book.png",
+        "caption": "A book, before it is downloaded",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "calibre-web/reading.png",
+        "caption": "Reading a downloaded book",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "calibre-web/libraries.png",
-        "caption": "Libraries",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "calibre-web/private-catalog.png",
-        "caption": "Private catalog",
+        "caption": "Adding a library",
         "width": 1072,
         "height": 1448
       }
@@ -901,25 +901,25 @@
     "panels": [
       {
         "name": "panels.png",
-        "caption": "The Panels comic shelf with a cover and saved progress, page 3 of 4.",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "panels/download-recovery.png",
-        "caption": "Download recovery",
-        "width": 1072,
-        "height": 1448
-      },
-      {
-        "name": "panels/import-guide.png",
-        "caption": "Import guide",
+        "caption": "The shelf, by cover",
         "width": 1072,
         "height": 1448
       },
       {
         "name": "panels/reader.png",
-        "caption": "Reader",
+        "caption": "A page of a comic, edge to edge",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "panels/download-recovery.png",
+        "caption": "A download that carried on after a break",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "panels/import-guide.png",
+        "caption": "Adding a comic over USB",
         "width": 1072,
         "height": 1448
       }

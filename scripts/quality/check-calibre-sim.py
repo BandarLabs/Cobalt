@@ -123,7 +123,8 @@ def main():
                 capture('02-catalog')
                 drive('tap-id entry-0', 'wait-idle', 'expect Authors', 'expect No books or sections', 'tap Back', 'wait-for-id entry-0')
                 drive('tap-id entry-1', 'wait-idle', 'expect My shelves', 'tap Back', 'wait-for-id entry-0')
-                # Every entry of the root catalog shares one measured screen.
+                # Sections are a list and books are covers, on a page of their own.
+                drive('tap-id page-next', 'wait-for-id entry-2')
                 drive('tap-id entry-2', 'wait-for-id download-book')
                 capture('03-book-details')
                 drive('tap-id download-book', 'wait-for-id offline-0', 'wait-idle')
@@ -190,7 +191,7 @@ def main():
                       'expect 6 characters entered', 'tap-id kb.reveal', 'expect sample', 'tap Save', 'wait-for-id entry-0', 'wait-idle')
                 assert (state/'catalog').read_text()==root+'|calibre'
                 capture('18-private-catalog')
-                drive('tap-id entry-0', 'wait-idle', 'expect Authors', 'tap Back', 'tap-id entry-2', 'tap-id download-book', 'wait-for-id offline-0', 'wait-idle')
+                drive('tap-id entry-0', 'wait-idle', 'expect Authors', 'tap Back', 'tap-id page-next', 'tap-id entry-2', 'tap-id download-book', 'wait-for-id offline-0', 'wait-idle')
                 for path in ('/opds','/opds/authors','/books/river.epub'):
                     assert path in authentication['accepted'], (path, authentication)
                 capture('19-private-download')

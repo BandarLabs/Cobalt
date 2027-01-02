@@ -678,7 +678,9 @@ fn handle_entry_child(
         "content" => entry.content = non_empty(read_prose(cursor, attributes)),
         "author" => {
             if let Some(name) = read_person_name(cursor) {
-                if entry.authors.len() < MAX_PER_ENTRY {
+                // A comic's writer is often its artist too, and a server lists
+                // that person once for each.
+                if entry.authors.len() < MAX_PER_ENTRY && !entry.authors.contains(&name) {
                     entry.authors.push(name);
                 }
             }
@@ -1159,6 +1161,17 @@ mod tests {
             }
             ImageSource::Url(_) => panic!("should be decoded, not left as a URL"),
         }
+    }
+
+    #[test]
+    fn someone_credited_for_both_words_and_pictures_is_named_once() {
+        let feed = parse(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Comics</title><entry><title>Nemo</title><id>1</id>
+            <author><name>Winsor McCay</name></author><author><name>Winsor McCay</name></author><author><name>An Editor</name></author>
+            <link rel="http://opds-spec.org/acquisition" href="/1.cbz" type="application/zip"/></entry></feed>"#,
+            "https://comics.test/opds",
+        );
+        assert_eq!(feed.publications[0].authors, ["Winsor McCay", "An Editor"]);
     }
 
     #[test]

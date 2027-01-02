@@ -171,7 +171,16 @@ fn contributors(value: Option<&Value>) -> Vec<String> {
         return Vec::new();
     };
     match value {
-        Value::Array(items) => items.iter().filter_map(one).take(MAX_PER_ENTRY).collect(),
+        // The same person in two roles is named once.
+        Value::Array(items) => {
+            let mut names = Vec::new();
+            for name in items.iter().filter_map(one) {
+                if names.len() < MAX_PER_ENTRY && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names
+        }
         other => one(other).into_iter().collect(),
     }
 }
@@ -735,6 +744,15 @@ mod tests {
             .acquisition
             .iter()
             .any(|a| a.kind == AcquisitionKind::Sample));
+    }
+
+    #[test]
+    fn someone_credited_twice_is_named_once() {
+        let feed = parsed(
+            r#"{"metadata":{"title":"Comics"},"links":[],"publications":[{"metadata":{"title":"Nemo","author":["Winsor McCay",{"name":"Winsor McCay"},"An Editor"]},"links":[{"rel":"http://opds-spec.org/acquisition","href":"/1.cbz","type":"application/zip"}]}]}"#,
+            "https://comics.test/opds",
+        );
+        assert_eq!(feed.publications[0].authors, ["Winsor McCay", "An Editor"]);
     }
 
     #[test]

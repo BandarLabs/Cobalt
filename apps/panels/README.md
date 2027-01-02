@@ -18,9 +18,10 @@ library.
 
 - Fit, zoom, pan, thumbnails, page jump, rotation, two-page spreads and
   right-to-left reading.
-- A shelf of up to 64 comics with covers and your saved page, such as
-  **Saved page 2 of 4**.
-- Browse and search a Komga library, and download comics up to 32 MiB.
+- A shelf of up to 64 comics shown by cover, each with your saved page, such
+  as **Saved page 2 of 4**.
+- Browse a Komga library by cover, search it, and download comics up to
+  32 MiB. Turning past the last page goes on to the server's next results.
 - Interrupted downloads can be continued or removed from **Download**.
 - Tap the left or right third of a page to turn it, or the middle for the
   reading controls.
@@ -102,4 +103,6 @@ The simulator check builds the app, opens it in a fresh simulator and plays
 
 Panels is unofficial and not affiliated with or endorsed by the Komga project.
 CBZ files are read with the `zip` crate (MIT). The sample comic's art and text
-are original.
+are original. The comics in the pictures are *Little Nemo in Slumberland* and
+*Dream of the Rarebit Fiend* by Winsor McCay, 1905 to 1910, in the public
+domain, from Wikimedia Commons.
