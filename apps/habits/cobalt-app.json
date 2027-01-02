@@ -4,8 +4,9 @@
   "short_label": "Habits",
   "summary": "Track daily and weekday habits with local streaks.",
   "page_description": "An offline habit tracker for daily and weekday habits, with streaks, weekly statistics and a backup you can copy to your computer.",
-  "version": "0.1.20",
-  "release_notes": "The Track tab keeps Today and Yesterday together so you can tell which day you are marking.",
+  "version": "0.1.21",
+  "release_notes": "See each habit month by month: tap it on Streaks. Track shows the last seven days, and you can mark habits for any of them.",
+  "minimum_cobalt_version": "0.3.34",
   "glyph": "calendar-check",
   "capabilities": []
 }

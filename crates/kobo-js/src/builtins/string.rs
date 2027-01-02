@@ -582,7 +582,7 @@ fn char_code_at(vm: &mut Vm, c: &Call) -> Res<Value> {
     if i < 0.0 || i >= vm.heap.str_len(s) as f64 {
         return Ok(Value::NAN);
     }
-    Ok(Value::int(i32::from(vm.heap.view(s).at(i as usize))))
+    Ok(Value::int(i32::from(vm.heap.unit_at(s, i as usize))))
 }
 fn code_point_at(vm: &mut Vm, c: &Call) -> Res<Value> {
     let s = this_str(vm, c)?;

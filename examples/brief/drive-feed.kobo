@@ -1,0 +1,35 @@
+# sweep: --bare skip
+# Runs by hand: it asks one real site for its feed, and that site being slow
+# would fail a sweep that has nothing to do with it.
+# A feed is found from the address of its site, listed with a way to take it
+# off, and a brief drawn from it names it. Assertions stay off live headlines.
+wait-for Nothing yet
+tap Sources
+wait-for shared between the sources ticked
+tap-id source-0
+tap-id source-1
+tap-id source-2
+tap-id source-4
+tap Add feed
+wait-for Website or HTTPS feed address
+type blogs.loc.gov/picturethis
+clean
+shot feed-typed
+tap Add
+wait-idle 60000
+wait-for Remove
+expect Picture This
+expect blogs.loc.gov
+clean
+shot feed-added
+tap Done
+wait-for Picture This · as of
+clean
+shot brief-from-feed
+tap Sources
+wait-for Remove
+# The stories are still being saved behind this, which the list does not wait
+# for, so neither does the route.
+tap Remove
+wait-for Hacker News
+expect-missing blogs.loc.gov

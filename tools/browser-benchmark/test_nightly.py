@@ -84,20 +84,25 @@ class Nightly(unittest.TestCase):
             root = Path(tmp)
             panel, dest = root / 'panel', root / 'out'
             panel.write_text(''.join(f'{i}\tref\tmatch\tx\ty\n' for i in range(13550)))
-            workers = [
-                Mock(returncode=None, wait=AsyncMock()) for _ in range(3)
-            ]
+            workers = [Mock(returncode=None, wait=AsyncMock()) for _ in range(3)]
             good = b'x' + bytes(visual.FRAME - 1)
             with (
                 patch.object(visual, 'document', return_value=b'input'),
-                patch.object(visual, 'frame', side_effect=[ValueError(), good, good, good, good]),
+                patch.object(
+                    visual, 'frame', side_effect=[ValueError(), good, good, good, good]
+                ),
                 patch.object(asyncio, 'create_subprocess_exec', side_effect=workers),
             ):
                 asyncio.run(visual.run(root, 'renderer', panel, dest, 3))
             workers[0].kill.assert_called_once()
-            self.assertEqual(dest.read_text().splitlines()[1:], [
-                '0\tFAIL', '1\tPASS', '2\tPASS',
-            ])
+            self.assertEqual(
+                dest.read_text().splitlines()[1:],
+                [
+                    '0\tFAIL',
+                    '1\tPASS',
+                    '2\tPASS',
+                ],
+            )
 
     def test_retention(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -175,3 +180,95 @@ class Nightly(unittest.TestCase):
             path.write_text(path.read_text().replace('10248', '10247'))
             with self.assertRaisesRegex(ValueError, 'Reader layout mismatch'):
                 nightly.performance(folder, inputs)
+
+    def test_pixels_change_despite_a_pass(self):
+        from nightly_visual import Frames, FRAME
+        import struct
+        import zlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / 'first'
+            first.mkdir()
+            (first / 'visual.tsv').write_text(
+                'test\tstatus\na\tPASS\nb\tPASS\nc\tFAIL\n'
+            )
+            old = Frames(first, None)
+            black, white = bytes(FRAME), b'\xff' * FRAME
+            old.add('a', 'match', 'PASS', black, black)
+            old.add('b', 'match', 'PASS', black, black)
+            old.save()
+            now = Frames(root, first)
+            now.add('a', 'match', 'PASS', white, white)
+            now.add('b', 'match', 'FAIL', white, black)
+            now.add('c', 'match', 'FAIL', white, black)
+            now.save()
+            self.assertEqual(
+                (root / 'pixel-changes.tsv').read_text().splitlines()[1:],
+                ['a\t1\t1', 'b\t1\t0'],
+            )
+            self.assertEqual(now.captures, [('b', 'match', 'visual-01.png')])
+            data = (root / 'visual-01.png').read_bytes()
+            self.assertEqual(struct.unpack('>II', data[16:24]), (2400, 600))
+            pos = data.index(b'IDAT') + 4
+            self.assertEqual(
+                zlib.decompress(data[pos:])[:7201],
+                b'\0' + white[:2400] + black[:2400] + white[:2400],
+            )
+
+    def test_comparison_keeps_unrun_visible(self):
+        import nightly_review as review
+
+        stats = dict(planned={'wdspec': 2}, status={'wdspec': {'smalt': {'UNRUN': 2}}})
+        self.assertEqual(review.coverage(stats), [('wdspec', 2, 0)])
+        comparison = dict(
+            coverage=review.coverage(stats),
+            files={
+                'wdspec': {
+                    'chrome': dict(passed=1, total=2),
+                    'servo': dict(passed=1, total=1),
+                }
+            },
+            gaps=[],
+            runs={},
+            matched={},
+        )
+        self.assertIn(
+            '| wdspec | 2 | — | 1 (50.00%) | — | — | — | — |', review.tables(comparison)
+        )
+        stats['planned']['wdspec'] = 3
+        with self.assertRaisesRegex(ValueError, 'Incomplete inventory'):
+            review.coverage(stats)
+        comparison['matched'] = {
+            'testharness': {
+                'smalt': dict(urls=1, total=2),
+                'chrome': dict(urls=1, total=1),
+            }
+        }
+        with self.assertRaisesRegex(ValueError, 'denominators'):
+            review.tables(comparison)
+
+    def test_priorities_only_use_identical_assertion_sets(self):
+        import nightly_review as review
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            with self.assertRaisesRegex(ValueError, 'Missing pinned report'):
+                review.require_peers(d)
+            with gzip.open(d / 'scores.gz', 'wt') as f:
+                f.write(
+                    'type\turl\tcomparison\tchrome\tsmalt\n'
+                    'testharness\t/css/grid/a\tmatched\tOK 2/2\tOK 1/2\n'
+                    'testharness\t/css/grid/b\tdifferent\tOK 2/2\tOK 1/2\n'
+                    'test262\t/third_party/test262/test/built-ins/Object/x.html?strict\tmatched\tOK 1/1\tOK 0/1\n'
+                    'test262\t/third_party/test262/test/language/statements/y.html\tmatched\tOK 1/1\tOK 0/1\n'
+                    'testharness\t/css/grid/c\tmatched\tOK 1/2\tOK 0/2\n'
+                )
+            self.assertEqual(
+                review.priorities(d / 'scores.gz', d / 'gaps'),
+                {
+                    ('testharness', 'css/grid'): 1,
+                    ('test262', 'built-ins/Object'): 1,
+                    ('test262', 'language/statements'): 1,
+                },
+            )

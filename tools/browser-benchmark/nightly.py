@@ -1,4 +1,4 @@
-"""Publish only complete Smalt diagnostics. No other browser results are inputs."""
+"""Publish only complete Smalt diagnostics. Keep archived comparisons separate from local scores."""
 
 import argparse
 from collections import Counter
@@ -11,6 +11,7 @@ from statistics import median
 
 from speedometer import paired
 import wpt_manifest as worker
+import nightly_review
 
 CONTROLS = {
     '/infrastructure/assumptions/html-elements.html': 'PASS',
@@ -164,10 +165,7 @@ def suite(root, previous, kind, wanted, writer, groups=None):
                 require(state == CONTROLS[url], f'Failed infrastructure control {url}')
             counts[state] += 1
             if groups is not None:
-                parts = url.split('?')[0].strip('/').split('/')
-                if parts[:3] == ['third_party', 'test262', 'test'] and len(parts) > 3:
-                    parts = parts[3:]
-                group = '/'.join(parts[:2]) if len(parts) > 2 else parts[0]
+                group = nightly_review.feature(url)
                 area = groups.setdefault((kind, group), Counter())
                 area['urls'] += 1
                 area[state] += 1
@@ -302,6 +300,8 @@ def report(result, prior):
         lines.append(f'Compared with `{prior["commit"]}` from {prior["run"]}.')
     else:
         lines.append('New baseline. No comparable previous run.')
+    if result.get('comparison'):
+        lines.extend(['', *nightly_review.tables(result['comparison'])])
     for name, c in result['wpt'].items():
         lines += [
             '',
@@ -309,6 +309,11 @@ def report(result, prior):
             '',
             ' · '.join(f'{v:,} {k}' for k, v in c.items() if k.isupper()),
         ]
+        if c['assertions']:
+            lines.append(
+                f'\n{c["passed_assertions"]:,} / {c["assertions"]:,} assertions passed '
+                f'({c["passed_assertions"] / c["assertions"]:.2%} of reported assertions).'
+            )
         if prior:
             lines.append(
                 f'\n{c["lost_files"]:,} lost full passes and '
@@ -328,6 +333,25 @@ def report(result, prior):
         'See visual-changes.tsv for every changed result. Identical flat-color frames '
         'are inconclusive.',
         '',
+    ]
+    if 'pixel_changes' in result:
+        lines += [
+            f'{result["pixel_changes"]:,} pairs changed pixels. See pixel-changes.tsv. '
+            'A pixel change alone does not establish a regression.',
+            '',
+        ]
+    if result.get('pictures'):
+        lines += [
+            'Sample failures, from left to right, show the current render, reference '
+            'and differing pixels in white. Mismatch tests expect different images.',
+            '',
+        ]
+        for capture in result['pictures']:
+            lines.append(
+                f'- [{capture["relation"]} · {capture["test"]}]({capture["image"]})'
+            )
+        lines.append('')
+    lines += [
         '## Offline performance',
         '',
         'Four paired launches in ABBA BAAB order. Each score launch has three rounds. '
@@ -381,7 +405,7 @@ def trim_shards(history):
                     shard.unlink()
 
 
-def publish(folder):
+def publish(folder, peers=None):
     inputs = read(folder / 'inputs.json')
     meta = read(folder / 'wpt/metadata.json')
     require(meta['engine'] == inputs['page_check'], 'Different WPT binary')
@@ -413,6 +437,19 @@ def publish(folder):
         performance=metrics,
         previous=prior['run'] if prior else None,
     )
+    if peers:
+        result['comparison'] = nightly_review.compare(folder, peers)
+    result['pictures'] = []
+    if (folder / 'captures.tsv').exists():
+        with (folder / 'captures.tsv').open() as f:
+            result['pictures'] = list(csv.DictReader(f, delimiter='\t'))
+    if (
+        prior
+        and (previous / 'pixels.tsv.gz').exists()
+        and (folder / 'pixel-changes.tsv').exists()
+    ):
+        with (folder / 'pixel-changes.tsv').open() as f:
+            result['pixel_changes'] = sum(1 for _ in csv.DictReader(f, delimiter='\t'))
     (folder / 'report.md').write_text(report(result, prior))
     (folder / 'summary.json').write_text(json.dumps(result, indent=2) + '\n')
     link = folder / 'promote'
@@ -424,4 +461,6 @@ def publish(folder):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path)
-    publish(parser.parse_args().folder.resolve())
+    parser.add_argument('--peers', type=Path)
+    options = parser.parse_args()
+    publish(options.folder.resolve(), options.peers)

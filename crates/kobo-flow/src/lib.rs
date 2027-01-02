@@ -56,8 +56,8 @@ pub type Id = u32;
 /// In place of a box around another one: the page itself.
 pub const PAGE: Id = u32::MAX;
 
-/// Boxes within boxes beyond this are as good as empty. Each kind of box
-/// counts for as much of the stack as it takes.
+/// Weighted stack limit. One retry can use plain blocks in place of
+/// deeply nested grids and flex boxes, under the same limit.
 const DEEPEST: u32 = 400;
 /// So many questions whether to break off are passed over while nothing was
 /// finished.
@@ -424,6 +424,10 @@ pub struct Flow {
     fits_formulas: bool,
     dot: f32,
     depth: u32,
+    depth_hit: bool,
+    depth_warning: bool,
+    /// Only populated for trees that exceeded the stack budget.
+    plain: Vec<bool>,
     stale: bool,
     reach: std::cell::OnceCell<Vec<[f32; 4]>>,
     /// The boxes around all pieces of some that run along lines.
@@ -509,6 +513,9 @@ impl Flow {
             fits_formulas: false,
             dot: 1.0,
             depth: 0,
+            depth_hit: false,
+            depth_warning: false,
+            plain: Vec::new(),
             stale: true,
             reach: std::cell::OnceCell::new(),
             around: Default::default(),
@@ -615,6 +622,7 @@ impl Flow {
         if self.node(id).is_free {
             return;
         }
+        self.reset_depth();
         self.touch(id);
         self.unmake(id);
         if self.root == Some(id) {
@@ -644,6 +652,7 @@ impl Flow {
     }
     pub fn set_root(&mut self, id: Option<Id>) {
         if self.root != id {
+            self.reset_depth();
             if let Some(root) = id {
                 self.node_mut(root).leave_columns();
             }
@@ -697,6 +706,7 @@ impl Flow {
         if *self.node(id).kids == kids[..] && kids.iter().all(|&k| self.is_within(k, id)) {
             return;
         }
+        self.reset_depth();
         for &k in &kids {
             debug_assert!(!self.node(k).is_free, "box {k} has gone");
             self.node_mut(k).reparent(id);
@@ -729,6 +739,9 @@ impl Flow {
         self.reach.take();
         self.around.take();
         if !is_same {
+            if old.display != look.display {
+                self.reset_depth();
+            }
             let was_set = old.columns.is_some() && look.columns.is_none();
             if was_set || old.display != look.display {
                 self.leave_columns_in(id);
@@ -1241,7 +1254,12 @@ impl Flow {
     }
     /// Goes one box deeper, if it is not too deep already.
     fn deeper<R: Default>(&mut self, by: u32, f: impl FnOnce(&mut Flow) -> R) -> R {
-        if self.cut || self.depth + by > DEEPEST {
+        if self.depth + by > DEEPEST && !self.cut {
+            self.depth_hit = true;
+            self.depth_warning = true;
+            return R::default();
+        }
+        if self.cut {
             return R::default();
         }
         if self.is_over() {
@@ -1359,11 +1377,94 @@ impl Flow {
         self.stale = false;
         self.gave_up = false;
         self.most = self.work + 20_000 + 200 * self.nodes.len() as u64;
+        self.place_tree(root);
+        if !self.cut
+            && std::mem::take(&mut self.depth_hit)
+            && !self.gave_up
+            && self.plain.is_empty()
+        {
+            self.find_deep(root);
+            if !self.plain.is_empty() {
+                // Cached sizes may include the empty answer at the limit.
+                // Keep both the original work budget and the interrupt check.
+                self.forget();
+                // A grid that becomes a block will never replace the first
+                // pass tracks or inherited subgrid measurements.
+                self.grids.clear();
+                self.given.clear();
+                self.stale = false;
+                self.through = 0;
+                self.place_tree(root);
+            }
+        }
+        self.most = u64::MAX;
+    }
+
+    fn place_tree(&mut self, root: Id) {
         self.root_block(root);
         if self.has_out {
             self.place_out(root);
         }
-        self.most = u64::MAX;
+    }
+
+    /// Whether the document exceeded the layout stack budget.
+    pub fn take_depth_warning(&mut self) -> bool {
+        std::mem::take(&mut self.depth_warning)
+    }
+
+    fn layout_display(&self, id: Id) -> Display {
+        let display = self.node(id).look.display;
+        if self.plain.get(id as usize) == Some(&true) {
+            Display::FlowRoot
+        } else {
+            display
+        }
+    }
+
+    fn reset_depth(&mut self) {
+        if !self.plain.is_empty() {
+            self.plain = Vec::new();
+            self.forget();
+        }
+    }
+
+    #[cold]
+    fn find_deep(&mut self, root: Id) {
+        // Walk bottom up without recursion. Only change a box if its own
+        // branch runs out of stack. Keep the outer fifth of the budget for
+        // normal layout, leaving room for at least 300 ordinary blocks.
+        let mut path = vec![(root, 0, 0, false)];
+        let mut left = self.nodes.len();
+        while let Some((id, depth, child, deep)) = path.pop() {
+            let n = self.node(id);
+            let d = n.look.display;
+            // Positioned boxes start afresh in place_out. Neither their
+            // depth nor their overflow belongs to the surrounding box.
+            let independent = n.look.is_out();
+            let depth = if independent { 0 } else { depth };
+            let end = depth + self.stack_weight(id, d);
+            if left > 0 && path.len() < DEEPEST as usize {
+                if let Some(&kid) = n.kids.get(child) {
+                    left -= 1;
+                    path.push((id, depth, child + 1, deep));
+                    path.push((kid, end, 0, false));
+                    continue;
+                }
+            }
+            if deep || end > DEEPEST {
+                if !independent {
+                    if let Some(parent) = path.last_mut() {
+                        parent.3 = true;
+                    }
+                }
+                if depth >= DEEPEST / 5 && (d.is_grid() || d.is_flex()) {
+                    if self.plain.is_empty() {
+                        self.plain.resize(self.nodes.len(), false);
+                    }
+                    self.plain[id as usize] = true;
+                }
+            }
+        }
     }
     /// Whether boxes stand in a circle and which ones, for whoever looks for
     /// the fault.

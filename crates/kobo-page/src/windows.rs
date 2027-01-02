@@ -90,11 +90,19 @@ impl Origin {
         }
     }
     /// Whether scripts of one may look into pages of the other. Two that have
-    /// set `document.domain` go by that alone.
+    /// set `document.domain` must still use the same scheme.
     pub fn may_look(&self, other: &Origin) -> bool {
         match (self.domain(), other.domain()) {
             (None, None) => self == other,
-            (a, b) => a == b,
+            (Some(a), Some(b)) => {
+                a == b
+                    && self
+                        .text()
+                        .split_once(':')
+                        .zip(other.text().split_once(':'))
+                        .is_some_and(|((a, _), (b, _))| a == b)
+            }
+            _ => false,
         }
     }
     /// The host that `document.domain` gives: the one a script has set, or
@@ -511,4 +519,17 @@ pub fn take_document(vm: &mut Vm, doc: NodeId) {
     *p.part::<crate::location::History>() = Default::default();
     *p.part::<crate::refresh::Refresh>() = Default::default();
     crate::location::new_document(vm, doc);
+}
+
+#[test]
+fn domain_agreement_still_requires_matching_schemes() {
+    let a = Origin::known("https://one.example.com".into());
+    let b = Origin::known("https://two.example.com:8443".into());
+    let c = Origin::known("http://two.example.com".into());
+    a.set_domain("example.com".into());
+    assert!(!a.may_look(&b));
+    b.set_domain("example.com".into());
+    c.set_domain("example.com".into());
+    assert!(a.may_look(&b));
+    assert!(!a.may_look(&c));
 }

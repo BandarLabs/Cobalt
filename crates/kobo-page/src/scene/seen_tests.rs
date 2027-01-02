@@ -952,6 +952,28 @@ fn lines_that_run_downwards_stand_beside_each_other_with_letters_upright() {
     assert!(wide(&of("", "l")) > 2 * wide(&of("text-orientation:upright", "l")));
 }
 #[test]
+fn sideways_emphasis_matches_separately_centered_marks() {
+    for (side, ruby) in [("right", "over"), ("left", "under")] {
+        let draw = |style: &str, body: &str| {
+            Seen::of(&format!(
+                "<div lang=ja style='font:16px/5 serif;writing-mode:vertical-rl;\
+             text-orientation:sideways;{style}'>{body}</div>"
+            ))
+        };
+        let marked = draw(
+            &format!("text-emphasis:circle;text-emphasis-position:over {side}"),
+            "試験",
+        );
+        let annotated = draw(
+            &format!("ruby-position:{ruby}"),
+            "<ruby>試<rt>●</rt>験<rt>●</rt></ruby>",
+        );
+        assert!(marked.ink([0, 0, 80, 32]) > 30);
+        assert!(marked.0 == annotated.0, "{side}");
+    }
+}
+
+#[test]
 fn marks_stand_over_letters_and_make_room_for_themselves() {
     let of = |css: &str| {
         let s = Seen::of(&format!(
@@ -1388,6 +1410,65 @@ fn an_outline_far_inside_of_its_box_meets_in_the_middle() {
     assert_eq!(page.grey(30, 30), 0);
     assert_eq!(page.grey(5, 30), 255);
     assert_eq!(page.ink([0, 0, 80, 80]), 1600);
+}
+#[test]
+fn styled_controls_use_the_page_border_and_background() {
+    let of = |html: &str, style: &str| {
+        Seen::of(&format!("<style>body > * {{ {style} }}</style>{html}")).0
+    };
+    for html in [
+        "<button>ok</button>",
+        "<input type=button value=ok>",
+        "<progress value=0.5></progress>",
+        "<meter value=0.5></meter>",
+    ] {
+        let native = of(html, "");
+        let plain = of(html, "appearance:none");
+        assert!(native != plain, "{html}");
+        for style in [
+            "background-position:0% 0%",
+            "border-image-source:none",
+            "border-inline-start-style:solid",
+            "border-top-width:2px",
+            "border-end-start-radius:0",
+        ] {
+            assert!(
+                of(html, style) == of(html, &format!("{style};appearance:none")),
+                "{html} {style}"
+            );
+            assert!(
+                of(html, &format!("{style};all:revert")) == native,
+                "{html} {style} revert"
+            );
+        }
+    }
+    let button = "<button>ok</button>";
+    for (mode, side) in [
+        ("direction:ltr", "left"),
+        ("direction:rtl", "right"),
+        ("writing-mode:vertical-rl", "top"),
+    ] {
+        let native = of(button, mode);
+        let physical = format!("border-{side}-color");
+        for (early, late) in [
+            ("border-inline-start-color", physical.as_str()),
+            (physical.as_str(), "border-inline-start-color"),
+        ] {
+            let style = format!("{mode};{early}:red;{late}:revert");
+            assert!(of(button, &style) == native, "{style}");
+        }
+    }
+    let select = "<select><option>choice</option></select>";
+    let dropdown = of(select, "appearance:menulist-button");
+    assert!(dropdown == of(select, "background-position:0% 0%"));
+    assert!(dropdown != of(select, "appearance:none"));
+    for ty in ["checkbox", "radio", "range"] {
+        let html = format!("<input type={ty}>");
+        assert!(
+            of(&html, "") == of(&html, "border-image-source:none"),
+            "{ty}"
+        );
+    }
 }
 #[test]
 fn a_control_whose_colors_are_taken_back_looks_as_it_does_by_itself() {

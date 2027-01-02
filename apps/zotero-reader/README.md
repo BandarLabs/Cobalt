@@ -4,7 +4,11 @@ Browse your Zotero collections and read papers on your Kobo.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="Reading the indexed text of a book from a Zotero library"><br>Reading the indexed text of a book from a Zotero library</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/papers.png" alt="Open access papers in a Zotero collection"><br>Open access papers in a Zotero collection</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/paper.png" alt="A paper’s details and abstract: Mora et al., PLOS Biology, 2011, CC BY"><br>A paper’s details and abstract: Mora et al., PLOS Biology, 2011, CC BY</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/reading.png" alt="Reading a paper: Mora et al., PLOS Biology, 2011, CC BY"><br>Reading a paper: Mora et al., PLOS Biology, 2011, CC BY</td>
 </tr>
 </table>
 

@@ -7,8 +7,7 @@ physical-device captures.
   `trust.png`, `start.png`), `pairing.png`, `address-error.png` and
   `code-error.png` come from the offline route in `../drive.kobo`.
 - `terminal.png` is a Clara BW in portrait at the default text size, sharing a
-  host terminal. The terminal is 75 columns wide; opening the keyboard leaves
-  25 rows.
+  host terminal.
 - `terminal.png`, `connection-check.png`, `input-paused.png` and
   `reconnecting.png` come from live sessions.
   `scripts/quality/check-paperterm-live.py` runs one against a local host with
