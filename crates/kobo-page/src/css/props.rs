@@ -116,7 +116,7 @@ const LONG: &[Long] = longs! {
     "caret-color" "ic" "auto" "auto | <color>";
     "clear" "" "none" "none | left | right | both | inline-start | inline-end";
     "clip" "" "auto" "auto | rect( [ <length> | auto ] , [ <length> | auto ] , [ <length> | auto ] , [ <length> | auto ] ) | rect( [ <length> | auto ] [ <length> | auto ] [ <length> | auto ] [ <length> | auto ] )";
-    "clip-path" "" "none" "none | <url> | [ <shape> || <geometry-box> ]";
+    "clip-path" "" "none" "none | <url> | [ <shape> || [ <geometry-box> | half-border-box ] ]";
     "clip-rule" "i" "nonzero" "nonzero | evenodd";
     "color" "ic" "canvastext" "<color>";
     "color-interpolation" "i" "srgb" "auto | srgb | linearrgb";

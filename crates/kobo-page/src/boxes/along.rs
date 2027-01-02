@@ -373,6 +373,14 @@ fn cut_from(clip: &str, own: &Around, margin: [f64; 4]) -> (P, P, Option<String>
             "content-box" | "fill-box" => area = Area::Content,
             "padding-box" => area = Area::Padding,
             "border-box" | "stroke-box" | "view-box" => {}
+            "half-border-box" => {
+                let half = own.border.map(|b| b / 2.0);
+                from = [half[3], half[0]];
+                size = [
+                    (size[0] - half[1] - half[3]).max(0.0),
+                    (size[1] - half[0] - half[2]).max(0.0),
+                ];
+            }
             "margin-box" => {
                 from = [-margin[3], -margin[0]];
                 size[0] += margin[1] + margin[3];

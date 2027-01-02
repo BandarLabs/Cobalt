@@ -790,6 +790,59 @@ fn a_box_is_cut_by_a_shape_or_a_mask_of_a_drawing_and_stays_whole_without_one() 
     }
 }
 #[test]
+fn a_part_of_a_drawing_is_cut_by_a_shape_that_is_told_in_words() {
+    let of = |rest: &str| {
+        let svg = format!("<svg width=200 height=100>{rest}</svg>");
+        drawings(&svg).join("")
+    };
+    let rect = "<rect x=30 y=20 width=100 height=50 stroke=red stroke-width=10";
+    let has = |svg: &str, line: &str| {
+        let all = of(svg);
+        let Some(cut) = all.split("<clipPath id=\"").nth(1) else {
+            panic!("nothing is cut: {all}");
+        };
+        let (id, path) = cut.split_once('"').unwrap();
+        assert!(path.contains(line), "{line} in {all}");
+        assert!(all.contains(&format!("clip-path=\"url(#{id})\"")), "{all}");
+    };
+    // By what it is around with its line, which is there without a word.
+    let whole = "d=\"M25 15H135A0 0 0 0 1 135 15V75";
+    has(&format!("{rect} style='clip-path:inset(0)'/>"), whole);
+    has(&format!("{rect} clip-path='margin-box'/>"), whole);
+    has(
+        &format!("<g style='clip-path:inset(0)'>{rect} /></g>"),
+        whole,
+    );
+    // Without the line, or by the view.
+    let fill = "d=\"M30 20H130";
+    has(
+        &format!("{rect} style='clip-path:inset(0) fill-box'/>"),
+        fill,
+    );
+    let view = "d=\"M10 10H190";
+    has(
+        &format!("{rect} style='clip-path:inset(10px) view-box'/>"),
+        view,
+    );
+    let round = "A50 50 0 0 1";
+    has(&format!("{rect} style='clip-path:circle(50px)'/>"), round);
+    let odd = "clip-rule=\"evenodd\"";
+    let corners = "polygon(evenodd, 0 0, 10px 0, 10px 10px) fill-box";
+    has(&format!("{rect} style='clip-path:{corners}'/>"), odd);
+    has(
+        &format!("{rect} style='clip-path:{corners}'/>"),
+        "M30 20L40 20L40 30",
+    );
+
+    // A name that is not there, or is that of something else, cuts nothing.
+    for name in ["x", "g"] {
+        let all = of(&format!(
+            "<linearGradient id=g /><rect width=9 height=9 clip-path='url(#{name})'/>"
+        ));
+        assert!(all.contains("<rect") && !all.contains("clip-path"), "{all}");
+    }
+}
+#[test]
 fn a_part_of_a_drawing_is_masked_and_html_in_one_can_be_read() {
     let all = drawings(
         "<svg><mask id=m><path d='M1 2h3'/></mask><rect width=4 height=4 mask='url(#m)'/></svg>

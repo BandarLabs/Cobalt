@@ -567,6 +567,22 @@ pub fn layer(out: &mut Sink, l: &Back, room: Rect, shown: Shape, art: &mut dyn G
     if tile.iter().any(|x| *x < 0.05 || !x.is_finite()) {
         return;
     }
+    // One that is made to fit a whole number of times one way, and is as large
+    // as it likes the other way, keeps its shape.
+    for i in 0..2 {
+        let other = 1 - i;
+        let is_free = matches!(&l.fit, Fit::Sizes(s) if s[other].is_auto());
+        let is_round = l.repeat[i] == Repeat::Round && l.repeat[other] != Repeat::Round;
+        if is_free && is_round && ratio.is_some() {
+            let n = (room.size[i] / tile[i]).round().max(1.0);
+            let by = room.size[i] / n / tile[i];
+            tile = tile.map(|x| x * by);
+        }
+    }
+    if let Some(Art::Drawing { .. }) = found {
+        // One that is flat without end is cut where nobody sees it any more.
+        tile = tile.map(|x| x.min(FAR));
+    }
     let mut step = [0.0; 2];
     let mut at = [0.0; 2];
     for i in 0..2 {
@@ -783,7 +799,7 @@ pub fn outline(out: &mut Sink, skin: &Skin, f: &Frame) {
 /// What of a box a `clip-path` leaves. `margin` is what is around it.
 pub fn clip(l: &mut Layer, c: &Clipping, f: &Frame, margin: [f32; 4], skin: &Skin) {
     let area = match c.within {
-        Within::Margin | Within::Border => Area::Border,
+        Within::Margin | Within::Border | Within::HalfBorder => Area::Border,
         Within::Padding => Area::Padding,
         Within::Content => Area::Content,
     };
@@ -792,6 +808,18 @@ pub fn clip(l: &mut Layer, c: &Clipping, f: &Frame, margin: [f32; 4], skin: &Ski
         edge.rect = inset(edge.rect, margin.map(|m| -m));
         for (r, sides) in edge.radii.iter_mut().zip([[3, 0], [1, 0], [1, 2], [3, 2]]) {
             *r = [0, 1].map(|i| kobo_flow::style::round_with(r[i], margin[sides[i]]));
+        }
+    }
+    if c.within == Within::HalfBorder {
+        let half = f.widths.map(|w| w / 2.0);
+        edge.rect = inset(edge.rect, half);
+        for (r, sides) in edge.radii.iter_mut().zip([[3, 0], [1, 0], [1, 2], [3, 2]]) {
+            let less = [0, 1].map(|i| r[i] - half[sides[i]]);
+            // A corner that is round one way only is none.
+            *r = match less.iter().all(|x| *x > 0.0) {
+                true => less,
+                false => [0.0; 2],
+            };
         }
     }
     match &c.shape {
@@ -932,6 +960,81 @@ mod tests {
         };
         assert_eq!((*to, *repeats), (rect(90.0, 10.0, 10.0, 10.0), [false; 2]));
         assert!(pixelated, "the dots of it are to keep their edges");
+    }
+    #[test]
+    fn a_picture_that_is_made_to_fit_one_way_keeps_its_shape_the_other_way() {
+        let of = |repeat, fit: [Size; 2], art: Art| {
+            struct One(Art);
+            impl Gallery for One {
+                fn art(&mut self, _: &str) -> Option<Art> {
+                    Some(self.0.clone())
+                }
+                fn pixels(&mut self, _: &str, _: [f32; 2]) -> Option<Image> {
+                    None
+                }
+            }
+            let l = Back {
+                picture: Picture::Address("a".into()),
+                at: [Size::Sum(0.0, 0.0), Size::Sum(0.0, 0.0)],
+                fit: Fit::Sizes(fit),
+                repeat,
+                origin: Area::Padding,
+                clip: Area::Border,
+                nth: 0,
+                still: false,
+                blend: Blend::Normal,
+                by_light: false,
+                coarse: false,
+            };
+            let mut out = Sink::default();
+            let room = rect(0.0, 0.0, 180.0, 180.0);
+            layer(&mut out, &l, room, plain(room), &mut One(art));
+            out.items.first().map(|i| match i {
+                Item::Image { to, .. } | Item::Drawing { to, .. } => to.size,
+                _ => panic!("no picture"),
+            })
+        };
+        let square = || Art::Pixels([100.0, 100.0]);
+        let wide = || [Size::Sum(52.0, 0.0), Size::Auto];
+        let (round, yes) = (Repeat::Round, Repeat::Yes);
+        assert_eq!(of([round, yes], wide(), square()), Some([60.0; 2]));
+        // With a size for both ways only one changes.
+        let both = [Size::Sum(52.0, 0.0), Size::Sum(52.0, 0.0)];
+        assert_eq!(of([round, yes], both, square()), Some([60.0, 52.0]));
+
+        // A view that is flat without end is still seen, and one with no room
+        // at all is not.
+        let flat = Art::Drawing {
+            svg: "<svg/>".into(),
+            size: [Some(8.0), Some(4e-9)],
+            ratio: Some(2e9),
+        };
+        let tall = [Size::Auto, Size::Sum(0.0, 1.0)];
+        assert_eq!(of([Repeat::No; 2], tall, flat), Some([FAR, 180.0]));
+        let none = Art::Drawing {
+            svg: "<svg/>".into(),
+            size: [Some(0.0); 2],
+            ratio: None,
+        };
+        assert_eq!(of([Repeat::No; 2], [Size::Auto, Size::Auto], none), None);
+    }
+    #[test]
+    fn a_clip_may_go_along_the_middle_of_a_border() {
+        let mut skin = Skin::plain();
+        skin.radii = Some(std::array::from_fn(|_| {
+            [Size::Sum(20.0, 0.0), Size::Sum(20.0, 0.0)]
+        }));
+        let f = Frame {
+            border: rect(0.0, 0.0, 100.0, 80.0),
+            widths: [10.0, 30.0, 20.0, 40.0],
+            ..Frame::default()
+        };
+        let c = super::super::skin::clipping("half-border-box", 1.0).unwrap();
+        let mut l = Layer::default();
+        clip(&mut l, &c, &f, [0.0; 4], &skin);
+        let s = l.clip.unwrap();
+        assert_eq!(s.rect, rect(20.0, 5.0, 65.0, 65.0));
+        assert_eq!(s.radii, [[0.0; 2], [5.0, 15.0], [5.0, 10.0], [0.0; 2]]);
     }
     #[test]
     fn each_corner_of_a_border_has_the_whole_picture_where_all_sides_ask_for_it() {

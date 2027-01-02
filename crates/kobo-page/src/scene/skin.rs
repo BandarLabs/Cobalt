@@ -252,6 +252,8 @@ pub enum Within {
     Margin,
     #[default]
     Border,
+    /// Along the middle of the border.
+    HalfBorder,
     Padding,
     Content,
 }
@@ -999,7 +1001,7 @@ pub(super) fn filter(t: &str) -> Filters {
     }
 }
 /// What a `clip-path` leaves: a shape, the name of a part of the box, or both.
-fn clipping(t: &str, zoom: f32) -> Option<Clipping> {
+pub(super) fn clipping(t: &str, zoom: f32) -> Option<Clipping> {
     let (from, to) = match (t.find('('), t.rfind(')')) {
         (Some(i), Some(end)) if i < end => (t[..i].rfind(' ').map_or(0, |i| i + 1), end + 1),
         _ => (t.len(), t.len()),
@@ -1009,6 +1011,7 @@ fn clipping(t: &str, zoom: f32) -> Option<Clipping> {
     for w in named.split_ascii_whitespace() {
         within = Some(match w {
             "margin-box" => Within::Margin,
+            "half-border-box" => Within::HalfBorder,
             "padding-box" => Within::Padding,
             "content-box" | "fill-box" => Within::Content,
             _ => Within::Border,

@@ -470,28 +470,34 @@ fn is_in_clip(vm: &mut Vm, n: NodeId, m: &M, at: P, deep: u32) -> bool {
     is_in_path(vm, by, m, at, bounds, deep)
 }
 /// The clip path that an element names.
-pub(super) fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
+pub fn named_by(vm: &mut Vm, n: NodeId, clip: &str) -> Option<NodeId> {
     let id = clip.split_once('#')?.1.split(['"', ')']).next()?;
     let dom = &page(vm).dom;
     let found = dom.by_id(dom.root(n), &id.into());
     found.filter(|&c| is(dom, c, "clipPath"))
 }
+/// What a shape that is told in words is measured by: the view, or what the
+/// element is around with its lines or without them. A drawing has no more
+/// boxes than those, so each other name stands for one of them.
+pub fn cut_box(vm: &mut Vm, n: NodeId, clip: &str) -> Option<crate::rect::Rect> {
+    let says = |w: &str| clip.split_ascii_whitespace().any(|x| x == w);
+    if says("view-box") {
+        let [width, height] = shape::view_around(vm, n);
+        return Some(crate::rect::Rect::new(0.0, 0.0, width, height));
+    }
+    match ["fill-box", "content-box", "padding-box"]
+        .into_iter()
+        .any(says)
+    {
+        true => shape::bounds(vm, n),
+        false => shape::lined(vm, n),
+    }
+}
 /// The same for a shape that is told in words, as those of boxes are.
 fn is_in_shape(vm: &mut Vm, n: NodeId, clip: &str, at: P) -> bool {
-    let Some(mut r) = shape::bounds(vm, n) else {
+    let Some(r) = cut_box(vm, n, clip) else {
         return true;
     };
-    if clip.contains("view-box") {
-        let [width, height] = shape::view_around(vm, n);
-        r = crate::rect::Rect::new(0.0, 0.0, width, height);
-    } else if !["fill-box", "content-box", "padding-box"]
-        .iter()
-        .any(|w| clip.contains(w))
-        && value(vm, n, "stroke") != "none"
-    {
-        let by = line_width(vm, n) / 2.0;
-        r = crate::rect::Rect::new(r.x - by, r.y - by, r.width + 2.0 * by, r.height + 2.0 * by);
-    }
     let base = cascade::base(vm, (n, 0));
     let own = crate::boxes::along::Around {
         size: [r.width, r.height],
