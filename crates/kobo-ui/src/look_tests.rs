@@ -234,3 +234,71 @@ fn text_in_a_box_begins_at_the_edge_of_the_box_on_every_panel() {
         );
     }
 }
+
+#[test]
+fn a_dialog_gives_up_its_air_before_it_gives_up_a_word() {
+    let content = (
+        METRICS.screen_margin(),
+        METRICS.width - METRICS.screen_margin(),
+    );
+    let is_cut = |words: usize, roomy: bool| {
+        let node = Node::Text {
+            id: NodeId(2),
+            text: "harbour ".repeat(words),
+            links: Vec::new(),
+        };
+        let overlay = Overlay::modal(NodeId(1), "Read this", vec![node]);
+        let mut layout = Layout::default();
+        let outer = CUT_SHORT.with(|cut| cut.replace(false));
+        layout_overlay_with(
+            &overlay,
+            &METRICS,
+            Face::Text,
+            content,
+            None,
+            false,
+            roomy,
+            &mut layout,
+        );
+        CUT_SHORT.with(|cut| cut.replace(outer))
+    };
+    with_typography(Typography::Fine, || {
+        let fits = (1..600).rfind(|&words| !is_cut(words, false));
+        let fits = fits.expect("a dialog that holds its words");
+        assert!(fits < 599, "no dialog was long enough to be cut");
+        for words in fits.saturating_sub(60)..=fits {
+            assert!(!is_cut(words, true), "{words} of {fits} words");
+        }
+    });
+}
+
+#[test]
+fn a_sheet_of_an_older_application_keeps_its_corner_and_its_thin_edge() {
+    let corner = |typography| with_typography(typography, look::sheet_radius);
+    assert_eq!(corner(Typography::Quiet), 15);
+    assert_eq!(corner(Typography::Fine), 20);
+    let edge = |typography| {
+        with_typography(typography, || {
+            let mut surface = Surface::new(200, 200);
+            let rect = Rect {
+                x: 20,
+                y: 20,
+                width: 160,
+                height: 160,
+            };
+            let all = Rect {
+                x: 0,
+                y: 0,
+                width: 200,
+                height: 200,
+            };
+            draw_sheet(&mut surface, rect, &METRICS, all, true);
+            (20..100)
+                .take_while(|&x| surface.pixels[100 * 200 + x] == tone::INK)
+                .count()
+        })
+    };
+    let as_wide = |width: i32| usize::try_from(width).unwrap();
+    assert_eq!(edge(Typography::Quiet), as_wide(METRICS.hairline()));
+    assert_eq!(edge(Typography::Fine), as_wide(METRICS.button_border()));
+}

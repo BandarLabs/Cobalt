@@ -20,7 +20,18 @@ use super::{
 /// The corner of a dialog and of a card slid over the page, in tenths of a
 /// millimetre. Rounder than a button's, as the larger of two shapes one inside
 /// the other has to be for their corners to look alike.
-pub(crate) const SHEET_RADIUS_TENTH_MM: i32 = 20;
+const SHEET_RADIUS_TENTH_MM: i32 = 20;
+/// The corner it had before, which an older application keeps.
+const OLD_SHEET_RADIUS_TENTH_MM: i32 = 15;
+/// The corner of a sheet on the screen being painted. What is drawn around it
+/// and what is masked behind it have to agree on it.
+pub(crate) fn sheet_radius() -> i32 {
+    if current() {
+        SHEET_RADIUS_TENTH_MM
+    } else {
+        OLD_SHEET_RADIUS_TENTH_MM
+    }
+}
 
 /// Whether the screen being laid out or painted is drawn this way.
 pub(crate) fn current() -> bool {
@@ -42,6 +53,14 @@ pub(crate) fn with_title<T>(body: impl FnOnce() -> T) -> T {
 fn ascent(size: FontSize) -> i32 {
     size.ascent_in(Face::Text)
         .unwrap_or_else(|| size.line_height() * 4 / 5)
+}
+
+/// How much further the heavier serif starts its letters below the top of a
+/// line. A label that is drawn in it within the height of a regular one is
+/// raised by this, so that both stand on the same line and no descender falls
+/// out of the room that is painted again with it.
+pub(crate) fn title_drop(size: FontSize) -> i32 {
+    with_title(|| ascent(size)) - ascent(size)
 }
 
 /// How far above its own line a section's heading reaches. The heading is set

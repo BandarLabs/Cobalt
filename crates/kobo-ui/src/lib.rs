@@ -3694,6 +3694,9 @@ fn layout_overlay_with(
         cursor = cursor.saturating_add(header).saturating_add(gap);
     }
     let overlay_bottom = metrics.height.saturating_sub(2 * margin + padding);
+    // Words that do not fit are cut to what does, so their height alone never
+    // says that any were lost.
+    let outer = CUT_SHORT.with(|cut| cut.replace(false));
     for (position, node) in overlay.nodes.iter().enumerate() {
         if scratch.nodes.len() >= MAX_LAYOUT_NODES {
             break;
@@ -3770,7 +3773,8 @@ fn layout_overlay_with(
         None
     };
     let wanted = end.map_or(cursor - gap, |end| end) + padding;
-    if roomy && wanted > metrics.height - 2 * margin {
+    let is_cut = CUT_SHORT.with(|cut| cut.replace(outer));
+    if roomy && (is_cut || wanted > metrics.height - 2 * margin) {
         layout_overlay_with(
             overlay,
             metrics,
@@ -3782,6 +3786,9 @@ fn layout_overlay_with(
             layout,
         );
         return;
+    }
+    if is_cut {
+        CUT_SHORT.with(|cut| cut.set(true));
     }
     let height = min(wanted, metrics.height - 2 * margin);
 
@@ -21146,7 +21153,7 @@ fn paint_layout(
             }
         }
         if shades_page && node.kind == LayoutKind::Overlay && node.rect.width != metrics.width {
-            scheme::cover_rounded(node.rect, metrics.tenth_mm(look::SHEET_RADIUS_TENTH_MM));
+            scheme::cover_rounded(node.rect, metrics.tenth_mm(look::sheet_radius()));
         } else if matches!(node.kind, LayoutKind::Overlay | LayoutKind::Notice) {
             scheme::cover(node.rect);
         }
@@ -23646,17 +23653,20 @@ fn paint_layout(
                     clip,
                 );
             }
-            LayoutKind::FieldLabel => look::with_title(|| {
-                draw_lines(
-                    surface,
-                    &node.text_lines,
-                    node.rect.x,
-                    node.rect.y,
-                    FontSize::Caption,
-                    tone::INK,
-                    clip,
-                );
-            }),
+            LayoutKind::FieldLabel => {
+                let top = node.rect.y - look::title_drop(FontSize::Caption);
+                look::with_title(|| {
+                    draw_lines(
+                        surface,
+                        &node.text_lines,
+                        node.rect.x,
+                        top,
+                        FontSize::Caption,
+                        tone::INK,
+                        clip,
+                    );
+                });
+            }
             // A hint is muted, an error is ink: the same line, saying
             // something the reader has to act on.
             LayoutKind::FieldNote(error) => draw_lines(
@@ -24346,20 +24356,20 @@ fn draw_sheet(
     clip: Rect,
     shaded: bool,
 ) {
-    let radius = metrics.tenth_mm(look::SHEET_RADIUS_TENTH_MM);
+    let radius = metrics.tenth_mm(look::sheet_radius());
+    let (edge, width) = if look::current() {
+        (tone::INK, metrics.button_border())
+    } else if shaded {
+        (tone::INK, metrics.hairline())
+    } else {
+        (tone::MUTED, metrics.hairline())
+    };
     if shaded {
         fill_rounded_clipped(surface, rect, radius, tone::PAPER, clip);
     } else {
         fill_clipped(surface, rect, tone::PAPER, clip);
     }
-    stroke_rounded_clipped(
-        surface,
-        rect,
-        radius,
-        tone::INK,
-        metrics.button_border(),
-        clip,
-    );
+    stroke_rounded_clipped(surface, rect, radius, edge, width, clip);
 }
 
 /// The square a mark occupies inside a bar control's touch target.
