@@ -234,7 +234,10 @@ pub fn moment(moment: Moment) -> Screen {
             Glyph::Plus,
         )
         .stepper(
-            format!("Hour {:02}", civil.hour),
+            format!(
+                "Hour {}",
+                kobo_sdk::clock::reader_time_format().hour(u8::try_from(civil.hour).unwrap_or(0))
+            ),
             "hour-back",
             Glyph::Minus,
             "hour-on",

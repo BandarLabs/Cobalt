@@ -8,6 +8,7 @@ use crate::moment::{clock_time, Moment, DAY};
 use crate::sky::{
     crossings, magnitude, moon_lit, Body, Crossings, Observer, DISC_RISES, FULL_DARK, POINT_RISES,
 };
+use kobo_sdk::clock::{reader_time_format, TimeFormat};
 
 /// A stretch of one night, as shares of the day that starts at noon.
 type Stretch = (f64, f64);
@@ -292,7 +293,13 @@ impl Sheet<'_> {
     /// The table of planets. Answers where it ends.
     fn planets(&mut self, night: &Night, top: f32) -> f32 {
         let scale = self.chart.scale;
-        let columns = [252.0, 700.0, 834.0, 976.0].map(|column| self.left + column * scale);
+        // "10:00 AM" is half as wide again as "10:00", so the columns of times
+        // stand further apart when the owner has chosen twelve hours.
+        let columns = match reader_time_format() {
+            TimeFormat::Hours24 => [252.0, 700.0, 834.0, 976.0],
+            TimeFormat::Hours12 => [206.0, 700.0, 862.0, 976.0],
+        }
+        .map(|column| self.left + column * scale);
         let heads = top + 52.0 * scale;
         let left = self.left;
         self.write(
@@ -310,8 +317,6 @@ impl Sheet<'_> {
         for planet in &night.planets {
             self.write(planet.planet.name(), left, row, STRONG, Hold::Left);
             let ink = if planet.seen { FULL } else { 170 };
-            let when = (Cut::Regular, Size::Normal, ink);
-            self.write(&planet.after_dark, columns[0], row, when, Hold::Left);
             let dash = "\u{2013}";
             let bright = magnitude_words(planet.magnitude);
             let cells = [
@@ -319,6 +324,15 @@ impl Sheet<'_> {
                 planet.sets.as_deref().unwrap_or(dash),
                 bright.as_str(),
             ];
+            // A planet that sets and rises again in one night has two times
+            // here, which twelve hours can make too long for the column.
+            let letters = self.chart.letters;
+            let room =
+                columns[1] - letters.width(cells[0], PLAIN.0, PLAIN.1) - columns[0] - 16.0 * scale;
+            let fits = letters.width(&planet.after_dark, Cut::Regular, Size::Normal) <= room;
+            let size = if fits { Size::Normal } else { Size::Small };
+            let when = (Cut::Regular, size, ink);
+            self.write(&planet.after_dark, columns[0], row, when, Hold::Left);
             for (text, x) in cells.into_iter().zip(&columns[1..]) {
                 self.write(text, *x, row, PLAIN, Hold::Right);
             }
