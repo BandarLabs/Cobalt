@@ -9,13 +9,16 @@ Log bird sightings offline and keep a life list on your Kobo.
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/search.png" alt="Searching a pack"><br>Searching a pack</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/detail-photo.png" alt="A species with its licensed photo"><br>A species with its licensed photo</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/detail-photo.png" alt="A species with its picture and credit"><br>A species with its picture and credit</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/tally.png" alt="Tallying during an outing"><br>Tallying during an outing</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/export.png" alt="Exporting a checklist"><br>Exporting a checklist</td>
 </tr>
 </table>
+
+The Canada Goose is a plate by M. A. Koekkoek from *Ornithologia Neerlandica*
+(1922), which is in the public domain.
 
 ## Features
 
