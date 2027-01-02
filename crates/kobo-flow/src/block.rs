@@ -938,7 +938,7 @@ impl Flow {
         if near.wide <= 0.0 || !self.is_closed(id, mode) {
             return false;
         }
-        let e = self.edges(id, Some(line));
+        let e = self.edges_first(id, Some(line));
         let look = self.node(id).look.clone();
         let axis = mode.line();
         let need = match look.size[axis] {
@@ -955,7 +955,7 @@ impl Flow {
     /// How much of a line a float takes with its margins.
     fn float_along(&mut self, id: Id, line: f32, mode: Mode) -> f32 {
         let axis = mode.line();
-        let e = self.edges(id, Some(line));
+        let e = self.edges_first(id, Some(line));
         let look = self.node(id).look.clone();
         let m = e.margin_along(axis);
         let size = match self.named(id, look.size[axis], axis, Some(line), &e) {
@@ -1013,7 +1013,7 @@ impl Flow {
         }
         let mode = run.mode;
         let (l, b) = (mode.line(), mode.block());
-        let e = self.edges(id, Some(run.line));
+        let e = self.edges_first(id, Some(run.line));
         let m = mode.sides(e.margin);
         let look = self.node(id).look.clone();
         let hollow = self.is_hollow(id, mode, run.line);
@@ -1504,7 +1504,7 @@ impl Flow {
             run.near = near;
         }
         let (l, b) = (mode.line(), mode.block());
-        let e = self.edges(id, Some(run.line));
+        let e = self.edges_first(id, Some(run.line));
         let m = mode.sides(e.margin);
         let mut whole = [Some(run.line); 2];
         whole[b] = self.base_for(run, id);
