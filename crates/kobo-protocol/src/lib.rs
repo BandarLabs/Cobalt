@@ -5,6 +5,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+pub use kobo_ui::TimeFormat;
 use kobo_ui::{
     Accent, ActionId, BannerLevel, BarAction, BarStyle, BottomAction, Caret, Cell, ControlState,
     FieldKind, FontHandle, Freeform, Glyph, LandscapeTurn, NavBar, Node, NodeId, Orientation,
@@ -444,6 +445,7 @@ pub const SELECTED_GRID_VERSION: u8 = 13;
 mod board;
 pub mod channel;
 pub mod durability;
+pub mod home;
 mod keys;
 mod notices;
 pub mod packed;
@@ -4377,9 +4379,11 @@ fn valid_secret_names(names: &[String]) -> bool {
 }
 
 /// A bounded server address without embedded account details or query tokens.
+///
+/// It is `https`, or plain `http` to a server at home.
 #[must_use]
 pub fn valid_secret_server(server: &str) -> bool {
-    server.starts_with("https://")
+    (server.starts_with("https://") || home::is_plain_home(server))
         && server.len() <= 512
         && !server.contains(['@', '?', '#', '\\'])
         && !server.chars().any(char::is_whitespace)

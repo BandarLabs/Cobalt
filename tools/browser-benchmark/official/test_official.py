@@ -16,6 +16,7 @@ from smalt_page import (
     Transfers,
     decoded,
     fetch,
+    response,
     pack,
     stop_page,
     read_response,
@@ -192,6 +193,61 @@ class Reports(unittest.TestCase):
             with self.assertRaises(OSError):
                 transfers.add(sock)
 
+    def test_delayed_reply_has_more_time_than_loopback_connect(self):
+        closed = Transfers()
+        with patch("smalt_page.http.client.HTTPConnection") as connection:
+            conn = connection.return_value
+            reply = conn.getresponse.return_value
+            reply.status = 204
+            reply.read1.return_value = b""
+            reply.getheaders.return_value = []
+            conn.getresponse.side_effect = lambda: self.delayed_reply(conn, reply)
+            fetch(None, "http://localhost:8000/slow", closed)
+            self.assertEqual(connection.call_args.kwargs["timeout"], 3)
+            self.assertFalse(closed.sockets)
+
+    def delayed_reply(self, conn, reply):
+        self.assertGreater(conn.sock.settimeout.call_args.args[0], 3)
+        return reply
+
+    def test_default_language_matches_the_broker_and_respects_overrides(self):
+        with patch("smalt_page.http.client.HTTPConnection") as connection:
+            conn = connection.return_value
+            reply = conn.getresponse.return_value
+            reply.status = 204
+            reply.getheaders.return_value = []
+            reply.read.return_value = b""
+            url = "http://web-platform.test:8000/"
+            response(None, url)
+            self.assertEqual(
+                conn.request.call_args.args[3]["Accept-Language"], "en-US,en;q=0.5"
+            )
+            headers = {"X-Test": "test"}
+            response(None, url, headers=headers)
+            self.assertEqual(headers, {"X-Test": "test"})
+            self.assertEqual(
+                conn.request.call_args.args[3],
+                {"X-Test": "test", "Accept-Language": "en-US,en;q=0.5"},
+            )
+            for value in ("bzh", ""):
+                response(None, url, headers={"aCcEpT-LaNgUaGe": value})
+                self.assertEqual(
+                    conn.request.call_args.args[3], {"aCcEpT-LaNgUaGe": value}
+                )
+
+    def test_http_reason_is_independent_of_status_and_headers(self):
+        with patch("smalt_page.http.client.HTTPConnection") as connection:
+            reply = connection.return_value.getresponse.return_value
+            reply.status = 200
+            reply.reason = "Nonstandard"
+            reply.getheaders.return_value = [("X-Example", "yes")]
+            reply.getheader.return_value = None
+            reply.read.return_value = b"data"
+            url = "http://web-platform.test:8000/sample"
+            self.assertEqual(
+                response(None, url), (200, url, b"data", ["X-Example", "yes"], "Nonstandard")
+            )
+
     def test_transport(self):
         self.assertEqual(pack("λ"), b"\x00\x00\x00\x02" + "λ".encode())
         for url in [
@@ -209,6 +265,68 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.page = Page(None, None)
         self.page.js = AsyncMock(return_value="true")
         self.page.send = Mock()
+
+    async def test_request_header_bytes_and_response_reason(self):
+        url = "http://web-platform.test:8000/sample"
+        fields = [b"7", b"GET", url.encode(), b""] + [b"0"] * 12
+        fields.extend([b"X-Test", "øå".encode()])
+        with patch("smalt_page.response") as get:
+            get.return_value = (201, url, b"data", ["X-Name", "123"], "Special")
+            await self.page.resource(fields)
+        self.assertEqual(get.call_args.args[4], {"X-Test": "øå"})
+        self.page.send.assert_called_once_with(
+            "H", b"7", 201, url, b"data", "X-Name", "123", "Special"
+        )
+
+    async def test_only_a_redirect_for_the_page_skips_the_body(self):
+        url = "http://web-platform.test:8000/sample"
+        fields = [b"7", b"GET", url.encode(), b""] + [b"0"] * 12
+        fields[6] = b"1"
+        with patch("smalt_page.http.client.HTTPConnection") as connection:
+            conn = connection.return_value
+            reply = conn.getresponse.return_value
+            reply.status = 302
+            reply.reason = "Moved"
+            reply.getheaders.return_value = [("Location", "/new")]
+            reply.getheader.side_effect = lambda name: (
+                "/new" if name.lower() == "location" else None
+            )
+            reply.read1.side_effect = TimeoutError("stalled redirect body")
+            await self.page.resource(fields)
+            reply.read1.assert_not_called()
+            self.assertEqual(self.page.send.call_args.args[0], chr(29))
+            conn.close.assert_called_once()
+            self.assertFalse(self.page.closed.sockets)
+
+            # A manual redirect and a 302 without Location both have a body.
+            fields[6] = b"0"
+            reply.read1.side_effect = [b"manual", b""]
+            await self.page.resource(fields)
+            self.assertEqual(self.page.send.call_args.args[4], b"manual")
+            fields[6] = b"1"
+            reply.getheaders.return_value = []
+            reply.getheader.side_effect = None
+            reply.getheader.return_value = None
+            reply.read1.side_effect = [b"ordinary", b""]
+            await self.page.resource(fields)
+            self.assertEqual(self.page.send.call_args.args[4], b"ordinary")
+
+    async def test_redirects_return_the_original_request_only_when_following(self):
+        url = "http://web-platform.test:8000/sample"
+        fields = [b"7", b"GET", url.encode(), b""] + [b"0"] * 12
+        with patch("smalt_page.response") as get:
+            get.return_value = (302, url, b"", ["Location", "/new"], "Moved")
+            await self.page.resource(fields)
+            self.assertEqual(self.page.send.call_args.args[0], "H")
+            fields[6] = b"1"
+            get.return_value = (302, url, None, ["Location", "/new"], "Moved")
+            await self.page.resource(fields)
+            self.assertEqual(
+                self.page.send.call_args.args,
+                (chr(29), b"7", 302, 1, 1, "Location", "/new", *fields[1:]),
+            )
+            await self.page.resource(fields, hops=11)
+            self.assertEqual(self.page.send.call_args.args, ("X", b"7", "redirect limit"))
 
     def keys(self, text):
         return self.page.action(

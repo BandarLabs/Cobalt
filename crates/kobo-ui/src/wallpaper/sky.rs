@@ -8,6 +8,7 @@
 )]
 use super::desk::{Page, Place, INK, PAPER, RUST, TEAL};
 use super::scene::{day_number, day_of, SleepMoment};
+use crate::TimeFormat;
 use std::f64::consts::TAU;
 
 pub(super) fn sun(at: SleepMoment, place: &Place) -> (i32, i32) {
@@ -33,9 +34,12 @@ pub(super) fn sun(at: SleepMoment, place: &Place) -> (i32, i32) {
     ((noon - arc).round() as i32, (noon + arc).round() as i32)
 }
 
-pub(super) fn clock(minutes: i32) -> String {
+pub(super) fn clock(minutes: i32, format: TimeFormat) -> String {
     let t = minutes.rem_euclid(1440);
-    format!("{:02}:{:02}", t / 60, t % 60)
+    format.time(
+        u8::try_from(t / 60).unwrap_or(0),
+        u8::try_from(t % 60).unwrap_or(0),
+    )
 }
 
 pub(super) fn daylight(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Option<&Place>) {
@@ -49,7 +53,7 @@ pub(super) fn daylight(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Opt
         (None, _) => "Daylight".into(),
         (_, 0) => "Polar night".into(),
         (_, 1440) => "Midnight sun".into(),
-        _ => clock(set),
+        _ => clock(set, at.time_format),
     };
     p.center(&title, 334, 151, INK);
     if span > 0 && span < 1440 {
@@ -73,7 +77,7 @@ pub(super) fn daylight(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Opt
     hills(p);
     if place.is_some() && span > 0 && span < 1440 {
         p.pair(
-            &format!("Sunrise  {}", clock(rise)),
+            &format!("Sunrise  {}", clock(rise, at.time_format)),
             &format!("{}h {:02}m daylight", span / 60, span % 60),
             1285,
             PAPER,
@@ -331,7 +335,7 @@ fn moonrise(midnight: f64, place: &Place) -> Option<i32> {
 
 pub(super) fn stars(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Option<&Place>) {
     let gold = [255, 204, 102];
-    p.pair(date, "21:00", 82, PAPER);
+    p.pair(date, &at.time_format.time(21, 0), 82, PAPER);
     p.center("Tonight’s sky", 177, 53, PAPER);
     p.dot(500, 663, 411, [136, 170, 187]);
     p.dot(500, 663, 408, INK);
@@ -404,7 +408,7 @@ pub(super) fn stars(p: &mut Page<'_>, at: SleepMoment, date: &str, place: Option
     let rise = place
         .and_then(|city| moonrise(days - 21. / 24., city))
         .map_or_else(String::new, |minutes| {
-            format!("     Moonrise ≈ {}", clock(minutes))
+            format!("     Moonrise ≈ {}", clock(minutes, at.time_format))
         });
     let lit = super::moon::lit_at(unix);
     p.label(
@@ -427,6 +431,7 @@ mod tests {
         let at = SleepMoment {
             unix: 1_797_400_800,
             offset_minutes: 330,
+            time_format: crate::TimeFormat::Hours24,
         };
         let (rise, set) = sun(at, &Place::parse("12.97,77.59,Bengaluru").unwrap());
         assert!((385..405).contains(&rise) && (1065..1090).contains(&set));

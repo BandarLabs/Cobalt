@@ -101,6 +101,14 @@ On a reader the offset comes from the time zone picked in Settings, then from
 the firmware's `TZ` or zone file, then UTC. A zone picked in the simulator's
 Settings is kept only for that run and does not move the simulator's clock.
 
+The runtime also tells every application how its owner has times written, in
+`KOBO_TIME_FORMAT`: `24` or `12`. Show a time of day with
+`Snapshot::time_of_day()` or `kobo_sdk::when::spoken`, which follow it, and
+keep or send times in the 24-hour form. `kobo_sdk::clock::reader_time` writes
+a kept "14:30" the owner's way. Set `KOBO_TIME_FORMAT=12` before `kobo dev`
+to see an application in 12-hour time. A choice made in the simulator's
+Settings turns its status bar at once.
+
 `KOBO_SIM_CLOCK_MILLIS` starts the simulator's clock at a chosen moment, and
 an application that reads the time through `SystemClock::reader()` starts
 from the same moment, so a run can be placed on any day. The status bar

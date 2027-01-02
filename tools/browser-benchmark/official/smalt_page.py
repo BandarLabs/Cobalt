@@ -13,6 +13,7 @@ from functools import lru_cache
 from urllib.parse import urlsplit, urljoin
 
 MAX = 64 << 20
+REDIRECT = b"\x1d"
 
 
 class PageError(Exception):
@@ -110,7 +111,20 @@ def decoded(data, encoding):
     return body
 
 
-def fetch(ca, url, method="GET", body=None, headers=None, follow=True, closed=None):
+def fetch(ca, url, closed=None):
+    # The navigation packet only carries the status code.
+    return response(ca, url, closed=closed)[:4]
+
+
+def response(
+    ca, url, method="GET", body=None, headers=None, *, redirect="follow", closed=None
+):
+    # This transport replaces the desktop broker. Use its fixed language
+    # preference unless the caller supplied one, including an empty value.
+    headers = headers or {}
+    if not any(name.lower() == "accept-language" for name in headers):
+        headers = {**headers, "Accept-Language": "en-US,en;q=0.5"}
+
     # Preserve the original host, port, TLS server name and origin. The only
     # peer of this transport is the isolated wptrunner server on loopback.
     for _ in range(12):
@@ -153,25 +167,34 @@ def fetch(ca, url, method="GET", body=None, headers=None, follow=True, closed=No
                 method,
                 (u.path or "/") + ("?" + u.query if u.query else ""),
                 body,
-                headers or {},
+                headers,
             )
+            if sock is not None:
+                # Loopback connections should be quick, but WPT intentionally
+                # delays some replies. The runner owns the page deadline and
+                # Transfers.close interrupts pending reads when it expires.
+                sock.settimeout(10)
             r = conn.getresponse()
-            if (
-                follow
-                and r.status in (301, 302, 303, 307, 308)
-                and r.getheader("location")
-            ):
-                url = urljoin(url, r.getheader("location"))
-                if r.status == 303 or (method == "POST" and r.status in (301, 302)):
-                    body = None
-                    method = "GET"
-                continue
+            if r.status in (301, 302, 303, 307, 308):
+                location = r.getheader("location")
+                if redirect == "page" and location is not None:
+                    # Only the headers go back for a redirect decision. The
+                    # server need not finish sending the discarded body.
+                    pairs = [v for pair in r.getheaders() for v in pair]
+                    return r.status, url, None, pairs, r.reason
+                if redirect == "follow" and location:
+                    url = urljoin(url, location)
+                    if r.status == 303 or (method == "POST" and r.status in (301, 302)):
+                        body = None
+                        method = "GET"
+                    continue
             data = r.read(MAX + 1) if closed is None else read_response(r, closed)
             if len(data) > MAX:
                 raise ValueError("body exceeds page pipe limit")
             if method != "HEAD" and r.status not in (204, 205, 304):
                 data = decoded(data, r.getheader("Content-Encoding"))
-            return (r.status, url, data, [v for pair in r.getheaders() for v in pair])
+            pairs = [v for pair in r.getheaders() for v in pair]
+            return r.status, url, data, pairs, r.reason
         finally:
             if sock is not None:
                 closed.discard(sock)
@@ -286,12 +309,14 @@ class Page:
             raise ValueError("command too large")
         self.proc.stdin.write(pack(msg))
 
-    async def resource(self, f):
+    async def resource(self, f, hops=0):
         try:
             method, url = f[1].decode(), f[2].decode()
             start = 16 + 2 * int(f[15])
             headers = {
-                k.decode(): v.decode("latin1")
+                # The page pipe encodes characters as UTF-8. HTTPConnection
+                # maps each character back to the original header byte.
+                k.decode("ascii"): v.decode("utf-8")
                 for k, v in zip(f[start::2], f[start + 1 :: 2])
                 if k.lower()
                 not in (
@@ -302,17 +327,25 @@ class Page:
                     b"transfer-encoding",
                 )
             }
-            status, final, body, pairs = await asyncio.to_thread(
-                fetch,
+            status, final, body, pairs, reason = await asyncio.to_thread(
+                response,
                 self.ca,
                 url,
                 method,
                 f[3] or None,
                 headers,
-                f[6][:1] == b"1",
-                self.closed,
+                redirect="page" if f[6][:1] == b"1" else "manual",
+                closed=self.closed,
             )
-            self.send("H", f[0], status, final, body, *pairs)
+            # The page can apply its own referrer, origin and method rules.
+            # Every resulting request goes through the same loopback checks.
+            if body is None:
+                hops += 1
+                if hops >= 12:
+                    raise ValueError("redirect limit")
+                self.send(REDIRECT.decode(), f[0], status, hops, len(pairs) // 2, *pairs, *f[1:])
+                return
+            self.send("H", f[0], status, final, body, *pairs, reason)
         except (OSError, ValueError, IndexError, http.client.HTTPException) as exc:
             self.send("X", f[0], str(exc)[:200])
 
@@ -344,7 +377,7 @@ class Page:
             if kind == b"Q":
                 self.send("l", 0)
                 continue
-            if kind not in (b"E", b"R"):
+            if kind not in (b"E", b"R", REDIRECT):
                 continue
             fields = []
             pos = 5
@@ -355,10 +388,15 @@ class Page:
                     raise PageError("ERROR", "Invalid desktop field size")
                 fields.append(packet[pos : pos + n])
                 pos += n
-            if kind == b"R":
+            if kind in (b"R", REDIRECT):
                 if len(self.pending) >= 128:
                     raise PageError("ERROR", "Too many concurrent requests")
-                task = asyncio.create_task(self.resource(fields))
+                hops = 0
+                if kind == REDIRECT:
+                    if not fields or fields[0] not in {str(i).encode() for i in range(1, 12)}:
+                        raise PageError("ERROR", "Invalid redirect count")
+                    hops = int(fields.pop(0))
+                task = asyncio.create_task(self.resource(fields, hops))
                 self.pending.add(task)
                 task.add_done_callback(self.pending.discard)
             elif fields[0] == str(self.serial).encode():

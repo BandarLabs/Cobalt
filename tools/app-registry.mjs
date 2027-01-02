@@ -24,7 +24,7 @@ const APP_FIELDS = new Set([
 // The first Cobalt whose kobo command reads a companion block. An app that
 // takes files from a computer is not offered before the command that sends
 // them exists, because its own screen tells the owner to run it.
-const COMPANION_SINCE = "0.3.101";
+const COMPANION_SINCE = "0.3.102";
 // The most an app's folder on the reader may hold, in kilobytes.
 const MAX_RECEIVED_KB = 256 * 1024;
 const MAX_RECEIVED_TYPES = 32;

@@ -1,5 +1,6 @@
 //! Readeck requests bound to an owner-entered HTTPS server and API token.
-//! Deliberately no unbound token, OAuth, annotation or arbitrary write access.
+//! Deliberately no unbound token, annotation or arbitrary write access. The
+//! sign-in that brings a token carries none, and is in `phone_sign_in`.
 use kobo_protocol::{Credential, CredentialUse, SecretHeader};
 
 pub(super) fn allowed(
@@ -18,7 +19,8 @@ pub(super) fn allowed(
     {
         return false;
     }
-    let (Ok(base), Ok(target)) = (kobo_net::parse(server), kobo_net::parse(url)) else {
+    let (Ok(base), Ok(target)) = (kobo_net::parse_server(server), kobo_net::parse_server(url))
+    else {
         return false;
     };
     let Some(route) = target.path.strip_prefix(base.path.trim_end_matches('/')) else {

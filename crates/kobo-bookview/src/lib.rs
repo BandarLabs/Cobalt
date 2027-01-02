@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 pub mod comic;
+pub mod covers;
 #[cfg(feature = "raster")]
 mod diagrams;
 mod figures;

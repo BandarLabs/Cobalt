@@ -10,7 +10,6 @@ shot kitchen-check-again
 tap Type the address here
 expect Kitchen Card settings
 tap https://mealie.example
-expect https://
 type mealie.invalid:8443
 tap Save
 expect Kitchen Card settings

@@ -820,7 +820,7 @@ const TIMEZONE_USAGE: &str = concat!(
     "\n\
      \x20      kobo timezone list [--json]\n\
      \n\
-     The reader's time zone, as Settings, Time zone picks it on the reader.\n\
+     The reader's time zone, as Settings, Time picks it on the reader.\n\
      \n\
      \x20 status      The zone the reader keeps time in, if one was chosen.\n\
      \x20 set ZONE    Keep time in ZONE, by its name (Asia/Kolkata) or its\n\
@@ -1310,6 +1310,7 @@ fn greenwich() -> kobo_ui::SleepMoment {
             .and_then(|since| i64::try_from(since.as_secs()).ok())
             .unwrap_or(0),
         offset_minutes: 0,
+        time_format: kobo_ui::TimeFormat::Hours24,
     }
 }
 

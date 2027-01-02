@@ -20,8 +20,8 @@ const introduced = new Map([
   ["stash push", "0.3.83"],
   ["stash sync", "0.3.83"],
   // Sending to an app through the companion block in its manifest.
-  ["send --to", "0.3.101"],
-  ["queue folder", "0.3.101"],
+  ["send --to", "0.3.102"],
+  ["queue folder", "0.3.102"],
   ["mirror show", "0.3.90"],
   ["mirror on", "0.3.90"]
 ]);

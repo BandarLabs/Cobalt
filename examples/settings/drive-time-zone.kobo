@@ -2,9 +2,9 @@
 # Settings shows from then on. With nothing chosen the network may suggest
 # a city above the regions, so the route taps regions by name.
 wait-for Settings
-wait-for Time zone
-expect Not set
-tap Time zone
+wait-for Time
+expect Time zone not set
+tap Time
 wait-for Africa
 expect Americas
 expect Europe
@@ -20,7 +20,7 @@ wait-for Settings
 expect Accra
 shot time-zone-kept
 # The region names the city kept in it, and opens with it marked.
-tap Time zone
+tap Time
 wait-for Africa
 expect Accra
 expect-missing Suggested

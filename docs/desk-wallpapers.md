@@ -61,6 +61,9 @@ kobo wallpaper mode auto
 kobo wallpaper choose weather
 ```
 
+Times are written in 24-hour or 12-hour form, as chosen under **Time** in
+Settings on your Kobo.
+
 The city defaults to the representative city of your chosen time zone
 where available. Use coordinates in your local time zone. Weather window
 and the morning part of Through the day send rounded coordinates to

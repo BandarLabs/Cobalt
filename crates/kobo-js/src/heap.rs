@@ -1422,6 +1422,20 @@ impl Heap {
             Some(a)
         }
     }
+    /// Short names can be checked without allocating or flattening a rope.
+    #[inline]
+    pub(crate) fn quick_name(&mut self, s: Str) -> Option<Atom> {
+        let cell = &mut self.strings[s.0 as usize];
+        if !cell.atom.is_none() {
+            return Some(cell.atom);
+        }
+        let Text::Short(bytes) = &cell.text else {
+            return None;
+        };
+        let view = View::Latin1(&bytes[..cell.len as usize]);
+        cell.atom = self.atoms.find(view).unwrap_or(Atom::NONE);
+        Some(cell.atom)
+    }
     /// The string as a property key.
     #[inline]
     pub fn str_atom(&mut self, s: Str) -> Atom {
@@ -1429,14 +1443,25 @@ impl Heap {
         if !a.is_none() {
             return a;
         }
-        self.str_atom_slow(s)
+        self.str_atom_slow::<true>(s)
     }
-    fn str_atom_slow(&mut self, s: Str) -> Atom {
+    /// A read can use an existing name or an array index without permanently
+    /// keeping every string a script asks about.
+    #[inline]
+    pub(crate) fn known_key(&mut self, s: Str) -> Atom {
+        let a = self.strings[s.0 as usize].atom;
+        if !a.is_none() {
+            return a;
+        }
+        self.str_atom_slow::<false>(s)
+    }
+    fn str_atom_slow<const INSERT: bool>(&mut self, s: Str) -> Atom {
         self.flatten(s);
         let view = view_of(&self.strings, &self.atoms, s);
         // The view borrows the names, so a new name is added from a copy.
         let atom = match self.atoms.find(view) {
             Some(atom) => atom,
+            None if !INSERT => return Atom::NONE,
             None => match view {
                 View::Latin1(v) => {
                     let v = v.to_vec();

@@ -4,8 +4,8 @@
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
   "page_description": "Open links from Cobalt apps, search the web and turn through pages as their sites made them. Sign in to sites and stay signed in, switch to Reader for the plain text, save an article to your library, and listen to the sound on a page.",
-  "version": "0.1.45",
-  "release_notes": "Pages that visibly change, such as countdowns, keep updating while you watch. Work off screen still pauses to save battery. Large pages with hidden charts can finish showing their results.",
+  "version": "0.1.48",
+  "release_notes": "Downloads save as soon as you tap them, and the page stays open. Back from a news story returns to the list you opened it from. Text fields show one cursor. Times follow the 24-hour or 12-hour choice in Settings.",
   "glyph": "reader",
   "capabilities": [
     "network",

@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-js"
-version = "0.3.100"
+version = "0.3.101"
 dependencies = [
  "libm",
  "miniz_oxide",
@@ -767,6 +767,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-properties",
  "unicode-segmentation",
+ "wasmparser",
 ]
 
 [[package]]

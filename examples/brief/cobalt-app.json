@@ -3,12 +3,12 @@
   "display_name": "Daily Brief",
   "short_label": "Daily Brief",
   "summary": "A daily news brief from the sites and feeds you choose, with every story kept for offline reading.",
-  "version": "1.0.24",
+  "version": "1.0.25",
   "glyph": "sunrise",
   "capabilities": [
     "network",
     "scheduled-wake",
     "frontlight-control"
   ],
-  "release_notes": "Tap Sources to tick any mix of world news, science and Hacker News, or add a website or feed of your own. The twelve stories are shared between them. A brief you already have keeps its list until you change it."
+  "release_notes": "The time a brief was fetched follows the new Time format choice in Settings, 24-hour or 12-hour, once your Kobo has the next version of Cobalt."
 }

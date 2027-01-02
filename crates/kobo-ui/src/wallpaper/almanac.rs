@@ -277,7 +277,7 @@ pub(super) fn draw_almanac(
                 + layout.time_cap;
             text_centred(
                 surface,
-                &format!("{hour:02}:{minute:02}"),
+                &moment.time_format.time(*hour, *minute),
                 (across, time),
                 Face::Text,
                 layout.time_cap,
@@ -501,6 +501,7 @@ mod tests {
     const ASLEEP: SleepMoment = SleepMoment {
         unix: 20_800 * 86_400 + 22 * 3600 + 40 * 60,
         offset_minutes: 0,
+        time_format: crate::TimeFormat::Hours24,
     };
 
     fn drawn(colour: bool, at: Ground) -> Surface {

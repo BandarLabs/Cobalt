@@ -77,7 +77,7 @@ impl Moment {
         }
     }
 
-    /// "21:00".
+    /// "21:00", or "9:00 PM".
     pub fn time(self) -> String {
         clock_time(self.0)
     }
@@ -101,10 +101,11 @@ impl Moment {
     }
 }
 
-/// The time of day of a count of minutes, on a clock with 24 hours.
+/// The time of day of a count of minutes, as the owner has times written.
 pub fn clock_time(minutes: i64) -> String {
     let within = minutes.rem_euclid(DAY);
-    format!("{:02}:{:02}", within / 60, within % 60)
+    let part = |value: i64| u8::try_from(value).unwrap_or(0);
+    kobo_sdk::clock::reader_time_format().time(part(within / 60), part(within % 60))
 }
 
 pub fn month_name(month: i64) -> &'static str {
@@ -193,6 +194,15 @@ mod tests {
         assert_eq!(at(2050, 12, 31, 23, 30).moved(60).date(), "31 Dec 2050");
         assert_eq!(at(1900, 1, 1, 0, 30).moved(-60).date(), "1 Jan 1900");
         assert_eq!(at(2050, 6, 1, 0, 0).moved_months(12).date(), "1 Jun 2050");
+    }
+
+    #[test]
+    fn a_time_is_written_the_way_the_owner_chose() {
+        use kobo_sdk::clock::{learn_time_format, TimeFormat};
+        learn_time_format(TimeFormat::Hours12);
+        assert_eq!(clock_time(21 * 60), "9:00 PM");
+        learn_time_format(TimeFormat::Hours24);
+        assert_eq!(clock_time(21 * 60), "21:00");
     }
 
     #[test]

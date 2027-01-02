@@ -1,7 +1,9 @@
-//! Readeck on the public Cobalt SDK: server-bound token, inbox and article reader.
+//! Readeck on the public Cobalt SDK: a sign-in approved on a phone or a
+//! token typed here, the inbox and the article reader.
 use kobo_bookview::{BookView, Step};
 use kobo_json::Value;
 use kobo_read::{Memory, Outcome};
+use kobo_sdk::approval::{Paths, PhoneEvent, PhoneSignIn};
 use kobo_sdk::credentials::{CredentialEvent, CredentialSetup};
 use kobo_sdk::failure::{Problem, Service};
 use kobo_sdk::keyboard::{TextEntry, Typing};
@@ -24,10 +26,9 @@ const KEEP_LIMIT: usize = 240 * 1024;
 const LIST_PATH: &str = "/api/bookmarks?limit=50&offset=0&is_archived=false&read_status=unread&read_status=reading&type=article&type=photo&sort=-created";
 const LIMIT: usize = 50;
 /// The connect flow, named on each of its screens: the server address, the
-/// API token kept by the runtime, and the first request that checks both.
-/// The middle step is named for the field the runtime draws on it, which
-/// says "Account key", so the step line and the field agree.
-const STEPS: [&str; 3] = ["Address", "Key", "Check"];
+/// sign-in, which is a code for a phone or an API token typed here, and the
+/// first request that checks both.
+const STEPS: [&str; 3] = ["Address", "Sign in", "Check"];
 /// What the account key is for Readeck, said under the field because the
 /// reader has no browser to look it up in.
 const TOKEN_GUIDANCE: &str =
@@ -85,6 +86,27 @@ fn account(connecting: bool) -> CredentialSetup {
         account.with_steps(1, STEPS)
     } else {
         account
+    }
+}
+
+/// The sign-in the owner approves on a phone, which hands the reader a token
+/// of its own. Readeck has had it since 0.21; an older one says it has not,
+/// and the token is asked for instead.
+fn phone(connecting: bool) -> PhoneSignIn {
+    let phone = PhoneSignIn::new(
+        "Readeck",
+        "bookmarks:read bookmarks:write",
+        Paths {
+            register: "/api/oauth/client",
+            begin: "/api/oauth/device",
+            token: "/api/oauth/token",
+        },
+    )
+    .with_other("Use an API token");
+    if connecting {
+        phone.with_steps(1, STEPS)
+    } else {
+        phone
     }
 }
 
@@ -146,11 +168,22 @@ struct ArticleRequest {
     task: Option<TaskId>,
 }
 
+/// What of a new sign-in is on its way to being kept.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Saving {
+    Nothing,
+    /// The key a phone approved, by the runtime.
+    Key,
+    /// The server it is for, by this app.
+    Server,
+}
+
 struct Readeck {
     server: Option<String>,
     pending_server: Option<String>,
-    saving_server: bool,
+    saving: Saving,
     account: CredentialSetup,
+    phone: PhoneSignIn,
     /// The server address being typed on the runtime's keyboard.
     address: TextEntry,
     /// The address shown in the field, kept between tries so a typing slip
@@ -185,8 +218,9 @@ impl Default for Readeck {
         Self {
             server: None,
             pending_server: None,
-            saving_server: false,
+            saving: Saving::Nothing,
             account: account(true),
+            phone: phone(true),
             address: TextEntry::new().address(),
             draft: String::new(),
             address_error: None,
@@ -224,12 +258,29 @@ impl Readeck {
         self.reloading = true;
         context.store().load(SERVER);
     }
-    fn sign_in_again(&mut self) {
+    fn sign_in_again(&mut self, context: &mut Context) {
         if let Some(server) = self.server.clone() {
             self.account = account(false);
             if self.account.bind_server(&server).is_ok() {
+                self.phone = phone(false);
+                self.phone.open(context, &server);
                 self.pending_server = Some(server);
-                self.account.open();
+            }
+        }
+    }
+    /// What came of the code on the phone.
+    fn approved(&mut self, context: &mut Context, event: PhoneEvent) {
+        match event {
+            PhoneEvent::Changed => {}
+            PhoneEvent::Cancelled => self.pending_server = None,
+            PhoneEvent::Unsupported | PhoneEvent::Other => self.account.open(),
+            PhoneEvent::Approved(key) => {
+                if let Some(server) = self.pending_server.clone() {
+                    context
+                        .secrets()
+                        .set_server("readeck", server, key.as_str());
+                    self.saving = Saving::Key;
+                }
             }
         }
     }
@@ -290,6 +341,9 @@ impl Readeck {
         }
     }
     fn screen(&self, context: &Context) -> Screen {
+        if self.phone.is_open() {
+            return self.phone.screen(context, "Readeck");
+        }
         if self.account.is_open() {
             return self.account.screen("Readeck");
         }
@@ -301,11 +355,11 @@ impl Readeck {
                 .owns_back(true)
                 .build();
         }
-        if self.saving_server {
+        if self.saving != Saving::Nothing {
             return ScreenBuilder::new("readeck-saving")
                 .top_bar("Readeck")
                 .steps(2, 3, STEPS)
-                .activity("Saving server address", None)
+                .activity("Saving your sign-in", None)
                 .owns_back(true)
                 .build();
         }
@@ -401,8 +455,7 @@ impl Readeck {
             if let Some(error) = &self.address_error {
                 screen = screen.field_error(error);
             } else if shape < ServerShape::WithoutHint {
-                screen =
-                    screen.field_hint("The address you open Readeck at, starting with https://");
+                screen = screen.field_hint("The address you open Readeck at");
             }
             screen
                 .outlined_button("saved-token", "Use saved token")
@@ -624,10 +677,15 @@ impl Readeck {
         self.server_check = ServerCheck::Unchecked;
         self.view = View::Server;
     }
-    fn submit_server(&mut self) {
-        self.prepare_server(true);
+    fn submit_server(&mut self, context: &mut Context) {
+        self.pending_server = None;
+        self.prepare_server();
+        if let Some(server) = &self.pending_server {
+            self.phone = phone(true);
+            self.phone.open(context, server);
+        }
     }
-    fn prepare_server(&mut self, enter_token: bool) {
+    fn prepare_server(&mut self) {
         let server = match typed_server(&self.draft) {
             Ok(server) => server,
             Err(problem) => {
@@ -643,14 +701,11 @@ impl Readeck {
         }
         self.address_error = None;
         self.pending_server = Some(server);
-        if enter_token {
-            self.account.open();
-        }
     }
     fn save_server(&mut self, context: &mut Context) {
         if let Some(server) = &self.pending_server {
             context.store().save(SERVER, server.as_bytes().to_vec());
-            self.saving_server = true;
+            self.saving = Saving::Server;
         }
     }
     fn start_search(&mut self, context: &mut Context, query: &str) {
@@ -843,7 +898,7 @@ impl Readeck {
         } else if action == action_id("settings") {
             self.edit_server(context);
         } else if action == action_id("sign-in-again") {
-            self.sign_in_again();
+            self.sign_in_again(context);
         } else if self.article.is_some() { /* Ignore repeated taps. */
         } else if action == action_id("more") {
             self.more_open = true;
@@ -888,7 +943,11 @@ impl KoboApp for Readeck {
         self.show(context);
     }
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
-        if self.account.is_open() {
+        if self.phone.is_open() {
+            if let Some(event) = self.phone.on_action(context, action) {
+                self.approved(context, event);
+            }
+        } else if self.account.is_open() {
             if self.account.on_action(context, action) == Some(CredentialEvent::Cancelled) {
                 self.pending_server = None;
             }
@@ -896,7 +955,7 @@ impl KoboApp for Readeck {
             if action == ActionId::BACK || action == action_id("dismiss") {
                 self.problem = None;
             }
-        } else if self.saving_server {
+        } else if self.saving != Saving::Nothing {
             return;
         } else if self.pending_server.is_some() {
             if action == action_id("save-server") {
@@ -918,7 +977,7 @@ impl KoboApp for Readeck {
             if let Some(typing) = self.address.handle(action) {
                 if let Typing::Submitted(address) = typing {
                     self.draft = address;
-                    self.submit_server();
+                    self.submit_server(context);
                 }
             } else if action == ActionId::BACK {
                 if self.server.is_some() {
@@ -932,7 +991,7 @@ impl KoboApp for Readeck {
                 self.server_check = ServerCheck::Unchecked;
                 self.reload_server(context);
             } else if action == action_id("saved-token") {
-                self.prepare_server(false);
+                self.prepare_server();
                 if self.address_error.is_none() {
                     self.save_server(context);
                 }
@@ -950,6 +1009,20 @@ impl KoboApp for Readeck {
         request: DeviceRequest,
         result: DeviceResult,
     ) {
+        if self.saving == Saving::Key
+            && matches!(&request, DeviceRequest::SetServerSecret { name, .. } if name == "readeck")
+        {
+            self.saving = Saving::Nothing;
+            if result == DeviceResult::Done {
+                self.save_server(context);
+            } else {
+                self.pending_server = None;
+                self.problem = Some(
+                    "The sign-in could not be saved on this reader. Free some space, then connect again."
+                        .into(),
+                );
+            }
+        }
         match self.account.on_device_result(&request, &result) {
             Some(CredentialEvent::Saved) => self.save_server(context),
             // The runtime cannot say whether a server-bound account is there;
@@ -1067,8 +1140,8 @@ impl KoboApp for Readeck {
         self.show(context);
     }
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
-        if key == SERVER && self.saving_server {
-            self.saving_server = false;
+        if key == SERVER && self.saving == Saving::Server {
+            self.saving = Saving::Nothing;
             if matches!(result, StoreResult::Saved { .. }) {
                 self.server = self.pending_server.take();
                 self.bookmarks.clear();
@@ -1096,6 +1169,11 @@ impl KoboApp for Readeck {
         self.show(context);
     }
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
+        if let Some(event) = self.phone.on_task(context, task, &outcome) {
+            self.approved(context, event);
+            self.show(context);
+            return;
+        }
         if self.list.as_ref().is_some_and(|r| r.task == task) {
             let request = self.list.take().expect("matched request");
             match outcome {
@@ -1202,7 +1280,7 @@ impl Readeck {
     /// a server written by `kobo connect readeck`, or a token replaced.
     fn returned(&mut self, context: &mut Context) {
         self.account.recheck(context);
-        if !self.saving_server && self.pending_server.is_none() {
+        if self.saving != Saving::Server && self.pending_server.is_none() {
             self.reload_server(context);
         }
     }
@@ -1213,6 +1291,7 @@ impl Readeck {
                 self.server_check = ServerCheck::Unchecked;
                 self.cancel_requests(context);
                 self.account.close();
+                self.phone.close(context);
                 self.server = Some(server);
                 self.bookmarks.clear();
                 self.search = None;
@@ -1299,8 +1378,8 @@ fn valid_server(server: &str) -> bool {
     // The network parser defaults an invalid explicit port to 443. Do not
     // save an address whose written port differs from the connection target.
     let authority = server
-        .strip_prefix("https://")
-        .unwrap_or("")
+        .split_once("://")
+        .map_or("", |(_, rest)| rest)
         .split('/')
         .next()
         .unwrap_or("");
@@ -1310,36 +1389,25 @@ fn valid_server(server: &str) -> bool {
             .is_none_or(|(_, port)| port.parse::<u16>().is_ok());
     valid_port
         && kobo_protocol::valid_secret_server(server)
-        && kobo_net::parse(server).is_ok()
+        && kobo_net::parse_server(server).is_ok()
         && !server.contains('%')
         && !server.contains('\\')
         && !server.split('/').any(|s| matches!(s, "." | ".."))
 }
 /// The server address the owner typed, as it is saved, or why it cannot be.
 ///
-/// An address typed without a scheme is taken as https, which is the only
-/// one Readeck on the reader can use; the field also opens with it typed.
+/// An address typed without a scheme is taken as http at home and as https
+/// anywhere else.
 fn typed_server(typed: &str) -> Result<String, &'static str> {
     let typed = typed.trim().trim_end_matches('/');
     if typed.is_empty() || typed == "https:" {
         return Err("Type the address you open Readeck at.");
     }
-    // An address typed after a scheme that was already there, or pasted
-    // twice, still means the one server.
-    let mut typed = typed;
-    while let Some(rest) = typed
-        .strip_prefix("https://")
-        .filter(|rest| rest.starts_with("https://") || rest.starts_with("http://"))
-    {
-        typed = rest;
-    }
-    let server = if typed.contains("://") {
-        typed.to_owned()
-    } else {
-        format!("https://{typed}")
-    };
-    if !server.starts_with("https://") {
-        return Err("Readeck needs an address that starts with https://.");
+    let server = kobo_sdk::server_address(typed);
+    if !kobo_sdk::is_server_address(&server) {
+        return Err(
+            "Readeck needs an address that starts with https://, or http:// for a server at home.",
+        );
     }
     // Exactly the origin and base path the runtime will store a key for.
     if valid_server(&server) {

@@ -608,9 +608,9 @@ pub(super) fn draw(
                     (33, Face::Text, TEAL),
                     Align::Left,
                 );
-                let rain = w
-                    .rain
-                    .map_or_else(String::new, |h| format!("    Rain from {h:02}:00"));
+                let rain = w.rain.map_or_else(String::new, |h| {
+                    format!("    Rain from {}", at.time_format.time(h, 0))
+                });
                 p.typeset(
                     &format!("High {}°    Low {}°{rain}", w.high, w.low),
                     (430, 510),
@@ -618,7 +618,12 @@ pub(super) fn draw(
                     (25, Face::Text, INK),
                     Align::Left,
                 );
-                p.pair(&dateline, &format!("Open-Meteo    {}", w.time), 1283, INK);
+                p.pair(
+                    &dateline,
+                    &format!("Open-Meteo    {}", at.time_format.rewrite(&w.time)),
+                    1283,
+                    INK,
+                );
             }
         }
         S::Museum | S::StaticRandom => {
@@ -786,16 +791,16 @@ pub(super) fn draw(
             if data.events.is_empty() {
                 p.center("No events for today", 1029, 40, INK);
             }
+            // "10:30 AM" takes more of the line than "10:30".
+            let (times, events) = match at.time_format {
+                crate::TimeFormat::Hours24 => ((62, 183), (260, 679)),
+                crate::TimeFormat::Hours12 => ((62, 213), (290, 649)),
+            };
             for (i, (time, event)) in data.events.iter().take(3).enumerate() {
                 let base = 940 + i as i32 * 112;
-                p.typeset(time, (62, 183), base, (32, Face::Text, TEAL), Align::Left);
-                p.typeset(
-                    event,
-                    (260, 679),
-                    base,
-                    (43, Face::Reading, INK),
-                    Align::Left,
-                );
+                let time = at.time_format.rewrite(time);
+                p.typeset(&time, times, base, (32, Face::Text, TEAL), Align::Left);
+                p.typeset(event, events, base, (43, Face::Reading, INK), Align::Left);
             }
             let footer = data.weather.as_ref().map_or_else(
                 || format!("Day {} of {total}", ordinal + 1),
@@ -1078,6 +1083,7 @@ mod tests {
             let at = SleepMoment {
                 unix: 1_798_741_800,
                 offset_minutes: 330,
+                time_format: crate::TimeFormat::Hours24,
             };
             let draw = |scene: SleepScene, data: &DeskData| {
                 let mut panel = Surface::new(400, 540);
@@ -1109,6 +1115,7 @@ mod tests {
         let at = SleepMoment {
             unix: 1_798_741_800,
             offset_minutes: 330,
+            time_format: crate::TimeFormat::Hours24,
         };
         let draw = |page: u32, pages: u32| {
             let mut data = DeskData::preview(SleepScene::Reading);
@@ -1128,6 +1135,7 @@ mod tests {
         let at = SleepMoment {
             unix: 1_798_741_800,
             offset_minutes: 330,
+            time_format: crate::TimeFormat::Hours24,
         };
         let mut calendar = Surface::new(400, 540);
         SleepScene::MoonsPaper.draw(&mut calendar, false, at, None);

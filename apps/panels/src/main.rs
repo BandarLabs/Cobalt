@@ -5,6 +5,7 @@ mod catalog;
 mod downloads;
 mod komga;
 mod library;
+mod paged;
 mod previews;
 mod sent;
 mod server;
@@ -13,13 +14,14 @@ use library::{Kept, Library};
 mod transfer;
 
 use kobo_bookview::comic::{ComicView, Opening, Outcome as ComicOutcome, SaveState};
+use kobo_bookview::covers::Covers;
 use kobo_opds::{Feed, ImageSource, Publication};
 use kobo_sdk::imports::{Format, Import, Stage as ImportStage};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, Credential, Failure, Glyph, KoboApp, PictureHandle,
     Screen, ScreenBuilder, ShelfDownload, ShelfProgress, ShelfUpload, StoreResult, Task, TaskId,
-    TaskOutcome, TilePicture,
+    TaskOutcome, Tile, TilePicture, TileShape,
 };
 use kobo_state::draft::{Draft, Status as DraftStatus};
 use std::collections::BTreeMap;
@@ -30,6 +32,8 @@ const LIBRARY: &str = "library";
 const PARTIAL_META: &str = "partial";
 const PARTIAL_BLOB: &str = "partial.cbz";
 const COVER: PictureHandle = PictureHandle(2);
+/// Clear of the shelf's covers and of an open comic's pages.
+const COVERS: u32 = 5000;
 const MAX_IMAGE: u32 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -67,6 +71,8 @@ struct Pending {
     key: String,
     title: String,
     url: String,
+    /// Where its pages are, if the server hands them out one at a time.
+    pages: Option<kobo_opds::PageStream>,
 }
 
 #[allow(
@@ -87,7 +93,9 @@ struct Panels {
     server: server::Server,
     catalog_url: String,
     catalog_page: usize,
-    history: Vec<(String, Feed, usize, String)>,
+    /// Screens already turned through in the results this page continues.
+    catalog_before: usize,
+    history: Vec<(String, Feed, usize, usize, String)>,
     selected: Option<Publication>,
     query: String,
     /// The search field, which the runtime draws while it is open.
@@ -119,6 +127,8 @@ struct Panels {
     progress_active: Option<(String, u64)>,
     progress_snapshot: Option<Vec<u8>>,
     previews: previews::Previews,
+    /// The covers of the page of volumes on screen.
+    covers: Covers,
     sent: Vec<kobo_comic::inbox::Sent>,
     sent_load: Option<ShelfDownload>,
     sent_page: usize,
@@ -154,6 +164,7 @@ impl Default for Panels {
             server: server::Server::default(),
             catalog_url: String::new(),
             catalog_page: 0,
+            catalog_before: 0,
             history: Vec::new(),
             selected: None,
             query: String::new(),
@@ -181,6 +192,7 @@ impl Default for Panels {
             progress_active: None,
             progress_snapshot: None,
             previews: previews::Previews::default(),
+            covers: Covers::new(COVERS),
             sent: Vec::new(),
             sent_load: None,
             sent_page: 0,
@@ -252,10 +264,28 @@ impl Panels {
                 .collect::<Vec<_>>();
             self.previews.prepare(context, &visible);
         }
+        self.show_covers(context);
         context.set_screen(
             self.screen(context)
                 .with_own_back(self.route != Route::Library),
         );
+    }
+
+    /// Asks for the covers on screen, and gives them back on leaving the
+    /// library. The volume picked from it keeps them for the way back.
+    fn show_covers(&mut self, context: &mut Context) {
+        let mut covers = std::mem::replace(&mut self.covers, Covers::new(COVERS));
+        let browsing = matches!(self.route, Route::Catalog | Route::Detail);
+        if let Some(feed) = self.catalog.as_ref().filter(|_| browsing) {
+            let (keys, volumes): (Vec<_>, Vec<_>) =
+                self.volumes_on_screen(context).into_iter().unzip();
+            covers.show(context, &keys, |at| {
+                Some(self.volume_cover(&feed.publications[volumes[at]]))
+            });
+        } else {
+            covers.show(context, &[], |_| None);
+        }
+        self.covers = covers;
     }
 
     fn screen(&self, context: &Context) -> Screen {
@@ -309,26 +339,16 @@ impl Panels {
             .or_else(|| self.waiting_notice())
     }
     fn library_pages(&self, context: &Context) -> Vec<Vec<usize>> {
-        let summaries = self
-            .library_entries()
-            .iter()
-            .map(|comic| self.previews.summary(comic))
-            .collect::<Vec<_>>();
-        let titles = self
-            .library_entries()
-            .iter()
-            .map(|comic| context.clamped_cover_row(&comic.title, 2, true))
-            .collect::<Vec<_>>();
-        let rows = titles
-            .iter()
-            .zip(&summaries)
-            .map(|(title, summary)| (title.as_str(), summary.as_str(), ""))
-            .collect::<Vec<_>>();
-        context.paginate_cover_rows_below_section(
-            &rows,
+        let mut above = ScreenBuilder::new("panels-measure").top_bar("Panels");
+        if let Some(notice) = self.shelf_notice() {
+            above = above.banner(BannerLevel::Attention, notice);
+        }
+        let above = above.section("On this reader").build();
+        context.paginate_tiles_under(
+            self.library_entries().len(),
+            TileShape::Portrait,
             true,
-            kobo_sdk::Position::AtTheFoot,
-            self.shelf_notice().as_deref(),
+            &above,
         )
     }
     fn library_screen(&self, context: &Context) -> Screen {
@@ -365,15 +385,26 @@ impl Panels {
             let visible = pages.get(page).map(Vec::as_slice).unwrap_or_default();
             screen = screen
                 .section("On this reader")
-                .rows(visible.iter().map(|&index| {
-                    let comic = &self.library_entries()[index];
-                    (
-                        format!("kept-{}", comic.key),
-                        context.clamped_cover_row(&comic.title, 2, true),
-                        self.previews.summary(comic),
-                        self.previews.lead(&comic.key),
-                    )
-                }))
+                .tile_grid(
+                    TileShape::Portrait,
+                    visible.iter().map(|&index| {
+                        let comic = &self.library_entries()[index];
+                        let summary = self.previews.summary(comic);
+                        let picture = self.previews.picture(&comic.key);
+                        (
+                            format!("kept-{}", comic.key),
+                            comic.title.clone(),
+                            Glyph::Book,
+                            move |tile: Tile| {
+                                let tile = tile.with_subtitle(summary);
+                                match picture {
+                                    Some(picture) => tile.with_picture(picture),
+                                    None => tile,
+                                }
+                            },
+                        )
+                    }),
+                )
                 .page_turns("shelf-previous", "shelf-next")
                 .page_position(
                     u16::try_from(page + 1).unwrap_or(u16::MAX),
@@ -474,15 +505,18 @@ impl Panels {
         if let Some(notice) = &self.notice {
             screen = screen.text(notice);
         } else {
+            let page = self.transfer.as_ref().and_then(transfer::Download::page);
             screen = screen.transfer(
-                if self
-                    .transfer
-                    .as_ref()
-                    .is_some_and(transfer::Download::checking)
-                {
-                    "Checking saved pages against your server"
-                } else {
-                    "Saving for offline reading"
+                match page {
+                    Some((page, pages)) => format!("Saving page {page} of {pages}"),
+                    None if self
+                        .transfer
+                        .as_ref()
+                        .is_some_and(transfer::Download::checking) =>
+                    {
+                        "Checking saved pages against your server".to_owned()
+                    }
+                    None => "Saving for offline reading".to_owned(),
                 },
                 received,
                 None,
@@ -1270,7 +1304,8 @@ impl KoboApp for Panels {
                     if let Some((task, _)) = self.task.take() {
                         context.cancel(task);
                     }
-                    if let Some((url, feed, page, query)) = self.history.pop() {
+                    if let Some((url, feed, page, before, query)) = self.history.pop() {
+                        self.catalog_before = before;
                         self.catalog_url = url;
                         self.catalog = Some(feed);
                         self.catalog_page = page;
@@ -1300,10 +1335,15 @@ impl KoboApp for Panels {
         } else if action == action_id("browse-komga") {
             self.cancel_download(context, false);
             self.history.clear();
+            self.catalog_before = 0;
             self.query.clear();
             self.route = Route::Server;
         } else if action == action_id("retry-catalog") {
+            // Which also holds that the last screen is wanted, where the page
+            // that failed was being turned back to.
+            let page = self.catalog_page;
             self.fetch_catalog(context, self.catalog_url.clone());
+            self.catalog_page = page;
         } else if action == action_id("search") {
             self.search.open_with(self.query.clone());
             self.route = Route::Search;
@@ -1334,16 +1374,9 @@ impl KoboApp for Panels {
             self.open_kept(context, &kept);
         } else if self.route == Route::Catalog {
             if action == action_id("catalog-page-back") {
-                self.catalog_page = self.catalog_page.saturating_sub(1);
+                self.turn_catalog(context, false);
             } else if action == action_id("catalog-page-next") {
-                self.catalog_page = (self.catalog_page + 1)
-                    .min(self.catalog_pages(context).len().saturating_sub(1));
-            } else if action == action_id("catalog-next") || action == action_id("catalog-previous")
-            {
-                let next = action == action_id("catalog-next");
-                if let Some(url) = self.catalog_link(next) {
-                    self.follow_catalog(context, url);
-                }
+                self.turn_catalog(context, true);
             } else if let Some(index) = self.catalog.as_ref().and_then(|feed| {
                 (0..feed.navigation.len())
                     .find(|index| action == action_id(&format!("section-{index}")))
@@ -1391,6 +1424,10 @@ impl KoboApp for Panels {
         {
             return;
         }
+        if self.covers.on_task(context, task, &outcome) {
+            self.show(context);
+            return;
+        }
         let Some((_, awaiting)) = self.task.take_if(|(known, _)| *known == task) else {
             return;
         };
@@ -1400,6 +1437,13 @@ impl KoboApp for Panels {
                     Ok(feed) => {
                         self.catalog = Some(feed);
                         self.notice = None;
+                        // Turned back to, so its screens are no longer before
+                        // the one on show.
+                        if self.catalog_page == usize::MAX {
+                            let pages = self.catalog_pages(context).len().max(1);
+                            self.catalog_page = pages.saturating_sub(1);
+                            self.catalog_before = self.catalog_before.saturating_sub(pages);
+                        }
                     }
                     Err(_) => self.notice = Some("This library page could not be read.".to_owned()),
                 }
@@ -1412,7 +1456,9 @@ impl KoboApp for Panels {
                     .expect("comic task has transfer")
                     .append(&chunk);
                 match result {
-                    Ok(transfer::Step::Checked) => self.fetch_next_chunk(context),
+                    Ok(transfer::Step::Checked | transfer::Step::Held) => {
+                        self.fetch_next_chunk(context);
+                    }
                     Ok(step) => self.save_transfer(context, step == transfer::Step::Complete),
                     Err(error) => {
                         self.paused = true;

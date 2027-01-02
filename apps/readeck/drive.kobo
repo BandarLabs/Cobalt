@@ -18,7 +18,14 @@ type https://read.example
 expect https://read.example
 clean
 shot readeck-address-typed
+# The phone sign-in comes first. Nothing answers at that address, so it says
+# so, and the token can still be typed here.
 tap Next
+wait-for did not answer
+expect Step 2 of 3
+clean
+shot readeck-no-code
+tap Use an API token
 wait-for Account key
 expect Step 2 of 3
 clean

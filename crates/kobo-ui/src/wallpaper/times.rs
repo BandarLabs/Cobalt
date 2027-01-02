@@ -570,8 +570,8 @@ fn almanac(at: SleepMoment, place: Option<&Place>) -> Vec<Story> {
                 1440 => "The sun does not set today".into(),
                 _ => format!(
                     "Up at {}, down at {}",
-                    super::sky::clock(rise),
-                    super::sky::clock(set)
+                    super::sky::clock(rise, at.time_format),
+                    super::sky::clock(set, at.time_format)
                 ),
             },
         });

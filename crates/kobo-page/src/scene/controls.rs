@@ -568,8 +568,7 @@ impl Painter<'_, '_> {
                     let x = room.at[0] + ((slack - whole) * align).max(0.0) + far - shift;
                     let (line, _) = self.line_of(id);
                     let y = room.at[1] + (room.size[1] - line) / 2.0;
-                    let ink = self.caret_color(n, skin.color);
-                    self.fill(plain(rect(x, y, 1.0, line)), ink);
+                    self.caret(n, rect(x, y, 1.0, line), skin.color);
                 }
                 if shift > 0.0 {
                     self.push(Item::layer(Layer {
@@ -598,6 +597,15 @@ impl Painter<'_, '_> {
             skin.color,
         );
         self.corner(n, f);
+    }
+    /// The line at the place that is typed at, unless whoever shows the page
+    /// draws its own. Where that place is stays known either way: a field is
+    /// moved along to keep it in view.
+    fn caret(&mut self, n: NodeId, at: Rect, usual: Color) {
+        if page(self.vm).options.carets {
+            let ink = self.caret_color(n, usual);
+            self.fill(plain(at), ink);
+        }
     }
     fn caret_color(&mut self, n: NodeId, usual: Color) -> Color {
         let t = cascade::named(self.vm, (n, 0), "caret-color");
@@ -716,8 +724,7 @@ impl Painter<'_, '_> {
             at = Some([left + typed::start(look, room.size[0]), room.at[1]]);
         }
         if let Some([x, y]) = at {
-            let ink = self.caret_color(n, ink);
-            self.fill(plain(rect(x, y, 1.0, line)), ink);
+            self.caret(n, rect(x, y, 1.0, line), ink);
         }
         self.push(Item::Pop);
     }

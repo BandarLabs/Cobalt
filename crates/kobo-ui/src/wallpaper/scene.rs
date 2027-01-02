@@ -3,7 +3,7 @@
 
 use super::almanac::{draw_almanac, Ground};
 use super::{draw_logo_at, luminance, pixels, whole, LOGO};
-use crate::{with_typesetter, Face, Surface};
+use crate::{with_typesetter, Face, Surface, TimeFormat};
 
 /// The stored identifier, title and picker explanation live together.
 macro_rules! scenes {
@@ -192,13 +192,16 @@ impl SleepScene {
     }
 }
 
-/// The instant a reader falls asleep, and the offset its clock is read at.
+/// The instant a reader falls asleep, the offset its clock is read at, and
+/// how its owner has times written.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SleepMoment {
     /// Seconds since 1970.
     pub unix: i64,
     /// How far the reader's own time is ahead of that, in minutes.
     pub offset_minutes: i16,
+    /// How a time of day is written on the picture.
+    pub time_format: TimeFormat,
 }
 
 /// A day of the calendar.
@@ -276,7 +279,7 @@ impl SleepMoment {
     pub(super) fn read(self, unix: i64) -> (i64, (u8, u8)) {
         let at = Self {
             unix: unix + 30,
-            offset_minutes: self.offset_minutes,
+            ..self
         };
         (at.day_number(), at.clock())
     }
@@ -440,10 +443,11 @@ pub(super) fn foot(
     let day = day_of(moment.day_number());
     let (hour, minute) = moment.clock();
     let asleep = format!(
-        "Updated {} {} {}, {hour:02}:{minute:02}",
+        "Updated {} {} {}, {}",
         WEEKDAYS[weekday(moment.day_number())],
         day.date,
         MONTHS[usize::from(day.month) - 1],
+        moment.time_format.time(hour, minute),
     );
     let last = height - margin * 7 / 10;
     let step = cap * 21 / 10;
@@ -485,6 +489,7 @@ mod tests {
         let mut at = SleepMoment {
             unix: 1_797_413_400,
             offset_minutes: 330,
+            time_format: crate::TimeFormat::Hours24,
         };
         let day = at.day_number();
         for (hour, expected) in [
@@ -544,6 +549,7 @@ mod tests {
         let mut at = SleepMoment {
             unix: 1_797_413_400,
             offset_minutes: 330,
+            time_format: crate::TimeFormat::Hours24,
         };
         for desk in [true, false] {
             for _ in 0..32 {
@@ -609,6 +615,7 @@ mod tests {
         let moment = SleepMoment {
             unix: 20_788 * 86_400 + 18 * 3600 + 30 * 60,
             offset_minutes: 330,
+            time_format: crate::TimeFormat::Hours24,
         };
         assert_eq!(moment.day_number(), 20_789);
         assert_eq!(moment.clock(), (0, 0));

@@ -56,8 +56,8 @@ a change to it is a release input like a capability.
 - `name` and `header` must match the credential the app presents, exactly as
   the modules check them now. `header` is `bearer`, `basic` or
   `{ "named": "..." }`.
-- `server` is `owner`, meaning the HTTPS origin the owner entered when the
-  secret was stored and nothing else, or a fixed origin such as
+- `server` is `owner`, meaning the origin the owner entered when the secret
+  was stored and nothing else, or a fixed origin such as
   `https://api.exa.ai` for a public provider.
 - A route names its methods, an exact path or one with integer segments
   (`/v1/entries/{id}`), an allowlist of query parameters, and for a write the
@@ -71,7 +71,8 @@ refused in `kobo dev`.
 
 ## What stays in the platform
 
-- URL hygiene: HTTPS only, no fragments, no control characters, no
+- URL hygiene: HTTPS only, except to a server on the home network that the
+  owner has an account with, no fragments, no control characters, no
   downgrade on redirect. These are properties of the transport, not of an app.
 - The server-binding store and the rule that an owner-entered server is read
   back with the secret as one record.

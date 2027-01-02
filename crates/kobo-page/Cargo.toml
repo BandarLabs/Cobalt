@@ -23,7 +23,7 @@ movement = []
 # Room for the canvases of a program with a large screen and much memory.
 large = ["kobo-paint/large"]
 # `WebAssembly`, for a program with room for an interpreter of its own for it.
-wasm = ["dep:kobo-wasm", "kobo-js/lent"]
+wasm = ["dep:kobo-wasm", "dep:wasmparser", "kobo-js/lent"]
 # `WebGL`, for a program that draws with a graphics processor.
 gl = []
 # `caches` and service workers, for a program that can afford a page more
@@ -44,6 +44,8 @@ brotli-decompressor = { version = "6.4.2", default-features = false, features = 
 encoding_rs = "=0.8.35"
 kobo-dom = { path = "../kobo-dom" }
 kobo-js = { path = "../kobo-js" }
+# Read the declaration order before wasmi groups imports by kind.
+wasmparser = { version = "=0.228.0", default-features = false, optional = true }
 kobo-wasm = { path = "../kobo-wasm", optional = true }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 unicode-normalization = "0.1"
