@@ -4,9 +4,10 @@ use crate::board;
 use crate::notes::{self, Note};
 use crate::pages::{self, piece, Piece};
 use crate::settings::{self, WhiteLetters};
-use crate::time::{self, ClockFace, ClocksChange, Parts};
+use crate::time::{self, ClocksChange, Parts};
 use crate::{DayBoard, Reading, View};
 use kobo_ics::{Day, Moment};
+use kobo_sdk::clock::{reader_time_format, TimeFormat};
 use kobo_sdk::prelude::*;
 use kobo_sdk::{BannerLevel, Glyph};
 
@@ -14,12 +15,6 @@ use kobo_sdk::{BannerLevel, Glyph};
 const LISTED_DAYS: i64 = 7;
 const STEP: u16 = 30;
 const SEND: &str = "kobo send FILE --to dayboard";
-
-const CLOCKS: [(&str, &str, ClockFace); 3] = [
-    ("clock-off", "Off", ClockFace::Off),
-    ("clock-12", "12 hour", ClockFace::Twelve),
-    ("clock-24", "24 hour", ClockFace::TwentyFour),
-];
 
 const WHITES: [(&str, &str, WhiteLetters); 3] = [
     ("white-never", "Never", WhiteLetters::Never),
@@ -99,7 +94,7 @@ impl DayBoard {
                     "{} {}, {}",
                     time::weekday(now.day),
                     board::date(now.day, self.settings.month_first),
-                    time::exact_time(now.minute, self.settings.clock)
+                    time::exact_time(now.minute, reader_time_format())
                 )
             },
         );
@@ -145,10 +140,10 @@ impl DayBoard {
             "How the board looks",
             format!(
                 "{}, {}",
-                match self.settings.clock {
-                    ClockFace::Off => "No clock",
-                    ClockFace::Twelve => "12 hour clock",
-                    ClockFace::TwentyFour => "24 hour clock",
+                if self.settings.no_clock {
+                    "No clock"
+                } else {
+                    "With a clock"
                 },
                 if self.settings.sideways {
                     "sideways"
@@ -158,7 +153,7 @@ impl DayBoard {
             ),
             Glyph::Reader,
         ));
-        let at = |minute| time::exact_time(minute, self.settings.clock);
+        let at = |minute| time::exact_time(minute, reader_time_format());
         let parts = self.settings.parts;
         pieces.push(row(
             "open-parts",
@@ -214,7 +209,7 @@ impl DayBoard {
             let day = today.map_or(note.start.day, |today| note.start.day.max(today));
             let line = format!(
                 "{}{}",
-                times(&note, self.settings.clock),
+                times(&note, reader_time_format()),
                 kobo_sdk::drawable(&note.title)
             );
             let title = (under != Some(day)).then(|| {
@@ -323,7 +318,7 @@ impl DayBoard {
     }
 
     fn said(&self, at: Moment) -> String {
-        let clock = time::exact_time(at.minute, self.settings.clock);
+        let clock = time::exact_time(at.minute, reader_time_format());
         if self.now().is_some_and(|now| now.day == at.day) {
             format!("Today at {clock}")
         } else {
@@ -333,10 +328,6 @@ impl DayBoard {
 
     fn looks(&self) -> Vec<Piece> {
         let settings = &self.settings;
-        let clock = CLOCKS
-            .iter()
-            .position(|(_, _, clock)| *clock == settings.clock)
-            .unwrap_or(0);
         let white = WHITES
             .iter()
             .position(|(_, _, white)| *white == settings.white)
@@ -345,11 +336,12 @@ impl DayBoard {
             piece(move |screen| screen.toggle(name, label, summary, on))
         };
         vec![
-            piece(move |screen| {
-                screen
-                    .section("Clock")
-                    .segmented(clock, CLOCKS.map(|(name, label, _)| (name, label)))
-            }),
+            switch(
+                "show-clock",
+                "Clock",
+                "12-hour or 24-hour is chosen under Time in Cobalt Settings",
+                !settings.no_clock,
+            ),
             piece(move |screen| {
                 screen
                     .section("White letters on black")
@@ -384,7 +376,7 @@ impl DayBoard {
 
     fn parts(&self) -> Vec<Piece> {
         let parts = self.settings.parts;
-        let clock = self.settings.clock;
+        let clock = reader_time_format();
         let step = |word: &'static str, minute: u16, (first, last): (u16, u16), less, more| {
             let label = format!("{word} begins at {}", time::exact_time(minute, clock));
             piece(move |screen| {
@@ -503,18 +495,17 @@ impl DayBoard {
 
     fn switched(&mut self, context: &mut Context, action: ActionId) {
         let is = |name: &str| action == action_id(name);
-        let clock = CLOCKS.iter().find(|(name, _, _)| is(name));
         let white = WHITES.iter().find(|(name, _, _)| is(name));
         let change = CHANGES
             .iter()
             .position(|name| is(name))
             .and_then(|at| ClocksChange::ALL.get(at));
-        if let Some((_, _, clock)) = clock {
-            self.set(context, |settings| settings.clock = *clock);
-        } else if let Some((_, _, white)) = white {
+        if let Some((_, _, white)) = white {
             self.set(context, |settings| settings.white = *white);
         } else if let Some(change) = change {
             self.set(context, |settings| settings.change = *change);
+        } else if is("show-clock") {
+            self.set(context, |settings| settings.no_clock = !settings.no_clock);
         } else if is("sideways") {
             self.set(context, |settings| settings.sideways = !settings.sideways);
         } else if is("month-first") {
@@ -561,7 +552,7 @@ fn banner(words: &str) -> Piece {
 }
 
 /// The time in front of a note in the list, or nothing for one all day.
-fn times(note: &Note, clock: ClockFace) -> String {
+fn times(note: &Note, clock: TimeFormat) -> String {
     if note.all_day {
         return match note.end {
             Some(end) if end.day > note.start.day => {

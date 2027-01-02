@@ -18,7 +18,6 @@ pub struct Week<'a> {
     pub today: Day,
     pub present: &'a Present,
     pub first: u8,
-    pub twelve: bool,
 }
 
 pub struct Drawing {
@@ -99,8 +98,7 @@ struct Sheet {
 impl Sheet {
     fn new(week: &Week, width: i32, metrics: DisplayMetrics) -> Self {
         let edge = metrics.tenth_mm(8);
-        let widest = if week.twelve { "12:00" } else { "00:00" };
-        let margin = wide(widest, FontSize::Caption) + edge;
+        let margin = wide("00:00", FontSize::Caption) + edge;
         let columns = i32::try_from(week.days.len()).unwrap_or(1).max(1);
         let column = (width - margin) / columns;
         // The largest type in which no word has to be broken, so that a week
@@ -228,7 +226,7 @@ fn body(
     width: i32,
 ) -> Strip {
     let mut strip = Strip::new(width, to - from);
-    hours(&mut strip, week, columns, axis, (from, to));
+    hours(&mut strip, columns, axis, (from, to));
     for (at, (column, day)) in columns.iter().zip(week.days).enumerate() {
         let left = sheet.left(at);
         for placed in column {
@@ -249,21 +247,15 @@ fn body(
 }
 
 /// The times down the side: every start there is room for, and the last end.
-fn hours(
-    strip: &mut Strip,
-    week: &Week,
-    columns: &[Vec<Placed>],
-    axis: &Axis,
-    (from, to): (i32, i32),
-) {
+fn hours(strip: &mut Strip, columns: &[Vec<Placed>], axis: &Axis, (from, to): (i32, i32)) {
     let entries = || columns.iter().flatten().map(|placed| placed.entry);
     let mut starts: Vec<u16> = entries().map(|entry| entry.start).collect();
     starts.sort_unstable();
     starts.dedup();
     let line = FontSize::Caption.line_height();
     let label = |minute: u16| {
-        let text = words::clock(minute, week.twelve);
-        // Down the side there is no room for am and pm, and no need of them.
+        let text = words::clock(minute);
+        // Down the side there is no room for AM and PM, and no need of them.
         text.split(' ').next().unwrap_or_default().to_owned()
     };
     let last = entries().map(|entry| entry.end).max().unwrap_or(0);

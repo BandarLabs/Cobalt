@@ -264,7 +264,7 @@ impl CalendarApp {
         let times = table
             .next_times(day)
             .map_or_else(String::new, |(from, to)| {
-                let time = |minute| clock(minute, self.settings.twelve);
+                let time = clock;
                 format!("{}-{} ", time(from), time(to))
             });
         self.ask(Asked::NewEntry, times);
@@ -409,7 +409,7 @@ impl CalendarApp {
         } else if is("no-place") {
             self.change_entry(context, |entry| entry.place.clear());
         } else if is("when") {
-            let time = |minute| clock(minute, self.settings.twelve);
+            let time = clock;
             let times = format!("{}-{}", time(entry.start), time(entry.end));
             self.ask(Asked::When, times);
         } else if is("remove") {

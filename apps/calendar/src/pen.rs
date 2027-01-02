@@ -60,10 +60,12 @@ impl Strip {
     /// The reader turns a picture white on black with a dark screen only when
     /// 85 hundredths of it are bare paper, which it counts from a grey of 224.
     /// A busy strip in large type can miss that by a few pixels in a hundred
-    /// and would stay a white box on a dark page. Nothing as dark as a rule is
-    /// touched, so the words keep their shape.
+    /// and would stay a white box on a dark page. The rules are left alone, and
+    /// so is anything darker than a faint edge, so the words keep their shape.
     pub fn lighten(&mut self) {
         const PAPER_FROM: u8 = 224;
+        /// The darkest edge of a letter that may go.
+        const DARKEST_EDGE: u8 = 128;
         let pixels = &mut self.surface.pixels;
         let mut counts = [0_usize; 256];
         for grey in pixels.iter() {
@@ -71,12 +73,14 @@ impl Strip {
         }
         let mut paper: usize = counts[usize::from(PAPER_FROM)..].iter().sum();
         let mut from = PAPER_FROM;
-        while paper * 100 < pixels.len() * 85 && from > tone::RULE + 1 {
+        while paper * 100 < pixels.len() * 85 && from > DARKEST_EDGE {
             from -= 1;
-            paper += counts[usize::from(from)];
+            if from != tone::RULE {
+                paper += counts[usize::from(from)];
+            }
         }
         for grey in pixels.iter_mut() {
-            if (from..PAPER_FROM).contains(grey) {
+            if (from..PAPER_FROM).contains(grey) && *grey != tone::RULE {
                 *grey = PAPER_FROM;
             }
         }

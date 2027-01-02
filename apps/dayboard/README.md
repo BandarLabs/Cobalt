@@ -27,6 +27,7 @@ memory loss, and it is set up by somebody else.
 
 1. Open Day Board and check the time it gives. If it is wrong, choose your city
    under Time zone in Cobalt Settings and open Day Board again.
+   Times are written in 24-hour or 12-hour form, as chosen under Time there.
 2. Add notes, from a calendar the family shares or from a list, as below.
 3. Under When the clocks change, choose where the reader is.
 4. Tap Show the board and let the reader turn auto-sleep off when it asks.

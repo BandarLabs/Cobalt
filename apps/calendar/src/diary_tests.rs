@@ -1,5 +1,6 @@
 use super::*;
 use kobo_ics::{Calendar, Clock};
+use kobo_sdk::clock::{learn_time_format, TimeFormat};
 use kobo_ui::{with_text_scale, TextScale, CLARA_BW_METRICS};
 
 const FAMILY: &str = include_str!("../fixtures/family.ics");
@@ -8,21 +9,25 @@ fn date(month: u8, day: u8) -> Day {
     Day::new(2026, month, day).expect("a real day")
 }
 
-/// Runs a check at every text size on a six inch and a seven inch panel.
+/// Runs a check at every text size on a six inch and a seven inch panel, with
+/// times written both ways.
 ///
 /// The coarser six inch panels are the same size in millimetres, and every
 /// measure here is a physical one. They cannot be added, because type is
 /// opened at one density for the whole test process.
 fn on_every_panel(check: impl Fn(DisplayMetrics)) {
-    for scale in TextScale::STEPS {
-        for (width, height) in [(1072, 1448), (1264, 1680)] {
-            let metrics = DisplayMetrics {
-                width,
-                height,
-                text_scale: scale,
-                ..CLARA_BW_METRICS
-            };
-            with_text_scale(scale, || check(metrics));
+    for format in [TimeFormat::Hours12, TimeFormat::Hours24] {
+        learn_time_format(format);
+        for scale in TextScale::STEPS {
+            for (width, height) in [(1072, 1448), (1264, 1680)] {
+                let metrics = DisplayMetrics {
+                    width,
+                    height,
+                    text_scale: scale,
+                    ..CLARA_BW_METRICS
+                };
+                with_text_scale(scale, || check(metrics));
+            }
         }
     }
 }
@@ -43,7 +48,6 @@ fn look(metrics: DisplayMetrics) -> Look<'static> {
             day: date(12, 16),
             minute: 15 * 60 + 40,
         },
-        twelve: false,
         calendar: &|_| None,
         lessons: &|_| Vec::new(),
         only_lessons: false,

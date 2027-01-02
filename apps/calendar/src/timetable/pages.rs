@@ -78,10 +78,6 @@ impl CalendarApp {
         }
     }
 
-    fn time(&self, minute: u16) -> String {
-        clock(minute, self.settings.twelve)
-    }
-
     // ---- The week ----
 
     fn whole_week(&mut self, context: &mut Context, table: &Table, now: Moment) -> Screen {
@@ -125,7 +121,6 @@ impl CalendarApp {
             today: now.day,
             present: &present,
             first,
-            twelve: self.settings.twelve,
         };
         let metrics = context.metrics();
         let draw = |foot: &str| {
@@ -156,11 +151,7 @@ impl CalendarApp {
             .iter()
             .filter_map(|(at, _)| table.entries.get(*at))
             .map(|entry| {
-                let until = format!(
-                    "Now {} until {}",
-                    drawable(&entry.title),
-                    self.time(entry.end)
-                );
+                let until = format!("Now {} until {}", drawable(&entry.title), clock(entry.end));
                 with_place(until, entry)
             })
             .collect();
@@ -169,7 +160,7 @@ impl CalendarApp {
             .and_then(|(at, day)| Some((table.entries.get(at)?, day)));
         if let Some((entry, day)) = next {
             let title = drawable(&entry.title);
-            let start = self.time(entry.start);
+            let start = clock(entry.start);
             said.push(match now.day.days_until(day) {
                 0 => with_place(format!("Next {title} at {start}"), entry),
                 1 => format!("Next {title} tomorrow at {start}."),
@@ -200,7 +191,7 @@ impl CalendarApp {
                 } else {
                     ""
                 };
-                let mut summary = format!("{mark}{}", self.times_of(entry));
+                let mut summary = format!("{mark}{}", Self::times_of(entry));
                 if !entry.place.is_empty() {
                     summary = format!("{summary}, {}", drawable(&entry.place));
                 }
@@ -250,24 +241,20 @@ impl CalendarApp {
             .build()
     }
 
-    fn times_of(&self, entry: &Entry) -> String {
+    fn times_of(entry: &Entry) -> String {
         let night = if entry.end > super::times::DAY {
             " the next day"
         } else {
             ""
         };
-        format!(
-            "{} to {}{night}",
-            self.time(entry.start),
-            self.time(entry.end)
-        )
+        format!("{} to {}{night}", clock(entry.start), clock(entry.end))
     }
 
     fn entry_page(&mut self, context: &Context, entry: &Entry, rota: bool) -> Screen {
         let base = self
             .frame("timetable-entry", drawable(&entry.title))
             .owns_back(true);
-        let when = self.times_of(entry);
+        let when = Self::times_of(entry);
         let mut pieces: Vec<Piece> = vec![
             Box::new(|screen: ScreenBuilder| {
                 screen

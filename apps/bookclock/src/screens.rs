@@ -2,9 +2,10 @@
 //! rest are lists.
 
 use super::{
-    BookClock, Of, Told, View, ANOTHER, APP, BACK_PAGE, BOOKS, FIGURES, HOURS, MENU, NEXT_PAGE,
-    SAVE_AGAIN, SETTINGS, TRY_AGAIN, TWELVE, TWENTY_FOUR,
+    figures_for, BookClock, Of, Told, View, ANOTHER, APP, BACK_PAGE, BOOKS, FIGURES, HOURS, MENU,
+    NEXT_PAGE, SAVE_AGAIN, SETTINGS, TRY_AGAIN,
 };
+use kobo_sdk::clock::{reader_time_format, TimeFormat};
 use kobo_sdk::{
     drawable, BannerLevel, Chrome, Context, DenyReason, DisplayMetrics, Glyph, LayoutIssueKind,
     ParagraphPresentation, Position, RichTextSpan, RowLead, Screen, ScreenBuilder,
@@ -59,7 +60,7 @@ impl BookClock {
             View::Clock => self.clock_screen(&context.metrics()),
             View::Menu => self.menu_screen(),
             View::Settings => self.settings_screen(),
-            View::Hours => self.hours_screen(),
+            View::Hours => Self::hours_screen(),
             View::Books => self.books_screen(),
             View::Shelf(letter) => self.shelf_screen(context, letter),
             View::Lines(of) => self.lines_screen(context, of),
@@ -129,7 +130,7 @@ impl BookClock {
                 .build();
         };
         // A line for an earlier minute would tell the wrong time by itself.
-        let figures = (self.figures || told.minute != minute).then(|| self.figures_for(minute));
+        let figures = (self.figures || told.minute != minute).then(|| figures_for(minute));
         self.passage(metrics, told.line, figures.as_deref(), |screen| {
             screen.page_turns(ANOTHER, ANOTHER).reading_menu(MENU)
         })
@@ -139,7 +140,7 @@ impl BookClock {
         let listed = self.listed(of);
         let line = listed[at.min(listed.len() - 1)];
         let minute = self.listed_minute(of, line);
-        self.passage(metrics, line, Some(&self.figures_for(minute)), |screen| {
+        self.passage(metrics, line, Some(&figures_for(minute)), |screen| {
             screen.page_turns(BACK_PAGE, NEXT_PAGE).reading_menu(MENU)
         })
         .with_own_back(true)
@@ -183,17 +184,17 @@ impl BookClock {
         rows.push((
             SETTINGS,
             "Settings",
-            if self.twenty_four {
-                "24-hour clock".to_owned()
+            if self.figures {
+                "Figures over every line".to_owned()
             } else {
-                "12-hour clock".to_owned()
+                "Figures only when needed".to_owned()
             },
             Glyph::Settings,
         ));
-        let mut screen = ScreenBuilder::new(APP).top_bar(self.minute.map_or_else(
-            || "Book Clock".to_owned(),
-            |minute| self.figures_for(minute),
-        ));
+        let mut screen = ScreenBuilder::new(APP).top_bar(
+            self.minute
+                .map_or_else(|| "Book Clock".to_owned(), figures_for),
+        );
         if let Some(note) = self.awake_note() {
             screen = screen.banner(BannerLevel::Attention, note);
         }
@@ -211,11 +212,6 @@ impl BookClock {
                 .banner_action(SAVE_AGAIN, "Retry saving");
         }
         screen
-            .section("Time in figures")
-            .segmented(
-                usize::from(self.twenty_four),
-                [(TWELVE, "7:30 pm"), (TWENTY_FOUR, "19:30")],
-            )
             .toggle(
                 FIGURES,
                 "Always show the figures",
@@ -229,23 +225,22 @@ impl BookClock {
             .build()
     }
 
-    fn hour_name(&self, hour: u16) -> String {
-        if self.twenty_four {
-            format!("{hour:02}:00")
-        } else {
-            let half = if hour < 12 { "am" } else { "pm" };
-            format!("{} {half}", (hour + 11) % 12 + 1)
+    /// An hour in the list of them: "16:00", or "4 PM".
+    fn hour_name(hour: u16) -> String {
+        match reader_time_format() {
+            TimeFormat::Hours24 => figures_for(hour * 60),
+            format @ TimeFormat::Hours12 => format.hour(u8::try_from(hour).unwrap_or(0)),
         }
     }
 
-    fn hours_screen(&self) -> Screen {
+    fn hours_screen() -> Screen {
         ScreenBuilder::new(APP)
             .top_bar("Lines by the hour")
             .owns_back(true)
             .grid(
                 4,
                 false,
-                (0..24_u16).map(|hour| (format!("hour-{hour}"), self.hour_name(hour))),
+                (0..24_u16).map(|hour| (format!("hour-{hour}"), Self::hour_name(hour))),
             )
             .build()
     }
@@ -350,7 +345,7 @@ impl BookClock {
     fn lines_screen(&mut self, context: &Context, of: Of) -> Screen {
         let head = ScreenBuilder::new(APP).owns_back(true);
         let head = match of {
-            Of::Hour(hour) => head.top_bar(self.hour_name(hour)),
+            Of::Hour(hour) => head.top_bar(Self::hour_name(hour)),
             Of::Book(book) => {
                 let book = self.lines.books()[book];
                 head.top_bar(drawable(book.title).into_owned())
@@ -372,10 +367,10 @@ impl BookClock {
                 let beside = match of {
                     Of::Hour(_) => format!(
                         "{}, {}",
-                        self.figures_for(minute),
+                        figures_for(minute),
                         drawable(self.lines.book_of(line).title)
                     ),
-                    Of::Book(_) => self.figures_for(minute),
+                    Of::Book(_) => figures_for(minute),
                 };
                 (
                     format!("line-{at}"),

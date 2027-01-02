@@ -39,7 +39,6 @@ fn drawn(table: &Table, start: Day, metrics: DisplayMetrics) -> (Drawing, Room) 
         today: now.day,
         present: &present,
         first: 0,
-        twelve: false,
     };
     (draw(&week, room, metrics), room)
 }

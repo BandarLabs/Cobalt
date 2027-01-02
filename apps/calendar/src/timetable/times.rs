@@ -310,4 +310,22 @@ mod tests {
         assert_eq!(read_days("Sat to Mon"), Some(vec![0, 5, 6]));
         assert_eq!(read_days("Mon and lunch"), None);
     }
+
+    #[test]
+    fn times_written_either_way_are_read_back_as_they_were() {
+        use crate::words::clock;
+        use kobo_sdk::clock::{learn_time_format, TimeFormat};
+        for format in [TimeFormat::Hours12, TimeFormat::Hours24] {
+            learn_time_format(format);
+            for (from, to) in [
+                (at(8, 50), at(9, 40)),
+                (at(11, 30), at(12, 15)),
+                (at(0, 5), at(13, 0)),
+            ] {
+                let typed = format!("{}-{}", clock(from), clock(to));
+                assert_eq!(read_range(&typed), Some((from, to)), "{typed}");
+            }
+        }
+        learn_time_format(TimeFormat::Hours24);
+    }
 }

@@ -115,8 +115,9 @@ The reader keeps up to six timetables, one for each child or job.
   was last copied. From there you can add, hide and remove them.
 - The gear on the Timetable page has its name, and **Two weeks** for a week A
   and a week B that take turns.
-- **Settings**, on the page of calendars, has weeks that begin on Sunday, a
-  12-hour clock and a switch that keeps the page on show.
+- **Settings**, on the page of calendars, has weeks that begin on Sunday and a
+  switch that keeps the page on show. Times are written in 24-hour or 12-hour
+  form, as chosen under Time in Cobalt Settings.
 
 ## Your links stay private
 

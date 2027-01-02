@@ -1,9 +1,9 @@
 //! What is on and who is coming, from a calendar or from a sent list.
 
-use crate::time::{self, ClockFace, Local, Parts};
+use crate::time::{self, Local, Parts};
 use kobo_ics::{Day, Event, Moment};
 use kobo_json::Value;
-use kobo_sdk::clock::Snapshot;
+use kobo_sdk::clock::{Snapshot, TimeFormat};
 
 /// How far ahead a calendar is written out. A reader that loses its network
 /// goes on knowing about this many days.
@@ -54,7 +54,7 @@ pub struct Shown {
 #[derive(Clone, Copy, Debug)]
 pub struct Manner {
     pub parts: Parts,
-    pub clock: ClockFace,
+    pub clock: TimeFormat,
     /// Whether the evening also says what comes first tomorrow.
     pub tomorrow: bool,
 }
@@ -124,11 +124,11 @@ fn when(note: &Note, now: Moment, manner: Manner) -> String {
         Some(end) if note.begun(now) => {
             if end.day == now.day {
                 let time = time::time(end.minute, manner.clock);
-                // The board's 12 hour clock has no am or pm, so a time half a
+                // The board's 12 hour clock has no AM or PM, so a time half a
                 // day off needs its part of the day to be told from the one
                 // that comes first.
                 let twice =
-                    manner.clock != ClockFace::TwentyFour && end.minute - now.minute >= 12 * 60;
+                    manner.clock == TimeFormat::Hours12 && end.minute - now.minute >= 12 * 60;
                 if twice {
                     let part = manner.parts.at(end.minute).today().to_lowercase();
                     format!("Now, until {time} {part}")

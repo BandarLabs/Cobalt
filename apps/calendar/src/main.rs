@@ -404,8 +404,6 @@ impl CalendarApp {
             }
         } else if is("sunday") {
             self.change_settings(context, |settings| settings.sunday = !settings.sunday);
-        } else if is("twelve") {
-            self.change_settings(context, |settings| settings.twelve = !settings.twelve);
         } else if is("stay") {
             self.change_settings(context, |settings| settings.stay = !settings.stay);
         } else if is("dismiss") {

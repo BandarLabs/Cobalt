@@ -11,7 +11,6 @@ use kobo_ui::FontSize;
 pub struct Look<'a> {
     pub metrics: DisplayMetrics,
     pub now: Moment,
-    pub twelve: bool,
     /// The name of a calendar, for a day that mixes several.
     pub calendar: &'a dyn Fn(u32) -> Option<String>,
     /// What the timetables have on a day.
@@ -45,9 +44,8 @@ impl Look<'_> {
         self.metrics.tenth_mm(10)
     }
 
-    fn time_width(&self, size: FontSize) -> i32 {
-        let widest = if self.twelve { "12:00 pm" } else { "00:00" };
-        wide(widest, size)
+    fn time_width(size: FontSize) -> i32 {
+        wide(words::widest_time(), size)
     }
 }
 
@@ -129,14 +127,14 @@ fn week_day(day: Day, items: &[&Item], (width, height): (i32, i32), look: &Look)
     // A single line stands level with the number. More of them start at the
     // top, where the number does.
     let mut y = top + (head - line.saturating_mul(whole(lines))).max(0) / 2;
-    let title = left + look.time_width(FontSize::Note) + edge;
+    let title = left + Look::time_width(FontSize::Note) + edge;
     for item in &items[..shown] {
         let event = &item.event;
         let text = drawable(&event.title);
         if event.start.day < day && !fills(event, day) {
             // What is left of last night's event has no beginning today, and
             // its end in the column of times would be read as one.
-            let end = words::time(event.end, look.twelve);
+            let end = words::time(event.end);
             let text = format!("{text}, until {end}");
             strip.words(&text, (title, y), width - title, black(FontSize::Note));
         } else if fills(event, day) {
@@ -150,7 +148,7 @@ fn week_day(day: Day, items: &[&Item], (width, height): (i32, i32), look: &Look)
                 black(FontSize::Note),
             );
         } else {
-            let time = words::time(event.start, look.twelve);
+            let time = words::time(event.start);
             strip.words(&time, (left, y), title - left, black(FontSize::Note));
             strip.words(&text, (title, y), width - title, black(FontSize::Note));
         }
@@ -513,8 +511,7 @@ fn heading(day: Day, width: i32, look: &Look) -> Strip {
 
 /// Where the words begin on the page of a day, clear of the column of times.
 fn beside_times(look: &Look) -> i32 {
-    let column = look
-        .time_width(FontSize::Body)
+    let column = Look::time_width(FontSize::Body)
         .max(wide("All day", FontSize::Body))
         .max(wide("Until", FontSize::Body));
     column + 3 * look.edge()
@@ -550,7 +547,7 @@ fn lesson_strips(lessons: &Lessons, action: ActionId, width: i32, look: &Look) -
             if lesson.is_now {
                 strip.mark((0, y), (edge / 2, line));
             }
-            let time = words::clock(lesson.start, look.twelve);
+            let time = words::clock(lesson.start);
             strip.words(&time, (edge, y), left - edge, black(FontSize::Note));
             let what = drawable(&lesson.what);
             strip.words(&what, (left, y), width - left, black(FontSize::Note));
@@ -575,9 +572,9 @@ fn lessons_in_a_line(lessons: &Lessons, day: Day, width: i32, look: &Look) -> St
     let end = lessons.lines.iter().map(|lesson| lesson.end).max();
     let left = beside_times(look);
     let y = (height - line) / 2;
-    let time = words::clock(start.unwrap_or(0), look.twelve);
+    let time = words::clock(start.unwrap_or(0));
     strip.words(&time, (edge, y), left - edge, black(FontSize::Note));
-    let until = words::clock(end.unwrap_or(0), look.twelve);
+    let until = words::clock(end.unwrap_or(0));
     let text = format!("{}, until {until}", drawable(&lessons.name));
     strip.words(&text, (left, y), width - left, soft(FontSize::Note));
     strip.lighten();
@@ -589,7 +586,7 @@ fn day_event(item: &Item, day: Day, at: Option<usize>, width: i32, look: &Look) 
     let edge = look.edge();
     let line = FontSize::Body.line_height();
     let note = FontSize::Note.line_height();
-    let (start, end) = words::beside(event, day, look.twelve);
+    let (start, end) = words::beside(event, day);
     let left = beside_times(look);
     let room = width - left;
     let title = lines(&drawable(&event.title), room, FontSize::Body, 2);

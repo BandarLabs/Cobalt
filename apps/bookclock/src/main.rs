@@ -13,13 +13,13 @@ mod lines;
 mod screens;
 
 use kobo_json::{ObjectBuilder, Value};
-use kobo_sdk::clock::{Clock, SystemClock};
+use kobo_sdk::clock::{reader_time_format, Clock, SystemClock};
 use kobo_sdk::{
     action_id, ActionId, Context, DenyReason, DeviceRequest, DeviceResult, KoboApp, StoreResult,
     Task, TaskId, TaskOutcome,
 };
 use kobo_state::record::{Error, Schema};
-use lines::{half_of, Half, Lines, Told, DAY, FACE};
+use lines::{half_of, Half, Lines, Told};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -38,8 +38,6 @@ const ANOTHER: &str = "another";
 const HOURS: &str = "hours";
 const BOOKS: &str = "books";
 const SETTINGS: &str = "settings";
-const TWELVE: &str = "twelve-hours";
-const TWENTY_FOUR: &str = "twenty-four-hours";
 const FIGURES: &str = "figures";
 const SAVE_AGAIN: &str = "save-again";
 const TRY_AGAIN: &str = "try-again";
@@ -82,7 +80,6 @@ struct BookClock {
     turned: usize,
     minute: Option<u16>,
     tick: Option<TaskId>,
-    twenty_four: bool,
     figures: bool,
     unsaved: bool,
     awake_refused: Option<DenyReason>,
@@ -98,29 +95,26 @@ fn settings_schema() -> Schema {
     Schema::new("bookclock.settings", 1, 1024).expect("fixed settings schema")
 }
 
-fn encode_settings(twenty_four: bool, figures: bool) -> Vec<u8> {
-    let settings = ObjectBuilder::new()
-        .set("twenty_four", twenty_four)
-        .set("figures", figures)
-        .build();
+fn encode_settings(figures: bool) -> Vec<u8> {
+    let settings = ObjectBuilder::new().set("figures", figures).build();
     settings_schema().encode(&settings).unwrap_or_default()
 }
 
-/// The settings as `(twenty_four, figures)`. A record that cannot be read
-/// gives the ones a new clock has.
-fn decode_settings(bytes: Option<&[u8]>) -> (bool, bool) {
-    let settings = settings_schema()
+/// Whether the figures stand over every line. A record that cannot be read
+/// says what a new clock does.
+fn decode_settings(bytes: Option<&[u8]>) -> bool {
+    settings_schema()
         .restore(bytes, |_, _| Err(Error::MigrationUnavailable))
         .ok()
-        .flatten();
-    let on = |key: &str| {
-        settings
-            .as_ref()
-            .and_then(|settings| settings.payload.get(key))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    };
-    (on("twenty_four"), on("figures"))
+        .flatten()
+        .and_then(|settings| settings.payload.get("figures").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// `minute` of the day in figures, the way the owner has times written.
+fn figures_for(minute: u16) -> String {
+    let part = |value: u16| u8::try_from(value).unwrap_or(0);
+    reader_time_format().time(part(minute / 60 % 24), part(minute % 60))
 }
 
 impl BookClock {
@@ -134,7 +128,6 @@ impl BookClock {
             turned: 0,
             minute: None,
             tick: None,
-            twenty_four: false,
             figures: false,
             unsaved: false,
             awake_refused: None,
@@ -157,16 +150,6 @@ impl BookClock {
             .and_then(|day| usize::try_from(day).ok())
             .unwrap_or(0);
         self.lines.tell(minute, day.wrapping_add(self.turned))
-    }
-
-    /// `minute` of the day in figures, as the settings have it.
-    fn figures_for(&self, minute: u16) -> String {
-        let (hour, past) = (minute / 60 % 24, minute % 60);
-        if self.twenty_four {
-            return format!("{hour:02}:{past:02}");
-        }
-        let half = if minute % DAY < FACE { "am" } else { "pm" };
-        format!("{}:{past:02} {half}", (hour + 11) % 12 + 1)
     }
 
     /// The lines in a list.
@@ -224,10 +207,9 @@ impl BookClock {
     }
 
     fn save(&mut self, context: &mut Context) {
-        context.store().save(
-            SETTINGS_KEY,
-            encode_settings(self.twenty_four, self.figures),
-        );
+        context
+            .store()
+            .save(SETTINGS_KEY, encode_settings(self.figures));
     }
 
     fn go(&mut self, context: &mut Context, view: View) {
@@ -361,10 +343,6 @@ impl KoboApp for BookClock {
             self.go(context, View::Books);
         } else if action == action_id(SETTINGS) {
             self.go(context, View::Settings);
-        } else if action == action_id(TWELVE) || action == action_id(TWENTY_FOUR) {
-            self.twenty_four = action == action_id(TWENTY_FOUR);
-            self.save(context);
-            self.show(context);
         } else if action == action_id(FIGURES) {
             self.figures = !self.figures;
             self.save(context);
@@ -388,9 +366,9 @@ impl KoboApp for BookClock {
             return;
         }
         if let StoreResult::Loaded { value, .. } = result {
-            let before = (self.twenty_four, self.figures);
-            (self.twenty_four, self.figures) = decode_settings(value.as_deref());
-            if before != (self.twenty_four, self.figures) {
+            let before = self.figures;
+            self.figures = decode_settings(value.as_deref());
+            if before != self.figures {
                 self.show(context);
             }
         }

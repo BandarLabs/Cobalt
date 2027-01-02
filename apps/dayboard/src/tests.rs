@@ -1,7 +1,7 @@
 use super::*;
 use crate::big::Weight;
 use crate::notes::Shown;
-use crate::time::{ClockFace, ClocksChange, Parts};
+use crate::time::{ClocksChange, Parts};
 use kobo_inbox::Sent;
 use kobo_sdk::clock::{self, ManualClock};
 use kobo_sdk::{BannerLevel, TextScale};
@@ -199,7 +199,7 @@ fn a_stray_tap_or_a_page_key_changes_nothing_on_the_board() {
     for name in [
         "sideways",
         "remove-link",
-        "clock-off",
+        "show-clock",
         "open-link",
         "anything",
     ] {
@@ -605,9 +605,9 @@ fn a_choice_on_the_settings_is_kept_at_once() {
     assert_eq!(reader.app().settings.parts.morning, Parts::MORNING.0);
     reader.back();
     reader.tap("open-looks");
-    reader.tap("clock-24");
+    reader.tap("show-clock");
     reader.tap("sideways");
-    assert_eq!(reader.app().settings.clock, ClockFace::TwentyFour);
+    assert!(reader.app().settings.no_clock);
     let saved = reader
         .commands
         .iter()

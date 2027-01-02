@@ -3,8 +3,9 @@
 use crate::big::{Block, Faces, Line, Weight};
 use crate::notes::{self, Manner, Note, Shown};
 use crate::settings::Settings;
-use crate::time::{self, ClockFace};
+use crate::time;
 use kobo_ics::{Day, Moment};
+use kobo_sdk::clock::reader_time_format;
 
 /// The first year a reader with this app can be in. A reader whose battery ran
 /// flat starts again years before it.
@@ -23,7 +24,7 @@ pub struct Face {
 pub fn manner(settings: &Settings) -> Manner {
     Manner {
         parts: settings.parts,
-        clock: settings.clock,
+        clock: reader_time_format(),
         tomorrow: settings.tomorrow,
     }
 }
@@ -58,7 +59,7 @@ pub fn face(now: Moment, notes: &[Note], settings: &Settings) -> Option<Face> {
         day: time::weekday(day).to_owned(),
         part: part.word().to_owned(),
         date: date(day, settings.month_first),
-        clock: (settings.clock != ClockFace::Off).then(|| time::time(now.minute, settings.clock)),
+        clock: (!settings.no_clock).then(|| time::time(now.minute, reader_time_format())),
         notes: notes::on_board(
             notes,
             now,

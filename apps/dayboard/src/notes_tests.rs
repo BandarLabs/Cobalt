@@ -1,7 +1,7 @@
 use crate::notes::*;
-use crate::time::{self, ClockFace, ClocksChange, Local, Parts};
+use crate::time::{self, ClocksChange, Local, Parts};
 use kobo_ics::{Day, Moment};
-use kobo_sdk::clock::Snapshot;
+use kobo_sdk::clock::{Snapshot, TimeFormat};
 
 /// Friday 25 December 2026, midnight UTC.
 const CHRISTMAS: u64 = 1_798_156_800_000;
@@ -20,7 +20,7 @@ fn at(text: &str, hour: u16, minute: u16) -> Moment {
 fn manner() -> Manner {
     Manner {
         parts: Parts::default(),
-        clock: ClockFace::Twelve,
+        clock: TimeFormat::Hours12,
         tomorrow: false,
     }
 }

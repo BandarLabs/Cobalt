@@ -27,7 +27,8 @@ minutes to nine it shows a page like this, set as large as the page allows:
   read it, and turn the page for the next.
 - **The books** has the books by their authors’ surnames, and the lines taken
   from each.
-- **Settings** has a 12-hour or 24-hour clock, and figures over every line.
+- **Settings** can put the figures over every line. They are written in 24-hour
+  or 12-hour time, as chosen under Time in Cobalt Settings.
 
 ## How it tells the time
 

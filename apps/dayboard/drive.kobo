@@ -22,7 +22,7 @@ shot dayboard-link
 tap-id 4294967295
 tap-id open-looks
 wait-for White letters on black
-tap-id clock-24
+expect under Time in Cobalt Settings
 clean
 shot dayboard-looks
 tap-id 4294967295

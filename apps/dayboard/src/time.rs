@@ -1,7 +1,7 @@
 //! Days, parts of the day and the words for them.
 
 use kobo_ics::{Day, Moment};
-use kobo_sdk::clock::Snapshot;
+use kobo_sdk::clock::{Snapshot, TimeFormat};
 use kobo_sdk::permissions::zones;
 
 pub const NOON: u16 = 12 * 60;
@@ -112,35 +112,19 @@ pub fn later(from: Moment, by: i64) -> Moment {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ClockFace {
-    Off,
-    #[default]
-    Twelve,
-    TwentyFour,
-}
-
 /// A time as the clock on the board shows it.
 ///
-/// Twelve hour time carries no "am" or "pm": the part of the day is on the
+/// Twelve hour time carries no "AM" or "PM": the part of the day is on the
 /// board in words, and two more letters are two more things to work out.
-pub fn time(minute: u16, face: ClockFace) -> String {
-    let (hour, minute) = (minute / 60, minute % 60);
-    if face == ClockFace::TwentyFour {
-        format!("{hour:02}:{minute:02}")
-    } else {
-        format!("{}:{minute:02}", (hour + 11) % 12 + 1)
-    }
+pub fn time(minute: u16, format: TimeFormat) -> String {
+    let exact = exact_time(minute, format);
+    exact.split(' ').next().unwrap_or_default().to_owned()
 }
 
 /// A time that has to stand alone in the settings.
-pub fn exact_time(minute: u16, face: ClockFace) -> String {
-    if face == ClockFace::TwentyFour {
-        time(minute, face)
-    } else {
-        let half = if minute < NOON { "am" } else { "pm" };
-        format!("{} {half}", time(minute, face))
-    }
+pub fn exact_time(minute: u16, format: TimeFormat) -> String {
+    let part = |value: u16| u8::try_from(value).unwrap_or(0);
+    format.time(part(minute / 60), part(minute % 60))
 }
 
 /// When the morning, the evening and the night begin. The afternoon always
@@ -361,11 +345,11 @@ mod tests {
 
     #[test]
     fn times_are_written_for_each_kind_of_clock() {
-        assert_eq!(time(0, ClockFace::Twelve), "12:00");
-        assert_eq!(time(14 * 60 + 5, ClockFace::Twelve), "2:05");
-        assert_eq!(time(14 * 60 + 5, ClockFace::TwentyFour), "14:05");
-        assert_eq!(exact_time(NOON, ClockFace::Twelve), "12:00 pm");
-        assert_eq!(exact_time(30, ClockFace::Twelve), "12:30 am");
+        assert_eq!(time(0, TimeFormat::Hours12), "12:00");
+        assert_eq!(time(14 * 60 + 5, TimeFormat::Hours12), "2:05");
+        assert_eq!(time(14 * 60 + 5, TimeFormat::Hours24), "14:05");
+        assert_eq!(exact_time(NOON, TimeFormat::Hours12), "12:00 PM");
+        assert_eq!(exact_time(30, TimeFormat::Hours12), "12:30 AM");
     }
 
     #[test]

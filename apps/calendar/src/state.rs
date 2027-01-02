@@ -195,8 +195,6 @@ fn source(line: &str) -> Option<Source> {
 pub struct Settings {
     /// Weeks begin on Sunday instead of Monday.
     pub sunday: bool,
-    /// Times on a 12-hour clock.
-    pub twelve: bool,
     /// The page is kept on show like a calendar on a wall.
     pub stay: bool,
 }
@@ -213,13 +211,7 @@ impl Settings {
 
     pub fn encode(self) -> Vec<u8> {
         let on = u8::from;
-        format!(
-            "sunday={}\ntwelve={}\nstay={}\n",
-            on(self.sunday),
-            on(self.twelve),
-            on(self.stay)
-        )
-        .into_bytes()
+        format!("sunday={}\nstay={}\n", on(self.sunday), on(self.stay)).into_bytes()
     }
 
     pub fn decode(bytes: &[u8]) -> Self {
@@ -228,7 +220,6 @@ impl Settings {
             let on = line.ends_with("=1");
             match line.split('=').next() {
                 Some("sunday") => settings.sunday = on,
-                Some("twelve") => settings.twelve = on,
                 Some("stay") => settings.stay = on,
                 _ => {}
             }
@@ -440,11 +431,10 @@ mod tests {
     fn settings_and_place_come_back_as_they_were_kept() {
         let settings = Settings {
             sunday: true,
-            twelve: false,
             stay: true,
         };
         assert_eq!(Settings::decode(&settings.encode()), settings);
-        assert_eq!(Settings::decode(b"sunday=1\nlater=3"), {
+        assert_eq!(Settings::decode(b"sunday=1\ntwelve=1\nlater=3"), {
             Settings {
                 sunday: true,
                 ..Settings::default()

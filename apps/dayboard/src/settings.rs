@@ -1,6 +1,6 @@
 //! What the person who set the board up chose, and how it is kept.
 
-use crate::time::{ClockFace, ClocksChange, Parts};
+use crate::time::{ClocksChange, Parts};
 use kobo_json::{ObjectBuilder, Value};
 
 /// The longest link the reader can fetch.
@@ -24,7 +24,8 @@ pub enum WhiteLetters {
 pub struct Settings {
     /// A calendar's private address, always `https://`.
     pub link: Option<String>,
-    pub clock: ClockFace,
+    /// The board leaves the time out.
+    pub no_clock: bool,
     /// "December 2, 2026" in place of "2 December 2026".
     pub month_first: bool,
     /// The day's name changes at midnight in place of when morning begins.
@@ -40,11 +41,6 @@ pub struct Settings {
 
 impl Settings {
     pub fn encode(&self) -> String {
-        let clock = match self.clock {
-            ClockFace::Off => "off",
-            ClockFace::Twelve => "12",
-            ClockFace::TwentyFour => "24",
-        };
         let change = ClocksChange::ALL
             .iter()
             .position(|change| *change == self.change)
@@ -52,7 +48,7 @@ impl Settings {
             .unwrap_or(0);
         ObjectBuilder::new()
             .set("link", self.link.as_deref().unwrap_or_default())
-            .set("clock", clock)
+            .set("no_clock", self.no_clock)
             .set("month_first", self.month_first)
             .set("at_midnight", self.at_midnight)
             .set("sideways", self.sideways)
@@ -95,11 +91,7 @@ impl Settings {
                 .get("link")
                 .and_then(Value::as_str)
                 .and_then(|link| secure_link(link).ok()),
-            clock: match kept.get("clock").and_then(Value::as_str) {
-                Some("off") => ClockFace::Off,
-                Some("24") => ClockFace::TwentyFour,
-                _ => ClockFace::Twelve,
-            },
+            no_clock: on("no_clock"),
             month_first: on("month_first"),
             at_midnight: on("at_midnight"),
             sideways: on("sideways"),
@@ -189,7 +181,7 @@ mod tests {
     fn settings_come_back_as_they_were_kept() {
         let settings = Settings {
             link: Some("https://calendar.example/private/basic.ics".to_owned()),
-            clock: ClockFace::TwentyFour,
+            no_clock: true,
             month_first: true,
             at_midnight: true,
             sideways: true,
@@ -208,8 +200,8 @@ mod tests {
 
     #[test]
     fn an_older_or_damaged_record_opens_with_the_usual_values() {
-        let old = Settings::decode(r#"{"clock":"24","ready":true}"#).expect("an older record");
-        assert_eq!(old.clock, ClockFace::TwentyFour);
+        let old = Settings::decode(r#"{"no_clock":true,"ready":true}"#).expect("an older record");
+        assert!(old.no_clock);
         assert_eq!(old.parts, Parts::default());
         assert!(old.ready);
         let wild = Settings::decode(r#"{"morning":1400,"night":-3,"change":99,"link":"ftp://x"}"#)

@@ -1,7 +1,8 @@
 //! The clock run whole, with its hands set by the test.
 
+use super::lines::DAY;
 use super::*;
-use kobo_sdk::clock::{Error as ClockError, Snapshot};
+use kobo_sdk::clock::{learn_time_format, Error as ClockError, Snapshot, TimeFormat};
 use kobo_sdk::{
     AppRunner, Chrome, Command, DisplayMetrics, LayoutIssueKind, Screen, StoreError, StoreRequest,
     TextScale, CLARA_BW_METRICS,
@@ -182,7 +183,7 @@ fn a_minute_a_book_names_is_told_by_the_book_alone() {
     let line = reader.runner.app().lines.all()[told.line];
     let book = reader.runner.app().lines.book_of(&line);
     assert!(says.contains(book.author), "{says}");
-    let figures = reader.runner.app().figures_for(minute);
+    let figures = figures_for(minute);
     assert!(!says.contains(&figures), "{figures} in {says}");
 }
 
@@ -192,31 +193,30 @@ fn a_minute_no_book_names_is_shown_in_figures_over_the_last_line() {
     let reader = at(unnamed);
     let (minute, told) = reader.telling();
     assert_eq!((minute, told.minute), (unnamed, named));
-    let figures = reader.runner.app().figures_for(unnamed);
+    let figures = figures_for(unnamed);
     assert!(reader.says().contains(&figures), "{}", reader.says());
 }
 
 #[test]
 fn the_figures_are_right_on_both_kinds_of_clock() {
-    let mut app = Reader::at(0, 0);
-    let clock = app.runner.app_mut();
+    learn_time_format(TimeFormat::Hours12);
     let shown = [
-        (0, "12:00 am"),
-        (605, "10:05 am"),
-        (720, "12:00 pm"),
-        (1439, "11:59 pm"),
+        (0, "12:00 AM"),
+        (605, "10:05 AM"),
+        (720, "12:00 PM"),
+        (1439, "11:59 PM"),
     ];
     for (minute, figures) in shown {
-        assert_eq!(clock.figures_for(minute), figures);
+        assert_eq!(figures_for(minute), figures);
     }
-    clock.twenty_four = true;
+    learn_time_format(TimeFormat::Hours24);
     for (minute, figures) in [
         (0, "00:00"),
         (605, "10:05"),
         (720, "12:00"),
         (1439, "23:59"),
     ] {
-        assert_eq!(clock.figures_for(minute), figures);
+        assert_eq!(figures_for(minute), figures);
     }
 }
 
@@ -340,7 +340,6 @@ fn the_settings_are_kept_and_a_damaged_record_is_a_new_clocks() {
     let mut reader = Reader::at(16, 0);
     reader.tap(MENU);
     reader.tap(SETTINGS);
-    reader.tap(TWENTY_FOUR);
     reader.tap(FIGURES);
     let saved = reader
         .commands
@@ -352,8 +351,8 @@ fn the_settings_are_kept_and_a_damaged_record_is_a_new_clocks() {
         .expect("a save");
     let reader = Reader::on(CLARA_BW_METRICS, 16, 0, Some(saved));
     assert!(reader.says().contains("16:00"));
-    for damaged in [&b"true"[..], b"", b"{\"twenty_four\":true}"] {
-        assert_eq!(decode_settings(Some(damaged)), (false, false));
+    for damaged in [&b"true"[..], b"", b"{\"figures\":true}"] {
+        assert!(!decode_settings(Some(damaged)));
     }
 }
 

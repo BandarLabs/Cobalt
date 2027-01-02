@@ -36,7 +36,7 @@ shot one-calendar
 tap Back
 wait-for Add a calendar
 tap-id settings
-wait-for 12-hour clock
+wait-for Weeks begin on Sunday
 clean
 shot settings
 tap Back

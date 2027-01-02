@@ -11,11 +11,10 @@ expect Work
 tap-id settings
 wait-for Weeks begin on Sunday
 tap Weeks begin on Sunday
-tap 12-hour clock
 tap Today
 wait-idle
 clean
-shot day-twelve
+shot day-after-settings
 tap Week
 wait-idle
 clean

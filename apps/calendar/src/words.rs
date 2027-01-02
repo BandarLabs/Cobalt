@@ -1,6 +1,7 @@
 //! Dates and times as the calendar writes them.
 
 use kobo_ics::{Day, Event, Moment};
+use kobo_sdk::clock::{reader_time_format, TimeFormat};
 
 const MONTHS: [&str; 12] = [
     "January",
@@ -115,49 +116,48 @@ pub fn months(day: Day) -> Vec<String> {
     vec![month_and_year(day), brief]
 }
 
-pub fn time(at: Moment, twelve: bool) -> String {
-    clock(at.minute, twelve)
+pub fn time(at: Moment) -> String {
+    clock(at.minute)
 }
 
-/// A time of day on a 24-hour or a 12-hour clock.
+/// A time of day, the way the owner has times written.
 ///
 /// In a timetable the count of minutes goes on past midnight, so that a night
 /// shift has an end after its start. It is written as the clock shows it.
-pub fn clock(minute: u16, twelve: bool) -> String {
-    let (hour, minute) = (minute / 60 % 24, minute % 60);
-    if twelve {
-        let half = if hour < 12 { "am" } else { "pm" };
-        let hour = match hour % 12 {
-            0 => 12,
-            hour => hour,
-        };
-        format!("{hour}:{minute:02} {half}")
-    } else {
-        format!("{hour:02}:{minute:02}")
+pub fn clock(minute: u16) -> String {
+    let part = |value: u16| u8::try_from(value).unwrap_or(0);
+    reader_time_format().time(part(minute / 60 % 24), part(minute % 60))
+}
+
+/// The time that takes the most room in a column of them.
+pub fn widest_time() -> &'static str {
+    match reader_time_format() {
+        TimeFormat::Hours24 => "00:00",
+        TimeFormat::Hours12 => "12:00 PM",
     }
 }
 
 /// What stands beside an event on the page for one of its days: when it
 /// begins, and under that when it ends.
-pub fn beside(event: &Event, day: Day, twelve: bool) -> (String, String) {
+pub fn beside(event: &Event, day: Day) -> (String, String) {
     let begins = event.start.day == day;
     let ends = event.last_day() == day;
     if event.all_day || (!begins && !ends) {
         return ("All day".to_owned(), String::new());
     }
     if !begins {
-        return ("Until".to_owned(), time(event.end, twelve));
+        return ("Until".to_owned(), time(event.end));
     }
     let end = if event.end > event.start && ends {
-        time(event.end, twelve)
+        time(event.end)
     } else {
         String::new()
     };
-    (time(event.start, twelve), end)
+    (time(event.start), end)
 }
 
 /// When an event is, in full, for the event's own page.
-pub fn when(event: &Event, today: Day, twelve: bool) -> String {
+pub fn when(event: &Event, today: Day) -> String {
     let first = date(event.start.day, today);
     let last = event.last_day();
     if event.all_day {
@@ -167,8 +167,8 @@ pub fn when(event: &Event, today: Day, twelve: bool) -> String {
             format!("{first} to {}", date(last, today))
         };
     }
-    let start = time(event.start, twelve);
-    let end = time(event.end, twelve);
+    let start = time(event.start);
+    let end = time(event.end);
     if event.end <= event.start {
         format!("{first}, {start}")
     } else if last == event.start.day {
@@ -179,8 +179,8 @@ pub fn when(event: &Event, today: Day, twelve: bool) -> String {
 }
 
 /// When a copy was made: "today at 07:40", "on 3 December at 09:10".
-pub fn copied(at: Moment, today: Day, twelve: bool) -> String {
-    let time = time(at, twelve);
+pub fn copied(at: Moment, today: Day) -> String {
+    let time = time(at);
     match at.day.days_until(today) {
         0 => format!("today at {time}"),
         1 => format!("yesterday at {time}"),
@@ -227,6 +227,7 @@ pub fn count(number: usize, one: &str, many: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kobo_sdk::clock::learn_time_format;
 
     fn day(year: i32, month: u8, day: u8) -> Day {
         Day::new(year, month, day).expect("a real day")
@@ -268,12 +269,14 @@ mod tests {
     #[test]
     fn both_clocks_write_midnight_and_noon_the_usual_way() {
         let on = day(2026, 1, 1);
-        assert_eq!(time(at(on, 0, 5), false), "00:05");
-        assert_eq!(time(at(on, 0, 5), true), "12:05 am");
-        assert_eq!(time(at(on, 12, 0), true), "12:00 pm");
-        assert_eq!(time(at(on, 23, 59), true), "11:59 pm");
-        assert_eq!(clock(24 * 60, false), "00:00");
-        assert_eq!(clock(30 * 60, false), "06:00");
+        learn_time_format(TimeFormat::Hours12);
+        assert_eq!(time(at(on, 0, 5)), "12:05 AM");
+        assert_eq!(time(at(on, 12, 0)), "12:00 PM");
+        assert_eq!(time(at(on, 23, 59)), "11:59 PM");
+        learn_time_format(TimeFormat::Hours24);
+        assert_eq!(time(at(on, 0, 5)), "00:05");
+        assert_eq!(clock(24 * 60), "00:00");
+        assert_eq!(clock(30 * 60), "06:00");
     }
 
     #[test]
@@ -288,16 +291,13 @@ mod tests {
     fn an_event_over_midnight_says_what_is_true_of_each_day() {
         let first = day(2026, 12, 31);
         let party = event(at(first, 21, 0), at(first.add(1), 2, 0), false);
+        assert_eq!(beside(&party, first), ("21:00".to_owned(), String::new()));
         assert_eq!(
-            beside(&party, first, false),
-            ("21:00".to_owned(), String::new())
-        );
-        assert_eq!(
-            beside(&party, first.add(1), false),
+            beside(&party, first.add(1)),
             ("Until".to_owned(), "02:00".to_owned())
         );
         assert_eq!(
-            when(&party, first, false),
+            when(&party, first),
             "Thursday 31 December, 21:00 to Friday 1 January 2027, 02:00"
         );
     }
@@ -307,38 +307,35 @@ mod tests {
         let first = day(2026, 6, 1);
         let film = event(at(first, 22, 0), at(first.add(1), 0, 0), false);
         assert_eq!(
-            beside(&film, first, false),
+            beside(&film, first),
             ("22:00".to_owned(), "00:00".to_owned())
         );
-        assert_eq!(when(&film, first, false), "Monday 1 June, 22:00 to 00:00");
+        assert_eq!(when(&film, first), "Monday 1 June, 22:00 to 00:00");
     }
 
     #[test]
     fn a_whole_day_in_the_middle_of_a_long_event_is_all_day() {
         let first = day(2026, 6, 1);
         let trip = event(at(first, 9, 0), at(first.add(3), 17, 0), false);
-        assert_eq!(beside(&trip, first.add(1), false).0, "All day");
+        assert_eq!(beside(&trip, first.add(1)).0, "All day");
         let holiday = event(at(first, 0, 0), at(first.add(4), 23, 59), true);
-        assert_eq!(
-            when(&holiday, first, false),
-            "Monday 1 June to Friday 5 June"
-        );
+        assert_eq!(when(&holiday, first), "Monday 1 June to Friday 5 June");
     }
 
     #[test]
     fn a_copy_is_dated_from_today() {
         let today = day(2026, 12, 25);
-        assert_eq!(copied(at(today, 7, 40), today, false), "today at 07:40");
+        assert_eq!(copied(at(today, 7, 40), today), "today at 07:40");
         assert_eq!(
-            copied(at(today.add(-1), 18, 2), today, true),
-            "yesterday at 6:02 pm"
+            copied(at(today.add(-1), 18, 2), today),
+            "yesterday at 18:02"
         );
         assert_eq!(
-            copied(at(day(2026, 12, 3), 9, 10), today, false),
+            copied(at(day(2026, 12, 3), 9, 10), today),
             "on 3 December at 09:10"
         );
         assert_eq!(
-            copied(at(day(2025, 12, 3), 9, 10), today, false),
+            copied(at(day(2025, 12, 3), 9, 10), today),
             "on 3 December 2025"
         );
     }

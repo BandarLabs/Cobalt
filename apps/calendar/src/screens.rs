@@ -314,7 +314,6 @@ impl CalendarApp {
         let look = Look {
             metrics: context.metrics(),
             now,
-            twelve: self.settings.twelve,
             calendar: &|id| {
                 names
                     .iter()
@@ -383,7 +382,6 @@ impl CalendarApp {
         let look = Look {
             metrics: context.metrics(),
             now,
-            twelve: self.settings.twelve,
             calendar: &|_| None,
             lessons: &|_| Vec::new(),
             only_lessons: false,
@@ -433,16 +431,13 @@ impl CalendarApp {
     fn copied(&self, source: &Source, now: Moment) -> Option<String> {
         let offset = self.snapshot()?.utc_offset_minutes;
         let at = Moment::from_millis(source.copied?, offset);
-        Some(words::copied(at, now.day, self.settings.twelve))
+        Some(words::copied(at, now.day))
     }
 
     fn event(&mut self, context: &Context, day: Day, at: usize, now: Moment) -> Option<Screen> {
         let item = (*self.agenda.as_ref()?.on(day).get(at)?).clone();
         let event = &item.event;
-        let mut facts = vec![(
-            "When".to_owned(),
-            words::when(event, now.day, self.settings.twelve),
-        )];
+        let mut facts = vec![("When".to_owned(), words::when(event, now.day))];
         if !event.location.is_empty() {
             facts.push(("Where".to_owned(), drawable(&event.location)));
         }
@@ -796,14 +791,6 @@ impl CalendarApp {
                     "Weeks begin on Sunday",
                     "Otherwise on Monday",
                     settings.sunday,
-                )
-            }),
-            Box::new(move |screen: ScreenBuilder| {
-                screen.toggle(
-                    "twelve",
-                    "12-hour clock",
-                    "Times such as 2:30 pm",
-                    settings.twelve,
                 )
             }),
             Box::new(move |screen: ScreenBuilder| {
