@@ -709,6 +709,107 @@ fn an_answer_wakes_a_page_that_rests() {
     );
 }
 
+/// A page that nobody touches keeps its clock for a tenth of a second here.
+fn soon_asleep() {
+    scripted::tests::AWAKE_FOR.set(Some(std::time::Duration::from_millis(100)));
+}
+/// Several times as long as that goes by, a little at a time, with Browse
+/// woken whenever it has asked to be.
+fn leave_alone(reader: &mut Reader) {
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        reader.wait();
+    }
+}
+
+#[test]
+fn a_page_that_shows_something_new_by_itself_goes_on_when_nobody_touches_it() {
+    // A test of half an hour that says how far it is, a countdown, a match
+    // that is followed: the reader watches and has no reason to tap. Left
+    // alone for a minute such a page stood still for good, at whatever step
+    // it had come to, and the number it was run for never came.
+    soon_asleep();
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<p id=a>Step 0</p><script>
+           let n = 0;
+           setInterval(() => { n += 1; a.textContent = `Step ${n}`; }, 10);
+         </script>",
+    )]);
+    let step = |reader: &Reader| -> u32 {
+        let text = reader.text();
+        let digits = text.split("Step ").nth(1).unwrap_or_default();
+        let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
+        digits
+            .parse()
+            .unwrap_or_else(|_| panic!("no step in {text}"))
+    };
+    reader.open(HOME);
+    leave_alone(&mut reader);
+    let then = step(&reader);
+    assert!(!reader.asleep.is_empty(), "it has asked to be woken again");
+    leave_alone(&mut reader);
+    assert!(step(&reader) > then, "step {then} then and now");
+}
+
+#[test]
+fn a_page_that_an_answer_wakes_to_show_something_new_has_its_clock_again() {
+    // Its minute is over and nothing moves. Then what it waited for comes, it
+    // shows that, and begins to count. Whether it is awake was asked before
+    // what it shows was looked at, so it was shown once and stood still.
+    soon_asleep();
+    // A page that follows something keeps a request open for as long as it
+    // takes. It is shown as it is when no answer has come for a while.
+    scripted::tests::PATIENT_FOR.set(Some(std::time::Duration::from_millis(50)));
+    let mut reader = Reader::new(&[
+        (
+            HOME,
+            "<p id=a>Waiting</p><script>
+               fetch('/late').then(r => r.text()).then(said => {
+                 let n = 0;
+                 a.textContent = said;
+                 setInterval(() => { n += 1; a.textContent = `Step ${n}`; }, 10);
+               });
+             </script>",
+        ),
+        ("https://example.com/late", "Here"),
+    ]);
+    reader.late = Some("https://example.com/late");
+    reader.open(HOME);
+    leave_alone(&mut reader);
+    assert!(reader.text().contains("Waiting"), "{}", reader.text());
+    assert!(
+        reader.asleep.is_empty(),
+        "nothing moves, so it is not woken"
+    );
+    reader.send_late();
+    leave_alone(&mut reader);
+    assert!(reader.text().contains("Step "), "{}", reader.text());
+    assert!(!reader.asleep.is_empty(), "it has asked to be woken again");
+}
+
+#[test]
+fn a_page_that_is_busy_with_nothing_to_be_seen_still_loses_its_clock_when_left_alone() {
+    // Most of what a page does by itself is of this kind: it counts how long
+    // it has been open and notes it somewhere nobody looks. That it changes
+    // is no reason to keep the reader's processor going.
+    soon_asleep();
+    let mut reader = Reader::new(&[(
+        HOME,
+        "<p>All there is to read</p><button id=how>How far</button><p id=far></p><script>
+           let n = 0;
+           setInterval(() => { n += 1; document.body.dataset.seconds = n; }, 10);
+           how.addEventListener('click', () => { far.textContent = `heard at ${n}` });
+         </script>",
+    )]);
+    reader.open(HOME);
+    leave_alone(&mut reader);
+    assert!(reader.asleep.is_empty(), "it is not woken again");
+    // Whoever comes back and taps something is still answered.
+    reader.tap("How far");
+    assert!(reader.text().contains("heard at"), "{}", reader.text());
+}
+
 #[test]
 fn a_page_without_scripts_starts_no_engine() {
     let mut reader = Reader::new(&[(HOME, "<p>Only words</p>")]);
