@@ -923,3 +923,50 @@ fn an_app_from_before_there_were_displays_is_sent_to_its_update() {
         reader.commands
     );
 }
+
+/// The answer to a read of what `app` shows on Home.
+fn display_of(app: &str, shown: Option<&kobo_sdk::HomeDisplay>) -> kobo_sdk::StoreResult {
+    kobo_sdk::StoreResult::Loaded {
+        key: kobo_sdk::on_home::display_key(app).unwrap(),
+        value: shown.map(kobo_sdk::HomeDisplay::encode),
+    }
+}
+
+#[test]
+fn a_display_saved_after_both_reads_still_goes_on_home() {
+    use kobo_sdk::{on_home, HomeDisplay};
+    let shown = HomeDisplay::new("Sudoku", "Half done", "");
+    for leaves in [false, true] {
+        let mut reader = choosing(TextScale::Default, "");
+        reader.tap("display-sudoku");
+        reader.comes_back();
+        reader.answers(display_of("sudoku", None));
+        reader.answers(display_of("sudoku", None));
+        if leaves {
+            reader.press(kobo_sdk::ActionId::BACK);
+        }
+        reader.is_told(&format!("{}sudoku", on_home::CHANGED));
+        reader.answers(display_of("sudoku", Some(&shown)));
+        assert_eq!(reader.words().contains("Half done"), !leaves);
+    }
+}
+
+#[test]
+fn a_real_keyboard_types_into_the_search_and_is_given_back_after_it() {
+    use kobo_sdk::Key;
+    let asked = |reader: &Reader| -> Vec<bool> {
+        let asks = reader.commands.iter().filter_map(|command| match command {
+            Command::ListenForKeys(listening) => Some(*listening),
+            _ => None,
+        });
+        asks.collect()
+    };
+    let mut reader = searching("");
+    assert_eq!(asked(&reader), [true]);
+    for letter in "sud".chars() {
+        reader.types(Key::Character(letter));
+    }
+    assert!(!reader.words().contains("lichess"), "{}", reader.words());
+    reader.types(Key::Escape);
+    assert_eq!(asked(&reader), [false]);
+}

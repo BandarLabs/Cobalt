@@ -318,6 +318,7 @@ struct Launcher {
 
 impl Launcher {
     fn show(&mut self, context: &mut Context) {
+        self.listen(context);
         // The first tappable grid must already have its final order. Wait
         // for the app list, recent order and choice of start page.
         if let Some(startup) = &self.startup {

@@ -267,6 +267,18 @@ impl Reader {
         self.take(commands);
     }
 
+    /// Told of a place, as another app or the runtime would.
+    pub(crate) fn is_told(&mut self, place: &str) {
+        let commands = self.runner.open_document(format!("place:{place}"));
+        self.take(commands);
+    }
+
+    /// A press on a keyboard beside the reader.
+    pub(crate) fn types(&mut self, key: kobo_sdk::Key) {
+        let commands = self.runner.key(kobo_sdk::KeyPress::plain(key));
+        self.take(commands);
+    }
+
     pub(crate) fn comes_back(&mut self) {
         for state in [
             kobo_sdk::Lifecycle::Background,

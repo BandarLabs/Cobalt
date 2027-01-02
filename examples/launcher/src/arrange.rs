@@ -40,6 +40,9 @@ pub(super) struct Layout {
     /// runtime draws only tells of the whole word.
     search: Option<Keyboard>,
     query: String,
+    /// Whether the keys of a real keyboard come here, which is only while the
+    /// search is up: on Home they turn pages and go back.
+    listening: bool,
     /// The app that was opened to set up its display and came back without one.
     unready: Option<String>,
 }
@@ -209,6 +212,14 @@ impl Layout {
                     self.unready = Some(id.into());
                     self.editor = Some(Editor::Displays);
                 }
+            } else if self.unready.as_deref() == Some(id)
+                && matches!(self.editor, Some(Editor::Displays))
+                && self.snapshots.contains_key(id)
+            {
+                // Its first display was saved after both reads. It is still
+                // the one that was chosen, for as long as the choices are up
+                // and no other has been tapped.
+                self.choose(context, id);
             }
         } else {
             return false;
@@ -695,6 +706,16 @@ impl Launcher {
         }
     }
 
+    /// Asks for the keys of a real keyboard while the search is up, and gives
+    /// them back when it goes.
+    pub(super) fn listen(&mut self, cx: &mut Context) {
+        let searching = self.layout.search.is_some();
+        if self.layout.listening != searching {
+            self.layout.listening = searching;
+            cx.listen_for_keys(searching);
+        }
+    }
+
     /// A letter from a keyboard that is beside the reader.
     pub(super) fn search_key(&mut self, cx: &mut Context, press: KeyPress) {
         let Some(keys) = &mut self.layout.search else {
@@ -1120,6 +1141,7 @@ impl Launcher {
             l.sheet = 0;
         } else if tap("choose-display") {
             l.editor = Some(Editor::Displays);
+            l.unready = None;
             l.sheet = 0;
             for app in &self.installed {
                 if let Some(key) = on_home::display_key(&app.id) {
@@ -1318,6 +1340,7 @@ impl Launcher {
                 }
                 Standing::OpenFirst if !in_vain => {
                     self.layout.editor = None;
+                    self.layout.unready = None;
                     self.layout.pending_preview = Some(id.to_owned());
                     self.open_display(cx, id);
                 }
