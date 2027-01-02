@@ -10,22 +10,35 @@ clean
 shot today
 # A habit forgotten yesterday can still be marked for yesterday, and the
 # streak counts it.
-tap Yesterday
-expect Tap a habit you did yesterday.
+tap-id day-1
+expect Yesterday
+expect Tap a habit you did that day.
 # Skipping is in each habit's own menu rather than a row of buttons.
 expect-missing Not yesterday?
 tap-id menu-0
-expect Skip yesterday
+expect Skip that day
 clean
 shot yesterday-menu
 tap Back
-expect-missing Skip yesterday
+expect-missing Skip that day
 tap-id done-0
 expect Done
 clean
 shot yesterday
 tap Streaks
 expect 1 current, 1 best
+# A habit opens as a month, a square to a day.
+tap Tea
+wait-for Black is done, grey is skipped.
+expect 1 current, 1 best
+expect Previous month
+expect-missing Next month
+clean
+shot month
+tap Previous month
+wait-for Next month
+tap Back
+wait-for Streaks
 tap Track
 expect Tap a habit when it is done.
 # A habit's schedule is one answer from a list with the current one marked.
